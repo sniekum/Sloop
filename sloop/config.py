@@ -53,7 +53,7 @@ SWARM_ALLOW_SUGGESTIONS = True     # planner may suggest a swarm via Requests wh
 SWARM_MAX_EXPLORERS = 3            # max isolated parallel explorers per swarm round (2-6)
 SWARM_MAX_ROUNDS = 2               # max exploration rounds before forced convergence (1-4)
 SWARM_EXPLORER_MODELS = "diverse_frontier"  # "diverse_frontier" (installed frontier CLIs) or "same" (CODER_MODEL)
-SWARM_MAX_LOCAL_HEAVY = 1          # max concurrent heavy local GPU/RAM runs across swarm explorers (0 = unlimited)
+SWARM_MAX_LOCAL_HEAVY = 1          # legacy fallback constant (planner sets per-swarm Local heavy max from machine specs)
 CHECKPOINT_EVERY = 5               # steps (per team) between scheduled checkpoints
 TRIGGER_NO_COMMIT_STEPS = 3        # early checkpoint: a team's coder made no commit this many steps in a row
 TRIGGER_BOTH_CHANGES_STEPS = 3     # early checkpoint: both reviewers asked for changes this many steps in a row
@@ -150,7 +150,6 @@ EDITABLE_KEYS = (
     "SWARM_MAX_EXPLORERS",
     "SWARM_MAX_ROUNDS",
     "SWARM_EXPLORER_MODELS",
-    "SWARM_MAX_LOCAL_HEAVY",
     "CHECKPOINT_EVERY",
     "TRIGGER_SINGLE_REVIEWER_CHANGES",
     "PLANNER_COMPACT_CHECKPOINTS",
@@ -1188,7 +1187,6 @@ def _coerce_setting(key: str, val):
             "MAX_TEAMS": (1, 8),
             "SWARM_MAX_EXPLORERS": (2, 6),
             "SWARM_MAX_ROUNDS": (1, 4),
-            "SWARM_MAX_LOCAL_HEAVY": (0, 8),
             "CHECKPOINT_EVERY": (1, 50),
             "TRIGGER_SINGLE_REVIEWER_CHANGES": (1, 20),
             "PLANNER_COMPACT_CHECKPOINTS": (0, 100),

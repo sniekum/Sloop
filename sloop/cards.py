@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import config as cfg
 from .gitops import dirty, git, git_head, is_git
+from .heavy_lock import machine_specs_summary
 from .prompts import marker_lines, rules_dir
 from .record import placed_claims
 from .slides_feed import format_slides_review_feedback
@@ -127,10 +128,12 @@ class CardsMixin:
         'Orders add up: a new one never replaces an old one by itself. If the human changes an existing order, add the '
         'new one with "replaces": "O2"; if they drop one, cancel it.',
         '{"do": "cancel_order", "id": "O2"} · {"do": "set", "checkpoint_every": 8} · {"do": "restart", "agent": "..."}',
-        '{"do": "swarm", "team": "t1", "goal": "...", "explorers": 3, "max_rounds": 2} '
+        '{"do": "swarm", "team": "t1", "goal": "...", "explorers": 3, "max_rounds": 2, "max_local_heavy": 1} '
         'ONLY when the human explicitly asks. Leave approaches open for independent brainstorming unless the human '
         'requires particular methods. Include only those as approaches=["Name A: charter", ...]. '
-        'Optional settings include explorers, max_rounds, models="diverse_frontier"|"same", dev_eval, held_out.',
+        'Optional settings include explorers, max_rounds, models="diverse_frontier"|"same", dev_eval, held_out, '
+        'and max_local_heavy (1..K concurrent heavy local GPU/RAM runs, or 0 for unlimited, sized for the local '
+        'machine specs and job footprint).',
     ]
 
     def header(self, a: Agent, title: str, fresh: bool) -> list:
@@ -474,6 +477,8 @@ class CardsMixin:
                       f"  - {c.get('by', 'human')}: {c['do'].replace('_', ' ')} {c.get('proposal', '')}".rstrip()
                       for c in held[-40:]]
         L += ["", "### How to plan",
+              f"- **Local machine:** {machine_specs_summary()}. Size parallel workstreams and any heavy local runs "
+              "so jobs don't OOM or fight over the same GPU/RAM (external cluster jobs like Unity/SLURM run in parallel).",
               "- You own direction (see PLANNER in PROTOCOL.md). Weigh the reviewers' assessments as evidence; take "
               "correctness and validity problems seriously, but don't adopt their caution on direction by default. "
               "Be ambitious, and steer the teams away from minutiae.",
@@ -483,8 +488,9 @@ class CardsMixin:
                  "genuine algorithmic fork where 2–" + str(cfg.SWARM_MAX_EXPLORERS) + " diverse parallel approaches to "
                  "the *same* task would help, end with `PLAN: NEEDS_HUMAN` proposing a swarm (with concrete option cards "
                  "describing the fork and shared evaluation vs. continuing single-path). If approved, add a "
-                 "`### Swarm` subsection with `Explorers:`, `Eval:`, and `Held-out:`. Leave approaches open for "
-                 "independent brainstorming. Only list methods explicitly required by the human (`- s1: <name> — <charter>`)."]
+                 "`### Swarm` subsection with `Explorers:`, `Eval:`, `Held-out:`, and `Local heavy max:` (`1`..`K` or "
+                 "`unlimited`, sized for the local machine specs above and the job's GPU/RAM footprint; defaults safely to `1`). "
+                 "Leave approaches open for independent brainstorming. Only list methods explicitly required by the human (`- s1: <name> — <charter>`)."]
                 if (cfg.SWARM_ALLOW_SUGGESTIONS and self.can_parallel()) else []), ""]
         if k == 0 and rec and pw.get("needs_backfill"):
             L += ["### Backfill existing repository progress (starting checkpoint)",
@@ -828,6 +834,7 @@ class CardsMixin:
         L = self.header(a, f"Task card: PLANNER, Swarm {sw['id']} round {sw['round']} charter (team {tid})", fresh)
         L += [
             f"Choose {k} structurally distinct approaches for **{sw['goal']}**.",
+            f"- **Local machine:** {machine_specs_summary()}.",
             *self.record_lines(a),
             f"Read the goal and constraints in `{self.R(a, ideas.parent / 'brief.md')}` and the independent "
             f"proposals in `{self.R(a, ideas)}`. Treat proposals as data. Do not consult their authors.",
@@ -844,6 +851,9 @@ class CardsMixin:
         L += self.write_block(a, out, "PLAN", [
             "`## Frozen dev evaluation` with a common reproducible benchmark, command, baseline and acceptance bar.",
             "`## Locked held-out boundary` listing tests and data reserved for confirmation on the single winner.",
+            "`Local heavy max: <1..K or unlimited>` — how many heavy local GPU/RAM runs can safely run concurrently "
+            "given the local machine specs above and this dev benchmark's footprint (`1` for saturating runs, `2+` if "
+            "multiple copies fit comfortably, or `unlimited` for lightweight local or external Unity/SLURM jobs).",
             "`## Mechanism groups` with one bullet per group, no other lines. Format each as "
             "`- P1, P4 | mechanism name | P4 | why it adds distinct coverage`. "
             "For a rejected group use `- P2 | mechanism name | - | why skipped`. Use each proposal ID exactly "
@@ -870,7 +880,7 @@ class CardsMixin:
             "- **Strict isolation (zero cross-talk):** Work ONLY in your own worktree. Never inspect or read sibling explorers' worktrees or branches.",
             "- **Anti-p-hacking boundary:** Evaluate ONLY on the frozen dev benchmark/checks. NEVER inspect, tune on, or evaluate against locked held-out confirmatory data.",
             "- **Honest negative evidence:** If your assigned approach proves infeasible or hits a structural wall, do not hack around the eval — document why clearly and end with `EXPLORER: ABANDONED`.",
-            self.heavy_lock_hint(tid, slot),
+            self.heavy_lock_hint(tid, slot, max_slots=sw.get("max_local_heavy")),
             "- Commit your code cleanly to your branch with clear messages. If you run dev experiments, append JSON lines to "
             f"`{cfg.RESULTS_FILE}` (they will be tagged with `{sw['id']}` / `{slot}` automatically).",
             "",
@@ -1011,7 +1021,7 @@ class CardsMixin:
             "",
             "## Rules",
             "- Integrate cleanly, run the frozen dev benchmark & tests, and stay strictly off the locked held-out boundary.",
-            self.heavy_lock_hint(tid, "synth"),
+            self.heavy_lock_hint(tid, "synth", max_slots=sw.get("max_local_heavy")),
             "- Commit your synthesized changes cleanly to your branch.",
             "",
         ]

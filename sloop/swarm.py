@@ -141,6 +141,37 @@ def parse_swarm_approaches(text: str, max_explorers: int = 3) -> list:
     return out
 
 
+def parse_max_local_heavy(raw):
+    """Parse Planner's per-swarm heavy-local concurrency limit: 0 (unlimited) or 1..8, or None if unset."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return max(0, min(8, raw))
+    s = str(raw).strip().lower()
+    if not s:
+        return None
+    if re.search(r"\b(?:unlimited|none|parallel|all|unbounded|no\s+limit)\b", s):
+        return 0
+    m = re.search(r"\d+", s)
+    if m:
+        return max(0, min(8, int(m.group(0))))
+    return None
+
+
+def parse_max_local_heavy_line(text: str):
+    """Extract optional `Local heavy max: <N|unlimited>` from a Planner charter or directive."""
+    for line in str(text or "").splitlines():
+        m = re.match(
+            r"^\s*[-*]?\s*(?:\*\*)?(?:local\s+heavy\s+max|heavy\s+local\s+max|max\s+local\s+heavy|local\s+concurrency)(?:\*\*)?\s*:\s*(.+)$",
+            line, re.I,
+        )
+        if m:
+            val = parse_max_local_heavy(m.group(1))
+            if val is not None:
+                return val
+    return None
+
+
 def parse_swarm_spec(workstream_body: str, default_explorers: int = None, default_rounds: int = None) -> dict:
     """Parse an optional `### Swarm` block inside a `PLAN.md` workstream. Returns dict or None."""
     body = heading_body(workstream_body or "", "Swarm")
@@ -153,6 +184,7 @@ def parse_swarm_spec(workstream_body: str, default_explorers: int = None, defaul
         "explorers": max_exp,
         "max_rounds": max_rnd,
         "models": cfg.SWARM_EXPLORER_MODELS,
+        "max_local_heavy": None,
         "dev_eval": "",
         "held_out": "",
         "approaches": [],
@@ -181,6 +213,10 @@ def parse_swarm_spec(workstream_body: str, default_explorers: int = None, defaul
                 spec["models"] = "same"
             elif "diverse" in low or "frontier" in low:
                 spec["models"] = "diverse_frontier"
+        elif k in ("local_heavy_max", "heavy_local_max", "max_local_heavy", "local_concurrency", "heavy_max", "local_heavy"):
+            mlh = parse_max_local_heavy(v)
+            if mlh is not None:
+                spec["max_local_heavy"] = mlh
         elif k in ("eval", "dev_eval", "benchmark", "dev_benchmark"):
             spec["dev_eval"] = v
         elif k in ("held_out", "heldout", "locked", "confirmatory"):
@@ -412,6 +448,7 @@ class SwarmMixin:
         explorers: int = None,
         max_rounds: int = None,
         model_strategy: str = None,
+        max_local_heavy: int = None,
         approaches: list = None,
         dev_eval: str = "",
         held_out: str = "",
@@ -487,6 +524,7 @@ class SwarmMixin:
                 "max_rounds": mr,
                 "max_explorers": k,
                 "model_strategy": strat,
+                "max_local_heavy": parse_max_local_heavy(max_local_heavy),
                 "base_head": base_head,
                 "base_branch": base_branch,
                 "stage": stage,
@@ -841,6 +879,7 @@ class SwarmMixin:
                     raise RuntimeError(f"Invalid swarm selection: {exc}. Correct {self.R(a, out)} and resume")
                 self.followup(a, f"{exc}. Correct `{self.R(a, out)}` per `{self.R(a, card)}` and stop.")
                 v, det = read_marker(out, "PLAN") or ("CONTINUE", "")
+        chosen_mlh = parse_max_local_heavy_line(text)
         contract = self.swarm_dir(sw["id"]) / "SWARM.md" if sw["round"] == 1 else rdir / "SWARM.md"
         contract.write_text(render_swarm_contract(
             sw["id"], sw["goal"], dev, held, approaches, tid,
@@ -848,7 +887,8 @@ class SwarmMixin:
         ))
         with self.lock:
             sw.update(approaches=approaches, dev_eval=dev, held_out=held,
-                      contract_file=rel(contract, self.repo), stage="explore")
+                      contract_file=rel(contract, self.repo), stage="explore",
+                      **({"max_local_heavy": chosen_mlh} if chosen_mlh is not None else {}))
             del sw["idea_pool"]
             self.save()
         names = ", ".join(f"{x['slot']}={x['name']}" for x in approaches)
@@ -1561,12 +1601,14 @@ class SwarmMixin:
         self.ev(f"{tid} swarm {sw['id']} finished -> {outcome.get('decision')}"
                 + (f" ({outcome.get('winner')})" if outcome.get("winner") else ""))
 
-    def heavy_lock_hint(self, tid: str, slot: str) -> str:
+    def heavy_lock_hint(self, tid: str, slot: str, max_slots=None) -> str:
         """Concise explorer prompt guidance on parallel coding/remote vs serialized heavy local runs."""
-        n = int(cfg.SWARM_MAX_LOCAL_HEAVY or 0)
+        parsed = parse_max_local_heavy(max_slots)
+        n = 1 if parsed is None else parsed
         if n <= 0:
             return (
-                "- **Compute concurrency:** You may run local checks, tests, and external cluster jobs (e.g., Unity/SLURM) in parallel."
+                "- **Compute concurrency:** The planner cleared concurrent local runs for this swarm — you may run "
+                "local checks, tests, and external cluster jobs (e.g., Unity/SLURM) in parallel."
             )
         prefix = heavy_lock_command(self.repo, f"{tid}-{slot}", max_slots=n)
         return (
@@ -1575,6 +1617,7 @@ class SwarmMixin:
             "  - **External / cluster jobs** (e.g., Unity / SLURM / remote hosts) submit and run directly in parallel "
             "(use `EXPLORER: WAITING` + `WAIT_FOR: file <done_marker>` while waiting so you don't sit idle in a turn).\n"
             f"  - **Heavy local runs** (local GPU training/inference, RAM-saturating sweeps) MUST queue through Sloop's local lock "
-            f"(at most {n} concurrent heavy local run{'s' if n != 1 else ''}) by prefixing the command with:\n"
+            f"(at most {n} concurrent heavy local run{'s' if n != 1 else ''}, chosen by the planner for this machine & job) "
+            "by prefixing the command with:\n"
             f"    `{prefix} <your heavy command>`"
         )

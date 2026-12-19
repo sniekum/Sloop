@@ -16,8 +16,10 @@ import argparse
 import fcntl
 import json
 import os
+import platform
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -26,6 +28,108 @@ from pathlib import Path
 from typing import Iterator
 
 LOCK_SUBDIR = Path(".herdr-loop") / "locks"
+_SPECS_CACHE: dict = {}
+
+
+def _detect_ram_gb() -> int:
+    """Return total physical RAM in whole GB (0 if unavailable), stdlib-only."""
+    sysname = platform.system()
+    if sysname == "Darwin":
+        try:
+            out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True, timeout=2, stderr=subprocess.DEVNULL)
+            val = int(out.strip())
+            if val > 0:
+                return max(1, int(round(val / (1024 ** 3))))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    if Path("/proc/meminfo").exists():
+        try:
+            for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("MemTotal:"):
+                    kb = int(re.findall(r"\d+", line)[0])
+                    return max(1, int(round(kb / (1024 ** 2))))
+        except (OSError, ValueError, IndexError):
+            pass
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        psize = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and psize > 0:
+            return max(1, int(round((pages * psize) / (1024 ** 3))))
+    except (AttributeError, ValueError, OSError):
+        pass
+    return 0
+
+
+def _detect_gpus() -> list:
+    """Return list of (gpu_name, vram_gb) via `nvidia-smi` when present, else []."""
+    if not shutil.which("nvidia-smi"):
+        return []
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            text=True, timeout=2, stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    gpus = []
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if not parts or not parts[0]:
+            continue
+        vram = 0
+        if len(parts) > 1:
+            m = re.search(r"\d+", parts[1])
+            if m:
+                vram = max(1, int(round(int(m.group(0)) / 1024.0)))
+        gpus.append((parts[0], vram))
+    return gpus
+
+
+def machine_specs_summary(refresh: bool = False) -> str:
+    """Concise one-line summary of local CPU, RAM, and GPU specs so the Planner can size concurrent local jobs."""
+    if not refresh and _SPECS_CACHE.get("summary"):
+        return _SPECS_CACHE["summary"]
+    sysname = platform.system()
+    arch = platform.machine() or ""
+    os_lbl = "macOS" if sysname == "Darwin" else (sysname or "Unknown OS")
+    cores = os.cpu_count() or 0
+    ram_gb = _detect_ram_gb()
+    chip = ""
+    if sysname == "Darwin":
+        try:
+            chip = subprocess.check_output(
+                ["sysctl", "-n", "machdep.cpu.brand_string"], text=True, timeout=2, stderr=subprocess.DEVNULL,
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            chip = ""
+    gpus = _detect_gpus()
+    bits = []
+    if chip:
+        bits.append(f"{chip} ({os_lbl} {arch}".strip() + ")")
+    else:
+        bits.append(f"{os_lbl} {arch}".strip())
+    if cores:
+        bits.append(f"{cores} CPU cores")
+    if ram_gb:
+        if sysname == "Darwin" and arch.lower() in ("arm64", "aarch64"):
+            bits.append(f"{ram_gb} GB unified RAM (shared CPU + GPU)")
+        else:
+            bits.append(f"{ram_gb} GB RAM")
+    if gpus:
+        counts: dict = {}
+        for gname, gvram in gpus:
+            key = (gname, gvram)
+            counts[key] = counts.get(key, 0) + 1
+        g_parts = [
+            f"{cnt}× {gname}" + (f" ({gvram} GB VRAM{' each' if cnt > 1 else ''})" if gvram else "")
+            for (gname, gvram), cnt in counts.items()
+        ]
+        bits.append("GPU: " + ", ".join(g_parts))
+    elif not (sysname == "Darwin" and arch.lower() in ("arm64", "aarch64")):
+        bits.append("no local NVIDIA GPU detected")
+    summary = ", ".join(b for b in bits if b)
+    _SPECS_CACHE["summary"] = summary
+    return summary
 
 
 def _safe_id(raw: str) -> str:

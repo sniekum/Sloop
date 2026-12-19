@@ -1,162 +1,361 @@
 # Sloop
 
-An app for running automated research with coding agents on [herdr](https://herdr.dev). A planner and teams of agents (a coder and two reviewers) work toward a scientific objective you set. You watch, steer and step in from one window, with a live terminal into every agent.
+Sloop runs automated research with coding agents and keeps you in charge of it. You set a scientific objective and milestones. A planner and teams of agents (a coder and two reviewers per team) work toward them for hours or days. Sloop turns their work into something you can take in quickly: a project brief, a record of what has been shown and how firmly, slides that tell the story, and charts drawn from the project's own data. When a decision needs you, it asks.
 
-> **Unofficial and early.** This isn't part of herdr. It has been tested against a simulated herdr with fake agents, in Chrome and in a real app window on Linux, but not yet in long runs with real agents or on macOS's own web view. Expect rough edges, and please report them.
+The agents run in [herdr](https://herdr.dev), a terminal multiplexer for coding agents. Sloop gives you one window to watch, steer and step in, with a live terminal into every agent.
 
-## How it works
+> **Unofficial and early.** Sloop isn't part of herdr. Expect rough edges, and please report them. [Known gaps](#known-gaps) lists what hasn't been checked yet.
 
-- **Planner** (Antigravity by default, in its own herdr workspace): owns the objective, the milestones, a running notebook and the plan. It decides when to split the work into parallel workstreams, and it's who you talk to.
-- **Teams**, one per workstream (up to `MAX_TEAMS`, default 3), each in its own herdr workspace:
-  - a **coder** (Antigravity) that works one step at a time and chooses its own steps;
-  - a **bug reviewer** (Codex) that checks correctness, tests and reproducibility;
-  - a **science reviewer** (Claude Code) that checks methodology, validity, and whether the results support the claims.
-- **Checkpoints** happen every N steps (default 5), or earlier when something looks off: a reviewer says the work is drifting, the coder says its directive is done, a team stops committing, both reviewers ask for changes repeatedly, or even a **single reviewer** asks for changes 3 steps in a row (`TRIGGER_SINGLE_REVIEWER_CHANGES`). When one team finishes its directive while another is on a long background wait or turn, `TEAM_LOCAL_REPLAN` (on by default) can replan just that team without stalling the others. Reviews are **fail-closed**: if a reviewer crashes or fails to write a valid verdict, the loop pauses that review and surfaces the terminal tail with Retry / Restart agent & retry / Proceed single-reviewed once controls rather than silently auto-approving. The planner owns direction: it takes the reviewers seriously on correctness, but it's told to be ambitious and to steer away from minutiae.
+## Why Sloop
 
-Everything written for you (step summaries, questions, replies) opens with a short Context section (goal, milestone, and what this step is for) and a 1–2 sentence **Bottom line**, followed by plain conceptual bullets: no raw run names, file paths, or dumps of numbers, and every technical term is defined or grounded in a concrete running example. Experiments follow a **Predict → Observe → Explain** discipline, and human questions surface concrete options with trade-offs and a recommendation. These rules live in `rules/` as plain Markdown you can edit freely (see [Customizing the agents](#customizing-the-agents)).
+Coding agents can now run experiments for hours at a time. Left alone, a few things tend to go wrong:
+- **They drift.** The work slides from the question into side quests and polish.
+- **They grade their own work.** The agent that proposed a result is quick to call it confirmed.
+- **Their output is hard to follow.** Step logs full of run names, file paths and numbers don't tell you what the project now believes, or why.
+- **You find out late.** A wrong turn or a crashed reviewer can go unnoticed until hours of work rest on it.
 
-## Requirements
+Sloop is built around those problems:
+- **Structure.** A planner owns the direction and takes stock at regular checkpoints. Every step gets two reviews, one for bugs and one for the science, by default from different model families than the coder.
+- **A record organized by what the project is trying to show.** Results become *claims* with linked evidence. Claims add up to *findings*, and findings to *milestones*. Only a reviewer can mark a claim supported, never the agent that proposed it. The objective and milestones stay yours: the planner proposes changes, and you approve or reject them.
+- **Plain words, checked.** The brief, the milestones, the slides and the charts are written for someone who wasn't there, and a second model checks each one before you see it.
+- **Fail closed.** If a reviewer crashes or says nothing usable, Sloop stops and asks you rather than treating silence as approval.
+- **In the loop without babysitting it.** Questions arrive as short decision briefs with options and a recommendation. You can redirect the planner in a sentence, set standing rules, schedule a pause, or type straight into any agent's terminal.
 
-- macOS (the main target) or Linux
-- Python 3.9 or newer
-- [herdr](https://herdr.dev). Sloop is tested with the version in `herdr-tested.json` (0.9.5 now), and the installer can install that version for you; see [herdr versions](#herdr-versions).
-- The agent command-line tools for the roles you use, installed and signed in. By default these are `agy` (Antigravity), `codex` (Codex CLI) and `claude` (Claude Code); you can change roles in the settings.
-- git, for parallel teams, checkpoints and rollback (a non-git folder works with one team and no rollback)
+## What it does
+
+- **Runs the research loop.** A planner and up to three teams in parallel, each team in its own git worktree. Checkpoints come every few steps, or sooner when something looks off, and each is tagged in git so you can roll back. A team can also run a *swarm*: several explorers try different approaches to the same problem, and the planner compares them before one is kept.
+- **Keeps a project record** in `research/` in your repo: the objective, the technical capabilities, the milestones, and the findings and claims with their evidence.
+- **Shows where things stand** in six tabs. Each one goes a level deeper than the one to its left:
+  - **Command Center:** what needs you, a project brief, the teams, and the controls for steering.
+  - **Overview Slides:** a deck that tells the project's story, kept up to date after checkpoints.
+  - **Milestones:** the record in plain words, milestone by milestone.
+  - **DataViz:** charts and visual explainers built from the project's data, with their sources shown.
+  - **Code:** a read-only browser for the code and commits, linked to the claims and experiments.
+  - **Agents:** a live terminal into every agent.
+- **Answers your questions** in the **Research Advisor**, a read-only chat beside every tab.
+- **Shares** a read-only snapshot of a project as one HTML file that opens offline.
 
 ## Install
 
+### Requirements
+
+- macOS (the main target) or Linux.
+- Python 3.9 or newer.
+- [herdr](https://herdr.dev). Sloop is tested with the version in `herdr-tested.json` (0.9.5 now), and the installer can install it for you. See [herdr versions](#herdr-versions).
+- At least one of the agent command-line tools, installed and signed in: `agy` (Antigravity), `codex` (Codex CLI) or `claude` (Claude Code). The defaults use all three. If a role's tool is missing, that role uses one you have, and the start screen says which.
+- git, for parallel teams, checkpoints and rollback. A folder that isn't a git repo works with one team and no rollback.
+- Optional: Google Chrome or Chromium. With one installed, Sloop checks how each slide and chart actually looks before publishing it.
+
+### Steps
+
 ```
-git clone <this repository> ~/tools/Sloop
+git clone https://github.com/sniekum/Sloop ~/tools/Sloop
 cd ~/tools/Sloop
 cp herdr_loop_config.example.py herdr_loop_config.py    # then read and edit it
 sh install_app.sh
 ```
 
-`install_app.sh` creates a private Python environment with [pywebview](https://pywebview.flowrl.com) (which gives the app its own window), a `sloop` command in `~/.local/bin`, and on a Mac **Sloop.app** in `~/Applications` (the one in your home folder). Open it from Spotlight, or drag it to your Dock. If herdr isn't installed, it offers to install the version Sloop is tested with into `~/.local/bin`, after checking the download against the checksum herdr's GitHub release publishes (`install_herdr.sh` does this on its own too). It never replaces a herdr you already have. Run the installer again if you move the folder or your PATH changes: the app keeps the PATH your terminal had at install time, so it can find herdr and the agent tools.
+`install_app.sh`:
+- creates a private Python environment with [pywebview](https://pywebview.flowrl.com), which gives the app its own window;
+- installs a `sloop` command in `~/.local/bin`;
+- on a Mac, installs **Sloop.app** in `~/Applications` (the one in your home folder). Open it from Spotlight, or drag it to your Dock;
+- if herdr isn't installed, offers to install the version Sloop is tested with into `~/.local/bin`, after checking the download against the checksum herdr's GitHub release publishes. It never replaces a herdr you already have. (`install_herdr.sh` does this on its own too.)
+
+Run the installer again if you move the folder or your PATH changes. The app keeps the PATH your terminal had at install time, so it can find herdr and the agent tools.
+
+Without the installer, `python3 herdr_loop.py app` works too. It opens in your browser if pywebview isn't installed.
+
+**Settings** live in `herdr_loop_config.py`, which git ignores. Most of them can also be changed in the app's **Settings** dialog. The example file turns off the agents' approval prompts, because an agent waiting for approval stalls its team. Read what each flag allows before you use it.
 
 ### herdr versions
 
 herdr is young and changes often, so Sloop keeps track of which version it works with.
 - **`herdr-tested.json`** records the herdr version Sloop was last checked against, its protocol number, and the checksums of that release's files.
-- **The app and each run check it.** If your herdr is a different version, or herdr's background server needs a restart, the sidebar says so (click it for the details), and so do the start screen and the run's log. It's a note, not a block: a newer herdr usually works.
-- **After updating herdr, run `python3 dev/test_herdr.py`.** It checks every herdr command Sloop relies on against your herdr, using Sloop's own code, on a private herdr server, so it never touches the herdr you use or any loop. It starts each kind of agent Sloop uses (Antigravity, Codex, Claude) in `~/.cache/sloop-herdr-check` without prompting them, so it costs nothing, and it reads their state the way the loop does. If something changed, it names the command or reply. `--turn claude` (or codex, agy) also has one agent answer a one-word prompt, once that tool trusts the folder. `--record` writes the new version into `herdr-tested.json` after a pass.
-- **herdr also updates how it recognizes each agent's state** (its agent-detection rules), separately from its own version. The version check can't see those updates, so if an agent's turns start ending at the wrong time, run the test again.
+- **The app and each run compare it with yours.** If your herdr is a different version, or herdr's background server needs a restart, the sidebar says so (click it for details), and so do the start screen and the run's log. It's a note, not a block: a newer herdr usually works.
+- **After updating herdr, run `python3 dev/test_herdr.py`.** It checks every herdr command Sloop relies on, using Sloop's own code, against a private herdr server, so it never touches the herdr you use or any running loop. It starts each kind of agent (Antigravity, Codex, Claude) in `~/.cache/sloop-herdr-check` without prompting them, so it costs nothing. If something changed, it names the command or reply. `--turn claude` (or `codex`, `agy`) also has one agent answer a one-word prompt. `--record` writes the new version into `herdr-tested.json` after a pass.
+- **herdr also updates how it recognizes each agent's state**, separately from its own version. The version check can't see those updates, so if agents' turns start ending at the wrong time, run the test again.
 
-Without the installer, `python3 herdr_loop.py app` works too. It opens in your browser if pywebview isn't installed.
+## Using Sloop
 
-**Settings** live in `herdr_loop_config.py`, which git ignores. The example turns off the agents' approval prompts, because an agent waiting for an approval stalls its team. Read what each flag allows before you use it.
+### Add a project and start a run
 
-## Customizing the agents
+**Add a project** in the sidebar and pick a folder, usually a git repo. The sidebar shows whether each project's loop is running, paused, stopped or waiting for you. The « button folds the sidebar into a narrow strip that still counts the requests waiting for you.
+
+A project with no run yet shows two steps in **Command Center**:
+1. **Set up your scientific objective and milestones.** You can draft them with a model, import your own planning documents, or write them yourself. See [Setting up the record](#setting-up-the-record).
+2. **Start the run.** Everything here is optional: extra reference files, a starting note for the planner, whether to work on a new `loop/…` branch (on by default), how often to checkpoint, and a prefix for the agents' names in herdr.
+
+To skip the first step, open *Or start an exploratory run without milestones* and say what the run should focus on. Overview Slides and Milestones stay off until the project has an objective and milestones.
+
+Every run begins with **checkpoint c00**. The reviewers assess what already exists: your planning documents, the code, `git log` and earlier runs. If they find earlier work, they go through its commits and results and add the claims, findings and experiments it supports to the record. Then the planner writes its notebook and the first plan. That's how Sloop picks up a project that's partway done.
+
+### Stopping, resuming and quitting
+
+**The loop doesn't live in the window.** Each loop runs as its own background process, so closing the app never stops a run, and reopening the app reconnects to it. The app also starts herdr's background server if it isn't running. If the computer sleeps, everything pauses until it wakes. After a restart, open the app and press *Resume run*.
+
+The header has **Pause**, **Resume**, **Schedule** and **Stop**. They stay in place, greyed out when they can't act. **Resume** continues a paused or stopped run.
+- **Stop after the current turns** lets the agents finish what they're doing before the loop exits.
+- **Stop now** saves the run at once. The agents in herdr can keep working. On **Resume**, Sloop reuses reports that finished meanwhile and waits for agents that are still busy. If a step still needs a report, the agent is asked to continue the same task from its saved progress, with the team's commits, working files and experiment log to keep it from repeating work. A replacement agent recovers from what's on disk, but not from the earlier conversation.
+
+**Background writing jobs** (the slides, the plain words in Milestones, DataViz charts):
+- A running loop owns its slide updates and plain-word rewrites, and they continue when you quit the app.
+- Jobs the app runs itself stop when you quit. When you reopen the app, slides resume at their next unfinished stage (if no loop is running for the project) and plain words at the pieces still left; the stage that was running may run again. Saved progress expires after 24 hours or three automatic restarts. DataViz jobs don't resume; retry them by hand.
+- **Cancel generation** in Overview Slides, Milestones or DataViz stops that job without stopping the research loop. Canceling slides also clears their queued updates. Finished pieces and earlier versions stay, and canceled work doesn't restart when the app opens.
+
+### Command Center
+
+The page for running the project, top to bottom:
+
+- **Requests** appear at the very top, highlighted, only when something needs you:
+  - **Questions from the agents**, each with its context: the team's work, its milestone, its report so far, and what it did last. Agents write questions as a decision brief: the crux, two to four options with upside, risk, cost and reversibility, where the team stands, and a recommendation. Clicking an option card fills in your answer.
+    - *Ask a follow-up* gets a reply from the agent before you decide. It keeps waiting, with its context intact.
+    - *Send answer* lets it continue. Your answer is recorded as a decision, with the full question, under the team's milestone.
+    - If you settle it in the agent's terminal instead, the request disappears by itself.
+  - **Questions and proposals cluttered with file paths, IDs or jargon** are rewritten in plain words automatically. The agent's own wording stays one click away, under *Original agent wording*.
+  - **Milestone proposals** from the planner, which you approve or reject in Milestones.
+  - **Review outages.** If a reviewer crashes or ends without a valid verdict (an expired login or a used-up quota, say), the loop holds that review and shows the end of its terminal, with *Open terminal*, *Retry review*, *Restart agent & retry* and *Proceed single-reviewed once*. It never approves the step by itself.
+  - **Fired triggers** (until you press OK), **an agent waiting in its terminal** (for an approval, say), and **a team stopped by an error**.
+- **Project Brief:** a separate model's read-only summary of the run, so it doesn't simply repeat the planner's view. It opens with a one- or two-sentence takeaway, then recent progress, sticking points (including reviewer concerns the planner overruled, and work that went round in circles), and what's coming next. Its **Big picture** drawer places the current work in the project from the top down: the scientific goal, the current milestone, the current subgoal, and progress on it. The brief refreshes after each checkpoint (`BRIEFING_AFTER_CHECKPOINT`) and says which model wrote it and how fresh it is. Switch the model or press *Refresh* right there.
+- **Run health and storage** appear only when there's a problem: single-reviewed steps, a team holding up a checkpoint, a very long turn, or disk space. Sloop warns when free space drops below `DISK_WARN_FREE_GB` (20 GB), pauses the run below `DISK_PAUSE_FREE_GB` (5 GB), and flags a checkpoint that grew the project by more than `DISK_SPIKE_GB` or large files committed to git. *Inspect* (or *Inspect project storage…* in Settings) shows where the space went.
+- **Scheduled triggers** show as small pills you can dismiss, only while one is active. Add them from the header's **Schedule** menu (*Run checkpoint after current steps*, *Pause* or *Stop after next checkpoint*, *Pause* or *Notify after next step*, or *Custom watchpoint…*), from the **When done** menu on a milestone, or by telling the planner (*"stop once the new model beats 90%"*).
+- **Teams:** what every agent is doing right now. When a team waits on a long experiment, you see the live end of its log. Clicking an agent opens its terminal in the **Agents** tab.
+- **Direct the Planner:** tell the planner how to steer, in plain words (*"try approach B in parallel"*, *"stop chasing the last half-point"*). A small receipt under its reply lists exactly what changed, or says nothing did. One-off notes for a team show as chips on that team's card, where you can withdraw them.
+- **Standing Rules:** instructions every agent follows on every task, kept in the project's `.herdr-loop/NOTES.md`. Each rule is a card you can **Edit**, **Pause** (hidden from the agents but kept), **Resume** or **Remove**. Paste several `- ` bullets to add several rules at once, or use **Edit Markdown** to rework the file directly.
+- **Checkpoints** (with *Roll back*) and the **activity log**, folded away by default.
+
+The header also has **Search** (⌘K), **Settings**, **Export snapshot** and **Show in Finder**. The page updates live as the run moves.
+
+System notifications come only for what needs you: questions, review outages, proposals, fired triggers, an agent waiting in its terminal, and errors that stop work.
+
+### Research Feed
+
+Below Command Center, and also when no loop is running: every step, checkpoint, question and decision, newest first.
+- **Each step** shows its team and milestone, the coder's summary, *Predicted* and *Observed* side by side for experiments that stated a prediction first, its commits (click one to see it in the Code tab), and the record changes it proposes. A reviewer's verdict shows only when it wasn't OK: asked for changes, off track, skipped or single-reviewed.
+- **Checkpoints** are dividers with the planner's summary and each team's new assignment.
+- **Questions** appear with your answers.
+- **Filters:** a team, a kind of entry, a milestone.
+- **What's new:** entries since you last looked are marked until you press *Mark all as read*.
+
+### Overview Slides
+
+A project with a record gets a slide deck that explains it. Where Milestones and the Research Feed track the work, the deck tells the project's story in terms of its ideas, for someone from a neighboring field.
+
+**How the deck is organized**, in three acts:
+1. **The system.** A cover and the scientific objective, then the whole system on one page, then two slides for each of its main technical pieces: the idea (what it does and why it's needed) and the method (how it works, traced through a running example). The pieces come from [`CAPABILITIES.md`](#the-project-record) when the project has one.
+2. **The milestones, in order.** A map of all milestones, then each milestone: which pieces it tests, what was found and what it means, with planned experiments clearly set apart from finished ones.
+3. **Where the system stands.** The same pieces again, each with its status, what works today and what's left. Optionally the decisions and next steps, and an appendix.
+
+**How it's made.** A separate **reporter** agent writes the deck, separate from the teams so they never wait for it:
+- **From checked plain words.** Before each update, Sloop gathers the story contract, the milestones, findings and claims in the same plain words the Milestones tab shows, each claim's status (which sets how firmly a slide may state it), what changed since the last deck, the project's terms, and the brief's big picture. The agents' own wording is used only to check numbers. After a checkpoint, the update waits for the plain words to be rewritten first, for at most `SLIDES_PLAIN_WAIT_SEC` (15 minutes).
+- **Story first** (`SLIDES_STORY`). The reporter keeps a short story contract (`story.md`): the audience, the main point, the key findings, the running examples, which terms to teach and which to avoid, and what stays out of the main story. Then it writes the deck's headlines alone, as a storyline. Code checks that every key finding is covered, that each claim cited exists, and that no slide uses a concept before the slide that teaches it. For a new deck, or when the storyline's shape changes, a critic model also reads the headlines alone to check that they tell the story. Only then is the HTML written.
+- **Automatic checks** catch broken structure, slides that are too long or full of numbers, internal names, undefined acronyms, numbers with no source, headlines that overstate a claim still being tested, and stock filler phrases. A failed check gets one automatic fix. The limits and word lists are in `rules/slides-lint.md`.
+- **A two-part review by another model** (`SLIDES_COLD_READ`, `rules/slides-review.md`). First a **cold read**: from an empty folder, the reviewer sees only the deck's text and answers the questions a newcomer would ask. Then an **accuracy check** against the record: are the numbers, statuses and caveats right, and is anything jargon-heavy or too thin? With Chrome installed, the reviewer also gets a picture of every slide and a list of slides that overflow or show broken images. A deck that fails gets a revision.
+- **Fit.** A slide that's too full gets smaller text, and the app records which slides overflowed or shrank a lot so the next update can split or trim them.
+
+**When it updates:** after every checkpoint (`SLIDES_AFTER_CHECKPOINT`), and when you *Ask for a change…* ("add a slide comparing the two ablations"). An update changes only the slides whose content changed. *Regenerate* (*Generate slides* the first time) rebuilds the deck, rechecking its story.
+
+**Reading it:**
+- **What changed in version …** lists new slides, changed takeaways (*was → now*) and new evidence. **Compare with v{N-1}** shows a changed slide beside its previous version, with a text diff.
+- **Storyline** (next to *Slides*) shows the whole argument as numbered headlines grouped by act, so you can read it in a minute. Click a headline to jump to its slide. **Edit story** opens `story.md`. Your edits take precedence over the reporter's rewrites and start a fresh update.
+- Links to a milestone or claim open it in Milestones. Choose the writer and reviewer models in the toolbar.
+
+**Exporting:** *Export HTML* downloads the deck as one self-contained file, with a *Start here* slide for newcomers after the cover and a closing list of the terms the deck uses. From the Storyline view, an option adds a five-question *Check yourself* quiz. *Print / PDF* opens the deck in your browser to print.
+
+The deck is `.herdr-loop/slides/deck.html`, one `<section>` per slide, with its earlier versions beside it. At each checkpoint it's copied, with `story.md`, into `research/slides/` and committed with the record. The app strips scripts and unknown styles before showing it.
+
+### Milestones
+
+Where the project stands, organized by its objective and milestones rather than by steps.
+
+**In plain words first.** The agents write the record to be precise, which makes it hard to follow if you weren't there. After each checkpoint (`PLAIN_AFTER_CHECKPOINT`), a separate read-only model rewrites the pieces whose record text changed, active milestones first. It uses the same running examples and term choices as the slides. Automatic checks catch file paths, internal IDs, coined jargon and number dumps. Then a second model from another provider does a blind cold read (`PLAIN_COLD_READ`) followed by an accuracy check against the record, which catches both untranslated jargon and summaries thinned out until they say nothing. Pieces that fail get one revision. Use **Update (N)** to redo only the changed pieces, **Rewrite M\<n\>** for the current milestone, or **Rewrite all**. Choose the writer and reviewer models in the toolbar. The plain words are kept apart from the record (in `.herdr-loop/plain.json`), never in `research/`.
+
+What the tab shows:
+- **The scientific objective**, then each **milestone** with its status, a count of its findings and claims, and whether a team is working on it now.
+- **A milestone's page** leads with **where it stands**, what's **being worked on now** (click to see the assignment the team actually got), and how each of its **"done when" criteria** is going: met, partly met, not yet, or no longer needed. A folded **map** draws how the claims support the findings, and the findings the milestone.
+- **Findings** come next: what the project has learned toward the milestone, each with why it matters. The planner writes them, and their status follows from their claims: *established* when every claim under them is supported, *emerging* while some are only proposed, *in question* when one is contested or refuted.
+- **Claims** are folded under their finding. Each says why it stands where it does and what work it came from. *The evidence* lists each source with a sentence on what it shows; click a source to open it. Then comes who changed the claim's status, when and why. Badges show the strength of the evidence: *pre-registered* (the prediction was written down before the experiment), *independently reviewed* (marked supported by a reviewer other than the agent that proposed it), and *replicated* (backed by two or more experiments). *Challenge this claim* marks it contested and tells the planner why. *View code* and *Visualize evidence* open the Code and DataViz tabs.
+- **Technical capabilities**, when the project has them: each piece's idea, its current approach and its status.
+- **Experiments**: every experiment, with *Predicted* and *Observed* side by side, filters, and the claims each one backs.
+- **The planner's proposals** to change the milestones, at the top, with *Approve* and *Reject*.
+- **Not tied to a milestone** (work that advances none of them) and **Your decisions** (your answers and milestone decisions).
+
+Changes made during a run wait for the next checkpoint, and the tab marks them as waiting until then. *Edit the objective and milestones* opens the [editor](#setting-up-the-record).
+
+### DataViz
+
+Charts and visual explainers built on demand from the project's real files, whether or not a loop is running. Describe what you want to see, or press *Visualize* on a data file in Code or *Visualize evidence* on a claim.
+- **Data you can trace.** For a chart drawn from data, the model writes a small extraction script, and the chart is drawn from what it returns. The script runs in a sandbox with no network that can't change the project, and every file it opens is logged. A **Data used** table under the chart maps each series to its experiment, milestone and files. *Edit sources* changes them and redraws.
+- **Only comparable data, unless you say otherwise.** The default scope, *Current & comparable only*, never fills a gap with old, superseded or retracted runs; anything left out is named on the figure. *Allow historical comparison* lifts that, and *Only selected sources…* limits the script to the files you choose (enforced while it runs).
+- **Plain captions.** Labels use the project's terms instead of field names, and each chart gets a **Takeaway**, **How to read this** and **Caveats**.
+- **Checked by a second model** (`DATAVIZ_REVIEW_MODEL`) for accuracy, comparability and clarity. With Chrome installed, it also sees the chart rendered at wide and narrow widths. A figure that fails gets one revision; if problems remain, the figure says so.
+- **Refresh without a model.** When the source files change, the chart says it's out of date, and *Re-run data* runs the same script again.
+- **Explainers** (interactive diagrams of an idea) are labeled as illustrations. **Export HTML** saves a figure as one offline file, with its caption, caveats and sources.
+
+### Code
+
+A read-only browser for the project's code and history.
+- A file tree that respects `.gitignore` and hides secrets such as `.env`, a filename filter, syntax highlighting, line numbers you can click (Shift-click for a range), rendered or source view for Markdown, and each file's commit history.
+- **From the research to the code:** *View code* on a claim, *Code* on an experiment, *View step code* in the Research Feed, and any file or commit link in the app open the files involved, with the changed lines highlighted.
+- **And back:** a file that claims or experiments cite shows *Referenced by* links to them. Data files have *Visualize*, and *Ask Advisor* sends the file, or the lines you selected, to the Research Advisor.
+
+### Agents
+
+A live terminal into every agent in the loop, the same terminal herdr shows. Watch, answer an approval prompt, or type to an agent directly. *Reset context* and *Restart process* are in each agent's header.
+- **Typing holds the agent.** Once you type into an agent's terminal, the loop won't send it a new task until 60 seconds after your last key (`TYPING_HOLD_SEC`), and then waits for it to finish answering you. The bar above the terminal shows when an agent is held. *Keep holding* holds it until you press *Hand back*.
+- **Selecting text:** the terminals use the mouse, so a plain drag goes to the agent. Hold **Option** and drag to select. ⌘C copies, ⌘V pastes and ⌘A selects everything. (On Linux: Shift-drag, Ctrl+Shift+C.) When an agent copies something, it lands on your clipboard too.
+- Terminals keep working while the loop is stopped, since the agents keep running in herdr.
+- Only one window can type into an agent at a time. If its terminal is open elsewhere, you get a *Take over* button.
+
+### Research Advisor
+
+A read-only chat, opened with **Advisor** at the right of the tabs, for understanding the project without touching it.
+- **What it's for:** what a claim rests on, what a term means in the running example, the weak points of an argument, a pre-mortem on a decision, why the plan changed, what a slide shows. Quick prompts (*Walk me through this*, *Pre-mortem*, *Red-team it*, *Explain w/ example*, *Catch me up*) and a **Plain / Technical** switch set the depth.
+- **Asking about one thing:** the small *Ask* button on a milestone, finding, claim, piece of work, feed step, term or request (and *Ask Advisor* on a slide or file) opens the Advisor with that item attached. Selecting a passage of text shows an *Ask Advisor* button that does the same with the text.
+- **It can read the project but not change it.** On macOS, the app runs it so that any write inside the project's folder is refused, whatever the tool tries. On Linux it relies on each tool's own read-only mode, which Codex and Antigravity don't always respect.
+- **Changes come back as drafts.** Ask for a change to the slides, and the reply ends with a request for the reporter. Ask for a change to the milestones or the work, and it ends with a message for the planner. Ask for a plot, and it can offer an *Open in DataViz* draft. *Send* passes a draft on, and *Edit and send* lets you reword it first.
+- **Which model:** pick it in the Advisor's header (`ADVISOR_MODEL`, from the tools in `CHAT_MODELS`). Each runs as its command-line tool on your own subscription.
+- **Conversations are kept** per project in the app's state folder, not in the project. If you switch models partway, the new one gets the conversation so far. *New conversation* starts afresh, and the drop-down at the top goes back to an earlier one.
+
+### Search and terms
+
+- **Search** (⌘K) looks through milestones, findings, claims, experiments, the feed, slides, decisions and file names.
+- **Terms explain themselves.** Terms from the objective's `## Terms` list, from the brief, and common research terms are underlined throughout the app. Hover or click one for a short definition, with *Ask Advisor* for more. Select (or Option-click) any other word or short phrase for an **Explain** button; its explanation is saved for the next hover.
+
+### Sharing a snapshot
+
+**Export snapshot**, in the header, saves a read-only copy of the project as one HTML file in your Downloads folder, to email or share however you like. It opens offline, with nothing to install, in any recent browser (Chrome, Safari, Edge or Firefox from 2023 on).
+- **What it shows:** the Project Brief and Research Feed, Milestones, the slides (including the Storyline view) and the DataViz charts, as they were when you exported. Whoever opens it can look around but can't change or run anything.
+- **What else is in it:** previews of the files the record points to and of its images. Commits keep their message and list of changed files.
+- **What it leaves out:** the agents, the Advisor, the Code tab and source code, search, the app's token, and your computer's file paths.
+- Before saving, the dialog shows what's in it and how big it is; a typical project is 3 to 5 MB. Anyone who gets the file can read everything in it and pass it on.
+
+### Settings and models
+
+**Settings** (in the header) edits `herdr_loop_config.py` safely. It covers:
+- **Loop agent models:** the tool, model and thinking effort for the planner, the coders, the bug reviewers and the science reviewers. Each applies to every team.
+- **Swarm exploration:** whether the planner may suggest swarms, and their size.
+- **Loop & automation:** how many teams may run at once (`MAX_TEAMS`), how often to checkpoint, whether to refresh the brief, slides and plain words after checkpoints, how often each agent's context is compacted or cleared, and the storage limits.
+
+Models for everything else are picked right where they're used, each as a *model* and *effort* pair: the Project Brief, the plain words in Milestones (writer and reviewer), Overview Slides (writer and reviewer), DataViz (builder and reviewer) and the Advisor. By default, a surface's reviewer comes from a different provider than its writer. The default models are listed in `herdr_loop_config.example.py`.
+
+The app follows your system's light or dark mode. Its server listens only on your own machine (127.0.0.1) and requires a secret token, kept in `~/.local/state/herdr-loop/app.json`.
+
+## How the loop works
+
+### The agents
+
+- **Planner** (Antigravity by default, in its own herdr workspace): owns the objective, the milestones, a running notebook and the plan. It decides when to split the work into parallel workstreams, and it's who you talk to. It takes the reviewers seriously on correctness, but it's told to be ambitious and to steer away from minutiae.
+- **Teams**, one per workstream (up to `MAX_TEAMS`, default 3), each in its own herdr workspace:
+  - a **coder** (Codex by default) that works one step at a time and chooses its own steps;
+  - a **bug reviewer** (Antigravity by default) that checks correctness, tests and reproducibility;
+  - a **science reviewer** (Claude Code by default) that checks methods, validity, and whether the results support the claims.
+- **Reporter** (Claude Code by default): writes the slides. It isn't on a team and isn't shown in the Agents tab; you steer it from Overview Slides.
+
+The Project Brief, the plain words, the reviews of slides and charts, DataViz and the Advisor run as one-off, read-only calls to the agent tools rather than as agents in herdr.
+
+### Steps, checkpoints and reviews
+
+- **A step** is one piece of work by a team's coder, followed by both reviewers' verdicts. The coder writes a short summary for you and record lines for the claims it touches.
+- **Long experiments** don't hold up a turn. The coder starts a job in the background and ends its step waiting for it. The loop wakes it when the job finishes (for at most `WAIT_MAX_HOURS`, 24), and Command Center shows the job's log meanwhile.
+- **Checkpoints** come every `CHECKPOINT_EVERY` steps per team (default 5), or earlier when something looks off:
+  - a reviewer says the work is drifting, or the coder says its assignment is done;
+  - a team stops committing;
+  - both reviewers ask for changes several steps in a row, or even one reviewer asks three times in a row (`TRIGGER_SINGLE_REVIEWER_CHANGES`);
+  - an agent keeps writing reports the loop can't use.
+- **At a checkpoint**, the teams pause, their work is merged, the reviewers assess the whole, and the planner updates the plan and gives each team its next assignment. Then the loop applies the record changes made since the last checkpoint and tags the result in git.
+- **One team at a time when it helps.** When a team finishes its assignment while another is in the middle of a long job, `TEAM_LOCAL_REPLAN` (on by default) gives the finished team new work without stopping the others.
+- **Reviews fail closed.** A review without a valid verdict is held, and you decide what happens (see Requests above).
+- **Fresh context on a schedule.** Agents' conversations grow long, so the loop compacts and clears them on a schedule per role, handing each a short summary of where things stand. The planner is compacted every 8 checkpoints and cleared every 16; coders and reviewers are compacted or cleared after a number of turns. The intervals are in Settings.
+- **Everything written for you** (step summaries, questions, replies) leads with a one-sentence headline and a few plain bullets on what changed: no run names, file paths or strings of numbers, and every technical term is explained or tied to a running example. Experiments follow **Predict → Observe → Explain**: the expected result is written down first. These rules are in `rules/writing.md`.
+
+### Parallel teams and git
+
+- Team 1 works in your checkout, on the run's branch. Set `ISOLATE_LEAD_TEAM = True` to give it its own git worktree as well, leaving your working tree untouched between checkpoints.
+- Every other team works in a **git worktree** under `.herdr-loop/teams/tN/` on branch `loop/<run>-tN` (or a full clone on older git setups). Worktrees share git's storage with your repo. Untracked top-level folders matching `SHARE_INTO_TEAMS` (patterns like `data`, `models`, `.venv*`) are linked into them rather than copied.
+- At every checkpoint, each team's work is merged into your branch, and its worktree catches up. If a merge conflicts, team 1's coder resolves it as part of its next step. Uncommitted changes to tracked files in your checkout hold the merges until a later checkpoint; untracked files don't, unless a team adds a file with the same name.
+- Each checkpoint is tagged `hl-<run>-cNN`, and *Roll back* resets everything to one. The abandoned work is kept under tags. Rollback refuses to run while you have uncommitted changes.
+
+### Swarms: trying several approaches at once
+
+When a team is stuck or at a fork, it can explore several ways to solve the same problem before committing to one. Ask for it through **Direct the Planner**, or approve the planner's suggestion in **Requests** (`SWARM_ALLOW_SUGGESTIONS`; the planner never starts one by itself). For example: "Run a three-explorer swarm to improve direction finding. Keep sparse regression as one approach and use the existing development benchmark."
+- **Ideas first.** Each explorer (up to `SWARM_MAX_EXPLORERS`) gets the same brief and a different starting question, in a fresh session, and proposes three approaches. By default the explorers come from different providers (`SWARM_EXPLORER_MODELS`). The planner sees all the ideas without model names, groups them by how they work, and picks approaches from different groups. If you named every approach yourself, the team goes straight to building them.
+- **Then build and compare.** Each explorer builds its approach in a separate worktree, and the team's reviewers compare the results. The planner can keep one, combine two, run another round (up to `SWARM_MAX_ROUNDS`), or stop without a winner. `SWARM_MAX_LOCAL_HEAVY` limits how many heavy local runs (GPU or memory) go at once.
+- The comparisons appear in the Research Feed. The briefs, proposals and grouping decisions are saved under `.herdr-loop/swarms/<id>/`.
+
+### The project record
+
+A project can keep a record of where it stands, organized by what it's trying to show rather than by when the work happened. It lives in `research/` in your repo, in git, so you and other tools can read it:
+
+```
+research/OBJECTIVE.md      the scientific objective, in your words, with a ## Terms list and running examples
+research/CAPABILITIES.md   optional: the 3 to 6 technical pieces the approach needs
+research/MILESTONES.md     the milestones, each with a status and "done when" criteria
+research/findings.jsonl    the findings: what the project has learned, each over the claims that support it
+research/claims.jsonl      the claims: specific results, each tied to a milestone, with its evidence and history
+research/CLAIMS.md         the findings and claims, readable (written by the loop)
+research/decisions.jsonl   your decisions: answers to questions, milestone changes
+research/progress.json     the marks on each milestone's "done when" criteria
+research/slides/           the slides and their story contract, as of the last checkpoint
+```
+
+The objective used to be called the goals, in `research/GOALS.md`. A project with that file has it renamed to `OBJECTIVE.md`, in a commit of its own, the next time a loop starts in it.
+
+#### Setting up the record
+
+For a project without a record, Sloop offers three ways:
+- **Draft it with a model.** It reads the project, asks you what it needs to know, and drafts the objective, capabilities and milestones into the editor.
+- **Import your documents.** A model turns your own planning documents into an objective and milestones, each linked back to where it came from (a `Source` line).
+- **Write it yourself**, in the editor.
+
+The editor has the objective as text, and a card per milestone: title, status, objective, "done when" criteria, what it depends on, and notes. You can add, reorder and remove milestones, or switch to the Markdown view. The model's chat stays beside the editor. The editor won't save milestones Sloop can't use, such as one with no title or two with the same id. With no loop running, saving writes the files and commits them. While a loop runs, your changes wait for its next checkpoint, and the planner is told what changed and why. A status the agents changed in the meantime stays changed. `rules/objective-and-milestones.md` says what makes a good objective and milestone.
+
+You can also write the files yourself. Each milestone is a section:
+
+```
+## M1: Measure a trustworthy baseline
+- Status: active
+- Objective: Measure the baseline on held-out data.
+- Done when:
+  - held-out accuracy is reported with three seeds
+  - the split is checked for leakage
+```
+
+The status is one of planned, active, done, blocked or dropped. A running loop notices the file and starts using it from its agents' next tasks.
+
+Each capability in `CAPABILITIES.md` is a section too (`## C1: <name>`), with a **Status** (planned, partial, done, blocked or dropped), an **Idea** (what the piece must do; yours), an **Approach** (the current or planned method, which may start as "open, to be explored in M2"), a **Success bar** and the **Milestones** that test it. The planner updates the approach and status as experiments show what works. Capabilities keep the project anchored to *which pieces must work*, while milestones track *when and at what scale each is tested*. The slides use them as the system's pieces.
+
+#### What changes with a record
+
+- **Every workstream names the milestone it advances**, and so does every step that comes from it.
+- **Agents record claims as they go.** An agent proposes a new claim only for a result that changes what the project believes about a milestone. Diagnostics, corrections and reruns become evidence on an existing claim, and the science reviewer merges near-duplicates. Each claim links its evidence (an experiment, a file or a commit), each with a sentence saying what it shows. Only the science reviewer can mark a claim *supported* or *refuted*, and never one it proposed itself. Either reviewer can mark it *contested*, saying what would settle it. The details are in `rules/claims.md`.
+- **The planner sums the claims up as findings.** At each checkpoint it places every new claim under a finding (or starts one), rewords findings that later results changed, and drops ones that turned out wrong (`rules/milestones.md`).
+- **The milestones stay yours.** The planner marks each milestone's status, keeps its "where it stands" line current and marks the progress of its criteria, but it can't rewrite the milestones. It proposes changes instead, with its reasons, and you approve or reject them in Milestones.
+- **Only the loop writes `research/`, and only at checkpoints.** Changes the agents ask for wait until the next checkpoint, when every team is paused. The loop then applies them and commits `research/` on its own, so a step never leaves those files half-changed and merges stay clean. A rollback drops waiting changes, except yours.
+
+### Customizing the agents
 
 The agents' rules are Markdown files in `rules/`:
 
 | File | What it covers |
 |---|---|
-| `writing.md` | How the agents write anything you read |
+| `writing.md` | How the agents write anything you read, including the decision brief for questions |
+| `everyone.md` | Evidence standards, and when an agent should stop and ask you |
 | `planner.md` | How the planner weighs its reviewers, how ambitious it is, when it runs work in parallel |
 | `coder.md` | How the coder handles reviews and experiments |
-| `swarm.md` | When to suggest parallel exploration and how to compare approaches |
 | `bug-reviewer.md`, `science-reviewer.md` | What each reviewer looks for |
-| `everyone.md` | Evidence standards, and when an agent should stop and ask you |
-| `claims.md`, `milestones.md` | What counts as a claim, when to propose one and when it's supported; how the planner treats the milestones and keeps the findings |
-| `objective-and-milestones.md` | How to write the scientific objective and milestones so someone new to the project can follow them (for the planner and the objective-and-milestones editor) |
-| `reporter.md`, `slides-story.md`, `slides-kit.html` | The story contract, headlines-only storyline, slide narrative rules, and HTML building blocks |
+| `swarm.md` | When to suggest a swarm and how to compare approaches |
+| `claims.md`, `milestones.md` | What counts as a claim and when it's supported; how the planner treats milestones, findings and capabilities |
+| `objective-and-milestones.md` | How to write the objective, capabilities and milestones so a newcomer can follow them (for the planner and the record editor) |
+| `setup.md` | How the model in the record editor works with you: what to read first, what to ask, what to draft |
+| `reporter.md`, `slides-story.md`, `slides-kit.html` | How the deck is built: its acts, the story contract and storyline, and the HTML building blocks |
+| `slides-review.md`, `slides-lint.md` | The slide reviewer's questions and scoring, and the limits and word lists for the automatic checks |
+| `plain.md` | How the plain words in Milestones and in rewritten requests are written and checked |
 
-Edit them freely: each agent picks up the change with its next task, even mid-run. The mechanics the loop depends on (marker lines, file formats, report sections) stay in `herdr_loop.py`. `rules/README.md` has the details. For one project only, add to its `.herdr-loop/NOTES.md`, or tell the planner "from now on, …"; notes override the rules where the two conflict.
+Edit them freely. Each agent picks up a change with its next task, even mid-run. The mechanics the loop depends on (marker lines, file formats, report sections) stay in the code. `rules/README.md` has the details.
 
-## The app
+For one project only, add a [Standing Rule](#command-center) or tell the planner "from now on, …". Standing rules override the files in `rules/` where the two conflict.
 
-**Projects** are in the sidebar. Add a folder (usually a git repo) with *Add a project*. Each one shows whether its loop is running, paused, stopped, or waiting for you. The « button folds the sidebar into a narrow strip, which still counts the requests waiting for you.
-
-**Starting and resuming.** For a project with no loop running, **Command Center** shows either *Resume this run* (with where it got to) or *Start a run*. The form asks what the run should achieve (optional), which planning documents to read, whether to work on a new branch, and how often to checkpoint. A new run begins with **checkpoint c00**: the reviewers assess what already exists (README and milestone files, your description, the code, `git log`, earlier runs), then the planner writes the notebook and the first plan. That's how it picks up a project that's partway done.
-
-**The loop doesn't live in the window.** Each loop runs as its own background process, so closing the app never stops a run, and reopening it reconnects. The app also starts herdr's background server if it isn't running. If the computer sleeps, everything pauses until it wakes. After a restart, open the app and press *Resume run*.
-
-**Stop now** saves the run immediately. Agents in herdr can keep working. On **Resume**, Sloop reuses finished reports and waits for busy agents. If a step still needs a report, Sloop keeps the original task and asks the agent to continue from saved progress. It checks the team's commits, working files and experiment log to help the coder avoid repeating work. A replacement agent can recover from disk but may have lost the previous conversation. **Stop after the current turns** gives agents time to finish before Sloop exits.
-
-**Command Center** (while a run is going):
-- **Project Brief**: an independent, read-only synthesis of recent progress, sticking points (including overruled reviewer concerns and audit/engineering churn), and what's coming next — plus a collapsible **Big picture** drawer that places the work in the project from the top down, in plain words: the **scientific goal** (what the project is trying to find out and why), the **current milestone** (how it advances that goal and where it fits in the plan), the **current subgoal** (how it moves that milestone forward), and **subgoal progress** (what was just done, what's left, and what comes next). Automatically refreshes in the background after each checkpoint (`BRIEFING_AFTER_CHECKPOINT`), clearly shows which model wrote it and how fresh it is, and lets you switch its model inline (`BRIEFING_MODEL`).
-- **Run health warnings**: hidden when everything is healthy; surfaces automatically only when a problem occurs (single-reviewed steps, a team holding up a checkpoint, or a long-running turn).
-- **Scheduled triggers & watchpoints**: use the header **Schedule** menu (*Run checkpoint after current steps*, *Pause/Stop after next checkpoint*, *Pause/Notify after next step*, or *Custom watchpoint…*), the **When done** menu on any milestone in Explorer, or tell the planner in plain words (*"stop once the new model beats 90%"*). Active triggers appear as compact dismissible pills right below the health strip; fired triggers show up in Requests and the Research Feed.
-- **Requests**, at the top, highlighted: everything that needs you, from any agent — rendered cleanly as a single, complete decision brief (no duplicate copies or truncated text). If an agent's question or milestone proposal includes file paths, hashes, internal IDs, or jargon, Sloop automatically translates it into plain language and keeps the raw wording collapsed under *Original agent wording*.
-  - **Fail-closed review outages.** If a reviewer crashes or exits without writing a valid verdict (e.g., auth/quota outage), the loop pauses that review instead of auto-approving it and shows its terminal tail with *Open terminal*, *Retry review*, *Restart agent & retry*, and *Proceed single-reviewed once*.
-  - **Questions.** Each one comes with its context: the asking team's workstream and milestone, its directive, its report so far, and what the team did last. When the agent presents structured options (A/B/C with pros, cons, and a recommendation), clickable **option cards** pre-fill your answer box.
-    - *Ask a follow-up* to get a reply from the agent before you answer. Its context is kept, and it keeps waiting.
-    - *Send answer* lets it continue. Your answer (along with the full question text) is recorded as a decision, tied to the team's milestone.
-    - If you settle it in the agent's terminal instead, the question disappears by itself.
-  - **Milestone proposals** from the planner, which you review in the Explorer.
-  - **Fired scheduled triggers**, until you press OK.
-  - **An agent waiting in its terminal** (for example, to approve a command), and **a team stopped by an error**.
-- **Teams**: what every agent is doing, live tail previews of background wait-job logs when a team is waiting on a long run, and any queued one-off guidance chips (with one-click withdraw) right on the team they apply to. Click any agent to jump straight to its terminal in the **Agents** tab (where *Reset context* and *Restart process* also live).
-- **Direct the Planner**: tell the planner how to steer the run (*"stop once the new model beats the baseline"*, *"pause after the next checkpoint"*, *"try approach B in parallel"*). Under each reply, a receipt lists exactly what it changed, or says nothing changed. For hands-on per-agent terminal access, use the **Agents** tab; for read-only analysis, open **Advisor**.
-- **Standing Rules** (`NOTES.md`): persistent rules every agent follows on every task, rendered as clean, expandable Markdown cards. You can **Edit** any rule individually, **Pause** it (hiding it from agents without losing it) and **Resume** it later, **Remove** it, paste multiple `- ` bullets to add separate rules at once, or click **Edit Markdown** to reorganize `NOTES.md` directly.
-- **Checkpoints** (with Roll back) and an **activity log**.
-- **Search (`⌘K`)**, **Settings** (safe editor for `herdr_loop_config.py`), **Pause**, **Resume**, **Schedule**, and **Stop** in the header (greyed out when they can't act; **Resume** continues a paused or stopped run). Live updates stream over Server-Sent Events (`/api/events`) with automatic fallback to polling.
-
-**Research Feed**, below Command Center (also when no loop is running): every step, checkpoint, question and decision, newest first.
-- **Each step** shows its team, workstream and milestone, the reviewers' verdicts (including `SKIPPED` / `Single-reviewed` badges if a review was explicitly skipped), the coder's summary, **Predict → Observe** mini-cards for pre-registered experiments, clickable commits (opening a read-only diff preview), and proposed record changes.
-- **Checkpoints** are dividers with the planner's summary and each team's new assignment.
-- **Questions** appear with your answers.
-- **Filters:** a team, a kind of entry, a milestone.
-- **What's new:** entries since you last looked are marked, until you press *Mark all as read*.
-
-System notifications come only for what needs you: questions, review outages, proposals, fired orders, an agent waiting in its terminal, and errors that stop work.
-
-**Explorer** tab: where the project stands by its scientific objective and milestones rather than by steps (for projects with a [project record](#the-project-record-objective-milestones-claims)).
-- **In plain words first.** The agents write the record to be precise, which makes it hard to read if you weren't there. So after each checkpoint, a separate read-only model incrementally rewrites only the pieces whose record text changed — sharing the same running examples, terms (`story.md`), and plain-language checks (`rules/slides-lint.md`, `rules/plain.md`) as Overview Slides, running active milestones first in parallel chunks. Automatic checks catch stray file paths, internal IDs, coined jargon, and raw number dumps before review; then a second model of another kind performs a blind cold read (from an empty folder with no record text, controlled by `PLAIN_COLD_READ`) followed by an accuracy check that flags both untranslated and hollowed-out summaries. Failing pieces get a targeted revision pass. Use **Update (N)** to refresh only changed pieces, **Rewrite M\<n\>** to rewrite just the current milestone, or **Rewrite all** to rebuild every milestone in parallel. Choose the writer and reviewer models inline in the Milestones toolbar (or via `PLAIN_MODEL`, `PLAIN_REVIEW_MODEL`, `PLAIN_AFTER_CHECKPOINT`, `PLAIN_COLD_READ`). The plain words live in `.herdr-loop/plain.json`, never in `research/`.
-- The **scientific objective**, then each **milestone** with its status, a count of its findings and claims, and whether a team is working on it now. Terms from the objective's glossary (`## Terms` in `OBJECTIVE.md`) are underlined across Explorer, Overview, Feed, and Slides — hover or click any term for an instant definition popover with a one-click *Ask Advisor* button.
-- A milestone's page leads with **where it stands**, what's **being worked on now** (in plain words, with the team; a click shows the directive the team actually got), and how each of its **"done when" criteria** is going (met, partly met, not yet, no longer needed). A collapsible **map** draws how the claims support the findings, and the findings the milestone.
-- Its **findings** come next: what the project has learned toward the milestone, a few short statements, each with why it matters and clickable criterion chips. The planner writes and maintains them, and their status follows from their claims: *established* when every claim under them is supported, *emerging* while some are only proposed, *in question* when one is contested or refuted.
-- Each finding's **claims** are folded under it. A claim is a specific result, with why it stands where it does and the work it came from. Under *The evidence*, each source is a sentence saying what it shows, with a tag (experiment, report, commit, …) that opens the source — and lets you inspect any project file or git commit diff in a read-only preview modal; then who changed the claim's status, when and why. Claims not under a finding yet are listed apart, and the planner places them at the next checkpoint. Withdrawn claims and dropped findings are folded away.
-  - Badges show the quality of the evidence: *pre-registered* (the experiment stated its hypothesis/expected result before running), *independently reviewed* (marked supported by a different reviewer agent than the agent that proposed it — self-certification is blocked), and *replicated* (backed by two or more distinct experiments).
-  - *Challenge this claim* marks it contested and tells the planner why.
-- **Experiments** lists every experiment from `results.jsonl` side by side (*Predicted* vs *Observed*), with filters (*All*, *Pre-registered*, *Not yet linked to a claim*), linked claims, commit diff previews, and artifact previews.
-- The planner's **proposals to change the milestones** appear at the top, with *Approve* and *Reject*.
-- **Not tied to a milestone** lists work that advances none of them. **Your decisions** lists your answers and milestone decisions.
-- Changes wait for the next checkpoint, and the Explorer shows them as waiting until then.
-
-**Quitting and canceling generation.** A running research loop owns its slide updates and automatic Milestones rewrites. It continues when you quit the app. For work started by the app itself, a normal quit stops the active agents. On reopening, Sloop resumes standalone Slides at the next unfinished stage and Milestones at the remaining summaries. The current stage or chunk may run again. Checkpoints expire after 24 hours or three automatic restarts. Standalone Slides resume only when no loop is active for the project. DataViz stops on quit and can be retried manually. Closing a browser tab leaves a separately running server active.
-
-Use **Cancel generation** in Slides, Milestones, or DataViz to stop that job without stopping the research loop. Slide cancellation also clears queued updates. Completed summaries and previously published versions remain available. Canceled work does not restart when Sloop opens.
-
-**Rendered review for Overview Slides and DataViz.** With Google Chrome or Chromium installed, Sloop renders each draft in a temporary offline browser profile. The same read-only reviewer gets images of every slide or wide and narrow views of the figure, plus checks for overflow, broken images, script errors and scrolling. For interactive explainers Sloop also tries a supported control when available. Visual findings go back to the writer within the existing revision limit. The blind slide reading test stays text-only.
-
-Review details show whether the reviewer returned the numbers visible on the screenshots. If rendering fails, Sloop keeps the text review and labels the missing preview. Screenshots are shared with the configured reviewer through its CLI and removed locally after the turn. A data-only refresh does not call a model.
-
-**DataViz** tab: build on-demand interactive data visualizations and conceptual visual explainers (works whether or not a loop is running).
-- **Plain-language figures, captions & second-model review:** Uses the same project vocabulary (`story.md`, `OBJECTIVE.md ## Terms`, glossary) as Milestones and Overview Slides—replacing `snake_case` field names and internal IDs with everyday labels—and displays a structured **Takeaway**, **How to read this**, and **Caveats** caption card directly below every chart. A second read-only reviewer model (`DATAVIZ_REVIEW_MODEL`, defaulting to another provider and selectable inline next to the DataViz model) checks data accuracy, comparability, and clarity, runs up to one warm-session revision pass if needed, and surfaces a **Visual flagged** badge only if issues remain.
-- **Rigorous data scope, runtime auditing, and visible provenance:** Defaults to **Current & comparable only** (never silently backfilling missing series from older, superseded, or retracted runs—omitted items are declared openly on the figure), with optional **Allow historical comparison** and a manual **Only selected sources…** allowlist hard-enforced at runtime via Python's `sys.addaudithook("open")`. Every data-backed chart shows a visible **Data used** table mapping each series to its experiment/milestone and clickable source files, flags comparability warnings prominently, and lets you click **Edit sources** to adjust and regenerate.
-- **Verified data extraction & zero-LLM refresh:** For data-backed charts, `extract.py` runs in a network-blocked, repo-read-only sandbox with runtime file-open auditing. When source files change later, DataViz surfaces a staleness notice with one-click **Re-run data**.
-- **Conceptual visual explainers & export:** Interactive HTML/SVG/Canvas explainers are clearly labeled as illustrative, and **Export HTML** downloads a standalone offline figure including caption, caveats, warnings, and **Data used** provenance.
-
-**Code** tab: a clean, read-only repository browser and diff viewer linked directly to your scientific record.
-- **Browse & highlight:** Collapsible file tree (respecting `.gitignore` and hiding secrets like `.env`), instant filename filter, syntax highlighting, clickable line numbers (Shift-click to highlight a range), rendered/source toggle for Markdown, per-file commit history, and `⌘K` Global Search for project filenames.
-- **Trace claims, experiments & steps to code:** Click **View code** on any claim, **Code** on an experiment card, **View step code** in the Research Feed, or any file/commit link across the app to jump straight to the relevant files and changed line ranges—with a dismissible context panel in the sidebar and highlighted files in the tree.
-- **Bidirectional links & handoffs:** Any file referenced by claims or experiments shows clickable **Referenced by** links back to Explorer. Data files offer one-click **Visualize** into DataViz, and **Ask Advisor** attaches the current file (or your highlighted line range) directly to the Research Advisor.
-
-**Agents** tab: a live terminal into every agent, the same terminal herdr shows. You can watch, answer an approval prompt, or type to an agent directly.
-- **Typing holds the agent.** As soon as you type into an agent's terminal, the loop won't send it its next task until 60 seconds after your last key (`TYPING_HOLD_SEC`). Then the loop waits for the agent to finish answering you before it continues. The bar above the terminal shows when an agent is held. *Keep holding* keeps it held until you press *Hand back*.
-- **Selecting text:** the agents' terminals use the mouse, so a plain drag goes to the agent. Hold **Option** and drag to select. ⌘C copies, ⌘V pastes, and ⌘A selects everything. (On Linux: Shift-drag, Ctrl+Shift+C.) When an agent copies something itself, it lands on your clipboard too.
-- Terminals keep working while the loop is stopped, since the agents keep running in herdr.
-- Only one window can type into an agent's terminal at a time. If it's open elsewhere, you get a *Take over* button.
-
-**Research Advisor** (the read-only chat drawer at the right of the tabs): ask a model to explain, red-team, or help you decide beside any tab.
-- **What it's for:** what a claim rests on, what a term means in a concrete running example, red-teaming weak assumptions, walking through a decision pre-mortem, why the plan changed, or what a slide shows. Context-aware **quick-action chips** offer one-click pedagogical prompts (*Walk me through this*, *Pre-mortem*, *Red-team it*, *Explain w/ example*, *Catch me up*), and a **Plain / Technical** toggle controls explanation depth.
-- **Asking about one thing:** the small *Ask* button on a milestone, finding, claim, piece of work, step in the feed, glossary term, or agent's question (and *Ask Advisor* on a slide) opens the Advisor with that item attached, so the model is told exactly what you mean. Selecting any text in the app shows an *Ask about this* button that does the same with the text. It's one conversation for everything, so follow-ups keep the context.
-- **Which model:** configured in **Settings** (`ADVISOR_MODEL`, using the tools in `CHAT_MODELS` such as Claude Code, Codex, and Antigravity) and shown cleanly in the Advisor header. Each runs as its command-line tool on your own subscription.
-- **It can read the project, but not change it.** On macOS the app runs it so that writing anywhere in the project's folder is refused, whatever the tool tries. (On Linux it relies on each tool's own read-only setting, which Codex and Antigravity don't always keep to.)
-- **Changes come back as drafts.** Ask for a change to the slides, and the reply ends with a request for the reporter. Ask for a change to the milestones or the work, and it ends with a message for the planner. Ask for a plot or diagram, and it can suggest a one-click *Open in DataViz* draft. *Send* passes a loop draft on, and *Edit and send* lets you reword it first.
-- **Conversations are kept**, per project, in the app's state folder, not in the project. Each tool resumes its own session. If you switch models partway, the new one gets the conversation so far. *New conversation* starts afresh, and the drop-down at the top goes back to an earlier one.
-
-**Sharing a snapshot.** *Export snapshot*, in the header, saves a read-only copy of the project as one HTML file in your Downloads folder, to email or share however you like. It opens offline, with nothing to install, in any recent web browser (Chrome, Safari, Edge or Firefox from 2023 on).
-- **What it shows:** the Project Brief and Research Feed, the Explorer, the slides and the DataViz charts, as they were when you exported. Whoever opens it can look around, but can't change or run anything.
-- **What's in it besides:** previews of the files the record points to and the images it shows. Commits keep their message and list of changed files.
-- **What it leaves out:** the agents, the Advisor, the Code tab and source code, search, the app's token, and your computer's file paths.
-- Before saving, the dialog lists what's in it and how big the file is. A typical project is 3 to 5 MB, small enough to email. Anyone who gets the file can read everything in it and pass it on.
-
-The app follows your system's light or dark mode. Its server listens on your machine only (127.0.0.1) and needs a secret token, kept in `~/.local/state/herdr-loop/app.json`.
-
-## From a terminal (optional)
+### From a terminal
 
 Everything in the app also works from a terminal, for example from scripts:
 
@@ -169,121 +368,45 @@ python3 herdr_loop.py proposals | approve mp1 | reject mp1 "why"   the planner's
 python3 herdr_loop.py panel                                a text version of the dashboard
 ```
 
-Loops started this way show up in the app too. `gui.sh` opens the app and can be bound to a herdr key; `herdr-plugin.toml` is an optional herdr plugin with the same actions.
+`python3 herdr_loop.py --help` lists the rest. Loops started this way show up in the app too. `gui.sh` opens the app and can be bound to a herdr key; `herdr-plugin.toml` is an optional herdr plugin with the same actions.
 
-## Parallel teams and git
+## Reference
 
-- Team t1 works in your checkout on the loop's branch by default (set `ISOLATE_LEAD_TEAM = True` to put t1 in its own git worktree too, keeping your working tree untouched between checkpoints).
-- Each parallel team works in a lightweight **git worktree** under `.herdr-loop/teams/tN/` on branch `loop/<run>-tN` (automatically falling back to a full clone on older git setups). Worktrees share git object storage with your repo and symlink top-level untracked folders matching `SHARE_INTO_TEAMS` (glob patterns like `.venv*`, `data`, `models`) instead of copying them.
-- At every checkpoint, each isolated team's work is merged into your branch and its worktree is fast-forwarded. If a merge conflicts, team t1's coder resolves it as part of its next step. Uncommitted changes to tracked files in your checkout hold the merges until a later checkpoint; untracked files don't, unless a team's work adds a file with the same name.
-- Each checkpoint is tagged `hl-<run>-cNN`, and *Roll back* resets everything to one. The abandoned work is kept under tags, and rollback refuses to run while you have uncommitted changes.
+### Files
 
-### Exploring alternative solutions with a swarm
-
-Use **Direct the Planner** to ask a team to try different ways to solve the same problem. You can also approve a suggestion in **Requests**. For example, “Run a three-explorer swarm to improve direction finding. Keep sparse regression as one approach and use the existing development benchmark.”
-
-For open slots, Sloop makes one extra read-only call per explorer each round. Each gets the same brief and a different starting question in a fresh session, and proposes three ways to solve the problem. The Planner sees the ideas together without model names, groups them by mechanism and explains which differences are worth testing. Sloop checks that the groups cover every proposal and that each chosen approach comes from a different group. The Planner judges which methods are genuinely different. If you specify every approach, the team goes straight to implementation.
-
-Explorers implement their assignments in separate worktrees. After comparative review, the Planner can promote one candidate, combine two, request another round or stop without a winner. A later round can keep a promising branch and use prior findings to generate fresh alternatives under the same evaluation. See the **Research Feed** for comparisons. The brief, proposals and grouping decisions are saved under `.herdr-loop/swarms/<id>/r<N>/`.
-
-## The project record (objective, milestones, claims)
-
-A project can keep a record of where it stands, organised by what it's trying to show rather than by when work happened. It lives in a `research/` folder in your repo, in git, so you and other tools can read it:
+In each project, `.herdr-loop/` (git ignores it):
 
 ```
-research/OBJECTIVE.md     the scientific objective, in your words (GOALS.md before Dec 2026; see below)
-research/MILESTONES.md    the milestones, each with a status and "done when" criteria
-research/findings.jsonl   the findings: what the project has learned, each over the claims that support it
-research/claims.jsonl     the claims: specific results, each tied to a milestone, with its evidence and history
-research/CLAIMS.md        the findings and claims, readable (written by the loop)
-research/decisions.jsonl  your decisions: answers to questions, milestone changes
-research/progress.json    the planner's marks on each milestone's "done when" criteria
-research/slides/deck.html the slides (see below), as of the last checkpoint
+state.json, STATUS.md     the loop's state, and a status snapshot the planner reads
+PROTOCOL.md               the agents' rulebook, built from rules/ (your own rules go in NOTES.md)
+NOTES.md, KICKOFF.md      your standing rules, and your description of the run
+NOTEBOOK.md, PLAN.md      the planner's summary and plan; directives/ has each team's assignments
+results.jsonl             the experiment registry (parallel teams' results are copied in, tagged by team)
+feed.jsonl                what happened, in order: steps, checkpoints, questions and answers (kept across runs)
+briefing.json, plain.json the Project Brief, and the plain words shown in Milestones
+glossary.json             explanations of terms, saved for the hover definitions
+slides/                   the deck, its versions, story.md and storyline.json
+record-pending.json       changes to the record waiting for the next checkpoint
+steps/NNNN/               team 1's step reports and reviews, and the task each agent got
+checkpoints/cNN/          the reviewers' assessments and the planner's report
+swarms/                   each swarm's briefs, proposals and comparisons
+inbox/                    your messages and the agents' replies
+teams/tN/                 parallel teams' worktrees (each with its own .herdr-loop/)
+archive/, logs/           older material, and rotated logs
 ```
 
-The scientific objective used to be called the goals, in `research/GOALS.md`. A project with that file has it renamed to `OBJECTIVE.md`, and committed on its own, the next time a loop starts in it; until then the app reads the old name.
+In `~/.local/state/herdr-loop/`: the app's port and token (`app.json`), the project list (`projects.json`), each loop's output (`runs/`), Advisor conversations (`chat/`), DataViz figures (`viz/`), and logs (`app.log`, `herdr-server.log`).
 
-**Setting one up.** For a project without a record, the Explorer offers three ways:
-- **Draft them with a model.** It reads the project, asks you what it needs to know, and drafts the objective and milestones into an editor.
-- **Import your documents.** A model turns your own planning documents into an objective and milestones, each linked back to where it came from (a `Source` line).
-- **Write them yourself**, in the editor.
+### Development
 
-The editor has the objective as text, and a card for each milestone: title, status, objective, "done when" criteria, what it depends on, notes. You can add, reorder and remove milestones, or switch to the Markdown view. It won't save milestones it can't use, such as a missing title or the same id twice. Saving writes `research/OBJECTIVE.md` and `research/MILESTONES.md` and commits them, when no loop is running.
+See `CLAUDE.md` for how the pieces fit together. `dev/fake-herdr/herdr` stands in for the herdr command line, with fake agents, so you can test without real ones. `dev/test_record.py` runs live loops against it, and `dev/test_ui.py` drives the app in headless Chrome. Keep `herdr_loop.py`, `herdr_app.py` and `sloop/` compatible with Python 3.9 and free of third-party dependencies (pywebview is optional).
 
-**Changing them later:** *Edit the objective and milestones* in the Explorer opens the same editor, again with a model to help if you want one. While a loop runs, your changes wait for its next checkpoint, like everything else in `research/`. The planner is told what changed, with your reason. A status the agents changed in the meantime stays changed.
-
-You can also write the files yourself. Each milestone is a section:
-
-```
-## M1: A trustworthy baseline
-- Status: active
-- Objective: Measure the baseline on held-out data.
-- Done when:
-  - held-out accuracy is reported with three seeds
-  - the split is checked for leakage
-```
-
-The status is one of planned, active, done, blocked or dropped. A running loop notices the file and starts using it at its agents' next tasks.
-
-What changes when a project has a record:
-- **Every workstream names the milestone it advances**, and so does every step that comes from it.
-- **Agents record claims as they go.** An agent proposes a new claim only for a result that changes what the project believes about a milestone; diagnostics, corrections and reruns become evidence on an existing claim, and the science reviewer merges near-duplicates. Each claim links its evidence: an entry in the experiment registry, a file or a commit, each with a sentence saying what it shows. Only the science reviewer can mark a claim *supported* or *refuted*; either reviewer can mark it *contested*, with what would settle it. What counts as a claim, and when one is supported, is in `rules/claims.md`.
-- **The planner sums the claims up as findings.** At each checkpoint it places every new claim under a finding (or starts one), rewords findings that later results changed, and drops ones that turned out wrong (`rules/milestones.md`).
-- **The milestones stay yours.** The planner marks a milestone's status as work moves on, keeps its "where it stands" line current and marks the progress of its criteria, but it can't rewrite the milestones. It proposes changes instead, with its reasons, and you approve or reject them (`approve mp1` or `reject mp1 <why>`; the app will get buttons for this).
-- **Only the loop writes `research/`, and only at checkpoints.** Changes the agents ask for wait until the next checkpoint, when every team is paused. The loop then applies them and commits `research/` on its own, so a step never leaves those files half-changed and merges stay clean.
-
-### Slides
-
-A project with a record also gets a slide deck that explains it, in the app's **Slides** tab. Where the Explorer and the Research Feed track milestones and steps, the deck tells the project's story in terms of its ideas.
-- **Who makes it:** a separate **reporter** agent, from the record (the objective, the milestones and the claims with their evidence) and the project's own documents. It follows the arc of a research briefing: the question and why it matters, what counts as an answer, the key concepts and a running example, the method, what works, what broke and why, an honest scorecard, and the roadmap. Its rules are in `rules/reporter.md`.
-- **Story contract and storyline first (`SLIDES_STORY`):** before writing HTML, the reporter maintains a stable story contract (`.herdr-loop/slides/story.md`, copied to `research/slides/story.md` with the deck) naming the audience, main point, key findings, story spine, running examples, term choices (*teach*, *replace*, or *cut*), and what stays out of the main story, plus a headlines-only storyline (`slides/storyline.json`) with stable slide ids, evidence links, and concept teaching order. Code checks the storyline for prerequisite cycles, concepts used before being taught, broken evidence links, and missing key findings, and a read-only narrative critic checks story flow and the title-only test before HTML is written (on first decks, Regenerate, or whenever the storyline structure changes).
-- **What it writes from:** before each update Sloop gathers, in `.herdr-loop/slides/inputs.md`, the story contract, the milestones, findings and claims in the plain words the Milestones tab shows (checked by a second model), with each claim's status and how firmly a slide may state it. It adds what changed since the last deck, active work in plain outcome terms, the project's terms, and the Project Brief's big picture. The reporter writes the slides' words from that file and uses the agents' own wording only to check numbers. After a checkpoint, the update waits for the plain words to be rewritten first, for at most `SLIDES_PLAIN_WAIT_SEC` (15 minutes).
-- **Automatic checks (`rules/slides-lint.md`) and two-call review (`SLIDES_COLD_READ`, `rules/slides-review.md`):** code checks every deck for structure (cover, categories, dividers, unique titles/ids), section-aware word budgets (65–165 words normally, 90–220 in Technical Explanations; hard cap 215 / 270), decisive numbers (warns above 6, blocks raw stat dumps >10 in Main Story and Technical Explanations), internal names, undefined acronyms or coined hyphenated terms (blocking in Main Story and Technical Explanations), concept teaching order, untraced numbers, overstated proposed/contested headlines, AI-tell filler phrases, and wording-only churn. If blocking checks fail, the pipeline runs one automatic fix pass before review. Review then runs in two calls using the reviewer model: first a **blind cold read** from an empty scratch folder with only the deck's headlines and extracted text (title-only test + newcomer and operator comprehension probes), followed by an **accuracy check** that scores each cold-read answer against `research/` and checks for both plain-language failures (*untranslated* jargon and *hollowed-out/too-sparse* explanations, especially in Technical Explanations). Passing requires zero blocking lint failures, probes ≥ 4/5, clarity & narrative ≥ 4/5, and accuracy.
-- **When it updates:**
-  - after every checkpoint (`SLIDES_AFTER_CHECKPOINT`);
-  - when you press *Update now*;
-  - when you *Ask for a change*, such as "add a slide comparing the two ablations".
-
-  It changes only the slides whose content changed, and it works on its own, so the teams never wait for it.
-- **What a slide looks like:** a 16:9 page in a calm academic style, built from a small kit of blocks (`rules/slides-kit.html`): cards, boxes joined by arrows, worked examples, takeaway notes, big numbers, bars against a target, tables, claim status chips, math, drawings, and figures already in the repository. The reporter's rules (`rules/reporter.md`) fix the look: a title that states the point, a few recurring layouts, colors that mean the same thing on every slide, and limits on how much a slide holds. A slide that's too full gets smaller text, and past a point a warning — and the app quietly records which slides overflowed or shrank heavily (`slides/fit.json`) so the next reporter and reviewer turns know which slides to split or trim. Links to a milestone or a claim open it in the Explorer.
-- Sloop keeps each version of the deck. Open **What changed in version …** to see new slides, changes in takeaways (*was → now*), and evidence updates. **Compare with v{N-1}** shows a changed slide beside its previous version with a text diff. Stable slide IDs (`data-slide-id`) let Sloop match slides even when the headline changes.
-- **Storyline view & *Edit story*:** switch between **Slides** and **Storyline** inside Overview Slides to read the whole argument in a minute as numbered headlines grouped by section (with the main point up top and concepts introduced noted quietly); clicking any headline jumps straight to its slide. Click **Edit story** in Storyline view to edit `story.md` directly — your edits take precedence over automatic rewrites and queue a fresh storyline pass.
-- **Export HTML & Print / PDF:** *Export HTML* downloads a single self-contained HTML deck (inlined CSS and data-URI local images) with a newcomer **Start here** slide right after the cover and an offline **Terms used in this deck** appendix defining every glossary term used in the deck. In Storyline view, *Export HTML + “Check yourself” quiz* optionally appends a 5-question retrieval-practice check and answers slide (off by default). *Print / PDF* opens the slides in your browser to print.
-- **Where it's kept:** the deck is an HTML file, `.herdr-loop/slides/deck.html` (one `<section>` per slide), with its versions next to it. It's copied into `research/slides/deck.html` and committed with the record at each checkpoint. The app cleans it before showing it: no scripts, and only the kit's classes. Decks made before this format (Markdown) still show as they were.
-- **Which agent:** the reporter is Antigravity by default (`REPORTER` in `herdr_loop_config.py`). Without flags of its own, it uses those of another agent of the same kind. If you change it, the next update starts a new reporter of that kind.
-
-## Files
-
-In each project, `.herdr-loop/` (excluded from git):
-
-```
-state.json, STATUS.md    the loop's record, and a status snapshot the planner reads
-PROTOCOL.md              the agents' rules (regenerated each run; your own rules go in NOTES.md)
-NOTES.md, KICKOFF.md     your standing instructions and your description of the run
-NOTEBOOK.md, PLAN.md     the planner's summary and plan; directives/ has each team's directive history
-results.jsonl            experiment registry (parallel teams' results are copied in, tagged by team)
-feed.jsonl               what happened, in order: steps, checkpoints, questions and answers (kept across runs)
-slides/                  the reporter's deck (deck.html), its versions, and the reporter's task cards
-record-pending.json      changes to the project record waiting for the next checkpoint
-steps/NNNN/              t1's step reports, reviews and the task card each agent got
-checkpoints/cNN/         reviewer assessments and the planner's report
-inbox/                   your messages and the agents' replies
-teams/tN/                parallel teams' clones (each with its own .herdr-loop/)
-archive/, logs/          older material, rotated logs
-```
-
-In `~/.local/state/herdr-loop/`: the app's settings and token (`app.json`), the project list, each loop's output (`runs/`), and logs (`app.log`, `herdr-server.log`).
-
-## Development
-
-See `CLAUDE.md` for how the pieces fit together. `dev/fake-herdr/herdr` is a stand-in for the herdr command line, with fake agents, for testing without real ones. Keep `herdr_loop.py` and `herdr_app.py` compatible with Python 3.9 and free of third-party dependencies (pywebview is optional).
-
-## Known gaps
+### Known gaps
 
 - How the app's terminals look with real herdr (colors, resizing), and whether an open herdr window counts as a terminal's one writer (you'd see *Take over* more often). `dev/test_herdr.py` checks that attaching works and that a second terminal is refused until it takes over.
-- On macOS, the Dock may show "Python" instead of the app's name and icon; the window itself is unaffected.
-- How the agents cope with being told to work inside a team's clone, and whether 4 seconds after `/clear` is long enough for each tool.
+- On macOS, the Dock may show "Python" instead of the app's name and icon. The window itself is unaffected.
+- How the agents cope with being told to work inside a team's worktree, and whether 4 seconds after `/clear` is long enough for each tool.
 
 ## License
 
-MIT; see `LICENSE`. The bundled libraries keep their own licenses, listed in `vendor/VERSIONS.md`: xterm.js, marked, KaTeX and Mermaid are MIT, and DOMPurify is Apache-2.0.
+MIT; see `LICENSE`. The bundled libraries keep their own licenses, listed in `vendor/VERSIONS.md`: xterm.js, marked, KaTeX and Mermaid are MIT, and DOMPurify is Apache-2.0. Adaptations in the slide rules and checks are credited in `rules/THIRD_PARTY.md`.

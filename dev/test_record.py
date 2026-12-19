@@ -3355,14 +3355,30 @@ def swarm_unit(H, code: Path) -> None:
         check(rc.returncode == 0 and "locked-ok" in rc.stdout, "heavy_lock.py CLI runs wrapped heavy command cleanly")
 
     # 3. Swarm parsers (PLAN ### Swarm, SWARM.md contract, Seed elites, SWARM_DECISION, candidate packets, comparative notes)
+    specs_line = H.machine_specs_summary()
+    check(bool(specs_line) and "CPU" in specs_line, f"machine_specs_summary detects local CPU/RAM specs ({specs_line})")
     ws_body = ("### Objective\nSolve X.\n### Swarm\n- Explorers: 3\n- Max rounds: 2\n- Models: same\n"
+               "- Local heavy max: 2\n"
                "- Eval: pytest dev.py\n- Held-out: test_locked.json\n"
                "- s1: Spectral SVD — Low-rank spectral projection\n"
                "- s2: Sparse L1 — L1 sparse basis\n")
     sp = H.parse_swarm_spec(ws_body)
+    sp_unlim = H.parse_swarm_spec("### Swarm\n- Local heavy max: unlimited\n- Eval: pytest dev.py\n")
+    sp_def = H.parse_swarm_spec("### Swarm\n- Eval: pytest dev.py\n")
     check(sp is not None and sp["explorers"] == 3 and sp["max_rounds"] == 2 and sp["models"] == "same"
+          and sp["max_local_heavy"] == 2 and sp_unlim["max_local_heavy"] == 0 and sp_def["max_local_heavy"] is None
+          and H.parse_max_local_heavy_line("## Notes\n- Local heavy max: 3\n") == 3
+          and H.parse_max_local_heavy_line("Local heavy max: parallel (cluster runs)") == 0
           and len(sp["approaches"]) == 2 and sp["approaches"][0]["name"] == "Spectral SVD",
-          f"parse_swarm_spec reads PLAN.md ### Swarm block ({sp})")
+          f"parse_swarm_spec and Local heavy max parser read per-swarm concurrency limits cleanly ({sp}, {sp_unlim})")
+    with tempfile.TemporaryDirectory(prefix="rl-hlhint-") as htd:
+        hrepo = Path(htd)
+        hloop = H.Loop(H.Paths(hrepo), H.base_state("hl", hrepo, "t", None, [], [], 5), None)
+        h_def = hloop.heavy_lock_hint("t1", "s1", max_slots=None)
+        h_two = hloop.heavy_lock_hint("t1", "s1", max_slots=2)
+        h_unlim = hloop.heavy_lock_hint("t1", "s1", max_slots=0)
+        check("--max 1 --" in h_def and "--max 2 --" in h_two and "heavy_lock.py" not in h_unlim,
+              f"heavy_lock_hint enforces planner-selected per-swarm limits and defaults safely to 1 ({h_def}, {h_two}, {h_unlim})")
     contract = H.render_swarm_contract("sw001", "Solve X", "pytest dev.py", "locked.json", sp["approaches"], "t1", "M1", "baseline")
     cp = H.parse_swarm_contract(contract, max_explorers=3)
     check(cp["objective"] == "Solve X" and "pytest dev.py" in cp["dev_eval"] and "locked.json" in cp["held_out"]
@@ -3384,9 +3400,9 @@ def swarm_unit(H, code: Path) -> None:
     check(ec["values"]["SWARM_EXPLORER_MODELS"] == "diverse_frontier"
           and ec["values"]["SWARM_MAX_EXPLORERS"] == 3
           and ec["values"]["SWARM_MAX_ROUNDS"] == 2
-          and ec["values"]["SWARM_MAX_LOCAL_HEAVY"] == 1
+          and "SWARM_MAX_LOCAL_HEAVY" not in ec["values"]
           and ec["values"]["SWARM_ALLOW_SUGGESTIONS"] is True,
-          "default swarm settings are exposed in editable_config()")
+          "default swarm settings are exposed in editable_config() without static SWARM_MAX_LOCAL_HEAVY")
     bad_ok = False
     try:
         H._config._coerce_setting("SWARM_EXPLORER_MODELS", "weak_random")

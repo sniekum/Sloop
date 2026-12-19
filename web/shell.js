@@ -262,7 +262,6 @@ const SETTING_META = {
   SWARM_MAX_EXPLORERS: ["Max explorers per swarm", "2–6 isolated parallel explorers exploring distinct approaches inside a team"],
   SWARM_MAX_ROUNDS: ["Max swarm rounds", "1–4 exploration rounds before forced convergence on a winner or clean stop"],
   SWARM_EXPLORER_MODELS: ["Explorer models", "Round-robin across your installed frontier CLIs (recommended) or use Coder on every explorer"],
-  SWARM_MAX_LOCAL_HEAVY: ["Max concurrent heavy local runs", "Queue heavy local GPU/RAM runs (0 = unlimited); coding, lightweight checks, and external/Unity jobs stay parallel"],
   CHECKPOINT_EVERY: ["Steps per checkpoint", "Steps per team between scheduled checkpoints"],
   TRIGGER_SINGLE_REVIEWER_CHANGES: ["Single-reviewer churn trigger", "Consecutive CHANGES from one reviewer before calling an early checkpoint"],
   PLANNER_COMPACT_CHECKPOINTS: ["Planner soft-compact (checkpoints)", "Run /compact on the planner every N checkpoints where supported (0 = off; Antigravity auto-compacts natively)"],
@@ -309,7 +308,7 @@ async function openSettings() {
   const pfNote = !pf.ok && pf.message
     ? `<span class="err" style="display:block;font-size:12.5px;margin-top:4px">${esc(pf.message)}</span>`
     : (pf.fallback_note ? `<span class="hint" style="margin-top:2px">${esc(pf.fallback_note)}</span>` : "");
-  const SWARM_KEYS = ["SWARM_ALLOW_SUGGESTIONS", "SWARM_MAX_EXPLORERS", "SWARM_MAX_ROUNDS", "SWARM_EXPLORER_MODELS", "SWARM_MAX_LOCAL_HEAVY"];
+  const SWARM_KEYS = ["SWARM_ALLOW_SUGGESTIONS", "SWARM_MAX_EXPLORERS", "SWARM_MAX_ROUNDS", "SWARM_EXPLORER_MODELS"];
   const SWARM_SET = new Set(SWARM_KEYS);
   const renderRow = ([k, v]) => {
     const [lbl, help] = SETTING_META[k] || [k, ""];

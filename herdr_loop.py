@@ -26,6 +26,7 @@ from sloop.config import (  # noqa: E402, F401
 from sloop.heavy_lock import (  # noqa: E402, F401
     acquire_heavy_slot,
     heavy_lock_command,
+    machine_specs_summary,
     read_heavy_lock_state,
 )
 from sloop.swarm import (  # noqa: E402, F401
@@ -33,6 +34,8 @@ from sloop.swarm import (  # noqa: E402, F401
     diff_summary,
     parse_candidate_packet,
     parse_comparative_notes,
+    parse_max_local_heavy,
+    parse_max_local_heavy_line,
     parse_swarm_approaches,
     parse_swarm_contract,
     parse_swarm_decision,
@@ -353,8 +356,9 @@ __all__ = [
     "is_slides_busy", "resumable_slides_job", "review_slides_deck", "slides_job_file", "slides_progress",
     "strip_ansi", "strip_markers", "tail_file", "team_of", "wizard", "write_record",
     "available_chat_models", "installed_clis", "preflight_roles", "resolve_model_setting", "resolve_role_spec",
-    "resolve_swarm_explorer_specs", "acquire_heavy_slot", "heavy_lock_command", "read_heavy_lock_state",
-    "SwarmMixin", "diff_summary", "parse_candidate_packet", "parse_comparative_notes", "parse_swarm_approaches",
+    "resolve_swarm_explorer_specs", "acquire_heavy_slot", "heavy_lock_command", "machine_specs_summary", "read_heavy_lock_state",
+    "SwarmMixin", "diff_summary", "parse_candidate_packet", "parse_comparative_notes", "parse_max_local_heavy",
+    "parse_max_local_heavy_line", "parse_swarm_approaches",
     "parse_swarm_contract", "parse_swarm_decision", "parse_swarm_spec", "remove_swarm_worktree", "render_swarm_contract",
     "code_commit", "code_context", "code_file", "code_tree",
     "CORE_GLOSSARY", "explain_term", "extract_briefing_terms", "glossary_file", "glossary_view", "merge_glossary_terms",

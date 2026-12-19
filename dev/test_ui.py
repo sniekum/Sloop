@@ -2183,8 +2183,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("swarm exploration" in pg.locator("#settings-body").inner_text().lower()
           and pg.locator('#settings-body [data-setk="SWARM_EXPLORER_MODELS"]').input_value() == "diverse_frontier"
           and pg.locator('#settings-body [data-setk="SWARM_MAX_EXPLORERS"]').input_value() == "3"
-          and pg.locator('#settings-body [data-setk="SWARM_MAX_LOCAL_HEAVY"]').input_value() == "1",
-          "Settings dialog shows Swarm exploration controls with diverse_frontier default and heavy local limit")
+          and pg.locator('#settings-body [data-setk="SWARM_MAX_LOCAL_HEAVY"]').count() == 0,
+          "Settings dialog shows Swarm exploration controls with diverse_frontier default and delegates local heavy concurrency to the planner")
     pg.select_option('#settings-body [data-setk="SWARM_EXPLORER_MODELS"]', "same")
     pg.fill('#settings-body [data-setk="SWARM_MAX_EXPLORERS"]', "4")
     pg.click("#settings-save")
