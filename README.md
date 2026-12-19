@@ -14,11 +14,11 @@ Coding agents can now run experiments for hours at a time. Left alone, a few thi
 - **You find out late.** A wrong turn or a crashed reviewer can go unnoticed until hours of work rest on it.
 
 Sloop is built around those problems:
-- **Structure.** A planner owns the direction and takes stock at regular checkpoints. Every step gets two reviews, one for bugs and one for the science, by default from different model families than the coder.
-- **A record organized by what the project is trying to show.** Results become *claims* with linked evidence. Claims add up to *findings*, and findings to *milestones*. Only a reviewer can mark a claim supported, never the agent that proposed it. The objective and milestones stay yours: the planner proposes changes, and you approve or reject them.
-- **Plain words, checked.** The brief, the milestones, the slides and the charts are written for someone who wasn't there, and a second model checks each one before you see it.
-- **Fail closed.** If a reviewer crashes or says nothing usable, Sloop stops and asks you rather than treating silence as approval.
-- **In the loop without babysitting it.** Questions arrive as short decision briefs with options and a recommendation. You can redirect the planner in a sentence, set standing rules, schedule a pause, or type straight into any agent's terminal.
+- **Structure.** A planner owns the direction and takes stock at regular checkpoints. Every step gets two reviews, one for bugs and one for the science, by default from different model families than the coder. Interactions between agents are structured via a data contract that is enforced via code.
+- **A record organized by scientific objects and evidence.** Results become *claims* with linked evidence. Claims add up to *findings*, and findings to *milestones*. Only a reviewer can mark a claim supported, never the agent that proposed it. The objective and milestones stay yours: the planner proposes changes, and you approve or reject them.
+- **Plain language explanations.** The brief, the milestones, the slides and the charts are written for someone who wasn't there, and a second model checks each one before you see it.
+- **Escalation to user.** If a reviewer crashes or says nothing usable, Sloop stops and asks you rather than treating silence as approval.
+- **Humans in the loop without babysitting it.** Questions arrive as short decision briefs with options and a recommendation. You can redirect the planner in a sentence, set standing rules, schedule a pause, or type straight into any agent's terminal.
 
 ## What it does
 
