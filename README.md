@@ -4,7 +4,6 @@ Sloop (**S**cience **loop**) runs agentic research loops and keeps you in charge
 
 The agents run in [herdr](https://herdr.dev), a terminal multiplexer for coding agents. Sloop gives you one window to watch, steer and step in, with a live terminal into every agent.
 
-> **Unofficial and early.** Sloop isn't part of herdr. Expect rough edges, and please report them. [Known gaps](#known-gaps) lists what hasn't been checked yet.
 
 ## Why Sloop
 
@@ -401,11 +400,6 @@ In `~/.local/state/herdr-loop/`: the app's port and token (`app.json`), the proj
 
 See `CLAUDE.md` for how the pieces fit together. `dev/fake-herdr/herdr` stands in for the herdr command line, with fake agents, so you can test without real ones. `dev/test_record.py` runs live loops against it, and `dev/test_ui.py` drives the app in headless Chrome. Keep `herdr_loop.py`, `herdr_app.py` and `sloop/` compatible with Python 3.9 and free of third-party dependencies (pywebview is optional).
 
-### Known gaps
-
-- How the app's terminals look with real herdr (colors, resizing), and whether an open herdr window counts as a terminal's one writer (you'd see *Take over* more often). `dev/test_herdr.py` checks that attaching works and that a second terminal is refused until it takes over.
-- On macOS, the Dock may show "Python" instead of the app's name and icon. The window itself is unaffected.
-- How the agents cope with being told to work inside a team's worktree, and whether 4 seconds after `/clear` is long enough for each tool.
 
 ## License
 
