@@ -1,6 +1,6 @@
 # Sloop
 
-Sloop runs automated research with coding agents and keeps you in charge of it. You set a scientific objective and milestones. A planner and teams of agents (a coder and two reviewers per team) work toward them for hours or days. Sloop turns their work into something you can take in quickly: a project brief, a record of what has been shown and how firmly, slides that tell the story, and charts drawn from the project's own data. When a decision needs you, it asks.
+Sloop (Science loop) runs agentic research loops and keeps you in charge by providing steering controls and critical context for making informed decisions. You set a scientific objective and milestones. A planner and teams of agents (a coder and two reviewers per team) work toward them for hours or days. Sloop turns their work into something you can take in quickly: a project brief, a record of what has been shown and how firmly, slides that tell the story, and figures drawn from the project's data. When a decision needs you, it asks.
 
 The agents run in [herdr](https://herdr.dev), a terminal multiplexer for coding agents. Sloop gives you one window to watch, steer and step in, with a live terminal into every agent.
 
