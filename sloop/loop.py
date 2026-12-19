@@ -393,9 +393,41 @@ class Loop(CardsMixin, SwarmMixin):
                 raise
         with self.lock:
             self.st["agents"][a.id].update(pane=pane, fresh=True, compact=False, turns=0,
-                                           turns_since_reset=0, turns_since_compact=0)
+                                           turns_since_reset=0, turns_since_compact=0, started_args=list(args))
             self.save()
         self.ev(f"started {a.label} ({a.kind}) as '{a.name}'")
+
+    def settings_changed(self, a: Agent) -> str:
+        """What Settings now give this agent's role that it wasn't started with (another CLI, or another model or
+        effort), or ''. Planner and team roles only; the reporter has its own check (ensure_reporter)."""
+        if a.role != "planner" and a.role not in cfg.TEAM_ROLES:
+            return ""
+        ast = self.st["agents"].get(a.id) or {}
+        if ast.get("args") is not None:  # flags pinned for this agent, not taken from Settings
+            return ""
+        spec = self.role_spec(a.role)
+        if not spec.get("installed"):
+            return ""
+        if spec["kind"] != a.kind:
+            return f"now {spec['kind']} instead of {a.kind}"
+        started = ast.get("started_args")  # unknown for agents started before Sloop recorded it
+        if started is not None and list(started) != list(spec.get("args") or []):
+            return "new model settings"
+        return ""
+
+    def running_args(self, a: Agent) -> list:
+        """The flags this agent runs with: pinned ones, else those it was started with, else the current Settings'."""
+        ast = self.st["agents"].get(a.id) or {}
+        for key in ("args", "started_args"):
+            if ast.get(key) is not None:
+                return list(ast[key])
+        return self.role_args(a.role)
+
+    def agent_idle(self, a: Agent) -> bool:
+        try:
+            return (agent_status(herdr("agent", "wait", a.name, "--timeout", "1000")) or "idle") in ("idle", "done")
+        except HerdrError:
+            return False
 
     def respawn_agent(self, a: Agent) -> str:
         """Hard-restart an agent's process in herdr (closing its stale pane if possible and starting fresh).
@@ -444,7 +476,23 @@ class Loop(CardsMixin, SwarmMixin):
         return self.pane_id((r.get("result") or {}).get("root_pane") or r)
 
     def ensure_group(self, agents: list, label: str, cwd: Path) -> None:
-        """Start whichever of these agents aren't running; a brand-new group gets its own workspace."""
+        """Start whichever of these agents aren't running; a brand-new group gets its own workspace.
+        An idle agent whose role has another CLI or model in Settings is closed first, so it starts again with
+        them (a busy one switches before its next task, in turn())."""
+        for a in agents:
+            why = self.settings_changed(a)
+            if why and self.agent_alive(a) and self.agent_idle(a):
+                self.ev(f"{a.label}: {why}; restarting it")
+                old_pane = self.st["agents"][a.id].get("pane")
+                with self.lock:
+                    a.kind = self.role_spec(a.role)["kind"]
+                    self.st["agents"][a.id].update(kind=a.kind, pane=None)
+                    self.save()
+                if old_pane:
+                    try:
+                        herdr("pane", "close", str(old_pane))
+                    except HerdrError:
+                        pass
         missing = [a for a in agents if not self.agent_alive(a)]
         if not missing:
             return
@@ -648,6 +696,10 @@ class Loop(CardsMixin, SwarmMixin):
                 cfg.reload_if_changed()
             except Exception:
                 pass
+            why = "" if headless or keep else self.settings_changed(a)  # keep: a follow-up needs this context
+            if why:
+                self.ev(f"{a.label}: {why}; restarting it before {label}")
+                self.respawn_agent(a)
             ast = self.st["agents"][a.id]
             # The interrupted step already went through context rotation. Defer new resets to the next task.
             if resume_out is not None:
@@ -3397,9 +3449,7 @@ class Loop(CardsMixin, SwarmMixin):
                                  "model": (self.st["agents"].get(a.id, {}).get("model")
                                            or cfg.agent_model_label(
                                                a.kind, a.role,
-                                               args=(self.st["agents"].get(a.id, {}).get("args")
-                                                     if self.st["agents"].get(a.id, {}).get("args") is not None
-                                                     else self.role_args(a.role)),
+                                               args=self.running_args(a),
                                            )),
                                  "approach": self.st["agents"].get(a.id, {}).get("approach") or "",
                                  "swarm_slot": self.st["agents"].get(a.id, {}).get("swarm_slot") or "",

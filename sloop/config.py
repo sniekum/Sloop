@@ -276,7 +276,7 @@ def _role_flags_for_spec(spec: str, current_kind: str, current_args: list, all_r
     preserving permission/sandbox flags when keeping the same harness or borrowing matching flags when switching."""
     s = str(spec or "").strip()
     if not s:
-        return current_kind, list(current_args or [])
+        return current_kind, _fit_args(current_kind, current_args, all_roles)
     base_spec, eff = split_model_spec(s)
     new_kind, mid = "", ""
     if ":" in base_spec:
@@ -294,14 +294,14 @@ def _role_flags_for_spec(spec: str, current_kind: str, current_args: list, all_r
         if not new_kind and base_spec.lower() in ("claude", "codex", "agy"):
             new_kind = base_spec.lower()
     if not new_kind:
-        return current_kind, list(current_args or [])
+        return current_kind, _fit_args(current_kind, current_args, all_roles)
 
-    if new_kind == current_kind:
+    if new_kind == current_kind and _flags_fit(new_kind, current_args):
         base_args = _strip_model_and_effort_flags(current_args or [])
     else:
-        # Switched harness: borrow non-model permission/sandbox flags from another role of that harness, else safe default
-        same = [_strip_model_and_effort_flags(r.get("args") or []) for r in all_roles if r.get("kind") == new_kind]
-        base_args = list(next((x for x in same if x), _DEFAULT_ROLE_ARGS.get(new_kind, [])))
+        # Switched harness (or flags written for another one): borrow non-model permission/sandbox flags from
+        # another role of that harness, else safe default
+        base_args = _borrow_flags(new_kind, all_roles)
 
     extra = []
     if mid:
@@ -376,9 +376,7 @@ def _raw_role_config(role: str) -> dict:
 
 def _borrow_args_for_kind(kind: str) -> list:
     g = globals()
-    all_roles = [g["PLANNER"], g["REPORTER"], *(g["TEAM_ROLES"] or {}).values()]
-    same = [_strip_model_and_effort_flags(r.get("args") or []) for r in all_roles if r.get("kind") == kind]
-    return list(next((x for x in same if x), _DEFAULT_ROLE_ARGS.get(kind, [])))
+    return _borrow_flags(kind, [g["PLANNER"], g["REPORTER"], *(g["TEAM_ROLES"] or {}).values()])
 
 
 def _resolve_default_kind(role: str, base_kind: str, avail: list, coder_kind: str = "") -> tuple:
@@ -595,6 +593,31 @@ def split_model_spec(spec: str) -> tuple:
         if eff_l in EFFORT_LABELS:
             return base.strip(), eff_l
     return s, ""
+
+
+# Permission flags only one CLI takes. AGENT_ARGS are per role, so they outlive a change of the role's CLI
+# (e.g. agy's --mode=auto left on a coder that is now codex, which then won't start).
+_CLI_ONLY_FLAGS = {
+    "agy": ("--mode",),
+    "codex": ("--ask-for-approval", "--full-auto", "--dangerously-bypass-approvals-and-sandbox"),
+    "claude": ("--permission-mode", "--dangerously-skip-permissions"),
+}
+
+
+def _flags_fit(kind: str, args: list) -> bool:
+    """False when `args` carry a flag that only another CLI takes."""
+    other = {f for k, fl in _CLI_ONLY_FLAGS.items() if k != kind for f in fl}
+    return not any(str(a).split("=", 1)[0] in other for a in (args or []))
+
+
+def _borrow_flags(kind: str, all_roles: list) -> list:
+    """Permission/sandbox flags for `kind`: another role's that fit it, else the safe default."""
+    same = [_strip_model_and_effort_flags(r.get("args") or []) for r in all_roles if r.get("kind") == kind]
+    return list(next((x for x in same if x and _flags_fit(kind, x)), _DEFAULT_ROLE_ARGS.get(kind, [])))
+
+
+def _fit_args(kind: str, args: list, all_roles: list) -> list:
+    return list(args or []) if _flags_fit(kind, args) else _borrow_flags(kind, all_roles)
 
 
 def _strip_model_and_effort_flags(args: list) -> list:

@@ -231,7 +231,7 @@ A read-only chat, opened with **Advisor** at the right of the tabs, for understa
 ### Settings and models
 
 **Settings** (in the header) edits `herdr_loop_config.py` safely. It covers:
-- **Loop agent models:** the tool, model and thinking effort for the planner, the coders, the bug reviewers and the science reviewers. Each applies to every team.
+- **Loop agent models:** the tool, model and thinking effort for the planner, the coders, the bug reviewers and the science reviewers. Each applies to every team. A running loop restarts each affected agent with its new model before that agent's next task (or right away when you resume a run). The restarted agent starts with an empty context.
 - **Swarm exploration:** whether the planner may suggest swarms, and their size.
 - **Loop & automation:** how many teams may run at once (`MAX_TEAMS`), how often to checkpoint, whether to refresh the brief, slides and plain words after checkpoints, how often each agent's context is compacted or cleared, and the storage limits.
 

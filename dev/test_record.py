@@ -515,6 +515,14 @@ def unit(code: Path) -> None:
     check(H._config.agent_model_label("claude", "science", args=["--model", "claude-opus-5-5", "--effort", "xhigh"]) == "Claude Opus 5.5 (XHigh)"
           and H._config.agent_model_label("codex", "bugs", args=["-m", "gpt-6.3-astra", "-c", 'model_reasoning_effort="high"']) in ("GPT-6.3-Astra (High)", "gpt-6.3-astra (High)"),
           "agent_model_label formats explicit agent CLI model and effort flags cleanly")
+    # AGENT_ARGS are per role, so they can outlive a change of the role's CLI: never pass one CLI's flags to another
+    roles_old = [{"kind": "agy", "args": ["--mode=auto"]}, {"kind": "codex", "args": ["--mode=auto"]},
+                 {"kind": "agy", "args": ["--sandbox", "workspace-write", "--ask-for-approval", "never"]}]
+    k_c, a_c = H._config._role_flags_for_spec("codex:gpt-6.3-astra@high", "codex", ["--mode=auto"], roles_old)
+    k_b, a_b = H._config._role_flags_for_spec("agy:gemini-4-neon@high", "agy", roles_old[2]["args"], roles_old)
+    check(k_c == "codex" and "--mode=auto" not in a_c and a_c[:4] == ["--sandbox", "workspace-write", "--ask-for-approval", "never"]
+          and k_b == "agy" and a_b[0] == "--mode=auto" and "--ask-for-approval" not in a_b,
+          f"a role's flags written for another CLI are replaced by ones that fit its CLI ({a_c}, {a_b})")
     try:
         H._config.update_user_config({"SHARE_INTO_TEAMS": ["../escape"]})
         bad_cfg = False
@@ -2564,6 +2572,9 @@ def unit(code: Path) -> None:
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_text("## For the human\nOK.\nPLAN: CONTINUE\n")
                 return "CONTINUE", "", False
+
+            def settings_changed(self, a):
+                return ""
 
         for mname in (
             "record_on", "milestones", "team", "team_dir", "is_isolated", "loop_dir", "step_dir", "cp_dir",

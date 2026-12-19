@@ -296,7 +296,7 @@ async function openSettings() {
     typeof ensureModels === "function" ? ensureModels().catch(() => null) : Promise.resolve(null),
   ]);
   if (!r || !r.values) { body.innerHTML = `<div class="hint">Couldn't load settings.</div>`; return; }
-  $("#settings-path").innerHTML = `Saved to <code>${esc(r.file)}</code>. Changes apply to new runs (or after Restart process in Agents).`;
+  $("#settings-path").innerHTML = `Saved to <code>${esc(r.file)}</code>. When you change a loop agent's model, a running loop restarts that agent with it before its next task. No need to stop the loop.`;
   const choices = r.choices || {}, roleDefs = r.role_defaults || {};
   const roleRows = ROLE_MODEL_KEYS.filter(k => k in r.values).map(k => {
     const [lbl, help] = ROLE_MODEL_META[k] || [k, ""];
