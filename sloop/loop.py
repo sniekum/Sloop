@@ -69,6 +69,7 @@ from .record import (
 from .slides_lint import lint_summary
 from .slides_story import record_story_file, story_file, story_problems, write_story
 from .slides_feed import (
+    checkpoint_list_view,
     question_for_display,
     run_slides_pipeline,
     slides_reviewer_model,
@@ -2430,6 +2431,10 @@ class Loop(CardsMixin, SwarmMixin):
             if k > 0 and v == "OFF_TRACK":
                 with self.lock:
                     self.team(tid)["rot_flag"] = True
+            with self.lock:
+                cp_cur = self.st.get("checkpoint")
+                if isinstance(cp_cur, dict):
+                    cp_cur.setdefault("assessments", {})[f"{tid}.{role}"] = v
             self.ev(f"c{k:02d}: {tid} {role} -> {v} {det}".rstrip())
 
     def cp_planner(self, k: int) -> str:
@@ -2559,10 +2564,12 @@ class Loop(CardsMixin, SwarmMixin):
         v = cp.get("plan_value", "CONTINUE")
         applied = self.apply_record(k)
         tag = None
+        commit = None
         if is_git(self.repo) and git_head(self.repo):
             tag = f"hl-{self.st['run_id']}-c{k:02d}"
             try:
                 git(self.repo, "tag", "-f", tag)
+                commit = git_head(self.repo)
             except RuntimeError as e:
                 self.ev(f"couldn't tag the checkpoint: {e}")
                 tag = None
@@ -2667,8 +2674,11 @@ class Loop(CardsMixin, SwarmMixin):
                         t["swarm"] = None
                         t["phase"] = "coder"
                     self.ev(f"team {tid} (workstream {t.get('workstream')}) finished")
-            self.st["checkpoints"].append({"id": k, "reason": cp["reason"], "plan": v, "tag": tag, "at": time.time(),
-                                           "teams": {tid: w[0] for tid, w in assigned.items()}})
+            cp_entry = {"id": k, "reason": cp["reason"], "plan": v, "tag": tag, "at": time.time(),
+                        "teams": {tid: w[0] for tid, w in assigned.items()}}
+            if commit:
+                cp_entry["commit"] = commit
+            self.st["checkpoints"].append(cp_entry)
             self.st["plan_no"] = k + 1
             self.st["planner_health"] = new_health()
             self.st["checkpoint"] = None
@@ -2683,6 +2693,7 @@ class Loop(CardsMixin, SwarmMixin):
                                        "directive": self.team(tid).get("directive"), "new_directive": w[2] is not None}
                                  for tid, w in sorted(assigned.items())},
                        "merge_notes": cp.get("merge_notes") or [],
+                       **({"assessments": cp.get("assessments")} if cp.get("assessments") else {}),
                        "digest": strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")),
                        "record": [c.get("line") or c["do"].replace("_", " ") for c in applied]})
         if cfg.SLIDES_AFTER_CHECKPOINT and self.record_on():
@@ -3403,8 +3414,11 @@ class Loop(CardsMixin, SwarmMixin):
                                  "held": self.hold_left(a),
                                  "headless": bool(cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES)} for a in live]
             s["pid"] = os.getpid()
-            s["checkpoint_list"] = [{"id": c["id"], "tag": c.get("tag"), "reason": c.get("reason", ""),
-                                     "plan": c.get("plan")} for c in self.st["checkpoints"][-12:]]
+            cps_raw = list(self.st["checkpoints"][-20:])
+            cps_total = len(self.st["checkpoints"])
+            run_id = str(self.st.get("run_id") or "")
+        s["checkpoints_total"] = cps_total
+        s["checkpoint_list"] = checkpoint_list_view(self.repo, cps_raw, run_id=run_id, limit=20)
         s["summaries"] = self.summaries()
         s["record"] = self.record_summary()
         s["health"] = self.health_summary()

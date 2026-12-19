@@ -72,12 +72,20 @@ function longProse(key, text, opts) {
     + (long ? `<button class="quiet more-btn" data-fmore="${esc(key)}">${fdOpen.has(key) ? "Show less" : "Show all"}</button>` : "");
 }
 function recordLineText(line) {
-  const m = /^(CLAIM_NEW|CLAIM_EVIDENCE|CLAIM_STATUS|MILESTONE_STATUS)\s*:\s*(.*)$/.exec(String(line).trim());
+  const m = /^(CLAIM_NEW|CLAIM_EVIDENCE|CLAIM_STATUS|MILESTONE_STATUS|MILESTONE_NOTE|MILESTONE_CHECK|FINDING_SET|FINDING_WHY|FINDING_CLAIMS|FINDING_DROP|CAPABILITY_STATUS|CAPABILITY_APPROACH)\s*:\s*(.*)$/.exec(String(line).trim());
   if (!m) return line;
-  const p = m[2].split(/\s*:\s*/);
-  if (m[1] === "CLAIM_NEW") return `New claim for ${p[0]}: ${p.slice(2).join(": ")}`;
-  if (m[1] === "CLAIM_EVIDENCE") return `Evidence for ${p[0]}: ${p.length > 2 ? `${p.slice(2).join(": ")} (${p[1]})` : p[1]}`;
-  if (m[1] === "CLAIM_STATUS") return `Mark ${p[0]} ${p[1] || ""}${p.length > 2 ? ": " + p.slice(2).join(": ") : ""}`;
+  const k = m[1], p = m[2].split(/\s*:\s*/);
+  if (k === "CLAIM_NEW") return `New claim for ${p[0]}: ${p.slice(2).join(": ")}`;
+  if (k === "CLAIM_EVIDENCE") return `Evidence for ${p[0]}: ${p.length > 2 ? `${p.slice(2).join(": ")} (${p[1]})` : p[1]}`;
+  if (k === "CLAIM_STATUS") return `Mark ${p[0]} ${p[1] || ""}${p.length > 2 ? ": " + p.slice(2).join(": ") : ""}`;
+  if (k === "MILESTONE_NOTE") return `Note on ${p[0]}: ${p.slice(1).join(": ")}`;
+  if (k === "MILESTONE_CHECK") return `${p[0]} criterion #${p[1]} → ${p[2] || ""}${p.length > 3 ? ": " + p.slice(3).join(": ") : ""}`;
+  if (k === "FINDING_SET") return `Finding ${p[1]} (${p[0]}): ${p.slice(2).join(": ")}`;
+  if (k === "FINDING_WHY") return `Why ${p[0]} matters: ${p.slice(1).join(": ")}`;
+  if (k === "FINDING_CLAIMS") return `Link ${p[0]} to claims ${p.slice(1).join(": ")}`;
+  if (k === "FINDING_DROP") return `Drop finding ${p[0]}: ${p.slice(1).join(": ")}`;
+  if (k === "CAPABILITY_STATUS") return `Capability ${p[0]} → ${p[1] || ""}${p.length > 2 ? ": " + p.slice(2).join(": ") : ""}`;
+  if (k === "CAPABILITY_APPROACH") return `Capability ${p[0]} approach: ${p.slice(1).join(": ")}`;
   return `Set ${p[0]} to ${p[1] || ""}${p.length > 2 ? ": " + p.slice(2).join(": ") : ""}`;
 }
 function poeMiniHtml(poe) {
@@ -115,7 +123,7 @@ function entryHtml(e) {
     case "checkpoint": {
       const teams = Object.entries(e.teams || {});
       return `<article class="fe cp${isNew}" data-cp-key="${esc(e.id)}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
-          <span class="hint">${esc(e.reason || "")}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}${time}</div>
+          <span class="hint">${esc(e.reason || "")}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}${time}${askBtn("checkpoint", e.id)}</div>
         ${longProse(key, e.digest)}
         ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(teamName(t))}</span> <span title="${esc(w.workstream || "")}">${esc(w.plain || w.workstream || "")}</span> ${msChip(w.milestone)}</li>`).join("")}</ul>` : ""}
         ${(e.merge_notes || []).length ? `<ul class="flist hint">${e.merge_notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}

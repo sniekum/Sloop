@@ -2057,6 +2057,14 @@ def make_handler(conf: dict):
                             r = ask(Path(info["sock"]), "state", [], timeout=5)
                             if r.get("ok"):
                                 enrich_agents_models(r["state"].get("agents_info") or [])
+                                cps = r["state"].get("checkpoint_list")
+                                if isinstance(cps, list) and cps and "headline" not in cps[0]:
+                                    st_disk = read_state(repo) or {}
+                                    disk_cps = st_disk.get("checkpoints") or cps
+                                    r["state"]["checkpoint_list"] = H.checkpoint_list_view(
+                                        repo, disk_cps, run_id=str(r["state"].get("run") or st_disk.get("run_id") or ""),
+                                    )
+                                    r["state"].setdefault("checkpoints_total", len(disk_cps))
                                 return self._json({"running": True, "state": r["state"]})
                             old = "unknown command" in str(r.get("msg", ""))  # a loop from before the app
                         except (OSError, ValueError) as e:

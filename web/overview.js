@@ -307,15 +307,162 @@ function renderDash(s) {
       <span class="tstep">${esc(stepRight)}</span></div>
       ${swarmBlock}<ul class="agents">${agents}</ul>${tQueued}${notes}</div>`;
   }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;
-  $("#cps").innerHTML = s.checkpoint_list.length ? `<ul class="plain">${[...s.checkpoint_list].reverse().map(c => {
-      const id = "c" + String(c.id).padStart(2, "0");
-      return `<li><strong>${id}</strong><span class="grow hint">${esc(c.reason)}</span>${c.tag ? `<button class="quiet" data-rollback="${id}">Roll back to here</button>` : ""}</li>`;
-    }).join("")}</ul>` : `<div class="hint">None yet.</div>`;
+  renderCheckpoints(s);
   $("#events").innerHTML = [...s.events].reverse().map(e => `<div>${esc(e.t)} ${esc(e.text)}</div>`).join("");
   renderInstructions(s);
   firstLoad = false;
 }
-$("#cps-box")?.addEventListener("toggle", () => { $("#cps-box").dataset.userSet = "1"; });
+const cpOpen = new Set();
+let cpSig = "", cpRepo = null;
+const CP_ASSESS = {
+  ON_TRACK: ["on track", "ok"],
+  DRIFTING: ["drifting", "warn"],
+  STUCK: ["stuck", "bad"],
+  OFF_TRACK: ["off track", "bad"],
+  NEEDS_HUMAN: ["asked you", "warn"],
+  UNAVAILABLE: ["unavailable", "bad"],
+  SKIPPED: ["skipped", "bad"],
+};
+function cpWhen(t) {
+  if (!t) return "";
+  const d = new Date(t * 1000), now = new Date();
+  if (d.toDateString() === now.toDateString()) return clock(t);
+  return d.toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
+}
+function renderCheckpoints(s) {
+  const box = $("#cps"), cnt = $("#cps-count"), outer = $("#cps-box");
+  if (!box) return;
+  if (cpRepo !== SEL) {
+    cpRepo = SEL;
+    cpSig = "";
+    if (outer) outer.open = !!store.get("cpsBoxOpen:" + SEL, false);
+  }
+  const list = s.checkpoint_list || [];
+  const total = Number(s.checkpoints_total || list.length);
+  if (cnt) {
+    if (!list.length) cnt.textContent = "";
+    else {
+      const latest = list[list.length - 1];
+      const lid = "c" + String(latest.id).padStart(2, "0");
+      const whenTxt = cpWhen(latest.at);
+      const countLbl = total > list.length ? `latest ${list.length} of ${total}` : String(total);
+      cnt.textContent = `(${countLbl} · ${lid}${whenTxt ? " · " + whenTxt : ""})`;
+    }
+  }
+  const sig = sigOf([SEL, list, total]);
+  if (sig === cpSig) return;
+  cpSig = sig;
+  if (!list.length) {
+    box.innerHTML = `<div class="hint">None yet.</div>`;
+    return;
+  }
+  const fmtRec = (l) => typeof recordLineText === "function" ? recordLineText(l) : String(l);
+  const pl = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  box.innerHTML = `<div class="cp-list-wrap">${[...list].reverse().map(c => {
+    const id = "c" + String(c.id).padStart(2, "0");
+    const openKey = SEL + ":" + id;
+    const isOpen = cpOpen.has(openKey);
+    const teams = Array.isArray(c.teams) ? c.teams : [];
+    const rec = Array.isArray(c.record) ? c.record : [];
+    const revs = Array.isArray(c.reviews) ? c.reviews : [];
+    const exps = Array.isArray(c.experiments) ? c.experiments : [];
+    const merges = Array.isArray(c.merge_notes) ? c.merge_notes : [];
+    const whenTxt = cpWhen(c.at);
+    const sumBits = [
+      c.steps ? pl(c.steps, "step") : "",
+      exps.length ? pl(exps.length, "experiment") : "",
+      rec.length ? pl(rec.length, "record update") : "",
+    ].filter(Boolean).join(" · ");
+    const actBits = [
+      c.steps ? pl(c.steps, "step") : "",
+      c.commits ? pl(c.commits, "commit") : "",
+      c.swarms ? pl(c.swarms, "swarm round") : "",
+    ].filter(Boolean).join(" · ");
+    const multiRevTeams = new Set(revs.map(r => r.team).filter(Boolean)).size > 1;
+    const revHtml = revs.length ? `<div class="cp-sec"><div class="cp-sec-h">Reviews</div><div class="cp-revs">${revs.map(r => {
+      const [vTxt, vCls] = CP_ASSESS[r.verdict] || [r.verdict ? String(r.verdict).toLowerCase() : "report", ""];
+      const lbl = `${multiRevTeams && r.team ? teamName(r.team) + " " : ""}${nice[r.role] || r.role}: ${vTxt}`;
+      return r.file
+        ? `<button type="button" class="cp-rev-pill ${vCls}" data-cp-report="${esc(r.file)}" title="Open ${esc(r.file)}">${esc(lbl)}</button>`
+        : `<span class="cp-rev-pill ${vCls}">${esc(lbl)}</span>`;
+    }).join("")}</div></div>` : "";
+    const actHtml = (actBits || exps.length) ? `<div class="cp-sec"><div class="cp-sec-h">Activity leading in</div><div class="cp-act-line">
+      ${actBits ? `<span>${esc(actBits)}</span>` : ""}
+      ${exps.length ? `<span class="cp-exps">${actBits ? "· " : ""}Experiments: ${exps.map(eid => `<button type="button" class="link" data-xexp="${esc(eid)}"><code>${esc(eid)}</code></button>`).join(" ")}</span>` : ""}
+    </div></div>` : "";
+    const teamsHtml = teams.length ? `<div class="cp-sec"><div class="cp-sec-h">Plan set at ${id}</div><ul class="cp-list">${teams.map(t => {
+      const ms = t.milestone ? `<button type="button" class="link mschip" data-xms="${esc(t.milestone)}" title="${esc(t.milestone_title || "")}">${esc(t.milestone)}${t.milestone_title ? " " + esc(t.milestone_title) : ""}</button>` : "";
+      const nw = t.new_directive ? `<span class="cp-tag">new directive</span>` : "";
+      return `<li><span class="fteam">${esc(teamName(t.id))}</span> <span title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream")}</span> ${ms} ${nw}</li>`;
+    }).join("")}</ul></div>` : "";
+    const recHtml = rec.length ? `<div class="cp-sec"><div class="cp-sec-h">Record updates (${rec.length})</div><ul class="cp-list cp-rec">${rec.map(l => `<li>${esc(fmtRec(l))}</li>`).join("")}</ul></div>` : "";
+    const mergeHtml = merges.length ? `<div class="cp-sec"><div class="cp-sec-h">Merge notes</div><ul class="cp-list hint">${merges.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>` : "";
+    const commitBtn = c.commit ? `<button type="button" class="quiet" data-preview-commit="${esc(c.commit)}" title="Inspect commit ${esc(c.commit)}">Commit <code>${esc(c.commit.slice(0, 7))}</code></button>` : "";
+    const reportBtn = c.planner_file ? `<button type="button" class="quiet" data-cp-report="${esc(c.planner_file)}" title="Open ${esc(c.planner_file)}">Planner report</button>` : "";
+    return `<details class="cp-item" data-cp="${id}"${isOpen ? " open" : ""}>
+      <summary class="cp-sum">
+        <span class="cp-sum-main">
+          <span class="cp-sum-top">
+            <strong class="cp-id">${id}</strong>
+            ${c.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}
+            ${c.reason ? `<span class="cp-reason">${esc(c.reason)}</span>` : ""}
+            <span class="grow"></span>
+            ${whenTxt ? `<span class="cp-time" title="${esc(new Date(c.at * 1000).toLocaleString())}">${esc(whenTxt)}</span>` : ""}
+          </span>
+          ${(c.headline || sumBits) ? `<span class="cp-sum-sub">
+            ${c.headline ? `<span class="cp-head-txt">${esc(c.headline)}</span>` : ""}
+            ${sumBits ? `<span class="cp-sum-meta">${esc(sumBits)}</span>` : ""}
+          </span>` : ""}
+        </span>
+      </summary>
+      <div class="cp-body">
+        ${c.digest ? `<div class="prose cp-digest">${md(c.digest)}</div>` : `<p class="hint cp-empty">No planner summary was recorded for this checkpoint.</p>`}
+        ${actHtml}${revHtml}${teamsHtml}${recHtml}${mergeHtml}
+        <div class="cp-acts">
+          <div class="cp-acts-l">
+            <button type="button" class="quiet" data-cp-feed="${esc(c.id)}">View in Feed</button>
+            ${reportBtn}${commitBtn}
+            <button type="button" class="quiet" data-ask="checkpoint" data-askid="${esc(c.id)}">Ask Advisor</button>
+          </div>
+          ${c.tag ? `<button type="button" class="quiet cp-rb" data-rollback="${id}" title="Git tag: ${esc(c.tag)}">Roll back to here</button>` : ""}
+        </div>
+      </div>
+    </details>`;
+  }).join("")}</div>`;
+  markTerms(box);
+  for (const d of box.querySelectorAll("details.cp-item")) {
+    d.ontoggle = () => {
+      const k = SEL + ":" + d.dataset.cp;
+      if (d.open) cpOpen.add(k); else cpOpen.delete(k);
+    };
+  }
+}
+async function jumpToFeedCheckpoint(cid) {
+  const sel = `[data-cp-key="${CSS.escape(String(cid))}"]`;
+  const flashEl = (el) => {
+    el.classList.remove("flash");
+    void el.offsetWidth;
+    el.classList.add("flash");
+    el.scrollIntoView({block: "center", behavior: "smooth"});
+  };
+  let el = $("#feed")?.querySelector(sel);
+  if (el) { flashEl(el); return; }
+  if (typeof loadFeed === "function") {
+    if ($("#f-kind")) $("#f-kind").value = "";
+    if ($("#f-team")) $("#f-team").value = "";
+    if ($("#f-ms")) $("#f-ms").value = "";
+    if (typeof fdLimit !== "undefined" && fdLimit < 200) fdLimit = 200;
+    await loadFeed(true);
+    el = $("#feed")?.querySelector(sel);
+    if (el) { flashEl(el); return; }
+  }
+  toast("Checkpoint isn't in the loaded feed entries yet");
+}
+$("#cps-box")?.addEventListener("toggle", () => {
+  const el = $("#cps-box");
+  el.dataset.userSet = "1";
+  if (SEL) store.set("cpsBoxOpen:" + SEL, !!el.open);
+});
 
 // ── requests: everything that needs the human, from any agent (including fail-closed review outages) ──
 function renderRequests(s) {
@@ -598,7 +745,7 @@ $("#notes-md-btn")?.addEventListener("click", async () => {
 });
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-sched],[data-ack],[data-note-edit],[data-note-pause],[data-note-resume],[data-note-rm],[data-note-rm-paused],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-brief-refresh],[data-brief-stop]"); if (!b) return;
+  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-sched],[data-ack],[data-note-edit],[data-note-pause],[data-note-resume],[data-note-rm],[data-note-rm-paused],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
   const d = b.dataset;
   if (d.cmore) {
     convoOpen.has(d.cmore) ? convoOpen.delete(d.cmore) : convoOpen.add(d.cmore);
@@ -669,6 +816,8 @@ document.addEventListener("click", async (e) => {
   if (d.xms) { openMilestone(d.xms); return; }
   if (d.xclaim) { openClaim(d.xclaim); return; }
   if (d.xopen) { setView("explorer"); return; }
+  if (d.cpFeed) { jumpToFeedCheckpoint(d.cpFeed); return; }
+  if (d.cpReport) { openPreview("file", d.cpReport); return; }
   if (d.resume) { await runCmd("resume"); return; }
 });
 function setBusy(text, isErr = true) { const b = $("#busy"); b.textContent = text; b.className = "busy" + (isErr ? " err" : ""); }

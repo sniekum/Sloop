@@ -114,6 +114,28 @@ function aboutItem(kind, id) {
     }
     return {kind: "step", label: `swarm round ${e.round || 1} of ${teamName(e.team)}`, detail: L.join("\n")};
   }
+  if (kind === "checkpoint") {
+    const list = (ST && ST.running && ST.state && ST.state.checkpoint_list) || [];
+    const c = list.find(x => String(x.id) === String(id))
+      || (FD && FD.entries.find(x => x.kind === "checkpoint" && String(x.id) === String(id)));
+    if (!c) return null;
+    const cid = "c" + String(c.id).padStart(2, "0");
+    L.push(`Checkpoint ${cid}${c.reason ? ` (${c.reason})` : ""}${c.plan ? `, planner decision: ${c.plan}` : ""}${c.at || c.t ? `, ${when(c.at || c.t)}` : ""}.`);
+    if (c.commit) L.push(`Git commit: ${c.commit}${c.tag ? ` (tag ${c.tag})` : ""}.`);
+    if (c.planner_file) L.push(`Full planner report: ${c.planner_file}`);
+    if (c.digest) L.push(`Planner summary:\n\n${c.digest}`);
+    const teams = Array.isArray(c.teams)
+      ? c.teams
+      : Object.entries(c.teams || {}).map(([tid, w]) => ({id: tid, ...(typeof w === "object" ? w : {workstream: w})}));
+    if (teams.length) {
+      L.push("Assigned teams:", ...teams.map(t => `- ${teamName(t.id)}: ${t.plain || t.workstream || "?"}${t.milestone ? ` (milestone ${t.milestone})` : ""}`));
+    }
+    if ((c.experiments || []).length) L.push(`Experiments leading into ${cid}: ${c.experiments.join(", ")}`);
+    if ((c.reviews || []).length) L.push("Checkpoint reviews:", ...c.reviews.map(r => `- ${teamName(r.team)} ${nice[r.role] || r.role}: ${r.verdict || "written"}${r.file ? ` (${r.file})` : ""}`));
+    if ((c.record || []).length) L.push("Record updates applied:", ...c.record.map(r => `- ${r}`));
+    if ((c.merge_notes || []).length) L.push("Merge notes:", ...c.merge_notes.map(n => `- ${n}`));
+    return {kind: "checkpoint", id: cid, label: `checkpoint ${cid}`, detail: L.join("\n")};
+  }
   if (kind === "briefing" && BR && BR.brief && BR.brief.text) {
     return {kind: "other", label: "the Project Brief",
             detail: `The current Project Brief (written by ${BR.brief.model || "the briefing model"}):\n\n${clip(BR.brief.text, 6000)}`};
@@ -156,6 +178,11 @@ const QUICK_CHIPS = {
   term: [
     ["Concrete example", "Explain this term using a concrete running example from this project, and show why it matters for the milestones."],
     ["Where is it used?", "Where does this concept appear in our current findings, experiments, or open debates?"],
+  ],
+  checkpoint: [
+    ["What changed here?", "Summarize what actually happened at this checkpoint in plain words: what progressed, what beliefs shifted, and what direction was set next."],
+    ["Good rollback point?", "If I roll back to this checkpoint, what later progress and changes would I undo, and was this a clean state?"],
+    ["Reviewer concerns?", "Did the bug or science reviewers raise any concerns or disagreements going into this checkpoint? Check `.herdr-loop/checkpoints/` and recent step reviews."],
   ],
   default: [
     ["Catch me up", "Catch me up in 3–5 concise bullets: what changed recently, what beliefs shifted, and what's the main bottleneck right now?"],

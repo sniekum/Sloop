@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
+from .gitops import git, is_git
 from .prompts import load_rules, rules_dir
 from .record import parse_milestones
 from .slides_lint import (
@@ -56,7 +57,9 @@ from .util import (
     mtime,
     newest,
     objective_file,
+    read_marker,
     read_text,
+    rel,
     save_json,
     section,
     strip_markers,
@@ -64,6 +67,7 @@ from .util import (
 )
 
 _feed_cache: dict = {}
+_cp_list_cache: dict = {}
 
 
 def is_html_deck(text: str) -> bool:
@@ -1871,6 +1875,240 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
     ms = parse_milestones(read_text(Path(repo) / cfg.RECORD_DIR / "MILESTONES.md"))
     return {"entries": rows[::-1][:limit], "more": len(rows) > limit, "teams": teams,
             "milestones": {m["id"]: m["title"] for m in ms}, "total": len(hit[1])}
+
+
+def _checkpoint_headline(digest: str, teams: list, record: list, plan: str) -> str:
+    """One-line plain summary preview for a collapsed checkpoint row."""
+    for raw in (digest or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or re.fullmatch(r"[-*_]{3,}", line):
+            continue
+        line = re.sub(r"^(?:[-*•>]+|\d+[.)])\s+", "", line)
+        line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)
+        line = re.sub(r"[*_`~]+", "", line)
+        line = " ".join(line.split()).strip()
+        if not line:
+            continue
+        m = re.match(r"^(.+?[.!?])(?:\s+|$)", line)
+        first = m.group(1) if m and len(m.group(1)) >= 24 else line
+        return clip_words(first, 130)
+    if str(plan or "").upper() == "COMPLETE":
+        return "Scientific objective marked complete"
+    if record:
+        n = len(record)
+        return f"{n} project record update{'s' if n != 1 else ''}"
+    if teams:
+        names = [t.get("plain") or t.get("workstream") or t.get("id") for t in teams[:3]]
+        names = [x for x in names if x]
+        if names:
+            return clip_words("Assigned: " + ", ".join(names), 130)
+    return ""
+
+
+def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit: int = 20) -> list:
+    """Enrich state.json checkpoint entries with planner digest, assigned teams/milestones,
+    record updates, reviewer assessments, activity counts, git commit, and live report paths."""
+    repo = Path(repo)
+    cps = [c for c in (checkpoints or []) if isinstance(c, dict) and c.get("id") is not None][-max(1, int(limit or 20)):]
+    if not cps:
+        return []
+    loop_root = repo / cfg.LOOP
+    feed_p = loop_root / "feed.jsonl"
+    ms_p = repo / cfg.RECORD_DIR / "MILESTONES.md"
+    cp_sig = tuple(
+        (c.get("id"), c.get("tag"), c.get("plan"), c.get("reason"), c.get("at"), c.get("commit"))
+        for c in cps
+    )
+    cp_dir_mtimes = tuple(mtime(loop_root / "checkpoints" / f"c{int(c['id']):02d}") for c in cps)
+    key = (
+        str(run_id or ""),
+        cp_sig,
+        mtime(feed_p),
+        feed_p.stat().st_size if feed_p.exists() else 0,
+        mtime(ms_p),
+        cp_dir_mtimes,
+    )
+    cache_k = str(repo)
+    hit = _cp_list_cache.get(cache_k)
+    if hit and hit[0] == key:
+        return [dict(x) for x in hit[1]]
+
+    rows = jsonl_dicts(feed_p)
+    all_cp_feed: dict = {}
+    run_cp_feed: dict = {}
+    for e in rows:
+        if e.get("kind") == "checkpoint" and e.get("id") is not None:
+            try:
+                cid = int(e["id"])
+            except (TypeError, ValueError):
+                continue
+            all_cp_feed[cid] = e
+            if not run_id or not e.get("run") or e.get("run") == run_id:
+                run_cp_feed[cid] = e
+
+    # Activity leading into each checkpoint within the same run
+    run_rows = [e for e in rows if not run_id or not e.get("run") or e.get("run") == run_id]
+    window_by_id: dict = {}
+    cur_steps = cur_commits = cur_swarms = 0
+    cur_exps: list = []
+    seen_exps: set = set()
+    for e in run_rows:
+        k = e.get("kind")
+        if k == "step":
+            cur_steps += 1
+            cur_commits += len(e.get("commits") or [])
+            for r in (e.get("results") or []):
+                eid = str(r.get("id") if isinstance(r, dict) else r).strip()
+                if eid and eid not in seen_exps:
+                    seen_exps.add(eid)
+                    cur_exps.append(eid)
+        elif k == "swarm":
+            cur_swarms += 1
+        elif k == "checkpoint" and e.get("id") is not None:
+            try:
+                cid = int(e["id"])
+            except (TypeError, ValueError):
+                continue
+            window_by_id[cid] = {
+                "steps": cur_steps,
+                "commits": cur_commits,
+                "swarms": cur_swarms,
+                "experiments": list(cur_exps),
+            }
+            cur_steps = cur_commits = cur_swarms = 0
+            cur_exps, seen_exps = [], set()
+
+    # Resolve tag -> commit SHA once if any checkpoint has a tag without an explicit commit
+    tag_commits: dict = {}
+    need_tags = any(c.get("tag") and not c.get("commit") for c in cps)
+    if need_tags and is_git(repo):
+        try:
+            out = git(repo, "for-each-ref", "--format=%(refname:short)\t%(*objectname)\t%(objectname)", "refs/tags")
+            for line in out.splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 3 and parts[0]:
+                    tag_commits[parts[0]] = (parts[1] or parts[2]).strip()
+        except RuntimeError:
+            pass
+
+    ms_titles = {m["id"]: m["title"] for m in parse_milestones(read_text(ms_p))}
+    plain_cache: dict = {}
+
+    def dir_title(d, tid):
+        if not d:
+            return ""
+        ck = (d, tid)
+        if ck not in plain_cache:
+            plain_cache[ck] = directive_plain(loop_root, d, tid).get("title") or ""
+        return plain_cache[ck]
+
+    out_list: list = []
+    for c in cps:
+        cid = int(c["id"])
+        fe = run_cp_feed.get(cid) or all_cp_feed.get(cid) or {}
+        cp_dir = loop_root / "checkpoints" / f"c{cid:02d}"
+        planner_md = cp_dir / "planner.md"
+        planner_file = rel(planner_md, repo) if planner_md.is_file() else ""
+
+        digest = str(fe.get("digest") or "").strip()
+        if not digest and planner_file:
+            digest = strip_markers(section(read_text(planner_md), "For the human")).strip()
+
+        record = [str(x) for x in (fe.get("record") or []) if x]
+        if not record:
+            ra = load_json(cp_dir / "record-applied.json", {})
+            if isinstance(ra, dict) and isinstance(ra.get("changes"), list):
+                record = [
+                    str(ch.get("line") or str(ch.get("do", "")).replace("_", " ")).strip()
+                    for ch in ra["changes"]
+                    if isinstance(ch, dict) and (ch.get("line") or ch.get("do"))
+                ]
+
+        merge_notes = [str(x) for x in (fe.get("merge_notes") or []) if x]
+
+        teams: list = []
+        fe_teams = fe.get("teams")
+        if isinstance(fe_teams, dict) and fe_teams:
+            for tid, w in sorted(fe_teams.items()):
+                if not isinstance(w, dict):
+                    w = {"workstream": str(w or "")}
+                ms_id = str(w.get("milestone") or "")
+                teams.append({
+                    "id": str(tid),
+                    "workstream": str(w.get("workstream") or ""),
+                    "plain": str(w.get("plain") or dir_title(w.get("directive"), tid) or ""),
+                    "milestone": ms_id,
+                    "milestone_title": ms_titles.get(ms_id, ""),
+                    "directive": str(w.get("directive") or ""),
+                    "new_directive": bool(w.get("new_directive")),
+                })
+        elif isinstance(c.get("teams"), dict) and c.get("teams"):
+            for tid, ws in sorted(c["teams"].items()):
+                teams.append({
+                    "id": str(tid),
+                    "workstream": str(ws or ""),
+                    "plain": "",
+                    "milestone": "",
+                    "milestone_title": "",
+                    "directive": "",
+                    "new_directive": False,
+                })
+
+        # Reviewer checkpoint assessments (from live files and/or saved feed assessments)
+        assessments = fe.get("assessments") if isinstance(fe.get("assessments"), dict) else {}
+        reviews: list = []
+        seen_rev: set = set()
+        for role in cfg.REVIEW_ROLES:
+            rf = cp_dir / f"review-{role}.md"
+            rfile = rel(rf, repo) if rf.is_file() else ""
+            verdict = ""
+            if rfile:
+                mv = read_marker(rf, "ASSESSMENT")
+                verdict = str(mv[0]).strip() if mv else ""
+            if not verdict:
+                verdict = str(assessments.get(f"{cfg.LEAD}.{role}") or assessments.get(role) or "").strip()
+            if verdict or rfile:
+                reviews.append({"team": cfg.LEAD, "role": role, "verdict": verdict, "file": rfile})
+                seen_rev.add((cfg.LEAD, role))
+        for ak, av in sorted(assessments.items()):
+            if "." not in str(ak) or not av:
+                continue
+            tid, role = str(ak).split(".", 1)
+            if (tid, role) in seen_rev:
+                continue
+            reviews.append({"team": tid, "role": role, "verdict": str(av).strip(), "file": ""})
+            seen_rev.add((tid, role))
+
+        tag = c.get("tag")
+        commit = str(c.get("commit") or (tag_commits.get(tag) if tag else "") or "")
+        at = c.get("at") or fe.get("t") or 0
+        win = window_by_id.get(cid) or {}
+        headline = _checkpoint_headline(digest, teams, record, str(c.get("plan") or ""))
+
+        out_list.append({
+            "id": cid,
+            "tag": tag,
+            "commit": commit,
+            "reason": str(c.get("reason") or ""),
+            "plan": c.get("plan"),
+            "at": at,
+            "headline": headline,
+            "digest": digest[:4000],
+            "teams": teams,
+            "merge_notes": merge_notes[:12],
+            "record": record[:25],
+            "reviews": reviews,
+            "steps": int(win.get("steps", 0)),
+            "commits": int(win.get("commits", 0)),
+            "swarms": int(win.get("swarms", 0)),
+            "experiments": list(win.get("experiments", []))[:8],
+            "planner_file": planner_file,
+        })
+
+    if len(_cp_list_cache) > 64:
+        _cp_list_cache.clear()
+    _cp_list_cache[cache_k] = (key, out_list)
+    return [dict(x) for x in out_list]
 
 
 def _split_option_head(rest: str) -> tuple:

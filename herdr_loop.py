@@ -147,6 +147,7 @@ from sloop.record import (  # noqa: E402, F401
 from sloop.slides_feed import (  # noqa: E402, F401
     SLIDES_REWRITES,
     briefing_since,
+    checkpoint_list_view,
     clear_slides_job,
     cold_read_slides_deck,
     export_slides_html,
@@ -335,7 +336,7 @@ __all__ = [
     "Agent", "AgentGone", "CLI_DOC", "HELP_TEXT", "HerdrError", "Loop", "MS_HEAD", "Paths", "StopLoop",
     "_config", "_find", "add_git_exclude", "agent_read_tail", "agent_status", "archive_previous", "ask_yes",
     "base_state", "batch_commit_subjects", "briefing_busy_file", "briefing_file", "briefing_since",
-    "briefing_view", "claim_badges", "clip_words", "cmd_client",
+    "briefing_view", "checkpoint_list_view", "claim_badges", "clip_words", "cmd_client",
     "cmd_panel", "cmd_run", "commit_diff", "commit_paths", "commit_summaries", "directive_plain", "dirty", "discover_goal_files",
     "experiments_view", "export_slides_html", "feed_view", "find_repo", "finding_status", "first_line_of",
     "format_note_block", "format_response", "format_status", "generate_briefing", "git", "git_head", "git_ok",

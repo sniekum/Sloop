@@ -2222,6 +2222,51 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.screenshot(path=str(out / "swarm-feed.png"))
     pg.select_option("#f-kind", "")
 
+    # ── Command Center Checkpoints expandable dropdowns: headline preview, rich details, poll stability, actions ──
+    pg.locator("#cps-box > summary").scroll_into_view_if_needed()
+    pg.click("#cps-box > summary")
+    pg.wait_for_selector("#cps details.cp-item", timeout=10000)
+    cp_count_txt = pg.locator("#cps-count").inner_text().strip()
+    first_cp = pg.locator("#cps details.cp-item").first
+    first_cp_id = first_cp.get_attribute("data-cp")
+    first_sum_txt = first_cp.locator("summary.cp-sum").inner_text()
+    check(bool(cp_count_txt) and first_cp_id in cp_count_txt and first_cp_id in first_sum_txt
+          and pg.locator("#cps details.cp-item").count() >= 2,
+          f"Checkpoints section shows live count and scannable dropdown rows ({cp_count_txt!r}, {first_sum_txt[:100]!r})")
+    first_cp.locator("summary.cp-sum").click()
+    pg.wait_for_selector(f'#cps details.cp-item[data-cp="{first_cp_id}"][open] .cp-body', timeout=5000)
+    body_txt = first_cp.locator(".cp-body").inner_text()
+    check(("Plan set at " + first_cp_id in body_txt or "Record updates" in body_txt or len(body_txt.strip()) > 40)
+          and first_cp.locator("[data-cp-feed]").count() == 1
+          and first_cp.locator('[data-ask="checkpoint"]').count() == 1
+          and first_cp.locator("[data-rollback]").count() == 1,
+          f"expanding checkpoint {first_cp_id} reveals rich context and Feed / Advisor / Rollback actions ({body_txt[:140]!r})")
+    # Refreshing state keeps the expanded checkpoint dropdown open
+    pg.evaluate("() => refreshProject()")
+    pg.wait_for_timeout(400)
+    check(first_cp.get_attribute("open") is not None,
+          f"expanded checkpoint {first_cp_id} stays open across state refreshes")
+    pg.screenshot(path=str(out / "checkpoints-dropdown.png"))
+    # Planner report preview modal (if live planner.md exists)
+    if first_cp.locator('[data-cp-report$="planner.md"]').count() > 0:
+        first_cp.locator('[data-cp-report$="planner.md"]').click()
+        pg.wait_for_selector("#dlg[open]", timeout=5000)
+        check("planner.md" in pg.locator("#dlg").inner_text(), "Planner report button opens checkpoint planner.md preview")
+        pg.keyboard.press("Escape")
+        pg.wait_for_function("() => !document.querySelector('#dlg').open", timeout=5000)
+    # Ask Advisor attaches this checkpoint and renders checkpoint quick chips
+    first_cp.locator('[data-ask="checkpoint"]').click()
+    pg.wait_for_selector("#chat-about:not([hidden])", timeout=5000)
+    check(f"About checkpoint {first_cp_id}" in pg.locator("#chat-about").inner_text()
+          and "Good rollback point?" in pg.locator("#chat-chips").inner_text(),
+          f"Ask Advisor from checkpoint {first_cp_id} attaches checkpoint context & quick chips")
+    pg.click("#chat-toggle")
+    # View in Feed jumps to and flashes the matching Research Feed checkpoint card
+    first_cp.locator("[data-cp-feed]").click()
+    cp_num = str(int(first_cp_id.lstrip("c")))
+    pg.wait_for_selector(f'#feed article.fe.cp[data-cp-key="{cp_num}"].flash', timeout=5000)
+    check(True, f"View in Feed jumps to and highlights checkpoint {first_cp_id} in Research Feed")
+
 
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00"
        b"\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82")

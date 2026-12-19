@@ -2852,6 +2852,69 @@ def interrupted_steps(H):
               and resumed.hold_needed("t1") and resumed.team("t1")["last_step"] == 7,
               "only the unfinished reviewer continues, then the team parks for its checkpoint")
 
+    # Command Center checkpoint_list_view enrichment (digest, headline, teams, reviews, activity window, git tag -> commit)
+    with tempfile.TemporaryDirectory() as td:
+        repo = Path(td)
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "test"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+        (repo / "README.md").write_text("# Demo\n")
+        (repo / "research").mkdir()
+        (repo / "research" / "MILESTONES.md").write_text(
+            "# Milestones\n\n## M1: Establish strong baseline\n- Status: active\n- Objective: Reach 90% accuracy.\n"
+        )
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+        head_sha = H.git(repo, "rev-parse", "HEAD")
+        subprocess.run(["git", "tag", "-f", "hl-run1-c01"], cwd=repo, check=True)
+
+        loop_d = repo / ".herdr-loop"
+        (loop_d / "directives").mkdir(parents=True)
+        (loop_d / "directives" / "D002-t1.md").write_text("# Directive D002\n### In plain words\nVerify three-seed baseline\n")
+        cp0_d = loop_d / "checkpoints" / "c00"
+        cp1_d = loop_d / "checkpoints" / "c01"
+        cp0_d.mkdir(parents=True)
+        cp1_d.mkdir(parents=True)
+        (cp0_d / "planner.md").write_text("## For the human\nInitial assessment complete; starting M1 baseline.\nPLAN: CONTINUE\n")
+        (cp0_d / "record-applied.json").write_text(json.dumps({"changes": [{"line": "MILESTONE_STATUS: M1: active: start"}]}))
+        (cp1_d / "planner.md").write_text("## For the human\nBaseline reached 91% across 3 seeds. Moving to ablation.\nPLAN: CONTINUE\n")
+        (cp1_d / "review-bugs.md").write_text("Looks clean.\nASSESSMENT: ON_TRACK\n")
+        (cp1_d / "review-science.md").write_text("Needs extra control.\nASSESSMENT: DRIFTING\n")
+
+        feed_rows = [
+            {"t": 1000.0, "run": "run1", "kind": "checkpoint", "id": 0, "reason": "start", "plan": "CONTINUE", "teams": {}},
+            {"t": 1010.0, "run": "run1", "kind": "step", "team": "t1", "step": 1, "commits": ["abc1234 feat: seed 1", "def5678 feat: seed 2"], "results": ["exp_01"]},
+            {"t": 1020.0, "run": "run1", "kind": "step", "team": "t1", "step": 2, "commits": ["1112223 feat: seed 3"], "results": [{"id": "exp_02"}]},
+            {"t": 1025.0, "run": "run1", "kind": "swarm", "team": "t1", "swarm_id": "sw001", "decision": "PROMOTE"},
+            {
+                "t": 1030.0, "run": "run1", "kind": "checkpoint", "id": 1, "reason": "scheduled", "plan": "CONTINUE",
+                "digest": "**Baseline reached 91%** across 3 seeds. Now focusing on [the ablation](docs/ablation.md).",
+                "teams": {"t1": {"workstream": "baseline", "milestone": "M1", "directive": "D002", "new_directive": True}},
+                "record": ["CLAIM_NEW: M1: base-91: Baseline reaches 91%", "CAPABILITY_STATUS: C1: working: verified"],
+                "merge_notes": ["merged t2 cleanly"],
+            },
+        ]
+        (loop_d / "feed.jsonl").write_text("\n".join(json.dumps(x) for x in feed_rows) + "\n")
+        cps_raw = [
+            {"id": 0, "reason": "start", "plan": "CONTINUE", "tag": None, "at": 1000.0, "teams": {}},
+            {"id": 1, "reason": "scheduled", "plan": "CONTINUE", "tag": "hl-run1-c01", "at": 1030.0, "teams": {"t1": "baseline"}},
+        ]
+        enriched = H.checkpoint_list_view(repo, cps_raw, run_id="run1")
+        check(len(enriched) == 2, f"checkpoint_list_view returns both checkpoints ({len(enriched)})")
+        c0, c1 = enriched[0], enriched[1]
+        check("Initial assessment complete" in c0["digest"] and c0["record"] == ["MILESTONE_STATUS: M1: active: start"]
+              and c0["planner_file"] == ".herdr-loop/checkpoints/c00/planner.md",
+              f"c00 falls back to planner.md and record-applied.json when feed digest/record missing ({c0})")
+        check(c1["commit"] == head_sha and c1["headline"].startswith("Baseline reached 91% across 3 seeds.")
+              and c1["steps"] == 2 and c1["commits"] == 3 and c1["swarms"] == 1
+              and c1["experiments"] == ["exp_01", "exp_02"]
+              and c1["teams"][0]["plain"] == "Verify three-seed baseline"
+              and c1["teams"][0]["milestone_title"] == "Establish strong baseline"
+              and c1["teams"][0]["new_directive"] is True
+              and len(c1["record"]) == 2 and c1["merge_notes"] == ["merged t2 cleanly"]
+              and {(r["role"], r["verdict"]) for r in c1["reviews"]} == {("bugs", "ON_TRACK"), ("science", "DRIFTING")},
+              f"c01 enriches commit, headline, activity window, plain workstream, milestone, reviews & record ({c1})")
+
 
 # ─────────────────────────────── runs with the stand-in herdr ───────────────────────────────
 class Run:
