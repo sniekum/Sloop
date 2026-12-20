@@ -566,7 +566,13 @@ document.addEventListener("click", async (e) => {
     b.disabled = true;
     const busy = $("#storage-busy"); busy.className = "busy"; busy.textContent = "Deleting…";
     const r = await post("/api/storage", {repo: SEL, op: "clean_many", picks});
-    if (r.ok && r.storage) { renderStorageModal(r.storage); busy.textContent = ""; toast(r.freed_bytes ? `Freed ${fmtBytes(r.freed_bytes)}` : "Done"); refreshProject(); if (typeof loadCodeStats === "function") loadCodeStats(true); }
+    if (r.ok && r.storage) {
+      renderStorageModal(r.storage);
+      const errs = r.errors || [];
+      busy.className = errs.length ? "busy err" : "busy"; busy.textContent = errs.join(" ");
+      if (r.freed_bytes || !errs.length) toast(r.freed_bytes ? `Freed ${fmtBytes(r.freed_bytes)}` : "Done");
+      refreshProject(); if (typeof loadCodeStats === "function") loadCodeStats(true);
+    }
     else { b.disabled = false; busy.className = "busy err"; busy.textContent = r.msg || "Couldn't delete them."; }
   }
 });

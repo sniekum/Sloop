@@ -837,6 +837,16 @@ def unit(code: Path) -> None:
         r_lg = H.storage_clean(stmp, "old_logs", active_teams=set())
         check(r_lg["ok"] and not (stmp / ".herdr-loop" / "logs" / "loop.log.1").exists(),
               "old_logs cleanup deletes rotated backup logs")
+        (stmp / ".herdr-loop" / "logs" / "loop.log.2").write_text("old log\n")
+        r_mix = H.storage_clean_many(stmp, [{"action": "no_such_cleanup"}, {"action": "old_logs"}], active_teams=set())
+        check(r_mix["ok"] and len(r_mix["errors"]) == 1 and "storage" in r_mix
+              and not (stmp / ".herdr-loop" / "logs" / "loop.log.2").exists(),
+              f"one cleanup failing doesn't stop or hide the others ({r_mix['errors']}, {r_mix['msg']})")
+        loose = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=stmp, input="what an agent's commit is writing\n",
+                               capture_output=True, text=True).stdout.strip()
+        H.storage_clean(stmp, "git_gc", active_teams=set())
+        check(H.git(stmp, "cat-file", "-t", loose).strip() == "blob",
+              "compacting git's history keeps objects nothing points to yet (no --prune=now)")
         # Per-project soft budget triggers over_budget alert + agent disk notice
         (stmp / "runs").mkdir()
         (stmp / "runs" / "big.bin").write_bytes(b"0" * (12 * 1024 * 1024))

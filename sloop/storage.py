@@ -751,10 +751,11 @@ def storage_scan(repo: Path, force: bool = False, active_teams: set = None,
             "action": "git_gc",
             "label": "Compact git's history" + (f" and drop {len(abandoned_tags)} rollback tag(s)" if abandoned_tags else ""),
             "detail": "Runs `git gc`, which packs git's files" + (
-                ". The steps a rollback undid, kept only by those tags, are deleted with them" if abandoned_tags else ""),
+                ". Without those tags, git deletes the steps a rollback undid, at once or within about a month"
+                if abandoned_tags else ""),
             "bytes": 0,
             "count": len(abandoned_tags) + (1 if git_bytes >= 20 * _MB else 0),
-            "opt_in": True,  # the storage dialog leaves it unticked: what a rollback undid can't come back
+            "opt_in": True,  # the storage dialog leaves it unticked: once its tags go, what a rollback undid can't come back
         })
     if dirty_retired:
         cleanables.insert(1, {
@@ -887,15 +888,19 @@ def storage_clean(repo: Path, action: str, active_teams: set = None,
 def storage_clean_many(repo: Path, picks: list, active_teams: set = None,
                        main_branch: str = None, pending_integrate: set = None) -> dict:
     """Run several cleanup actions ([{action, keep}], in order), then scan once."""
-    freed, msgs = 0, []
+    freed, msgs, errors = 0, [], []
     for pk in picks:
-        f, m = _clean_action(repo, str(pk.get("action") or ""), active_teams, main_branch, pending_integrate,
-                             pk.get("keep"))
+        try:
+            f, m = _clean_action(repo, str(pk.get("action") or ""), active_teams, main_branch, pending_integrate,
+                                 pk.get("keep"))
+        except ValueError as e:
+            errors.append(str(e))
+            continue
         freed += f
         msgs.append(m)
     with _SCAN_LOCK:
         _SCAN_CACHE.pop(str(repo.resolve()), None)
-    return {"ok": True, "freed_bytes": freed, "msg": " ".join(msgs) or "Nothing was selected.",
+    return {"ok": True, "freed_bytes": freed, "msg": " ".join(msgs) or "Nothing was selected.", "errors": errors,
             "storage": storage_scan(repo, force=True, active_teams=active_teams)}
 
 
@@ -963,9 +968,13 @@ def _clean_action(repo: Path, action: str, active_teams, main_branch, pending_in
             except RuntimeError:
                 pass
         try:
-            subprocess.run(["git", "gc", "--prune=now", "--quiet"], cwd=repo, capture_output=True, timeout=60)
+            # No --prune=now: git keeps unreferenced objects for two weeks, so a commit an agent is making stays whole.
+            subprocess.run(["git", "gc", "--quiet"], cwd=repo, capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            raise ValueError("Compacting git's history took over a minute and was stopped. Nothing was lost; "
+                             "you can try again.")
         except (OSError, subprocess.SubprocessError) as e:
-            raise ValueError(f"git gc failed: {e}")
+            raise ValueError(f"Couldn't compact git's history: {e}")
         after, _ = _scan_tree_bytes(repo / ".git", set(), time.monotonic() + 3.0)
         freed = max(0, before - after)
         msg = (f"Compacted .git" + (f" and dropped {len(tags)} abandoned rollback tag(s)" if tags else "")
