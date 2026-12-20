@@ -3767,6 +3767,10 @@ class Loop(CardsMixin, SwarmMixin):
             def handle(self):
                 try:
                     req = json.loads(self.rfile.readline() or b"{}")
+                    via = req.get("via")
+                    if isinstance(via, str) and via and req.get("cmd") not in ("status", "state"):
+                        loop.ev(f"from your {via[:20]}: " + " ".join(
+                            [str(req.get("cmd", ""))] + [str(a) for a in req.get("args", [])])[:200])
                     for r in loop.handle(req.get("cmd", ""), list(req.get("args", []))):
                         self.wfile.write((json.dumps(r) + "\n").encode())
                         self.wfile.flush()

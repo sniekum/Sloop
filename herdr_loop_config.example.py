@@ -113,6 +113,14 @@ APP_PORT = 8765
 # rules/. To keep your own versions somewhere else, point this at a folder with the same file names.
 # RULES_DIR = "~/my-sloop-rules"
 
+# The phone remote (`python3 herdr_loop.py phone`) keeps this Reminders list in step with your loops. Keep the
+# list unshared: anyone who can tick in it can act on your loops.
+# PHONE_LIST = "Sloop"
+# Add the last lines of a stuck agent's terminal to its reminder (likely keys and tokens are masked).
+# PHONE_SHOW_TERMINAL = False
+# While it runs, the phone remote keeps the Mac from sleeping when idle (the display can still sleep).
+# PHONE_CAFFEINATE = True
+
 # More settings (early-checkpoint triggers, context resets, background-job waits, notifications, archiving)
 # are listed with their defaults in sloop/config.py; any of them can be set here too (or edited in the app's
 # Settings dialog on the Mac).

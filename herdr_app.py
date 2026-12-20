@@ -2043,6 +2043,9 @@ def make_handler(conf: dict):
                     return self.sse_events(repo)
                 if u.path == "/api/ping":
                     return self._json({"ok": True, "pid": os.getpid()})
+                if u.path == "/api/phone":  # is the phone remote (sloop/phone.py) on?
+                    from sloop import phone
+                    return self._json(dict(phone.remote_status(), ok=True))
                 if u.path == "/api/overview":
                     reap()
                     return self._json({"projects": [project_summary(p) for p in project_paths()],
@@ -2241,6 +2244,14 @@ def make_handler(conf: dict):
                     supported = sys.platform == "darwin" or bool(shutil.which("zenity"))
                     return self._json({"ok": True, "path": pick_folder_native() if supported else None,
                                        "supported": supported})
+                if path == "/api/phone":  # Settings' On/Off buttons for the phone remote; it outlives the app
+                    from sloop import phone
+                    op = body.get("op")
+                    if op == "start":
+                        return self._json(phone.start_remote(env=child_env()))
+                    if op == "stop":
+                        return self._json(phone.stop_remote())
+                    return self._json({"ok": False, "msg": "unknown op"}, 400)
                 repo = known_project(str(body.get("repo", "")))
                 if path == "/api/start":
                     return self._json(start_run(repo, body))

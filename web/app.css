@@ -761,6 +761,12 @@ dialog.wide{width:min(860px,95vw)}
 .set-row input[type="number"]{width:84px;padding:4px 7px;border:1px solid var(--rule);border-radius:6px;background:var(--sheet);color:var(--ink)}
 .set-row input[type="text"],.set-row select{width:220px;padding:4px 7px;border:1px solid var(--rule);border-radius:6px;background:var(--sheet);color:var(--ink)}
 .set-bool{justify-content:flex-start;align-items:flex-start;cursor:pointer}
+.switch{appearance:none;-webkit-appearance:none;flex:none;position:relative;width:38px;height:22px;margin:0;border-radius:11px;background:var(--rule);cursor:pointer;transition:background .15s}
+.switch::before{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--sheet);box-shadow:0 1px 2px rgba(0,0,0,.3);transition:transform .15s}
+.switch:checked{background:var(--good)}
+.switch:checked::before{transform:translateX(16px)}
+.switch:disabled{opacity:.5;cursor:default}
+.switch:focus-visible{outline:2px solid var(--work);outline-offset:2px}
 .set-bool input{flex:none;margin-top:3px}
 
 /* DataViz tab */

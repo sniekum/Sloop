@@ -124,7 +124,7 @@ The page for running the project, top to bottom:
 
 The header also has **Search** (⌘K), **Settings**, **Export snapshot** and **Show in Finder**. The page updates live as the run moves.
 
-System notifications come only for what needs you: questions, review outages, proposals, fired triggers, an agent waiting in its terminal, and errors that stop work.
+System notifications come only for what needs you: questions, review outages, proposals, fired triggers, an agent waiting in its terminal, and errors that stop work. Away from the Mac, the phone remote sends the same moments to your phone (see [From your phone](#from-your-phone)).
 
 ### Research Feed
 
@@ -369,6 +369,29 @@ python3 herdr_loop.py panel                                a text version of the
 
 `python3 herdr_loop.py --help` lists the rest. Loops started this way show up in the app too. `gui.sh` opens the app and can be bound to a herdr key; `herdr-plugin.toml` is an optional herdr plugin with the same actions.
 
+### From your phone
+
+When you're away from the Mac, `python3 herdr_loop.py phone` puts the moments that need you on your iPhone (and Apple Watch) through Apple Reminders. It keeps one Reminders list, **Sloop**, in step with every running loop:
+
+- Each question, stuck agent, review that didn't finish, milestone proposal, fired trigger, team error and finished run becomes a reminder that alerts.
+- What you can do about it is listed right under it, as reminders to tick: one per answer for a question (the recommended one says so), *Restart* or *Pause the run* for a stuck agent, and *Retry the review*, *Restart the reviewer and retry* or *Go ahead with only one review* for a review that didn't finish.
+- Each project also has a status line (tick it to refresh it) and a *Pause the run* or *Resume the run* reminder.
+
+Ticking a reminder under an item acts on it; ticking the item itself only clears it from your phone. Once it has acted, the item's reminder reads *Done: …*. If the item changed in the meantime (you answered on the Mac, say), nothing is sent, and a *Not done: …* reminder says why.
+
+What it can't do, on purpose: approve an agent's own permission prompt (that means typing into its terminal), pass on anything you type, roll back, or change settings. A stuck agent can only be restarted, or the run paused.
+
+How it stays safe:
+
+- It opens no port and listens for nothing. It talks to the loops over their local sockets and to the Reminders app through `osascript`; iCloud carries the list to your phone.
+- It acts only on reminders it made, for items that are still the same in the loop, within `PHONE_ACTION_HOURS` (12 by default), and each kind of tick sends one fixed command.
+- Every action is logged in `~/.local/state/herdr-loop/phone.log`, and in the loop's log as "from your phone: …".
+- The list holds the text of your questions. Turn on Advanced Data Protection for iCloud so that Reminders are end-to-end encrypted; without it, Apple can read them. Don't share the list: anyone it's shared with could tick.
+
+To set it up, run `python3 herdr_loop.py phone setup` once. macOS asks to let the app you ran it from (Terminal, say) control Reminders; allow it. Setup makes a test reminder and times your tick from the phone. Then turn it on when you leave: with the **Phone remote** switch at the top of the app's Settings, or with `python3 herdr_loop.py phone` in a terminal or a herdr pane. The switch (or Ctrl-C, or `kill`) also stops it. Started from the app, it keeps running after you close the app, as loops do. Only one runs at a time, however you start it, and ticks made while it's off wait for its next start. While it runs, it keeps the Mac from sleeping when idle, so your loops keep going too; the display can still sleep, and closing a laptop's lid still puts it to sleep. `PHONE_CAFFEINATE = False` turns that off. `python3 herdr_loop.py phone clear` removes everything it made; the empty list stays until you delete it in Reminders. iCloud usually syncs within seconds, but on a bad day it can take minutes. Reminder alerts show on the Mac too; turn them off for Reminders in System Settings → Notifications if they bother you.
+
+Its settings are `PHONE_LIST`, `PHONE_POLL_SEC`, `PHONE_ALERT_DELAY_SEC`, `PHONE_ACTION_HOURS`, `PHONE_CAFFEINATE` and `PHONE_SHOW_TERMINAL` (off by default; it adds the last lines of a stuck agent's terminal to its reminder, with likely keys and tokens masked).
+
 ## Reference
 
 ### Files
@@ -394,7 +417,7 @@ teams/tN/                 parallel teams' worktrees (each with its own .herdr-lo
 archive/, logs/           older material, and rotated logs
 ```
 
-In `~/.local/state/herdr-loop/`: the app's port and token (`app.json`), the project list (`projects.json`), each loop's output (`runs/`), Advisor conversations (`chat/`), DataViz figures (`viz/`), and logs (`app.log`, `herdr-server.log`).
+In `~/.local/state/herdr-loop/`: the app's port and token (`app.json`), the project list (`projects.json`), each loop's output (`runs/`), Advisor conversations (`chat/`), DataViz figures (`viz/`), the phone remote's reminders, log, lock and output (`phone-reminders.json`, `phone.log`, `phone.lock`, `phone-run.out`), and logs (`app.log`, `herdr-server.log`).
 
 ### Development
 

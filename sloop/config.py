@@ -96,6 +96,12 @@ TURN_NOTIFY_MIN = 90
 NOTIFY_MACOS = True
 APP_PORT = 8765                    # the app's port on 127.0.0.1 (a nearby free one if it's taken)
 TYPING_HOLD_SEC = 60               # an agent you type to gets no loop tasks until this long after your last key
+PHONE_LIST = "Sloop"               # the Reminders list `herdr_loop.py phone` keeps in step with your loops (keep it unshared)
+PHONE_POLL_SEC = 15                # how often the phone remote checks the loops and the list
+PHONE_ALERT_DELAY_SEC = 30         # a new reminder alerts this long after it's made, so it reaches your phone first
+PHONE_ACTION_HOURS = 12            # a tick on a reminder older than this does nothing
+PHONE_SHOW_TERMINAL = False        # put the last lines of a stuck agent's terminal in its reminder (secrets masked)
+PHONE_CAFFEINATE = True            # the phone remote keeps the Mac from sleeping when idle while it runs
 APP_TITLE = "Sloop"
 RULES_DIR = ""                     # folder with the agents' rules (rules/*.md); empty = rules/ next to herdr_loop.py
 # ═════════════════════════════════════════════════════════════════════════════════

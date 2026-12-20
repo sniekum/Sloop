@@ -291,10 +291,11 @@ async function openSettings() {
   const dlg = $("#settings-dlg"), body = $("#settings-body"), busy = $("#settings-busy");
   busy.textContent = ""; body.innerHTML = `<div class="hint">Loading settings…</div>`;
   dlg.showModal();
-  const [r] = await Promise.all([
+  const [r, ph] = await Promise.all([
     get("/api/config").catch(() => null),
     typeof ensureModels === "function" ? ensureModels().catch(() => null) : Promise.resolve(null),
-  ]);
+    get("/api/phone").catch(() => null),
+  ]).then(([c, , p]) => [c, p]);
   if (!r || !r.values) { body.innerHTML = `<div class="hint">Couldn't load settings.</div>`; return; }
   $("#settings-path").innerHTML = `Saved to <code>${esc(r.file)}</code>. When you change a loop agent's model, a running loop restarts that agent with it before its next task. No need to stop the loop.`;
   const choices = r.choices || {}, roleDefs = r.role_defaults || {};
@@ -332,8 +333,55 @@ async function openSettings() {
     ? `<div class="set-group-head"><h4>Loop agent models</h4><span class="hint">Shared across all teams. Leave on Default to use each CLI's own default model.</span>${pfNote}</div>${roleRows}${swarmSection}<div class="set-group-head"><h4>Loop &amp; automation</h4></div>`
     : swarmSection;
   const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k) && !SWARM_SET.has(k)).map(renderRow).join("");
-  body.innerHTML = roleSection + otherRows;
+  PHONE = ph;
+  body.innerHTML = `<div id="phone-set">${phoneHtml(ph)}</div>` + roleSection + otherRows;
+  if (ph && ph.state === "starting") phoneTimer = setTimeout(refreshPhone, 2000);
 }
+
+// ── Phone remote switch (sloop/phone.py), at the top of Settings. It acts at once rather than on Save, and the remote
+// keeps running after the app closes, like a loop. ──
+let PHONE = null, phoneTimer = null;
+function phoneHtml(p, o = {}) {
+  const list = (p && p.list) || "Sloop";
+  const known = !!(p && p.state);
+  const on = known && p.state === "on", starting = known && p.state === "starting", off = known && !on && !starting;
+  const unsupported = known && p.supported === false ? "The phone remote needs a Mac with Apple Reminders." : "";
+  let msg = "", cls = "hint";
+  if (!known) [msg, cls] = [(p && p.msg) || "Couldn't check the phone remote.", "err"];
+  else if (o.busy) [msg, cls] = [o.busy, "hint phone-busy"];
+  else if (o.msg) [msg, cls] = [o.msg, o.err ? "err" : "hint"];
+  else if (off && p.error) [msg, cls] = [p.error, "err"];
+  else if (starting) [msg, cls] = ["Starting. If macOS asks to let Sloop control Reminders, allow it.", "hint phone-busy"];
+  else if (unsupported) msg = unsupported;
+  const checked = o.busy ? o.busy === "Turning on…" : (on || starting);
+  return `<div class="set-row phone-row"><span><strong>Phone remote</strong>`
+    + `<span class="hint">Questions and stuck agents show up as reminders in the list “${esc(list)}” on your phone; tick one to answer or restart. It stays on after you close Sloop, and keeps the Mac awake while it's on.</span>`
+    + (msg ? `<span class="${cls}">${esc(msg)}</span>` : "") + `</span>`
+    + `<input type="checkbox" role="switch" class="switch" data-phone-toggle aria-label="Phone remote"${checked ? " checked" : ""}${!known || o.busy || (off && unsupported) ? " disabled" : ""}></div>`;
+}
+function renderPhone(p, o) { const box = $("#phone-set"); if (box) box.innerHTML = phoneHtml(p, o); }
+async function refreshPhone() {
+  clearTimeout(phoneTimer);
+  if (!$("#settings-dlg").open || !$("#phone-set")) return;
+  const p = await get("/api/phone").catch(() => null);
+  if (!$("#settings-dlg").open) return;
+  if (p && p.state) PHONE = p;
+  renderPhone(p);
+  if (p && p.state === "starting") phoneTimer = setTimeout(refreshPhone, 2000);
+}
+document.addEventListener("change", async (e) => {
+  const t = e.target.closest("[data-phone-toggle]");
+  if (!t) return;
+  const op = t.checked ? "start" : "stop";
+  clearTimeout(phoneTimer);
+  renderPhone(PHONE, {busy: op === "start" ? "Turning on…" : "Turning off…"});
+  const r = await post("/api/phone", {op});
+  if (r && r.state) PHONE = r;
+  renderPhone(r && r.state ? r : PHONE, {msg: (r && r.msg) || "", err: !(r && r.ok)});
+  if (r && r.ok && r.state === "on") toast("Phone remote on");
+  else if (r && r.ok && r.state === "off") toast("Phone remote off");
+  if (r && r.state === "starting") phoneTimer = setTimeout(refreshPhone, 2000);
+});
 $("#settings-btn")?.addEventListener("click", openSettings);
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-open-settings]")) openSettings();

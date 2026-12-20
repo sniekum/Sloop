@@ -927,6 +927,55 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.click("#tab-overview")
 
 
+PHONE_HOLDER = """
+import os, signal, sys, time
+sys.path.insert(0, sys.argv[1])
+from sloop import phone
+f = phone.take_lock("Sloop")
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+phone.write_lock(f, {"pid": os.getpid(), "list": "Sloop", "ready": True})
+time.sleep(120)
+"""
+
+
+def phone_checks(pg, app: App, out: Path) -> None:
+    """The phone remote's on/off switch at the top of Settings. A running remote is a stand-in that holds the remote's
+    lock, so the real Reminders app is never touched; switching it off really stops it."""
+    sw = "() => { const t = document.querySelector('#phone-set [data-phone-toggle]'); return t && [t.checked, t.disabled]; }"
+    settled = ("() => { const t = document.querySelector('#phone-set [data-phone-toggle]');"
+               " return t && !t.checked && !document.querySelector('#phone-set .phone-busy'); }")
+    mac = sys.platform == "darwin"
+    pg.click("#settings-btn")
+    pg.wait_for_selector("#settings-dlg[open] #phone-set [data-phone-toggle]", timeout=5000)
+    first = pg.evaluate("() => document.querySelector('#settings-body .set-row strong')?.textContent")
+    check(first == "Phone remote" and pg.evaluate(sw) == [False, not mac]
+          and pg.locator("#phone-set button").count() == 0,
+          f"Settings opens with the phone remote's switch on top, off ({first}, {pg.evaluate(sw)})")
+    pg.click("#settings-cancel")
+    holder = subprocess.Popen([sys.executable, "-c", PHONE_HOLDER, str(app.code)], env=app.env, cwd=app.tmp,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(50):
+            if app.get("/api/phone").get("state") == "on":
+                break
+            time.sleep(0.2)
+        pg.click("#settings-btn")
+        pg.wait_for_selector("#settings-dlg[open] #phone-set [data-phone-toggle]:checked", timeout=5000)
+        check(pg.evaluate(sw) == [True, False] and "watching" not in pg.inner_text("#phone-set"),
+              f"While the remote runs, the switch is on ({pg.evaluate(sw)})")
+        pg.locator("#settings-dlg").screenshot(path=str(out / "settings-phone-on.png"))
+        pg.click("#phone-set [data-phone-toggle]")
+        pg.wait_for_function(settled, timeout=15000)
+        check(pg.evaluate(sw) == [False, not mac] and holder.wait(timeout=10) is not None
+              and app.get("/api/phone").get("state") == "off",
+              f"Switching it off stops the running remote ({pg.evaluate(sw)})")
+        pg.click("#settings-cancel")
+        pg.wait_for_selector("#settings-dlg", state="hidden", timeout=5000)
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+
+
 def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     def set_advisor_model(model: str, effort: str = ""):
         pg.wait_for_selector("#chat-model-slot select[data-model-key='ADVISOR_MODEL']", timeout=10000)
@@ -1002,6 +1051,7 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     cfg_after_cancel = app.get("/api/config")
     check(cfg_after_cancel.get("values", {}).get("CODER_MODEL", "") == "codex:gpt-6.3-astra@high",
           f"Cancelling Settings does not persist role model edits ({cfg_after_cancel.get('values', {}).get('CODER_MODEL')!r})")
+    phone_checks(pg, app, out)
     # Re-open Settings, set Coder / Bug reviewer / Science reviewer models, screenshot, Save, verify, then reset
     pg.click("#settings-btn")
     pg.wait_for_selector("#settings-dlg[open] select[data-model-key='CODER_MODEL']", timeout=5000)

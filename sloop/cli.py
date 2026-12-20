@@ -44,6 +44,7 @@ Or from a terminal:
     /restart <agent> /respawn <agent> /wake <team> /rollback cNN /log /help
   From another terminal:  python3 herdr_loop.py say "..." | msg <agent> "..." | status | pause | ...
   The text panel:         python3 herdr_loop.py panel
+  Your phone, through Apple Reminders:   python3 herdr_loop.py phone   (phone setup | phone clear)
 
 Settings: herdr_loop_config.py next to herdr_loop.py overrides defaults (start from herdr_loop_config.example.py).
 """
@@ -494,6 +495,9 @@ def main() -> int:
         sys.path.insert(0, str(cfg.BASE_DIR))
         import herdr_app
         return herdr_app.main(argv[1:])
+    if cmd == "phone":
+        from .phone import main as phone_main
+        return phone_main(argv[1:])
     if cmd == "panel":
         try:
             return cmd_panel(argv[1:])

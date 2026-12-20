@@ -88,6 +88,7 @@ if [ "$(uname)" = "Darwin" ]; then
   <key>CFBundleVersion</key><string>4.0</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Sloop's phone remote keeps a Reminders list in step with your runs, so you can answer from your phone.</string>
 </dict></plist>
 EOF
   # Apps opened from the Dock get a bare PATH; keep this terminal's, so herdr and the agent CLIs are found.
