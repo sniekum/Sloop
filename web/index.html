@@ -55,7 +55,7 @@
     <button role="tab" id="tab-slides" aria-selected="false">Overview Slides</button>
     <button role="tab" id="tab-explorer" aria-selected="false">Milestones</button>
     <button role="tab" id="tab-viz" aria-selected="false">DataViz</button>
-    <button role="tab" id="tab-code" aria-selected="false">Code</button>
+    <button role="tab" id="tab-code" aria-selected="false">File Explorer</button>
     <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
     <button id="chat-toggle" class="chat-toggle" aria-pressed="false" title="Open the read-only Research Advisor">Advisor</button>
    </nav>
@@ -166,6 +166,20 @@
   <option value="stop">Stop the loop</option><option value="checkpoint">Re-plan (run a checkpoint)</option></select></div>
  <div class="row end"><span class="busy" id="wf-busy"></span><button type="button" id="wf-cancel">Cancel</button><button type="submit" class="primary">Add watchpoint</button></div>
 </form></dialog>
+<dialog id="cleanup-dlg" aria-labelledby="cleanup-title"><form method="dialog" id="cleanup-form">
+ <h3 id="cleanup-title">Clean up the code</h3>
+ <p>Team 1 works through the code to make it easier to read and change, without changing what it computes. It deletes code nothing uses, retires old versions and finished one-off experiments, and makes each file say what it does. The reviewers check that the tests still pass and that the evidence behind every claim stays in place.</p>
+ <p class="hint" id="cl-size"></p>
+ <div class="field"><label>How thorough</label>
+  <label class="check"><input type="radio" name="cl-size" value="light" checked><span><strong>Light</strong> <span class="hint">Unused code, old versions, finished experiments, old notes and file headers. About 2 steps.</span></span></label>
+  <label class="check"><input type="radio" name="cl-size" value="thorough"><span><strong>Thorough</strong> <span class="hint">Also merges code repeated across experiments into shared modules, and splits very large files. About 4 steps, and more change to review.</span></span></label></div>
+ <div class="field"><label>The other teams</label>
+  <label class="check"><input type="radio" name="cl-others" value="pause" checked><span><strong>Pause them (recommended)</strong> <span class="hint">Only Team 1 works, so the cleanup doesn't collide with new work. The others pick up again when it ends.</span></span></label>
+  <label class="check"><input type="radio" name="cl-others" value="keep"><span><strong>Keep them working</strong> <span class="hint">Faster overall, but their changes may clash with the cleanup when they're merged.</span></span></label></div>
+ <div class="field"><label for="cl-note">Anything in particular? <span class="hint">(optional)</span></label><textarea id="cl-note" rows="2" placeholder="e.g. focus on the experiment scripts; leave the plotting code alone"></textarea></div>
+ <p class="cl-warn">This can take hours and a lot of agent time: a checkpoint to plan it, the cleanup itself (a coder changing many files, and two reviewers running the full test suite after each step), and a checkpoint when it ends.</p>
+ <div class="row end"><span class="busy" id="cl-busy"></span><button type="button" id="cl-cancel">Cancel</button><button type="submit" class="primary">Start cleanup</button></div>
+</form></dialog>
 <dialog id="search-dlg" aria-labelledby="search-title"><form method="dialog">
  <div class="search-head"><h3 id="search-title">Search project</h3><span class="hint">⌘K · Esc to close</span></div>
  <input type="search" id="search-q" placeholder="Milestones, findings, claims, experiments, feed, slides, DataViz, code…" autocomplete="off">
@@ -176,7 +190,7 @@
  <h3 id="settings-title">Sloop Settings</h3>
  <p class="hint" id="settings-path">Saved to <code>herdr_loop_config.py</code>. Most settings apply to new runs or after a restart.</p>
  <div id="settings-body" class="settings-body"></div>
- <div class="row"><button type="button" class="quiet" id="settings-storage-btn">Inspect project storage…</button><span class="grow"></span><span class="busy" id="settings-busy"></span><button type="button" id="settings-cancel">Cancel</button><button type="submit" class="primary" id="settings-save">Save settings</button></div>
+ <div class="row"><span class="grow"></span><span class="busy" id="settings-busy"></span><button type="button" id="settings-cancel">Cancel</button><button type="submit" class="primary" id="settings-save">Save settings</button></div>
 </form></dialog>
 <dialog id="storage-dlg" class="storage-dlg" aria-labelledby="storage-title"><form method="dialog">
  <div class="st-head"><h3 id="storage-title">Project Storage</h3><button type="button" class="quiet" id="storage-refresh">Refresh</button></div>

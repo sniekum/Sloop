@@ -1030,7 +1030,7 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and pg.locator("#settings-dlg [data-setk='REVIEWER_RESET_TURNS']").count() == 1
           and pg.locator("#settings-dlg [data-setk='DISK_WARN_FREE_GB']").count() == 1
           and pg.locator("#settings-dlg [data-setk='DISK_PAUSE_FREE_GB']").count() == 1
-          and pg.locator("#settings-storage-btn").is_visible(),
+          and pg.locator("#settings-storage-btn").count() == 0,
           f"Settings dialog includes the 4 shared Loop agent role pickers + disk guardrails and omits single-surface models ({role_keys})")
     # Verify boolean settings stack their bold title cleanly above the description text (never smashed inline)
     bool_ok = pg.evaluate("""() => {
@@ -1102,16 +1102,6 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           f"Settings sets each swarm explorer's model; the pickers follow Max explorers ({n_before}, {n_after}, {auto1!r}, "
           f"{ {k: sw_saved.get(k) for k in swarm_keys + ['SWARM_MAX_EXPLORERS']} })")
     app.post("/api/config", {"values": {"SWARM_EXPLORER_2_MODEL": "", "SWARM_MAX_EXPLORERS": 3}})
-    pg.click("#settings-btn")
-    pg.wait_for_selector("#settings-dlg[open] #settings-storage-btn", timeout=5000)
-    pg.click("#settings-storage-btn")
-    pg.wait_for_selector("#storage-dlg[open] .st-summary", timeout=10000)
-    st_txt = pg.locator("#storage-body").inner_text()
-    check("Project total" in st_txt and "Volume free" in st_txt and "Sloop cleanup" in st_txt and "Soft disk budget" in st_txt,
-          f"Storage Inspector modal opens from Settings with breakdown, budget, and safe Sloop cleanups ({st_txt[:180]!r})")
-    pg.screenshot(path=str(out / "storage-modal.png"))
-    pg.click("#storage-close")
-    pg.wait_for_selector("#storage-dlg", state="hidden", timeout=5000)
     r = ask("What does this slide mean? Also, write a file.")
     t = r.inner_text()
     check("question 1" in t and "slide 3 of" in t and "Where things stand" in t,
@@ -1399,6 +1389,7 @@ def code_checks(pg, app: App, toy: Path, out: Path) -> None:
     # 1. Browse project code directly: file tree, filter, syntax highlighting, line-range selection, Ask Advisor
     pg.click("#tab-code")
     pg.wait_for_selector("#v-code:not([hidden]) #cd-filter", timeout=10000)
+    file_explorer_top_checks(pg, app, toy, out)
     pg.fill("#cd-filter", "baseline.py")
     pg.wait_for_selector(".cd-file[data-cd-file='src/baseline.py']", timeout=5000)
     pg.click(".cd-file[data-cd-file='src/baseline.py']")
@@ -1465,6 +1456,73 @@ def code_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_selector("#v-code:not([hidden]) .cd-crumb:has-text('baseline.py')", timeout=10000)
     check(True, "Global Search indexes project code files and opens them in Code tab")
     pg.click("#tab-overview")
+
+
+def file_explorer_top_checks(pg, app: App, toy: Path, out: Path) -> None:
+    """The File Explorer's top line, its storage cleanup, and the code cleanup's dialog and suggestion."""
+    check(pg.locator("#tab-code").inner_text() == "File Explorer", "the Code tab is called File Explorer")
+    pg.wait_for_selector("#cd-top .cd-stats", timeout=20000)
+    top = pg.locator("#cd-top").inner_text()
+    stats = app.get("/api/code/stats?repo=" + urllib.request.quote(str(toy)))
+    check(f"{stats['lines']:,} lines of code" in top and "on disk" in top and stats["bytes"] > 0
+          and pg.locator("#cd-top [data-open-storage]").count() == 1 and pg.locator("#cd-clean-btn").count() == 1,
+          f"File Explorer's top line shows the lines of code and the size on disk, with both cleanups ({top!r})")
+    pg.screenshot(path=str(out / "file-explorer-top.png"))
+    # storage: one checkbox per kind of Sloop file, priced for the keep counts, deleted together after one more question
+    pg.click("#cd-top [data-open-storage]")
+    pg.wait_for_selector("#storage-dlg[open] #st-clean-go", timeout=20000)
+    st_txt = pg.locator("#storage-body").inner_text()
+    check("Project total" in st_txt and "Free up space" in st_txt and "Soft disk budget" in st_txt
+          and pg.locator("#storage-body [data-st-opt]").count() >= 5,
+          f"Clean up storage opens Project Storage with a checkbox for each kind of Sloop file ({st_txt[:160]!r})")
+    priced = pg.evaluate("[stFrees({items: [{bytes: 10}, {bytes: 20}, {bytes: 30, compress: 15}]}, 1), "
+                         "stFrees({items: [{bytes: 10}, {bytes: 20}], keep_min: 2}, 0)]")
+    check(priced == [45, 0], f"a keep count prices what deleting the older ones frees ({priced})")
+    pg.screenshot(path=str(out / "storage-cleanup.png"))
+    for cb in pg.locator("#storage-body [data-st-opt]:checked").all():
+        cb.uncheck()
+    check(pg.locator("#st-clean-go").is_disabled() and "Nothing selected" in pg.locator("#st-clean-sum").inner_text(),
+          "with nothing ticked, Delete selected is greyed out")
+    pg.locator("#storage-body [data-st-opt]:not([disabled])").first.check()
+    pg.click("#st-clean-go")
+    pg.wait_for_selector("#dlg[open]", timeout=5000)
+    check("Delete these for good?" in pg.locator("#dlg").inner_text() and pg.locator("#dlg li").count() == 1,
+          "Delete selected asks once more, listing what goes")
+    pg.click("#dlg-cancel")
+    pg.click("#storage-close")
+    r = app.post("/api/storage", {"repo": str(toy), "op": "clean_many", "picks": [{"action": "old_logs"},
+                                                                                  {"action": "old_slide_versions", "keep": 9}]})
+    check(r.get("ok") and "storage" in r and "log" in r.get("msg", ""), f"several storage cleanups run together ({r.get('msg')})")
+    # the code cleanup's dialog sends the options chosen (the loop's side is tested in dev/test_record.py)
+    pg.evaluate("window._rc = runCmd; runCmd = async (c, a) => { window._sent = [c, a || []]; return {ok: true, msg: ''}; }")
+    pg.click("#cd-clean-btn")
+    pg.wait_for_selector("#cleanup-dlg[open]", timeout=5000)
+    dl = pg.locator("#cleanup-dlg").inner_text()
+    check("How thorough" in dl and "Pause them (recommended)" in dl and "hours" in dl,
+          "Clean up the code opens its options, with a warning about the time it takes")
+    pg.screenshot(path=str(out / "cleanup-dialog.png"))
+    pg.check("#cleanup-form input[name='cl-size'][value='thorough']")
+    pg.check("#cleanup-form input[name='cl-others'][value='keep']")
+    pg.fill("#cl-note", "focus on src")
+    pg.click("#cleanup-form button[type=submit]")
+    pg.wait_for_selector("#cleanup-dlg", state="hidden", timeout=5000)
+    sent = pg.evaluate("window._sent")
+    check(sent[0] == "cleanup" and json.loads(sent[1][0]) == {"size": "thorough", "others": "keep", "note": "focus on src"},
+          f"starting it sends the options to the loop ({sent})")
+    # a suggested cleanup in Requests: its reason, and the same dialog, or Not now
+    pg.evaluate("""() => renderRequests(Object.assign({}, ST.state, {cleanup: {suggest: {why: "milestone", milestones: ["M1"],
+        lines: 30000, base_lines: 12000, base_why: "run", at: 1}}}))""")
+    card = pg.locator("#reqs [data-key='cl:1']")
+    ctext = card.inner_text()
+    check("Milestone M1 is done" in ctext and "12,000 to 30,000 lines since this run started" in ctext,
+          f"a suggested cleanup says why, in Requests ({ctext[:120]!r})")
+    pg.evaluate("document.querySelector(\"#reqs [data-key='cl:1'] [data-cleanup-open]\").click()")
+    pg.wait_for_selector("#cleanup-dlg[open]", timeout=5000)
+    pg.click("#cl-cancel")
+    pg.evaluate("document.querySelector(\"#reqs [data-key='cl:1'] [data-cleanup-later]\").click()")
+    pg.wait_for_function("window._sent && window._sent[0] === 'cleanup_dismiss'", timeout=5000)
+    check(True, "its Choose options… opens the cleanup's dialog, and Not now puts it off")
+    pg.evaluate("runCmd = window._rc; renderRequests(ST.state)")
 
 
 def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:

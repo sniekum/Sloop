@@ -1090,6 +1090,9 @@ def storage_post(repo: Path, body: dict) -> dict:
     if op == "clean":
         action = str(body.get("action") or "").strip()
         return H.storage_clean(repo, action, active_teams=active, main_branch=branch, pending_integrate=pend)
+    if op == "clean_many":  # the storage dialog's "Delete selected": [{action, keep}]
+        picks = [x for x in body.get("picks") or [] if isinstance(x, dict)]
+        return H.storage_clean_many(repo, picks, active_teams=active, main_branch=branch, pending_integrate=pend)
     if op == "set_budget":
         H.set_project_budget(repo, body.get("budget_gb", 0))
         return {"ok": True, "msg": "Project disk budget updated.",
@@ -2155,6 +2158,13 @@ def make_handler(conf: dict):
                     return self._json(H.viz_list_view(repo, active_viz_ids(repo)))
                 if u.path == "/api/viz/sources":  # Curated experiments & project data files catalog for manual scope control
                     return self._json(H.viz_data_catalog(known_project(q.get("repo", ""))))
+                if u.path == "/api/code/stats":  # Code tab's top line: lines of code, and the project's size on disk
+                    repo = known_project(q.get("repo", ""))
+                    active, _, _ = storage_ctx(repo)
+                    size, disk = H.code_size(repo), H.storage_scan(repo, active_teams=active)
+                    return self._json({"lines": size.get("lines"), "files": size.get("files"),
+                                       "bytes": (disk.get("buckets") or {}).get("total_bytes"),
+                                       "partial": bool(disk.get("truncated"))})
                 if u.path == "/api/code/tree":  # Code tab file list + claim/experiment backlinks
                     return self._json(H.code_tree(known_project(q.get("repo", ""))))
                 if u.path == "/api/code/file":  # Code tab read-only file viewer

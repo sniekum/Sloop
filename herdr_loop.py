@@ -250,6 +250,7 @@ from sloop.util import (  # noqa: E402, F401
     tail_file,
     team_of,
 )
+from sloop.cleanup import code_size  # noqa: E402, F401
 from sloop.codeview import (  # noqa: E402, F401
     code_commit,
     code_context,
@@ -326,6 +327,7 @@ from sloop.storage import (  # noqa: E402, F401
     storage_alerts_fast,
     storage_cache_file,
     storage_clean,
+    storage_clean_many,
     storage_config_file,
     storage_scan,
 )

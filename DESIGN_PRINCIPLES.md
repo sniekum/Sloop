@@ -11,7 +11,8 @@ Every action should have **one obvious home**. Duplicating controls across tabs,
 - **Agent management lives in the `Agents` tab — nowhere else.** `Reset context`, `Restart process`, terminal access, and typing holds belong in the selected agent's header in `Agents`. On `Command Center`, the `Teams` card is strictly a live status overview: clicking an agent row jumps to that agent in `Agents`, with zero hover button clusters. Show only research-loop agents (Planner and Teams) in `Agents` — keep the background slide Reporter out of `Agents` since you steer slides in the `Slides` tab.
 - **Model selection lives where its scope belongs.** Single-surface tools (**Project Brief**, **Research Advisor**, **Record Editor**, **DataViz**, **Milestones Plain Words** writer/reviewer, and **Overview Slides** writer/reviewer) place a compact paired `[Model | Effort]` dropdown inline right on that surface. Shared multi-team loop agent roles (**Planner**, **Coder**, **Bug / code reviewer**, **Science reviewer**) live together in **Settings**, since each role applies across every team and run.
 - **Scheduling lives in `Schedule`.** Don't duplicate scheduling forms, milestone `When done` buttons, or describe scheduling as a job of `Direct the Planner`.
-- **Code & diff inspection lives in `Code` — nowhere else.** Non-image file links, commit links, and "View code" buttons on claims, experiments, and steps open directly in the `Code` tab (with relevant files and line ranges highlighted) rather than cramped text modals.
+- **Code and storage cleanups start in `File Explorer`.** Its *Clean up the code…* button opens the cleanup's options (a cleanup Sloop suggests in `Requests` opens the same dialog), and *Clean up storage…* opens Project Storage (a disk alert's *Inspect* opens the same dialog).
+- **Code & diff inspection lives in `File Explorer` — nowhere else.** Non-image file links, commit links, and "View code" buttons on claims, experiments, and steps open directly in the `File Explorer` tab (with relevant files and line ranges highlighted) rather than cramped text modals.
 - **Loop steering goes to the Planner.** Don't put an agent-selector dropdown in `Direct the Planner` when non-planner messaging overlaps with `Research Advisor` (read-only Q&A) and `Agents` (live terminals).
 
 ---
@@ -79,11 +80,11 @@ Keep each surface's role unmistakable:
 |---|---|---|
 | **Research Advisor** (drawer) | Understand, explain with running examples, red-team claims/decisions, inspect dissent, draft optional messages or DataViz prompts | **No** (read-only, sandboxed, never blocks agents) |
 | **DataViz** (tab) | Interactive data visualizations computed from real project files (`extract.py` → Plotly) and on-demand conceptual visual explainers | **No** (read-only on repo; sandboxed execution & iframe) |
-| **Code** (tab) | Read-only repository browser, syntax-highlighted code & commit diffs, bidirectional claim/experiment/step code traceability | **No** (read-only) |
+| **File Explorer** (tab) | Read-only repository browser, syntax-highlighted code & commit diffs, bidirectional claim/experiment/step code traceability, and the project's lines of code and size on disk | **No** (read-only; its actions are *Clean up the code…*, which asks the loop for a cleanup that Team 1 does, and *Clean up storage…*, which deletes only Sloop's own files) |
 | **Direct the Planner** (`Command Center`) | Steer priorities, redirect workstreams, send durable team guidance (with action receipts) | **Yes** (via planner `actions.json`) |
 | **Agents** (tab) | Live terminal inspection, direct typing intervention, `Reset context`, `Restart process` | **Yes** (direct PTY) |
 
-- **The tabs go deeper from left to right.** Each tab to the right is a deeper level of abstraction: `Command Center` → `Overview Slides` → `Milestones` → `DataViz` → `Code` → `Agents`, ending with the code and finally the raw agents. Put a new tab where its level puts it, not at the end.
+- **The tabs go deeper from left to right.** Each tab to the right is a deeper level of abstraction: `Command Center` → `Overview Slides` → `Milestones` → `DataViz` → `File Explorer` → `Agents`, ending with the code and finally the raw agents. Put a new tab where its level puts it, not at the end.
 
 ---
 

@@ -4,6 +4,7 @@ let CD = null, cdRepo = null, cdTreePromise = null, cdNavSeq = 0, cdExplicitNav 
 let cdFile = null, cdCommit = null, cdContext = null;
 let cdFilter = "", cdOpenDirs = new Set(), cdHlRanges = [], cdSelAnchor = 0;
 let cdMdRaw = false, cdHistOpen = false;
+let cdStats = null, cdStatsRepo = null, cdStatsAt = 0;
 
 const DATA_FILE_RE = /\.(csv|tsv|json|jsonl|npz|npy|parquet|pkl|pt|h5)$/i;
 
@@ -179,6 +180,7 @@ function resetCode() {
 
 async function loadCodeTree(force = false, skipDefault = false) {
   if (!SEL) return;
+  loadCodeStats(force);
   const noDef = skipDefault || cdExplicitNav;
   if (cdTreePromise && !force) { await cdTreePromise; return; }
   if (!force && CD && cdRepo === SEL) {
@@ -443,7 +445,7 @@ function renderCode() {
     : `<p class="hint" style="margin:10px 8px">No files match “${esc(cdFilter)}”.</p>`;
 
   const mainHtml = cdCommit ? commitViewHtml(cdCommit) : fileViewHtml(cdFile);
-  box.innerHTML = `<div class="xp cd-layout">
+  box.innerHTML = `<div class="cd-wrap"><div class="cd-top" id="cd-top">${codeTopHtml()}</div><div class="xp cd-layout">
     <nav class="xlist cd-rail">
       ${contextRailHtml()}
       <div class="cd-filter-wrap"><input type="search" id="cd-filter" placeholder="Filter files…" value="${esc(cdFilter)}" autocomplete="off"></div>
@@ -451,7 +453,7 @@ function renderCode() {
       ${CD.truncated ? `<p class="hint" style="margin:8px">Showing first ${CD.files.length} files.</p>` : ""}
     </nav>
     <div class="xdetail cd-main">${mainHtml}</div>
-  </div>`;
+  </div></div>`;
 
   if (hadFilterFocus && $("#cd-filter")) {
     const inp = $("#cd-filter"); inp.focus();
@@ -462,6 +464,77 @@ function renderCode() {
     if (mdBox) { markTerms(mdBox); if (mdBox.querySelector(".mmd[data-pending]")) drawDiagrams(); }
   }
 }
+
+// ── the top line: how much code and disk the project has, and the code cleanup ──
+async function loadCodeStats(force = false) {
+  const repo = SEL;
+  if (!repo || SNAP || (!force && cdStatsRepo === repo && Date.now() - cdStatsAt < 60000)) return;
+  cdStatsAt = Date.now();
+  try {
+    const r = await get("/api/code/stats?repo=" + encodeURIComponent(repo));
+    if (repo !== SEL || !r || r.ok === false) return;
+    cdStats = r; cdStatsRepo = repo;
+    renderCodeTop();
+  } catch (e) { cdStatsAt = 0; }
+}
+const fmtNum = (n) => Number(n || 0).toLocaleString();
+function codeTopHtml() {
+  const s = cdStatsRepo === SEL ? cdStats : null, parts = [];
+  if (s && s.lines != null) parts.push(`<strong>${fmtNum(s.lines)}</strong> ${s.lines === 1 ? "line" : "lines"} of code <span class="hint">in ${fmtNum(s.files)} ${s.files === 1 ? "file" : "files"}</span>`);
+  if (s && s.bytes != null) parts.push(`<strong>${s.partial ? "over " : ""}${esc(fmtBytes(s.bytes))}</strong> on disk`);
+  const tip = "Lines of code: the project's source files in git, not its data, notes, vendored libraries or Sloop's files. " +
+    "On disk: everything in the project folder, including git's history and Sloop's files (Clean up storage breaks it down).";
+  const stats = s ? `<span class="cd-stats" data-tip="${esc(tip)}">${parts.join(`<span class="br-sep">·</span>`)}</span>` : `<span class="hint">Measuring…</span>`;
+  const storage = SNAP ? "" : `<button type="button" class="quiet" data-open-storage="1">Clean up storage…</button>`;
+  return `${stats}<span class="grow"></span>${storage}${cleanupCtlHtml()}`;
+}
+function cleanupCtlHtml() {
+  const st = ST && ST.running ? ST.state : null, now = st && st.cleanup && st.cleanup.now;
+  if (now && now.status === "running") return `<span class="hint">${esc(teamName(now.team || "t1"))} is cleaning up the code. The cleanup ends at the next checkpoint.</span>`;
+  if (now) return `<span class="hint">Code cleanup asked for: a checkpoint plans it after the teams' current steps.</span>`;
+  if (SNAP) return "";
+  if (!st || st.phase === "done") return `<span data-tip="Team 1 does the cleanup, so it needs a running loop."><button type="button" class="quiet" disabled>Clean up the code…</button></span>`;
+  return `<button type="button" class="quiet" id="cd-clean-btn">Clean up the code…</button>`;
+}
+function renderCodeTop() {
+  const el = $("#cd-top"), html = codeTopHtml();
+  if (el && el.dataset.sig !== html) { el.dataset.sig = html; el.innerHTML = html; }
+}
+function openCleanupDlg() {
+  const st = ST && ST.running ? ST.state : null;
+  if (!st) return;
+  const c = st.cleanup || {}, base = c.base, last = c.last, bits = [];
+  const lines = cdStatsRepo === SEL && cdStats && cdStats.lines != null ? cdStats.lines : c.size && c.size.lines;
+  const since = {cleanup: "after the last cleanup", dismissed: "when you last put a cleanup off"}[base && base.why] || "when this run started";
+  if (lines != null) bits.push(`The code has ${fmtNum(lines)} lines` + (base && base.lines != null ? ` (${fmtNum(base.lines)} ${since}).` : "."));
+  if (last && last.lines_after != null) bits.push(`The last cleanup, on ${new Date(last.ended * 1000).toLocaleDateString()}, took it from ${fmtNum(last.lines_before)} to ${fmtNum(last.lines_after)} lines.`);
+  $("#cl-size").textContent = bits.join(" ");
+  $("#cl-size").hidden = !bits.length;
+  $("#cleanup-form").reset();
+  $("#cl-busy").textContent = "";
+  $("#cleanup-dlg").showModal();
+}
+$("#cl-cancel")?.addEventListener("click", () => $("#cleanup-dlg").close());
+$("#cleanup-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const pick = (name) => (document.querySelector(`#cleanup-form input[name="${name}"]:checked`) || {}).value;
+  const spec = {size: pick("cl-size") || "light", others: pick("cl-others") || "pause", note: $("#cl-note").value.trim()};
+  $("#cl-busy").textContent = "Asking the loop…";
+  const r = await runCmd("cleanup", [JSON.stringify(spec)]);
+  if (!r.ok) { $("#cl-busy").textContent = r.msg || "The loop didn't take it."; return; }
+  $("#cleanup-dlg").close();
+  toast("Cleanup asked for");
+  renderCodeTop();
+});
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("#cd-clean-btn,[data-cleanup-open],[data-cleanup-later]"); if (!b) return;
+  if (b.dataset.cleanupLater) {
+    const r = await runCmd("cleanup_dismiss");
+    if (!r.ok) tell("Couldn't put the cleanup off", `<p>${esc(r.msg || "The loop didn't answer.")}</p>`);
+    return;
+  }
+  openCleanupDlg();
+});
 
 // ── events ──
 document.addEventListener("click", (e) => {

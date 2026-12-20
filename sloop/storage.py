@@ -692,9 +692,10 @@ def storage_scan(repo: Path, force: bool = False, active_teams: set = None,
         if d.is_dir() and d.name.startswith("run-")
         and any(x.name not in ("NOTEBOOK.md", "files.tar.gz") and not x.name.endswith(".tar.gz") for x in d.iterdir())
     ]
-    old_arch_b = sum(_scan_tree_bytes(x, set(), deadline)[0] for x in old_arch_items) + sum(
-        _scan_tree_bytes(d, set(), deadline)[0] // 2 for d in uncomp_runs if d not in old_arch_items
-    )
+    arch_sizes = [{"bytes": _scan_tree_bytes(x, set(), deadline)[0]} for x in arch_files]
+    for it, x in zip(arch_sizes, arch_files):
+        it["compress"] = it["bytes"] // 2 if x in uncomp_runs else 0  # a kept run that's compressed shrinks about half
+    old_arch_b = sum(it["bytes"] for it in arch_sizes[:-5]) + sum(it["compress"] for it in arch_sizes[-5:])
 
     sv_dir = p.slides / "versions"
     sv_files = sorted(sv_dir.glob("v*.html")) if sv_dir.is_dir() else []
@@ -707,36 +708,40 @@ def storage_scan(repo: Path, force: bool = False, active_teams: set = None,
     cleanables = [
         {
             "action": "retired_teams",
-            "label": "Remove clean retired team checkouts",
-            "detail": f"{sum(1 for r in retired if r['clean_safe'])} merged inactive worktree(s) under .herdr-loop/teams/",
+            "label": "Finished teams' working copies",
+            "detail": f"{sum(1 for r in retired if r['clean_safe'])} merged, inactive worktree(s) under .herdr-loop/teams/",
             "bytes": safe_retired_b,
             "count": sum(1 for r in retired if r["clean_safe"]),
         },
         {
             "action": "old_archives",
-            "label": "Compress & trim old loop archives",
-            "detail": f"Compresses uncompressed runs and keeps the 5 newest archives ({len(old_arch_items)} older)",
+            "label": "Old run and step archives",
+            "detail": f"Reports, reviews and task cards from earlier runs and old steps ({len(arch_files)} archive(s)); "
+                      "the ones kept are compressed",
             "bytes": old_arch_b,
             "count": len(old_arch_items) + len(uncomp_runs),
+            "items": arch_sizes, "keep": 5, "keep_min": 0, "keep_noun": "archives",
         },
         {
             "action": "old_slide_versions",
-            "label": "Prune old slide deck versions",
-            "detail": f"Keeps the 5 newest deck versions ({len(old_sv)} older)",
+            "label": "Old slide deck versions",
+            "detail": f"Earlier versions of the Overview Slides deck ({len(sv_files)} in all)",
             "bytes": old_sv_b,
             "count": len(old_sv),
+            "items": [{"bytes": f.stat().st_size} for f in sv_files if f.exists()], "keep": 5, "keep_min": 2,
+            "keep_noun": "versions",
         },
         {
             "action": "old_viz_versions",
-            "label": "Prune old DataViz versions",
-            "detail": f"Keeps the latest version of every chart ({old_viz_n} older)",
+            "label": "Old DataViz versions",
+            "detail": f"Earlier versions of each chart; its latest stays ({old_viz_n} older)",
             "bytes": old_viz_b,
             "count": old_viz_n,
         },
         {
             "action": "old_logs",
-            "label": "Delete rotated log backups",
-            "detail": f"{len(old_log_paths)} rotated log file(s)",
+            "label": "Old log files",
+            "detail": f"{len(old_log_paths)} rotated log backup(s); the current logs stay",
             "bytes": old_logs_b,
             "count": len(old_log_paths),
         },
@@ -744,15 +749,17 @@ def storage_scan(repo: Path, force: bool = False, active_teams: set = None,
     if is_git(repo):
         cleanables.append({
             "action": "git_gc",
-            "label": "Compact git history" + (f" & drop {len(abandoned_tags)} rollback tag(s)" if abandoned_tags else ""),
-            "detail": "Prunes abandoned rollback tags and runs `git gc` to pack loose objects",
+            "label": "Compact git's history" + (f" and drop {len(abandoned_tags)} rollback tag(s)" if abandoned_tags else ""),
+            "detail": "Runs `git gc`, which packs git's files" + (
+                ". The steps a rollback undid, kept only by those tags, are deleted with them" if abandoned_tags else ""),
             "bytes": 0,
             "count": len(abandoned_tags) + (1 if git_bytes >= 20 * _MB else 0),
+            "opt_in": True,  # the storage dialog leaves it unticked: what a rollback undid can't come back
         })
     if dirty_retired:
         cleanables.insert(1, {
             "action": "retired_teams_all",
-            "label": "Force-remove retired checkouts with untracked files",
+            "label": "Finished teams' working copies that hold files of their own",
             "detail": "; ".join(f"{r['team']} ({r['reason']})" for r in dirty_retired),
             "bytes": all_retired_b - safe_retired_b,
             "count": len(dirty_retired),
@@ -869,8 +876,31 @@ def disk_notice_for_agent(repo: Path) -> str:
 
 
 def storage_clean(repo: Path, action: str, active_teams: set = None,
-                  main_branch: str = None, pending_integrate: set = None) -> dict:
+                  main_branch: str = None, pending_integrate: set = None, keep: int = None) -> dict:
     """Run one safe Sloop-only cleanup action and return updated storage scan."""
+    freed, msg = _clean_action(repo, action, active_teams, main_branch, pending_integrate, keep)
+    with _SCAN_LOCK:
+        _SCAN_CACHE.pop(str(repo.resolve()), None)
+    return {"ok": True, "freed_bytes": freed, "msg": msg, "storage": storage_scan(repo, force=True, active_teams=active_teams)}
+
+
+def storage_clean_many(repo: Path, picks: list, active_teams: set = None,
+                       main_branch: str = None, pending_integrate: set = None) -> dict:
+    """Run several cleanup actions ([{action, keep}], in order), then scan once."""
+    freed, msgs = 0, []
+    for pk in picks:
+        f, m = _clean_action(repo, str(pk.get("action") or ""), active_teams, main_branch, pending_integrate,
+                             pk.get("keep"))
+        freed += f
+        msgs.append(m)
+    with _SCAN_LOCK:
+        _SCAN_CACHE.pop(str(repo.resolve()), None)
+    return {"ok": True, "freed_bytes": freed, "msg": " ".join(msgs) or "Nothing was selected.",
+            "storage": storage_scan(repo, force=True, active_teams=active_teams)}
+
+
+def _clean_action(repo: Path, action: str, active_teams, main_branch, pending_integrate, keep) -> tuple:
+    """(bytes freed, message) for one cleanup action. `keep`: how many of the newest archives or slide versions stay."""
     p = Paths(repo)
     freed = 0
     msg = ""
@@ -892,7 +922,8 @@ def storage_clean(repo: Path, action: str, active_teams: set = None,
         removed = 0
         if p.archive.is_dir():
             items = sorted(p.archive.iterdir(), key=lambda x: x.stat().st_mtime if x.exists() else 0)
-            for old in items[:-5]:
+            k = 5 if keep is None else max(0, int(keep))
+            for old in items[:max(0, len(items) - k)]:
                 sz, _ = _scan_tree_bytes(old, set(), time.monotonic() + 3.0)
                 if old.is_dir():
                     shutil.rmtree(old, ignore_errors=True)
@@ -902,7 +933,7 @@ def storage_clean(repo: Path, action: str, active_teams: set = None,
                 removed += 1
         msg = f"Compressed {len(c['compressed'])} run(s) and removed {removed} older archive(s) ({fmt_bytes(freed)} freed)."
     elif action == "old_slide_versions":
-        res = prune_old_slide_versions(repo, keep=5, archive_removed=False)
+        res = prune_old_slide_versions(repo, keep=5 if keep is None else max(2, int(keep)), archive_removed=False)
         freed = res["freed_bytes"]
         msg = f"Removed {res['removed']} older slide version(s) ({fmt_bytes(freed)} freed)."
     elif action == "old_viz_versions":
@@ -941,9 +972,7 @@ def storage_clean(repo: Path, action: str, active_teams: set = None,
                + f" ({fmt_bytes(freed)} freed).")
     else:
         raise ValueError(f"unknown cleanup action: {action}")
-    with _SCAN_LOCK:
-        _SCAN_CACHE.pop(str(repo.resolve()), None)
-    return {"ok": True, "freed_bytes": freed, "msg": msg, "storage": storage_scan(repo, force=True, active_teams=active_teams)}
+    return freed, msg
 
 
 def repo_prior_work(repo: Path) -> dict:

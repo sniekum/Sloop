@@ -290,6 +290,7 @@ const SETTING_META = {
   PLAIN_COLD_READ: ["Cold-read Milestones review", "Have the Milestones reviewer answer newcomer questions from the plain text alone before checking accuracy against the record"],
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],
   ISOLATE_LEAD_TEAM: ["Isolate Team 1 in worktree", "Keep your main checkout clean by giving Team 1 its own worktree too (new runs)"],
+  CLEANUP_SUGGEST: ["Suggest code cleanups", "Ask in Requests whether to clean up the code when a milestone is done, or when the code has grown by half since the last cleanup"],
   TEAM_LOCAL_REPLAN: ["Local replan for finished teams", "Replan a finished team immediately while another team is on a long wait/turn"],
   SHARE_INTO_TEAMS: ["Shared folders / globs", "Comma-separated top-level folders or globs linked into team worktrees (e.g. data, .venv*, models)"],
   TYPING_HOLD_SEC: ["Terminal typing hold (sec)", "Pause loop tasks for an agent this long after you type in its terminal"],
@@ -409,7 +410,6 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("[data-open-settings]")) openSettings();
 });
 $("#settings-cancel")?.addEventListener("click", () => $("#settings-dlg").close());
-$("#settings-storage-btn")?.addEventListener("click", () => { $("#settings-dlg").close(); openStorageModal(true); });
 
 // ── Storage Inspector modal (3-bucket breakdown, per-project soft budget, safe Sloop cleanups) ──
 function fmtBytes(n) {
@@ -447,12 +447,14 @@ function renderStorageModal(d) {
         ${isRun ? `<button type="button" class="quiet" data-st-ask-clean="${esc(rev)}" data-st-sz="${esc(fmtBytes(e.bytes))}">Ask Planner</button>` : ""}
       </span></div>`;
   }).join("")}</div>` : `<div class="hint">No files measured yet.</div>`;
+  stData = d;
   const cleanHtml = (d.cleanables || []).map(c => {
-    const active = c.count > 0 || c.bytes > 0;
-    const szTxt = c.bytes > 0 ? fmtBytes(c.bytes) : (c.action === "git_gc" ? (c.count ? "compact" : "clean") : "0 B");
-    return `<div class="st-row"><div class="st-cl-main"><strong>${esc(c.label)}</strong><div class="hint">${esc(c.detail)}</div></div>
-      <span class="st-sz">${esc(szTxt)}</span>
-      <button type="button" class="${c.danger ? "danger" : ""}" data-st-clean="${esc(c.action)}"${c.danger ? ' data-st-danger="1"' : ""}${active ? "" : " disabled"}>Clean</button></div>`;
+    const active = c.items ? c.items.length > (c.keep_min || 0) : (c.count > 0 || c.bytes > 0);
+    const on = active && !c.danger && !c.opt_in && (c.items ? stFrees(c, c.keep) > 0 : true);
+    const keepHtml = c.items ? `<span class="st-keep">Keep the newest <input type="number" min="${c.keep_min || 0}" max="999" value="${esc(c.keep)}" data-st-keep="${esc(c.action)}"${active ? "" : " disabled"}> ${esc(c.keep_noun || "")}</span>` : "";
+    return `<label class="st-row st-opt${c.danger ? " danger" : ""}"><input type="checkbox" data-st-opt="${esc(c.action)}"${on ? " checked" : ""}${active ? "" : " disabled"}>
+      <span class="st-cl-main"><strong>${esc(c.label)}</strong><span class="hint">${esc(c.detail)}</span>${keepHtml}</span>
+      <span class="st-sz" data-st-szof="${esc(c.action)}"></span></label>`;
   }).join("");
   const sbd = b.sloop_breakdown || {};
   const sBits = [
@@ -482,18 +484,47 @@ function renderStorageModal(d) {
       ${sBits ? `<div class="hint st-sbd">Sloop breakdown: ${esc(sBits)}</div>` : ""}
       ${d.truncated ? `<div class="hint">Note: very large folder tree — scan capped for speed.</div>` : ""}
     </div>
+    <div class="st-sec"><h4>Free up space <span class="hint">(Sloop's own files: never your project's files or experiment outputs)</span></h4><div class="st-list">${cleanHtml}</div>
+      <div class="row end st-go"><span class="hint" id="st-clean-sum"></span><button type="button" class="primary" id="st-clean-go">Delete selected</button></div></div>
+    <div class="st-sec"><h4>Largest items in this project</h4>${topHtml}</div>
     <div class="st-budget">
       <label for="st-budget-in"><strong>Soft disk budget for this project</strong> <span class="hint">(GB; 0 = adaptive spike alerts only)</span></label>
       <div class="row"><input type="number" id="st-budget-in" min="0" max="100000" step="any" value="${esc(d.budget_gb || 0)}" style="width:100px">
         <button type="button" id="st-budget-save">Save budget</button></div>
-    </div>
-    <div class="st-sec"><h4>Sloop cleanup <span class="hint">(never deletes your project files or experiment outputs)</span></h4><div class="st-list">${cleanHtml}</div></div>
-    <div class="st-sec"><h4>Largest items in this project</h4>${topHtml}</div>`;
+    </div>`;
+  stUpdate();
 }
+// What the storage dialog's choices would free. Archives and slide versions price any "keep the newest N" from their sizes
+// (oldest first); a kept archive that isn't compressed yet is compressed, which frees about half of it.
+let stData = null;
+function stFrees(c, keep) {
+  if (!c.items) return c.bytes || 0;
+  const n = Math.max(0, c.items.length - Math.max(c.keep_min || 0, keep));
+  return c.items.slice(0, n).reduce((a, it) => a + (it.bytes || 0), 0) + c.items.slice(n).reduce((a, it) => a + (it.compress || 0), 0);
+}
+function stKeep(action) {
+  const c = ((stData && stData.cleanables) || []).find(x => x.action === action) || {}, el = $(`[data-st-keep="${action}"]`);
+  return el ? Math.max(c.keep_min || 0, parseInt(el.value, 10) || 0) : null;
+}
+function stUpdate() {
+  let tot = 0, n = 0;
+  for (const c of (stData && stData.cleanables) || []) {
+    const cb = $(`[data-st-opt="${c.action}"]`), cell = $(`[data-st-szof="${c.action}"]`);
+    if (!cb || !cell) continue;
+    const b = stFrees(c, stKeep(c.action));
+    cell.textContent = b > 0 ? fmtBytes(b) : c.action === "git_gc" ? (c.count ? "compacts" : "nothing") : "nothing";
+    if (cb.checked) { tot += b; n++; }
+  }
+  const sum = $("#st-clean-sum"), go = $("#st-clean-go");
+  if (sum) sum.textContent = n ? `${n} selected · frees about ${fmtBytes(tot)}` : "Nothing selected";
+  if (go) go.disabled = !n;
+}
+document.addEventListener("input", (e) => { if (e.target.closest && e.target.closest("#storage-body [data-st-opt], #storage-body [data-st-keep]")) stUpdate(); });
+document.addEventListener("change", (e) => { if (e.target.closest && e.target.closest("#storage-body [data-st-opt]")) stUpdate(); });
 $("#storage-refresh")?.addEventListener("click", () => openStorageModal(true));
 $("#storage-close")?.addEventListener("click", () => $("#storage-dlg").close());
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-open-storage],[data-st-clean],[data-st-reveal],[data-st-ask-clean],#st-budget-save");
+  const b = e.target.closest("[data-open-storage],#st-clean-go,[data-st-reveal],[data-st-ask-clean],#st-budget-save");
   if (!b) return;
   if (b.dataset.openStorage) { openStorageModal(false); return; }
   if (b.id === "st-budget-save") {
@@ -520,16 +551,23 @@ document.addEventListener("click", async (e) => {
     }
     return;
   }
-  if (b.dataset.stClean) {
-    const act = b.dataset.stClean;
-    if (b.dataset.stDanger && !await ask({title: "Force-remove retired team checkout(s)?",
-      body: "<p>These inactive team folders still have untracked files or unmerged changes. Step reports are archived first, but untracked outputs inside those worktrees will be deleted permanently.</p>",
-      ok: "Remove anyway", danger: true})) return;
+  if (b.id === "st-clean-go") {
+    const kinds = new Map(((stData && stData.cleanables) || []).map(c => [c.action, c]));
+    const picks = [...document.querySelectorAll("#storage-body [data-st-opt]:checked")].map(cb => {
+      const k = stKeep(cb.dataset.stOpt);
+      return k == null ? {action: cb.dataset.stOpt} : {action: cb.dataset.stOpt, keep: k};
+    });
+    if (!picks.length) return;
+    const items = picks.map(p => `<li>${esc((kinds.get(p.action) || {}).label || p.action)}${p.keep != null ? `, keeping the newest ${p.keep}` : ""}</li>`).join("");
+    const forced = picks.some(p => (kinds.get(p.action) || {}).danger)
+      ? "<p><strong>Retired checkouts with files of their own:</strong> their step reports are archived first, but anything else only in those folders is deleted.</p>" : "";
+    if (!await ask({title: "Delete these for good?", body: `<ul>${items}</ul>${forced}<p>This can't be undone. Your project's own files and experiment outputs aren't touched.</p>`,
+      ok: "Delete", danger: true})) return;
     b.disabled = true;
-    const busy = $("#storage-busy"); busy.className = "busy"; busy.textContent = "Cleaning…";
-    const r = await post("/api/storage", {repo: SEL, op: "clean", action: act});
-    if (r.ok && r.storage) { renderStorageModal(r.storage); busy.textContent = ""; toast(r.msg || "Cleaned"); refreshProject(); }
-    else { b.disabled = false; busy.className = "busy err"; busy.textContent = r.msg || "Cleanup failed."; }
+    const busy = $("#storage-busy"); busy.className = "busy"; busy.textContent = "Deleting…";
+    const r = await post("/api/storage", {repo: SEL, op: "clean_many", picks});
+    if (r.ok && r.storage) { renderStorageModal(r.storage); busy.textContent = ""; toast(r.freed_bytes ? `Freed ${fmtBytes(r.freed_bytes)}` : "Done"); refreshProject(); if (typeof loadCodeStats === "function") loadCodeStats(true); }
+    else { b.disabled = false; busy.className = "busy err"; busy.textContent = r.msg || "Couldn't delete them."; }
   }
 });
 $("#settings-form")?.addEventListener("submit", async (e) => {
@@ -586,7 +624,7 @@ async function exportSnapshot() {
   const ok = await ask({title: `Export a snapshot of ${r.name}?`, wide: true, ok: "Save to Downloads", body: `
     <p>It's one file (${mb}) that opens in any recent web browser, with nothing to install. Whoever opens it can look around but can't change or run anything.</p>
     <p><strong>It includes</strong></p><ul>${has.map(x => `<li>${x}</li>`).join("")}</ul>
-    <p><strong>It leaves out</strong> the agents and their terminals, the Advisor and its conversations, the Code tab and source code${r.code ? ` (including ${n(r.code, "file", "files")} the record points to)` : ""}, search, and this computer's file paths.</p>
+    <p><strong>It leaves out</strong> the agents and their terminals, the Advisor and its conversations, the File Explorer and source code${r.code ? ` (including ${n(r.code, "file", "files")} the record points to)` : ""}, search, and this computer's file paths.</p>
     ${r.images_left ? `<p>${n(r.images_left, "image was", "images were")} left out because the images together would be too big.</p>` : ""}
     ${r.size > 20e6 ? `<p>That's bigger than many email services accept (often 20 to 25 MB), so you may need to share it another way.</p>` : ""}
     <p class="hint">Anyone who gets the file can read all of this and pass it on. Once it's sent, you can't take it back.</p>`});
@@ -699,6 +737,7 @@ function renderProject() {
   if (VIEW === "slides") { if (slRepo !== SEL) loadSlides(true); else if (SL) renderSlides(); }
   if (VIEW === "viz" && typeof vzRepo !== "undefined" && vzRepo !== SEL) loadViz(true);
   if (VIEW === "code" && typeof cdRepo !== "undefined" && cdRepo !== SEL) loadCodeTree(true);
+  else if (VIEW === "code" && typeof renderCodeTop === "function") renderCodeTop();
   if (VIEW === "overview" && fdRepo !== SEL) { loadFeed(true); loadBriefing(true); }
 }
 let refreshing = false;

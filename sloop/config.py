@@ -70,6 +70,10 @@ FAST_CRASH_SEC = 15                # turn finishing faster than this without out
 HEADLESS_REVIEWERS = False         # run step/checkpoint reviews headless (codex exec / claude -p) instead of in panes
 ISOLATE_LEAD_TEAM = False          # run team t1 in its own git worktree instead of the main checkout
 TEAM_LOCAL_REPLAN = True           # replan a finished team locally when another team is mid-long-turn
+CLEANUP_SUGGEST = True             # suggest a code cleanup in Requests when a milestone is done or the code grew
+CLEANUP_GROWTH = 0.5               # ... by this fraction since the last cleanup (or the run's start)
+CLEANUP_MIN_LINES = 2000           # never suggest one for less code than this
+CLEANUP_STEPS = {"light": 2, "thorough": 4}  # steps a cleanup gets before the checkpoint that ends it
 RESET_AT_CHECKPOINT = False        # legacy: force hard context clear on all team roles at every checkpoint
 PLANNER_COMPACT_CHECKPOINTS = 8    # soft-compact planner every N checkpoints where supported (0 = off)
 PLANNER_RESET_CHECKPOINTS = 16     # hard-reset planner every N checkpoints (0 = off)
@@ -313,6 +317,7 @@ EDITABLE_KEYS = (
     "HEADLESS_REVIEWERS",
     "ISOLATE_LEAD_TEAM",
     "TEAM_LOCAL_REPLAN",
+    "CLEANUP_SUGGEST",
     "SHARE_INTO_TEAMS",
     "TYPING_HOLD_SEC",
     "TURN_NOTIFY_MIN",
@@ -1525,7 +1530,8 @@ RULE_FILES = {"everyone": "everyone.md", "writing": "writing.md", "planner": "pl
               "bugs": "bug-reviewer.md", "science": "science-reviewer.md", "claims": "claims.md",
               "milestones": "milestones.md", "goals_milestones": "objective-and-milestones.md", "reporter": "reporter.md",
               "slides_story": "slides-story.md", "slides_review": "slides-review.md", "slides_lint": "slides-lint.md",
-              "plain": "plain.md", "setup": "setup.md", "swarm": "swarm.md"}
+              "plain": "plain.md", "setup": "setup.md", "swarm": "swarm.md",
+              "cleanup": "cleanup.md"}
 ORDER_ACTIONS = ("stop", "pause", "notify", "checkpoint")
 ORDER_EVENTS = ("next_checkpoint", "directive_done", "step_done", "milestone_done")
 EVENT_TEXT = {"next_checkpoint": "at the next checkpoint", "directive_done": "when a team next finishes its directive",

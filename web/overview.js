@@ -513,6 +513,18 @@ function renderRequests(s) {
     want.push(["e:" + t.id, `<div class="rhead"><mark>${esc(teamName(t.id))} stopped because of an error</mark></div>
       <p>${esc(t.error)}</p><p class="hint">Check its agents' terminals and the activity log, then resume.</p>
       <div class="row end"><button class="primary" data-resume="1">Resume</button></div>`]);
+  // least urgent last: a suggested code cleanup (Sloop's own, not an agent's)
+  const cs = s.cleanup && s.cleanup.suggest;
+  if (cs) {
+    const ms = cs.milestones || [], n = (x) => Number(x || 0).toLocaleString();
+    const msTxt = !ms.length ? "" : ms.length === 1 ? `Milestone ${ms[0]} is done, so the code behind it is settled. `
+      : `Milestones ${ms.slice(0, -1).join(", ")} and ${ms[ms.length - 1]} are done, so the code behind them is settled. `;
+    const since = {cleanup: "since the last cleanup", dismissed: "since you last put a cleanup off"}[cs.base_why] || "since this run started";
+    want.push(["cl:" + Math.round(cs.at || 0), `<div class="rhead"><mark>Clean up the code?</mark></div>
+      <p>${esc(msTxt)}The code has grown from ${n(cs.base_lines)} to ${n(cs.lines)} lines ${since}.</p>
+      <p class="hint">A cleanup deletes code nothing uses, retires old versions and finished experiments, and makes the code easier to read, without changing what it computes. It takes a few hours of agent time.</p>
+      <div class="row end"><button data-cleanup-later="1">Not now</button><button class="primary" data-cleanup-open="1">Choose options…</button></div>`]);
+  }
   const keys = new Set(want.map(w => w[0]));
   for (const el of [...box.children]) if (!keys.has(el.dataset.key)) el.remove();
   let prev = null;

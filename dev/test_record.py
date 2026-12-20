@@ -74,6 +74,7 @@ def unit(code: Path) -> None:
     H = load(code / "herdr_loop.py", "hl_new")
     interrupted_steps(H)
     codex_sandbox(H)
+    cleanup_unit(H)
     terminal_prompts(H)
     blocked_agents(H)
     trust_questions(H)
@@ -818,6 +819,18 @@ def unit(code: Path) -> None:
         check(c_run["compressed"] == ["run-20261201-1200"] and (run_old / "NOTEBOOK.md").exists()
               and (run_old / "files.tar.gz").exists() and not (run_old / "steps").exists(),
               f"compress_uncompressed_runs packs bulky dirs while keeping NOTEBOOK.md directly readable ({c_run})")
+        sv = next(c for c in H.storage_scan(stmp, force=True, active_teams=set())["cleanables"]
+                  if c["action"] == "old_slide_versions")
+        check(len(sv["items"]) == 8 and sv["keep"] == 5 and sv["keep_min"] == 2
+              and sv["bytes"] == sum(it["bytes"] for it in sv["items"][:3]),
+              f"the scan sizes each slide version, so the dialog can price any keep count ({sv['bytes']}, {len(sv['items'])})")
+        r_sl = H.storage_clean_many(stmp, [{"action": "old_slide_versions", "keep": 7}], active_teams=set())
+        check(r_sl["ok"] and len(list(sv_dir.glob("v*.html"))) == 7 and (sv_dir / "v002.html").exists(),
+              "several cleanups run together, each keeping the newest N it was given")
+        H.storage_clean_many(stmp, [{"action": "old_slide_versions", "keep": 0}], active_teams=set())
+        check(len(list(sv_dir.glob("v*.html"))) == 2, "slide versions never go below 2, whatever keep count is sent")
+        for i in range(1, 9):
+            (sv_dir / f"v{i:03d}.html").write_text(f"<section>v{i}</section>\n" * 50)
         r_sl = H.storage_clean(stmp, "old_slide_versions", active_teams=set())
         check(r_sl["ok"] and len(list(sv_dir.glob("v*.html"))) == 5,
               "old_slide_versions cleanup keeps the 5 newest slide versions")
@@ -2609,7 +2622,7 @@ def unit(code: Path) -> None:
             "agent_of", "active_teams", "R", "header", "directive_label", "record_lines", "record_part",
             "rule_lines", "orders_block", "write_block", "coder_card", "turn", "cp_apply", "cp_planner",
             "local_replan_team", "local_replan_card", "new_team_state", "add_team", "role_spec",
-            "reminder", "last_tag",
+            "reminder", "last_tag", "code_base",
         ):
             setattr(FakeCtxLoop, mname, getattr(H.Loop, mname))
 
@@ -2864,6 +2877,70 @@ def codex_sandbox(H):
         finally:
             cfg._CODEX_PROFILE_OK.clear()
             cfg._CODEX_PROFILE_OK.update(saved)
+
+
+def cleanup_unit(H):
+    """How much code a project has, when a cleanup is suggested, and how the checkpoint that starts one rearranges the
+    plan and briefs the cleanup team."""
+    cfg, C = sys.modules["sloop.config"], sys.modules["sloop.cleanup"]
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        files = {"src/a.py": 100, "web/b.js": 50, "research/x.py": 40, ".herdr-loop/y.py": 40, "vendor/lib/z.js": 40,
+                 "data/d.csv": 40, "notes.md": 40}
+        for f, n in files.items():
+            (repo / f).parent.mkdir(parents=True, exist_ok=True)
+            (repo / f).write_text("".join(f"x{i}\n" for i in range(n)))
+        g = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout  # noqa: E731
+        g("init", "-q", "-b", "main")
+        g("add", "-A", "-f")
+        g("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "one")
+        first = g("rev-parse", "HEAD").strip()
+        (repo / "src" / "c.py").write_text("y\n" * 30)
+        g("add", "-A")
+        g("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "two")
+        now, then = C.code_size(repo, top=2), C.code_size(repo, first)
+        check(now["lines"] == 180 and now["files"] == 3 and now["biggest"][0] == {"path": "src/a.py", "lines": 100}
+              and then == {"lines": 150, "files": 2},
+              f"code size counts tracked source files only, now and at an earlier commit ({now}, {then})")
+        check(C.code_size(Path(tmp) / "nope") == {}, "a folder that isn't a repository has no code size")
+    saved = {k: getattr(cfg, k) for k in ("CLEANUP_SUGGEST", "CLEANUP_GROWTH", "CLEANUP_MIN_LINES")}
+    try:
+        cfg.CLEANUP_SUGGEST, cfg.CLEANUP_GROWTH, cfg.CLEANUP_MIN_LINES = True, 0.5, 2000
+        base = {"lines": 2000, "why": "cleanup", "at": 1.0}
+        grown = C.suggestion({"lines": 3000, "files": 9}, base)
+        check(grown and grown["why"] == "growth" and grown["base_lines"] == 2000 and grown["base_why"] == "cleanup",
+              "a cleanup is suggested once the code grew by half since the last one")
+        check(C.suggestion({"lines": 2300}, base) is None
+              and (C.suggestion({"lines": 2300}, base, ["M2"]) or {}).get("milestones") == ["M2"]
+              and C.suggestion({"lines": 2100}, base, ["M2"]) is None,
+              "a finished milestone suggests one when the code grew a tenth, and not before")
+        check(C.suggestion({"lines": 1500}, {"lines": 100}) is None, "small projects never get one suggested")
+        cfg.CLEANUP_SUGGEST = False
+        check(C.suggestion({"lines": 9000}, base, ["M2"]) is None, "suggestions can be switched off")
+    finally:
+        for k, v in saved.items():
+            setattr(cfg, k, v)
+    ws = [("baseline", "baseline", "b"), ("cleanup", "cleanup", "c"), ("ablation", "ablation", "a")]
+    paused, note = C.plan_workstreams(ws, "pause", {"ablation"})
+    check([w[0] for w in paused] == ["cleanup", "ablation"] and "baseline" in note,
+          "pausing the other teams keeps only the cleanup (first, for team t1) and a team that's running a swarm")
+    kept, _ = C.plan_workstreams(ws, "keep")
+    fallback, note = C.plan_workstreams(ws[:1], "pause")
+    check([w[0] for w in kept] == ["cleanup", "baseline", "ablation"]
+          and fallback[0][0] == "cleanup" and "### Objective" in fallback[0][2] and len(fallback) == 1
+          and "standard" in note,
+          "other teams keep working when asked, and a plan without the cleanup gets the standard one")
+    cl = {"size": "thorough", "others": "keep", "note": "keep the plots", "cp": 3, "team": "t1", "lines_before": 9000}
+    d = C.directive_lines(cl, {"lines": 8000, "files": 40, "biggest": [{"path": "big.py", "lines": 3000}]},
+                          {"lines": 6000, "why": "run"}, "RULES-TEXT", ["src/a.py"])
+    check("RULES-TEXT" in d and "including step 6" in d and "cleanup gets 4." in d and "keep the plots" in d
+          and "`src/a.py`" in d and "`big.py` (3,000)" in d and "6,000 at the start of this run" in d,
+          "the cleanup's directive carries the rules, its scope and steps, the human's note and the cited files")
+    pl = "\n".join(C.planner_lines(dict(cl, others="pause", size="light"), {"lines": 1}, {"lines": 1}, "R"))
+    end = "\n".join(C.planner_end_lines(cl, {"lines": 8000}))
+    check("write no other workstream" in pl and "sized for 2 steps" in pl and "c03" in end and "9,000" in end
+          and "paused teams" not in end,
+          "the planner is told how to plan a cleanup, and to wrap it up at the checkpoint after")
 
 
 def terminal_prompts(H):
@@ -3754,6 +3831,63 @@ def run_reliability_and_worktree(tmp: Path, code: Path, py: str) -> None:
         r.stop()
 
 
+def run_cleanup(tmp: Path, code: Path, py: str) -> None:
+    print("code cleanups: asked for, planned, paused teams, steps, ended", flush=True)
+    rules = {
+        "planner:c0": "PLAN:baseline=M1",
+        "planner:c1": "PLAN:baseline=M1,ablation=M2",
+        "planner:c2": "PLAN:baseline=M1,ablation=M2",   # no cleanup in the plan: team t1 gets the standard one
+        "planner:c3": "PLAN:baseline=M1,ablation=M2",
+        "planner:c4": "PLAN:cleanup=none,ablation=M2",  # the planner writes it, without a milestone
+    }
+    r = Run(tmp, code, "k", py, rules, record=True)
+    r.start(every=3)
+    p = r.proj
+    try:
+        check(r.wait(r"c01 done", 120), "the run reaches its first re-plan")
+        st = r.state()
+        check(isinstance(((st.get("cleanup") or {}).get("size") or {}).get("lines"), int),
+              "the dashboard has the code's size from the last checkpoint")
+        out = r.send("cleanup", json.dumps({"size": "light", "others": "pause", "note": "keep the plots"}))
+        again = r.send("cleanup", json.dumps({}))
+        check(out.get("ok") and not again.get("ok") and (r.state().get("cleanup") or {}).get("now", {}).get("status")
+              == "queued", "asking for a cleanup queues one and asks for a checkpoint; a second is refused")
+        check(r.wait(r"c02 done", 120), "the checkpoint the cleanup asked for runs")
+        st = r.state()
+        teams = {t["id"]: t for t in st.get("teams") or []}
+        card = text(p / ".herdr-loop" / "checkpoints" / "c02" / "planner.task.md")
+        directive = text(p / ".herdr-loop" / "DIRECTIVE.md")
+        check("### Code cleanup (the human asked for one)" in card and "write no other workstream" in card,
+              "the planner's task card asks it to plan the cleanup and pause the other teams")
+        check(teams.get("t1", {}).get("workstream") == "cleanup" and "t2" not in {
+            t["id"] for t in st.get("teams") or [] if t.get("active", True)},
+              f"team 1 does the cleanup and team 2 waits ({ {k: v.get('workstream') for k, v in teams.items()} })")
+        check("## How to do this cleanup" in directive and "keep the plots" in directive
+              and "cleanup gets 2." in directive and "standard one" in text(r.log),
+              "the cleanup's directive has the rules, its steps and the human's note (the standard cleanup here)")
+        check("don't name one of the milestones" not in text(r.log),
+              "the cleanup workstream isn't asked to name a milestone")
+        check(r.wait(r"the code cleanup used its 2 steps", 120) and r.wait(r"c03 done", 120),
+              "the cleanup ends at a checkpoint once its steps are used")
+        st = r.state()
+        cl = st.get("cleanup") or {}
+        teams = {t["id"]: t for t in st.get("teams") or []}
+        check(cl.get("now") is None and (cl.get("last") or {}).get("cp_end") == 3
+              and "### The code cleanup has ended" in text(p / ".herdr-loop" / "checkpoints" / "c03" / "planner.task.md")
+              and teams.get("t2", {}).get("workstream") == "ablation",
+              "after it, the planner wraps it up and team 2 gets its work back")
+        out = r.send("cleanup", json.dumps({"size": "thorough", "others": "keep"}))
+        check(out.get("ok") and r.wait(r"c04 done", 120), "a second cleanup can be asked for once the first ended")
+        st = r.state()
+        teams = {t["id"]: t for t in st.get("teams") or []}
+        directive = text(p / ".herdr-loop" / "DIRECTIVE.md")
+        check(teams.get("t1", {}).get("workstream") == "cleanup" and teams.get("t2", {}).get("workstream") == "ablation"
+              and "including step 6" in directive and "## How to do this cleanup" in directive,
+              "with the other teams kept working, the planner's own cleanup workstream goes to team 1 beside them")
+    finally:
+        r.stop()
+
+
 def swarm_unit(H, code: Path) -> None:
     print("swarm unit checks", flush=True)
     # 1. Explorer model strategy: diverse_frontier round-robins across installed frontier CLIs, auto-falls back when 1 CLI
@@ -4033,6 +4167,7 @@ def main() -> int:
         run_without_record(tmp, code, args.python)
         run_reliability_and_worktree(tmp, code, args.python)
         run_swarm_lifecycle(tmp, code, args.python)
+        run_cleanup(tmp, code, args.python)
     finally:
         if args.keep:
             print(f"kept {tmp}")

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import config as cfg
 from .gitops import dirty, git, git_head, is_git
+from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
 from .heavy_lock import machine_specs_summary
 from .prompts import marker_lines, rules_dir
 from .record import placed_claims
@@ -504,6 +505,14 @@ class CardsMixin:
                      "empty, append concise JSON lines for those prior experiments (with `\"team\": \"prior\"`, "
                      "`\"step\": 0`, and their actual commit/metrics/artifact paths) so the Experiments view starts "
                      "populated."] if not pw.get("has_results") else []), ""]
+        cl = self.st.get("code_cleanup")
+        if cl and cl.get("status") == "queued":
+            with self.lock:
+                cl["planned_at"] = k  # this checkpoint starts it (see cp_apply)
+                self.save()
+            L += cleanup_planner_lines(cl, code_size(self.repo, top=8), self.code_base(), self.rules.get("cleanup", ""))
+        elif cl and cl.get("status") == "running" and cl.get("cp") != k:
+            L += cleanup_end_lines(cl, code_size(self.repo))
         dn = disk_notice_for_agent(self.repo)
         if dn:
             L += [dn, ""]

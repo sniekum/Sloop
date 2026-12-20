@@ -26,6 +26,8 @@ from .plain import generate_plain, is_plain_busy, read_live_plain_settings, rewr
 from .cards import CardsMixin
 from .phone import agent_name
 from .swarm import SwarmMixin, parse_swarm_spec
+from .cleanup import (SIZES as CLEANUP_SIZES, cited_files, code_size, directive_lines as cleanup_directive,
+                      is_cleanup, plan_workstreams as cleanup_workstreams, suggestion as cleanup_suggestion)
 from .gitops import (
     add_git_exclude,
     commit_paths,
@@ -153,6 +155,7 @@ class Loop(CardsMixin, SwarmMixin):
         self.starting = False
         self.st.setdefault("review_errors", [])
         self.st.setdefault("review_error_seq", 0)
+        self.done_now: list = []           # milestones the current checkpoint marked done (a cleanup's cue)
         self.brief_wake = threading.Event()
         self.brief_trigger = ""
         self.brief_proc = None
@@ -1690,6 +1693,7 @@ class Loop(CardsMixin, SwarmMixin):
             self.p.findings.write_text("".join(json.dumps(f) + "\n" for f in findings.values()))
         was = {m["id"]: m.get("status") for m in parse_milestones(ms_old)}
         newly_done = [m["id"] for m in parse_milestones(ms_text) if m.get("status") == "done" and was.get(m["id"]) != "done"]
+        self.done_now = newly_done
         if decisions:
             with self.p.decisions.open("a") as f:
                 f.writelines(json.dumps(d) + "\n" for d in decisions)
@@ -2442,8 +2446,13 @@ class Loop(CardsMixin, SwarmMixin):
                     h["malformed_streak"][role] = 0
             if t["steps_since_cp"] >= self.N:
                 reasons.append(f"scheduled (every {self.N} steps)")
+            cl = self.st.get("code_cleanup") or {}
+            cleaning = cl.get("status") == "running" and cl.get("team") == tid
+            if cleaning and t["steps_since_cp"] >= cl.get("steps", 2) and t["steps_since_cp"] < self.N:
+                reasons.append(f"the code cleanup used its {cl.get('steps', 2)} steps")
             local_only_done = (
                 cfg.TEAM_LOCAL_REPLAN
+                and not cleaning  # a cleanup ends at a checkpoint, where the paused teams get their work back
                 and not self.st.get("checkpoint")
                 and len(self.active_teams()) > 1
                 and reasons == ["the coder reports its directive is done"]
@@ -2772,8 +2781,9 @@ class Loop(CardsMixin, SwarmMixin):
 
     def plan_milestones_problem(self):
         known = {m["id"] for m in self.milestones()}
-        bad = [name for _, name, body in parse_plan(read_text(self.p.plan))
-               if plan_milestone(body) not in known]
+        cleaning = bool(self.st.get("code_cleanup"))  # the cleanup workstream advances no milestone
+        bad = [name for slug, name, body in parse_plan(read_text(self.p.plan))
+               if plan_milestone(body) not in known and not (cleaning and is_cleanup(slug))]
         return (f"these workstreams don't name one of the milestones ({', '.join(sorted(known))}): "
                 + ", ".join(bad)) if bad else None
 
@@ -2791,6 +2801,7 @@ class Loop(CardsMixin, SwarmMixin):
     def cp_apply(self, k: int) -> None:
         cp = self.st["checkpoint"]
         v = cp.get("plan_value", "CONTINUE")
+        self.done_now = []
         applied = self.apply_record(k)
         tag = None
         commit = None
@@ -2802,9 +2813,20 @@ class Loop(CardsMixin, SwarmMixin):
             except RuntimeError as e:
                 self.ev(f"couldn't tag the checkpoint: {e}")
                 tag = None
+        # A cleanup the planner was asked to plan in this checkpoint starts now; one already running ends now.
+        now, base = code_size(self.repo, top=8), self.code_base()
+        cl = self.st.get("code_cleanup")
+        ending = bool(cl and cl.get("status") == "running" and cl.get("cp") != k)
+        starting = bool(cl and cl.get("status") == "queued" and cl.get("planned_at") == k and v != "COMPLETE")
         assigned = {}
         if v != "COMPLETE":
-            ws = parse_plan(read_text(self.p.plan))[: self.max_teams()]
+            ws = parse_plan(read_text(self.p.plan))
+            if starting:
+                swarming = {t.get("workstream") for t in self.st["teams"].values() if t.get("active") and t.get("swarm")}
+                ws, note = cleanup_workstreams(ws, cl.get("others"), swarming)
+                if note:
+                    self.ev(f"c{k:02d}: {note}")
+            ws = ws[: self.max_teams()]
             if ws:
                 assigned[cfg.LEAD] = ws[0]
                 by_ws = {t.get("workstream"): tid for tid, t in self.st["teams"].items() if tid != cfg.LEAD}
@@ -2845,6 +2867,8 @@ class Loop(CardsMixin, SwarmMixin):
                 if others:
                     text += ("\n## Other workstreams running in parallel\nStay out of their areas unless your directive "
                              "says otherwise.\n" + "\n".join(others) + "\n")
+                if starting and tid == cfg.LEAD:
+                    text += cleanup_directive(cl, now, base, self.rules.get("cleanup", ""), cited_files(self.repo))
                 if self.is_isolated(tid):
                     self.ensure_clone(tid)
                 self.loop_dir(tid).mkdir(parents=True, exist_ok=True)
@@ -2911,6 +2935,29 @@ class Loop(CardsMixin, SwarmMixin):
             self.st["plan_no"] = k + 1
             self.st["planner_health"] = new_health()
             self.st["checkpoint"] = None
+            if ending:
+                self.st.setdefault("cleanups", []).append({**cl, "status": "done", "cp_end": k, "ended": time.time(),
+                                                           "lines_after": now.get("lines"),
+                                                           "files_after": now.get("files")})
+                self.st["code_cleanup"] = cl = None
+                if now:
+                    self.st["code_base"] = {"lines": now["lines"], "files": now["files"], "why": "cleanup",
+                                            "at": time.time()}
+                self.ev(f"c{k:02d}: the code cleanup ended")
+            if starting:
+                cl.update(status="running", cp=k, team=cfg.LEAD, steps=cfg.CLEANUP_STEPS.get(cl.get("size"), 2),
+                          lines_before=now.get("lines"), files_before=now.get("files"), started=time.time())
+            elif cl and v == "COMPLETE":
+                self.st["code_cleanup"] = cl = None
+                self.ev(f"c{k:02d}: the run is complete, so the code cleanup that was asked for won't run")
+            if now:
+                self.st["code_size"] = {**now, "at": time.time(), "cp": k}
+            if not (cl or ending or v == "COMPLETE" or self.st.get("cleanup_suggest")):
+                sug = cleanup_suggestion(now, base, self.done_now)
+                if sug:
+                    self.st["cleanup_suggest"] = sug
+                    self.ev(f"c{k:02d}: suggesting a code cleanup ({sug['why']}: {base.get('lines')} -> "
+                            f"{sug['lines']} lines)")
             if v == "COMPLETE":
                 self.st["phase"] = "done"
             self.save()
@@ -2944,6 +2991,21 @@ class Loop(CardsMixin, SwarmMixin):
             if unmerged:
                 self.alert("Some parallel work was never merged because of conflicts; it's on branch(es) "
                            + ", ".join(unmerged) + " in your repo. Merge them by hand if you want them.")
+        cl = self.st.get("code_cleanup")
+        if cl and cl.get("status") == "queued" and not self.st.get("checkpoint"):  # asked for after the planner's task
+            self.request_checkpoint("you asked for a code cleanup")
+
+    def code_base(self) -> dict:
+        """What the code's size is compared with to suggest a cleanup: its size at the last cleanup (or when the human
+        last put one off), else at the start of this run."""
+        b = self.st.get("code_base")
+        if not b:
+            first = next((c for c in self.st["checkpoints"] if c.get("commit")), None)
+            size = (code_size(self.repo, first["commit"]) if first else {}) or code_size(self.repo)
+            b = {**size, "why": "run", "at": first["at"] if first else time.time()}
+            if size:
+                self.st["code_base"] = b
+        return b
 
     def do_rollback(self, cp: dict) -> None:
         k = cp.get("rollback_to")
@@ -3663,6 +3725,9 @@ class Loop(CardsMixin, SwarmMixin):
                            for aid, ts in self.st["tells"].items() if aid in self.agents for i, t in enumerate(ts)]
             s["blocked"] = sorted(self.blocked)
             s["blocked_info"] = [dict({k: v for k, v in (self.blocked_info.get(b) or {}).items() if k != "read"}, agent=b) for b in s["blocked"]]
+            s["cleanup"] = {"now": self.st.get("code_cleanup"), "suggest": self.st.get("cleanup_suggest"),
+                            "size": self.st.get("code_size"), "base": self.st.get("code_base"),
+                            "last": (self.st.get("cleanups") or [None])[-1]}
             s["slides"] = {
                 "busy": self.deck_busy, "stage": self.deck_stage, "reviewer": self.deck_reviewer,
                 "queued": len(self.st.get("deck_requests", [])),
@@ -3737,6 +3802,30 @@ class Loop(CardsMixin, SwarmMixin):
             elif cmd == "checkpoint":
                 self.request_checkpoint(" ".join(args).strip() or "the human asked for one")
                 yield ok("A checkpoint will run after the teams' current steps.")
+            elif cmd == "cleanup":  # cleanup <json {size, others, note}>: a code cleanup, planned at a checkpoint now
+                spec = json.loads(" ".join(args)) if args else {}
+                if self.st.get("phase") == "done":
+                    raise ValueError("this run is finished")
+                if self.st.get("code_cleanup"):
+                    raise ValueError("a code cleanup is already planned or running")
+                with self.lock:
+                    self.st["code_cleanup"] = {
+                        "status": "queued", "size": spec.get("size") if spec.get("size") in CLEANUP_SIZES else "light",
+                        "others": "keep" if spec.get("others") == "keep" else "pause",
+                        "note": str(spec.get("note") or "").strip()[:2000], "asked": time.time()}
+                    self.st["cleanup_suggest"] = None
+                    self.save()
+                self.request_checkpoint("you asked for a code cleanup")
+                yield ok("A checkpoint after the teams' current steps plans the cleanup.")
+            elif cmd == "cleanup_dismiss":  # "Not now" on a suggested cleanup: ask again once the code grows from here
+                with self.lock:
+                    sug = self.st.get("cleanup_suggest")
+                    self.st["cleanup_suggest"] = None
+                    if sug:
+                        self.st["code_base"] = {"lines": sug.get("lines"), "files": sug.get("files"),
+                                                "why": "dismissed", "at": time.time()}
+                    self.save()
+                yield ok("Sloop will ask again once a milestone is done or the code has grown more.")
             elif cmd == "say":
                 text = " ".join(args).strip()
                 if not text:

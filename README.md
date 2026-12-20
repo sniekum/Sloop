@@ -29,7 +29,7 @@ Sloop is built around those problems:
   - **Overview Slides:** a deck that tells the project's story, kept up to date after checkpoints.
   - **Milestones:** the record in plain words, milestone by milestone.
   - **DataViz:** charts and visual explainers built from the project's data, with their sources shown.
-  - **Code:** a read-only browser for the code and commits, linked to the claims and experiments.
+  - **File Explorer:** a read-only browser for the code and commits, linked to the claims and experiments. It's also where you ask for a code cleanup or free up disk space.
   - **Agents:** a live terminal into every agent.
 - **Answers your questions** in the **Research Advisor**, a read-only chat beside every tab.
 - **Shares** a read-only snapshot of a project as one HTML file that opens offline.
@@ -115,8 +115,9 @@ The page for running the project, top to bottom:
   - **Review outages.** If a reviewer crashes or ends without a valid verdict (an expired login or a used-up quota, say), the loop holds that review and shows the end of its terminal, with *Open terminal*, *Retry review*, *Restart agent & retry* and *Proceed single-reviewed once*. It never approves the step by itself.
   - **An agent waiting in its terminal.** The request says in plain words what it's asking, for example whether to install an update or to run a command, and shows the command. If its terminal shows a menu, its options are buttons: click one to choose it there. Sloop checks that the menu hasn't changed since you saw it, and an option that would close the agent's program asks first. When Sloop can't read a menu, the request shows what the terminal shows, with *Open its terminal*.
   - **Fired triggers** (until you press OK) and **a team stopped by an error**.
+  - **A suggested code cleanup**, last: when a milestone is done and the code has grown since the last cleanup, or when it has grown by half (`CLEANUP_SUGGEST`, `CLEANUP_GROWTH`). *Choose options…* opens the cleanup's options (see File Explorer below); *Not now* asks again only after the code grows further.
 - **Project Brief:** a separate model's read-only summary of the run, so it doesn't simply repeat the planner's view. It opens with a one- or two-sentence takeaway, then recent progress, sticking points (including reviewer concerns the planner overruled, and work that went round in circles), and what's coming next. Its **Big picture** drawer places the current work in the project from the top down: the scientific goal, the current milestone, the current subgoal, and progress on it. The brief refreshes after each checkpoint (`BRIEFING_AFTER_CHECKPOINT`) and says which model wrote it and how fresh it is. Switch the model or press *Refresh* right there.
-- **Run health and storage** appear only when there's a problem: single-reviewed steps, a team holding up a checkpoint, a very long turn, or disk space. Sloop warns when free space drops below `DISK_WARN_FREE_GB` (20 GB), pauses the run below `DISK_PAUSE_FREE_GB` (5 GB), and flags a checkpoint that grew the project by more than `DISK_SPIKE_GB` or large files committed to git. *Inspect* (or *Inspect project storage…* in Settings) shows where the space went.
+- **Run health and storage** appear only when there's a problem: single-reviewed steps, a team holding up a checkpoint, a very long turn, or disk space. Sloop warns when free space drops below `DISK_WARN_FREE_GB` (20 GB), pauses the run below `DISK_PAUSE_FREE_GB` (5 GB), and flags a checkpoint that grew the project by more than `DISK_SPIKE_GB` or large files committed to git. *Inspect* (or *Clean up storage…* in the File Explorer) shows where the space went and frees it.
 - **Scheduled triggers** show as small pills you can dismiss, only while one is active. Add them from the header's **Schedule** menu (*Run checkpoint after current steps*, *Pause* or *Stop after next checkpoint*, *Pause* or *Notify after next step*, or *Custom watchpoint…*), from the **When done** menu on a milestone, or by telling the planner (*"stop once the new model beats 90%"*).
 - **Teams:** what every agent is doing right now. When a team waits on a long experiment, you see the live end of its log. Clicking an agent opens its terminal in the **Agents** tab.
 - **Direct the Planner:** tell the planner how to steer, in plain words (*"try approach B in parallel"*, *"stop chasing the last half-point"*). A small receipt under its reply lists exactly what changed, or says nothing did. One-off notes for a team show as chips on that team's card, where you can withdraw them.
@@ -130,7 +131,7 @@ System notifications come only for what needs you: questions, review outages, pr
 ### Research Feed
 
 Below Command Center, and also when no loop is running: every step, checkpoint, question and decision, newest first.
-- **Each step** shows its team and milestone, the coder's summary, *Predicted* and *Observed* side by side for experiments that stated a prediction first, its commits (click one to see it in the Code tab), and the record changes it proposes. A reviewer's verdict shows only when it wasn't OK: asked for changes, off track, skipped or single-reviewed.
+- **Each step** shows its team and milestone, the coder's summary, *Predicted* and *Observed* side by side for experiments that stated a prediction first, its commits (click one to see it in the File Explorer), and the record changes it proposes. A reviewer's verdict shows only when it wasn't OK: asked for changes, off track, skipped or single-reviewed.
 - **Checkpoints** are dividers with the planner's summary and each team's new assignment.
 - **Questions** appear with your answers.
 - **Filters:** a team, a kind of entry, a milestone.
@@ -191,12 +192,20 @@ Charts and visual explainers built on demand from the project's real files, whet
 - **Refresh without a model.** When the source files change, the chart says it's out of date, and *Re-run data* runs the same script again.
 - **Explainers** (interactive diagrams of an idea) are labeled as illustrations. **Export HTML** saves a figure as one offline file, with its caption, caveats and sources.
 
-### Code
+### File Explorer
 
 A read-only browser for the project's code and history.
 - A file tree that respects `.gitignore` and hides secrets such as `.env`, a filename filter, syntax highlighting, line numbers you can click (Shift-click for a range), rendered or source view for Markdown, and each file's commit history.
 - **From the research to the code:** *View code* on a claim, *Code* on an experiment, *View step code* in the Research Feed, and any file or commit link in the app open the files involved, with the changed lines highlighted.
 - **And back:** a file that claims or experiments cite shows *Referenced by* links to them. Data files have *Visualize*, and *Ask Advisor* sends the file, or the lines you selected, to the Research Advisor.
+- **The top line** shows the project's lines of code (its source files in git, not data, notes or vendored libraries) and its size on disk (everything in the folder, git's history and Sloop's files included).
+- **Clean up storage…** shows where the space went (your files, git's history, Sloop's own files, and the largest items) and frees Sloop's own files. Tick what may go, each with the space it frees: finished teams' working copies, old run and step archives and old slide versions (keeping the newest few; you choose how many), old DataViz versions, old logs, and compacting git's history. Two start unticked because what they delete can't come back: finished working copies that still hold files of their own, and compacting git's history, which also deletes the steps a rollback undid. *Delete selected* asks once more, listing what goes. It never touches your project's files or experiment outputs. You can also set a soft disk budget for the project here.
+- **Clean up the code…** asks the loop for a cleanup: Team 1 makes the code easier to read and change, without changing what it computes. It deletes code nothing uses, retires old versions and finished one-off experiments, archives old notes, and makes each file say what it does. You choose:
+  - **How thorough:** *Light* (about 2 steps) or *Thorough*, which also merges code repeated across experiments into shared modules and splits very large files (about 4 steps; `CLEANUP_STEPS`).
+  - **The other teams:** pause them (recommended, so the cleanup doesn't collide with new work) or keep them working.
+  - Anything in particular, in your own words.
+
+  A checkpoint after the teams' current steps plans it: the planner writes the cleanup for Team 1, and Sloop adds the rules in `rules/cleanup.md` and the files the record cites as evidence, which stay where they are. The reviewers check that the tests give the same results and that every claim's evidence still exists. The checkpoint after its steps ends it, and the paused teams pick up again. It takes hours of agent time.
 
 ### Agents
 
@@ -226,7 +235,7 @@ A read-only chat, opened with **Advisor** at the right of the tabs, for understa
 **Export snapshot**, in the header, saves a read-only copy of the project as one HTML file in your Downloads folder, to email or share however you like. It opens offline, with nothing to install, in any recent browser (Chrome, Safari, Edge or Firefox from 2023 on).
 - **What it shows:** the Project Brief and Research Feed, Milestones, the slides (including the Storyline view) and the DataViz charts, as they were when you exported. Whoever opens it can look around but can't change or run anything.
 - **What else is in it:** previews of the files the record points to and of its images. Commits keep their message and list of changed files.
-- **What it leaves out:** the agents, the Advisor, the Code tab and source code, search, the app's token, and your computer's file paths.
+- **What it leaves out:** the agents, the Advisor, the File Explorer and source code, search, the app's token, and your computer's file paths.
 - Before saving, the dialog shows what's in it and how big it is; a typical project is 3 to 5 MB. Anyone who gets the file can read everything in it and pass it on.
 
 ### Settings and models

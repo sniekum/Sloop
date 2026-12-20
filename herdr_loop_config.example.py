@@ -102,6 +102,14 @@ SHARE_INTO_TEAMS = ["data", "datasets", ".venv*", "venv*", "models"]
 # blocking every team for a global checkpoint.
 # TEAM_LOCAL_REPLAN = True
 
+# Code cleanups (the Code tab's "Clean up the code…"). Sloop suggests one in Requests when a milestone is done and the
+# code grew since the last cleanup, or when the code grew by CLEANUP_GROWTH; never below CLEANUP_MIN_LINES lines.
+# A cleanup gets CLEANUP_STEPS steps before the checkpoint that ends it.
+# CLEANUP_SUGGEST = True
+# CLEANUP_GROWTH = 0.5
+# CLEANUP_MIN_LINES = 2000
+# CLEANUP_STEPS = {"light": 2, "thorough": 4}
+
 # Opt-in: run step and checkpoint reviewers via stateless headless CLI calls (codex exec / claude -p / agy -p)
 # instead of persistent herdr terminal panes.
 # HEADLESS_REVIEWERS = False
