@@ -384,9 +384,11 @@ class Loop(CardsMixin, SwarmMixin):
     def start_agent(self, a: Agent, pane: str) -> None:
         ast = self.st["agents"].get(a.id, {})
         args = list(ast["args"]) if ast.get("args") is not None else self.role_args(a.role)
+        extra = cfg.unattended_args(a.kind)  # e.g. no update prompt; not part of started_args (settings_changed)
+        launch = args + (extra if extra and extra[-1] not in args else [])
         cmd = ["agent", "start", a.name, "--kind", a.kind, "--pane", pane, "--timeout", "120000"]
-        if args:
-            cmd += ["--", *args]
+        if launch:
+            cmd += ["--", *launch]
         try:
             herdr(*cmd)
         except HerdrError:

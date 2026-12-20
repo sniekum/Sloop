@@ -3182,6 +3182,13 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
           f"the reporter made a deck and updated it after checkpoints ({len(vs)} versions)")
     starts = [c for c in r.calls() if c.get("cmd") == "agent start" and c["args"][0].endswith("-reporter")]
     check(len(starts) == 1 and "claude" in starts[0]["args"], "the reporter is one agent, of the configured kind")
+    by_kind = {}
+    for c in r.calls():
+        if c.get("cmd") == "agent start" and "--kind" in c["args"]:
+            by_kind.setdefault(c["args"][c["args"].index("--kind") + 1], []).append(c["args"])
+    check(by_kind.get("codex") and all("check_for_update_on_startup=false" in a for a in by_kind["codex"])
+          and not any("check_for_update_on_startup=false" in a for k, al in by_kind.items() if k != "codex" for a in al),
+          f"Codex agents start without their update prompt, and only they get that setting ({sorted(by_kind)})")
     check(text(rd / "slides" / "deck.html").startswith('<section class="slide cover"')
           and "research/slides/deck.html" in r.git("log", "--name-only", "--format=", "--", "research/slides")
           and "research/slides/story.md" in r.git("log", "--name-only", "--format=", "--", "research/slides")

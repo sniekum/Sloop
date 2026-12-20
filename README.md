@@ -64,7 +64,7 @@ Run the installer again if you move the folder or your PATH changes. The app kee
 
 Without the installer, `python3 herdr_loop.py app` works too. It opens in your browser if pywebview isn't installed.
 
-**Settings** live in `herdr_loop_config.py`, which git ignores. Most of them can also be changed in the app's **Settings** dialog. The example file turns off the agents' approval prompts, because an agent waiting for approval stalls its team. Read what each flag allows before you use it.
+**Settings** live in `herdr_loop_config.py`, which git ignores. Most of them can also be changed in the app's **Settings** dialog. The example file turns off the agents' approval prompts, because an agent waiting for approval stalls its team. Read what each flag allows before you use it. For the same reason, Sloop starts Codex agents with its update check off (`check_for_update_on_startup=false`), so they never wait at Codex's update prompt; update Codex yourself from time to time. Claude Code and Antigravity update in the background without asking.
 
 ### herdr versions
 

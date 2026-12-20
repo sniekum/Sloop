@@ -34,6 +34,9 @@ if kind == "agy" and args == ["models"]:
     print("claude-opus-5-5-high\tClaude Opus 5.5 (High)")
     sys.exit(0)
 
+if kind == "codex" and args[-2:] == ["features", "list"]:
+    sys.exit(0)   # Sloop checking that this Codex takes a setting on its command line (config.unattended_args)
+
 model_arg = opt("--model") or opt("-m")
 effort_arg = opt("--effort")
 if not effort_arg and kind == "codex":

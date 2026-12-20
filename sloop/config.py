@@ -144,6 +144,27 @@ _DEFAULT_ROLE_ARGS = {
     "claude": ["--permission-mode", "auto"],
 }
 
+# Flags that keep an unattended agent from stopping at a prompt when it starts. Codex asks whether to update when a
+# new version is out, and waits for an answer; Claude Code and Antigravity update in the background without asking.
+_UNATTENDED_FLAGS = {"codex": ["-c", "check_for_update_on_startup=false"]}
+_UNATTENDED_OK: dict = {}
+
+
+def unattended_args(kind: str) -> list:
+    """`_UNATTENDED_FLAGS` for `kind`, if its installed CLI takes them. Codex refuses settings it doesn't know, and an
+    agent that can't start is worse than one that may ask, so this checks once per process."""
+    flags = _UNATTENDED_FLAGS.get(kind) or []
+    if flags and kind not in _UNATTENDED_OK:
+        try:
+            ok = subprocess.run([kind, *flags, "features", "list"], capture_output=True, stdin=subprocess.DEVNULL,
+                                timeout=30).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        _UNATTENDED_OK[kind] = ok
+        if not ok:
+            log.info("%s doesn't take %s; its agents may stop at an update prompt", kind, " ".join(flags))
+    return list(flags) if _UNATTENDED_OK.get(kind) else []
+
 # Settings the app's Settings dialog and inline model pickers may safely inspect and edit (Mac-only)
 EDITABLE_KEYS = (
     "PLANNER_MODEL",
