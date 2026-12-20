@@ -174,6 +174,51 @@ def unattended_args(kind: str) -> list:
     return list(flags) if _UNATTENDED_OK.get(kind) else []
 
 
+# Codex's workspace-write sandbox keeps every .git read-only, and a worktree's git folder (outside its checkout) too,
+# and the rest of the project: a Codex coder or explorer couldn't commit, or queue a heavy run through Sloop's lock in
+# .herdr-loop/locks. Sloop gives such an agent a permission profile instead: the same sandbox, plus write access to
+# its checkout's git folders and the lock folder (checked with `codex sandbox`: commits and the lock work, and other
+# writes outside its folder are still refused). Profiles don't mix with --sandbox, so that flag goes.
+_CODEX_PROFILE_OK: dict = {}
+
+
+def codex_sandbox_args(args: list, cwd, repo) -> list:
+    """`args` for a Codex agent working in `cwd` inside project `repo`, with its workspace-write sandbox widened to
+    the checkout's git folders and the project's lock folder. Any other sandbox setting is left as it is."""
+    args = list(args)
+    at = next((i for i, x in enumerate(args) if x in ("--sandbox", "-s") and args[i + 1:i + 2] == ["workspace-write"]),
+              None)
+    if at is not None:
+        rest = args[:at] + args[at + 2:]
+    elif "--sandbox=workspace-write" in args:
+        rest = [x for x in args if x != "--sandbox=workspace-write"]
+    else:
+        return args
+    locks = Path(repo) / LOOP / "locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    grant = [str(locks.resolve())]
+    r = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        grant += [str(Path(x).resolve()) for x in r.stdout.split() if x]
+    grant = list(dict.fromkeys(grant))
+    profile = ["-c", 'default_permissions="sloop"', "-c", 'permissions.sloop.extends=":workspace"', "-c",
+               "permissions.sloop.filesystem={" + ",".join(f"{json.dumps(p)}=\"write\"" for p in grant) + "}"]
+    if "codex" not in _CODEX_PROFILE_OK:
+        try:
+            ok = subprocess.run(["codex", *profile, "features", "list"], capture_output=True,
+                                stdin=subprocess.DEVNULL, timeout=30).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        _CODEX_PROFILE_OK["codex"] = ok
+        if not ok:
+            log.info("codex doesn't take a permission profile on its command line; its agents get --add-dir instead, "
+                     "which lets them use the run queue but may not let them commit")
+    if _CODEX_PROFILE_OK["codex"]:
+        return rest + profile
+    return args + [x for p in grant for x in ("--add-dir", p)]
+
+
 # Antigravity asks "Do you trust the contents of this project?" the first time it starts in a folder, and waits. Its
 # answers are kept in this file's "trustedWorkspaces" list (a trusted folder doesn't cover the folders inside it), so
 # the loop adds each folder inside a project where it starts an Antigravity agent. SLOOP_AGY_SETTINGS moves it (tests).

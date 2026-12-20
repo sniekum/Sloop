@@ -73,6 +73,7 @@ def unit(code: Path) -> None:
     print("unit checks", flush=True)
     H = load(code / "herdr_loop.py", "hl_new")
     interrupted_steps(H)
+    codex_sandbox(H)
     terminal_prompts(H)
     blocked_agents(H)
     trust_questions(H)
@@ -2804,6 +2805,65 @@ def unit(code: Path) -> None:
         warm_card = cl.coder_card("t1", 3, fresh=False)
         check("Fresh context" not in warm_card and "**New directive" in warm_card and "> ### Objective" in warm_card,
               "warm coder_card with new_directive inlines short DIRECTIVE.md directly")
+
+
+def codex_sandbox(H):
+    """Codex agents in the project get their workspace-write sandbox widened to their checkout's git folders and the
+    run queue's lock folder (a permission profile), so they can commit and queue. Never runs the real codex."""
+    cfg = sys.modules["sloop.config"]
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp) / "proj"
+        repo.mkdir()
+        for a in (["init", "-q", "-b", "main"], ["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q",
+                                                  "--allow-empty", "-m", "init"],
+                  ["worktree", "add", "-q", ".herdr-loop/swarms/w1", "-b", "w1"]):
+            subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True)
+        wt = repo / ".herdr-loop" / "swarms" / "w1"
+        q = lambda path: json.dumps(str(path.resolve())) + '="write"'  # noqa: E731
+        grant = lambda args: next((x for x in args if x.startswith("permissions.sloop.filesystem=")), "")  # noqa: E731
+        saved = dict(cfg._CODEX_PROFILE_OK)
+        try:
+            cfg._CODEX_PROFILE_OK["codex"] = True
+            base = ["--sandbox", "workspace-write", "--ask-for-approval", "never", "--model", "m"]
+            got = cfg.codex_sandbox_args(base, wt, repo)
+            check("workspace-write" not in got and got[:4] == ["--ask-for-approval", "never", "--model", "m"]
+                  and 'default_permissions="sloop"' in got and 'permissions.sloop.extends=":workspace"' in got
+                  and all(q(x) in grant(got) for x in (repo / ".git", repo / ".git" / "worktrees" / "w1",
+                                                       repo / ".herdr-loop" / "locks")),
+                  f"a Codex agent in a worktree may write its git folders and the run queue, and nothing else more ({got})")
+            main = cfg.codex_sandbox_args(["-s", "workspace-write"], repo, repo)
+            check(q(repo / ".git") in grant(main) and "worktrees" not in grant(main) and "-s" not in main,
+                  "one in the main checkout gets the project's git folder")
+            check(cfg.codex_sandbox_args(["--sandbox", "danger-full-access"], wt, repo) == ["--sandbox", "danger-full-access"]
+                  and cfg.codex_sandbox_args(["--model", "m"], wt, repo) == ["--model", "m"],
+                  "any other sandbox setting is left as it is")
+            # start_agent passes them to herdr for a Codex agent in the project; its recorded flags stay the role's
+            L = sys.modules["sloop.loop"]
+            pth = H.Paths(repo)
+            pth.root.mkdir(exist_ok=True)
+            loop = H.Loop(pth, H.base_state("test", repo, "test", None, [], [], 5), None)
+            a = H.Agent("t1.s1", "codex", "explorer", "t1", "x-t1-s1", wt)
+            loop.st["agents"][a.id] = {"name": a.name, "kind": "codex", "role": "explorer", "team": "t1", "args": base}
+            sent, old_herdr, old_ok = [], L.herdr, dict(cfg._UNATTENDED_OK)
+            L.herdr = lambda *x: sent.append(x) or {}
+            cfg._UNATTENDED_OK["codex"] = True  # (so the real codex isn't asked)
+            try:
+                loop.start_agent(a, "p1")
+            finally:
+                L.herdr = old_herdr
+                cfg._UNATTENDED_OK.clear()
+                cfg._UNATTENDED_OK.update(old_ok)
+            cmd = list(sent[0]) if sent else []
+            check(cmd[:2] == ["agent", "start"] and "workspace-write" not in cmd and grant(cmd) == grant(got)
+                  and "check_for_update_on_startup=false" in cmd and loop.st["agents"][a.id]["started_args"] == base,
+                  f"a Codex agent is started with them, and its recorded flags stay its role's ({cmd[-6:]})")
+            cfg._CODEX_PROFILE_OK["codex"] = False
+            fb = cfg.codex_sandbox_args(base, wt, repo)
+            check(fb[:6] == base and fb.count("--add-dir") == 3,
+                  f"a Codex that doesn't take a profile gets the folders as --add-dir ({fb})")
+        finally:
+            cfg._CODEX_PROFILE_OK.clear()
+            cfg._CODEX_PROFILE_OK.update(saved)
 
 
 def terminal_prompts(H):

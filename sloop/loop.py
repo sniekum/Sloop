@@ -394,6 +394,8 @@ class Loop(CardsMixin, SwarmMixin):
         launch = args + (extra if extra and extra[-1] not in args else [])
         if self.in_project(a.cwd):  # the project or a worktree Sloop made in it: don't stop to ask whether to trust it
             cfg.trust_folder(a.kind, a.cwd)
+            if a.kind == "codex":  # and let Codex commit and use the run queue from its sandbox
+                launch = cfg.codex_sandbox_args(launch, a.cwd, self.repo)
         cmd = ["agent", "start", a.name, "--kind", a.kind, "--pane", pane, "--timeout", "120000"]
         if launch:
             cmd += ["--", *launch]
