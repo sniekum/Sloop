@@ -2003,6 +2003,24 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_selector("#reqs [data-key^='o:']", state="detached", timeout=10000)
     pg.wait_for_selector(".fe:has-text('Standing order')", timeout=10000)
     check(pg.locator(".fe:has-text('Standing order')").count() >= 1, "a fired order is acknowledged, and is in the feed")
+    # An agent stuck at a menu in its terminal: the request says what it asks, and the menu's options are buttons
+    name = next(c["args"][0] for c in fake_calls(app)
+                if c.get("cmd") == "agent start" and c["args"][0].endswith("-t1-science"))
+    opts = ["Yes, proceed (y)", "Yes, and don't ask again for `git push` (p)", "No, and tell it what to do differently (esc)"]
+    (app.tmp / "f" / f"menu-{name}.json").write_text(json.dumps(
+        {"question": "  Would you like to run the following command?\n\n  $ git push origin main", "options": opts, "cursor": 0}))
+    bcard = pg.locator('#reqs [data-key="b:t1-science"]')
+    bcard.wait_for(timeout=60000)
+    btxt, bopts = bcard.inner_text(), bcard.locator(".term-opts button").all_inner_texts()
+    check("wants your OK before it goes on" in btxt and "$ git push origin main" in btxt
+          and bopts == ["Yes, proceed", "Yes, and don't ask again for `git push`", "No, and tell it what to do differently"],
+          f"an agent stuck at a menu in its terminal: its request says what it asks, with the options as buttons ({bopts})")
+    pg.screenshot(path=str(out / "terminal-menu.png"))
+    bcard.locator(".term-opts button", has_text="don't ask again").click()
+    bcard.wait_for(state="detached", timeout=30000)
+    chose = [json.loads(x) for x in (app.tmp / "f" / "menu.jsonl").read_text().splitlines()]
+    check(chose == [{"agent": name, "chose": opts[1]}],
+          f"clicking an option chooses it in the agent's terminal, and the request goes ({chose})")
 
 
 def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:

@@ -497,10 +497,18 @@ function renderRequests(s) {
       <p>${esc(o.text.replace(" → ", ", then "))}</p>${o.fired && o.fired.why ? `<p class="hint">Why: ${esc(o.fired.why)}</p>` : ""}<p>${esc(then)}</p>
       <div class="row end"><button class="primary" data-ack="${esc(o.id)}">OK</button></div>`]);
   }
-  for (const b of s.blocked || [])
+  const asks = new Map((s.blocked_info || []).map(i => [i.agent, i]));
+  for (const b of s.blocked || []) {
+    // what its terminal asks, read by the loop: a plain sentence, the question as shown, and the menu's options
+    const i = asks.get(b) || {}, opts = i.options || [];
+    const exact = i.question && !["trust", "update"].includes(i.kind);
     want.push(["b:" + b, `<div class="rhead"><mark>${esc(whoIs(b))} is waiting in its terminal</mark></div>
-      <p>It may need you to approve a command or answer a prompt there. The loop waits until it's done.</p>
-      <div class="row end"><button class="primary" data-term="${esc(b)}">Open its terminal</button></div>`]);
+      <p>${esc(i.plain || "It may need you to approve a command or answer a prompt there. The loop waits until it's done.")}</p>
+      ${exact ? `<pre class="term-q">${esc(i.question)}</pre>` : ""}
+      ${opts.length ? `<div class="term-opts">${opts.map((o, n) => `<button data-tpick="${esc(b)}" data-ti="${n}" data-tsig="${esc(i.sig)}">${esc(o)}</button>`).join("")}</div>` : ""}
+      ${i.screen ? `<details class="more"${opts.length ? "" : " open"}><summary>What its terminal shows</summary><pre class="rev-tail">${esc(i.screen)}</pre></details>` : ""}
+      <div class="row end"><button class="${opts.length ? "quiet" : "primary"}" data-term="${esc(b)}">Open its terminal</button></div>`]);
+  }
   for (const t of s.teams.filter(t => t.error))
     want.push(["e:" + t.id, `<div class="rhead"><mark>${esc(teamName(t.id))} stopped because of an error</mark></div>
       <p>${esc(t.error)}</p><p class="hint">Check its agents' terminals and the activity log, then resume.</p>

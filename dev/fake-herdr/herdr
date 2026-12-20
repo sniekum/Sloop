@@ -6,6 +6,9 @@ Env: FAKE_DIR (state/log), FAKE_RULES (JSON), FAKE_DELAY (s per prompt), FAKE_NL
   FAKE_AGY_TRUST: "1" makes an agy agent ask Antigravity's folder-trust question when it starts in a folder that isn't
   in $SLOOP_AGY_SETTINGS's trustedWorkspaces, "always" in any folder. While it asks, it's blocked, its screen shows the
   question, and `agent send-keys <name> enter` says yes (adding the folder, as agy does); each event goes to trust.jsonl.
+  Menus: while $FAKE_DIR/menu-<agent>.json ({"question": ..., "options": [...], "cursor": 0}) exists, that agent is
+  blocked at that menu on its screen; send-keys up/down move the highlight, and enter logs the choice to menu.jsonl
+  and clears it.
 Rule keys: "<team>-<role>:<step>" for step turns, "<team>-<role>:c<k>" for checkpoint reviews, "planner:c<k>".
 Rule values: a marker value (OFF_TRACK, DIRECTIVE_DONE, "NEEDS_HUMAN: why"), MALFORMED, "ORDER_MET:O1",
   "WAITING:<relpath>", CONFLICT (coder edits shared.txt), "PLAN:a,b" (planner workstreams), COMPLETE.
@@ -67,6 +70,16 @@ def agy_trusted():
         return json.loads(Path(f).read_text()).get("trustedWorkspaces") or [] if f else []
     except (OSError, ValueError):
         return []
+
+
+def menu_of(name):
+    p = fd / f"menu-{name}.json"
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def menu_screen(m):
+    return (m["question"] + "\n\n" + "\n".join(("› " if i == m["cursor"] else "  ") + f"{i + 1}. {o}"
+                                              for i, o in enumerate(m["options"])) + "\n\n  Press enter to confirm")
 
 
 def trust_log(entry):
@@ -194,10 +207,24 @@ if cmd == ["agent", "start"]:
     store(S); out(agent())
 if cmd == ["agent", "list"]:
     out({"result": {"type": "agent_list", "agents": [
-        {"name": n, "agent": v.get("kind"), "cwd": v.get("cwd"), "agent_status": "blocked" if v.get("trust") else "idle"}
-        for n, v in S["alive"].items()]}})
+        {"name": n, "agent": v.get("kind"), "cwd": v.get("cwd"),
+         "agent_status": "blocked" if v.get("trust") or menu_of(n) else "idle"} for n, v in S["alive"].items()]}})
+if cmd == ["agent", "get"]:
+    a = S["alive"].get(args[2]) or err("agent_not_found")
+    out(agent("blocked" if a.get("trust") or menu_of(args[2]) else "idle"))
 if cmd == ["agent", "send-keys"]:
     a = S["alive"].get(args[2]) or err("agent_not_found")
+    m = menu_of(args[2])
+    if m and not a.get("trust"):
+        k = args[3]
+        if k in ("up", "down"):
+            m["cursor"] = max(0, min(len(m["options"]) - 1, m["cursor"] + (1 if k == "down" else -1)))
+            (fd / f"menu-{args[2]}.json").write_text(json.dumps(m))
+        elif k == "enter":
+            with open(fd / "menu.jsonl", "a") as f:
+                f.write(json.dumps({"agent": args[2], "chose": m["options"][m["cursor"]]}) + "\n")
+            (fd / f"menu-{args[2]}.json").unlink()
+        out({"ok": True})
     if a.get("trust") and args[3:] == ["enter"]:  # "Yes, I trust this folder" is selected: agy adds it and goes on
         a.pop("trust")
         f = os.environ.get("SLOOP_AGY_SETTINGS")
@@ -210,6 +237,13 @@ if cmd == ["agent", "send-keys"]:
 if cmd in (["agent", "read"], ["agent", "wait"]):
     if args[2] not in S["alive"]:
         err("agent_not_found")
+    if menu_of(args[2]) and not S["alive"][args[2]].get("trust"):  # waiting at a scripted menu
+        if cmd[1] == "read":
+            print(menu_screen(menu_of(args[2])))
+            sys.exit(0)
+        if "--until" in args:
+            fcntl.flock(lockf, fcntl.LOCK_UN); time.sleep(0.2); err("timeout")
+        out(agent("blocked"))
     if S["alive"][args[2]].get("trust"):  # waiting on the folder-trust question
         if cmd[1] == "read":
             print(f"Accessing workspace:\n\n{S['alive'][args[2]]['cwd']}\n\n{TRUST_Q}\n\n"

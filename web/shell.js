@@ -137,6 +137,12 @@ document.addEventListener("click", async (e) => {
   if (d.restart && await ask({title: `Reset ${d.restart}'s context?`, body: "<p>Before its next task it starts fresh and re-reads the notebook and its directive.</p>", ok: "Reset"})) return runCmd("restart", [d.restart]);
   if (d.respawn && await ask({title: `Restart ${d.respawn}'s process?`, body: "<p>This closes its herdr pane and launches a fresh agent process. Useful after a CLI crash or auth refresh.</p>", ok: "Restart process", danger: true})) {
     const r = await runCmd("respawn", [d.respawn]); toast(r.ok ? "Restarted" : "Restart failed"); if (!r.ok) tell("Couldn't restart it", `<p>${esc(r.msg)}</p>`); return; }
+  if (d.tpick) {  // an option of the menu in an agent's terminal; one that quits its CLI asks first
+    if (/\b(exit|quit)\b/i.test(b.textContent) && !await ask({title: `${b.textContent}?`, body: `<p>This closes ${esc(whoIs(d.tpick))}'s program, so it stops working until it's restarted.</p>`, ok: b.textContent, danger: true})) return;
+    b.disabled = true;
+    const r = await runCmd("term_pick", [d.tpick, d.ti, d.tsig]);
+    if (r.ok) toast(r.msg || "Done"); else { b.disabled = false; tell("Nothing was chosen", `<p>${esc(r.msg)}</p>`); }
+    return; }
   if (d.revRetry) { const r = await runCmd("review_retry", [d.revRetry]); toast(r.ok ? "Retrying review" : "Couldn't retry"); return; }
   if (d.revRespawn && await ask({title: "Restart agent and retry review?", body: "<p>Closes the reviewer's pane, starts a fresh process, and re-runs this review.</p>", ok: "Restart & retry"})) {
     const r = await runCmd("review_respawn", [d.revRespawn]); toast(r.ok ? "Restarting & retrying" : "Couldn't restart"); return; }

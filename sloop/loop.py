@@ -101,7 +101,9 @@ from .util import (
     parse_notes_blocks,
     parse_notes_items,
     parse_plan,
+    parse_terminal_prompt,
     parse_wait_for,
+    prompt_kind,
     read_marker,
     read_text,
     rel,
@@ -133,6 +135,7 @@ class Loop(CardsMixin, SwarmMixin):
         self.blocked_prev: dict = {}        # their status before, put back when they're unblocked
         self.trust_lock = threading.Lock()  # answer_trust: one answer per question (trust_answered: when)
         self.trust_answered: dict = {}
+        self.blocked_info: dict = {}        # label -> what its terminal asks (read_prompt), for the app
         self.deck_wake, self.deck_busy = threading.Event(), False
         self.deck_cancel = threading.Event()
         self.deck_thread, self.deck_target = None, None
@@ -590,23 +593,106 @@ class Loop(CardsMixin, SwarmMixin):
     BLOCKED_WAITING = "waiting for you in its terminal"
 
     def mark_blocked(self, a: Agent, on: bool) -> None:
-        """List `a` as waiting in its terminal (its status says so, the app shows a request, one notification), or
-        take it off the list and put its status back. Idempotent, so settle() and blocked_watch() can both call it."""
+        """List `a` as waiting in its terminal (its status says so, the app shows a request with what it asks, one
+        notification), or take it off the list and put its status back. Idempotent, so settle() and blocked_watch()
+        can both call it; while it stays listed, what it asks is read again now and then (it may ask something else)."""
         with self.lock:
-            if on == (a.label in self.blocked):
-                return
+            listed = a.label in self.blocked
+            info = self.blocked_info.get(a.label) or {}
+        if on and listed and time.time() - info.get("read", 0) < self.PROMPT_REREAD_SEC:
+            return
+        if not on and not listed:
+            return
+        info = self.read_prompt(a) if on else {}
+        new = False
+        with self.lock:
             if on:
-                self.blocked_prev[a.id] = (a.activity, a.since)
-                a.set(self.BLOCKED_WAITING)
-                self.blocked.add(a.label)
+                if a.label in self.blocked:
+                    self.blocked_info[a.label] = info
+                elif not listed:  # (a refresh that finds it came off the list meanwhile leaves it off)
+                    self.blocked_prev[a.id] = (a.activity, a.since)
+                    a.set(self.BLOCKED_WAITING)
+                    self.blocked.add(a.label)
+                    self.blocked_info[a.label] = info
+                    new = True
             else:
                 prev = self.blocked_prev.pop(a.id, None)
                 if prev and a.activity == self.BLOCKED_WAITING:
                     a.activity, a.since = prev
                 self.blocked.discard(a.label)
-        if on:
+                self.blocked_info.pop(a.label, None)
+        if new:
             who = agent_name(a.label)
-            self.alert(f"{who[:1].upper() + who[1:]} is waiting on an approval or a question in its terminal.")
+            self.alert(f"{who[:1].upper() + who[1:]} is waiting in its terminal: {info['short']}.")
+
+    PROMPT_REREAD_SEC = 5
+
+    def read_prompt(self, a: Agent) -> dict:
+        """What `a`'s terminal is asking: a plain sentence (plain, short), the question as shown, the menu's options
+        with the highlighted one (cursor) and their fingerprint (sig, which term_pick checks), and the screen."""
+        try:
+            screen = agent_read_tail(a.name, 40)
+        except Exception as e:  # reading a screen must never stop a turn or the watch
+            cfg.log.warning("read_prompt %s: %s", a.label, e)
+            screen = ""
+        info = parse_terminal_prompt(screen)
+        kind = prompt_kind(info["question"], info["options"])
+        tool = cfg._CLI_NAMES.get(a.kind, a.kind)
+        who = agent_name(a.label)
+        who = who[:1].upper() + who[1:]
+        plain, short = {
+            "trust": (f"{tool} asks whether to trust the folder it works in before it reads, edits or runs anything "
+                      "there." + ("" if self.in_project(a.cwd) else " That folder is outside the project."),
+                      f"{tool} asks whether to trust its folder"),
+            "update": (f"{tool} found a newer version of itself and asks whether to install it now. Skipping is safe: "
+                       "the agent carries on with the version it has.", f"{tool} asks whether to install an update"),
+            "approval": (f"{who} wants your OK before it goes on. Its terminal asks:", "it wants your OK to go on"),
+            "question": (f"{who} is asking something in its terminal:", "it's asking a question"),
+            "unknown": (f"{who} has stopped at something in its terminal that Sloop can't read as a question. Here is "
+                        "what its terminal shows; open it to answer.", "it may need an approval or an answer"),
+        }[kind]
+        lines = [ln for ln in screen.splitlines() if ln.strip()]
+        return dict(info, kind=kind, tool=tool, plain=plain, short=short, screen="\n".join(lines[-20:]),
+                    read=time.time())
+
+    def term_pick(self, label: str, idx: int, sig: str) -> str:
+        """Choose option `idx` of the menu in an agent's terminal, as Command Center showed it (`sig`): move the
+        highlight there with the arrow keys, check it got there, then press Enter. Refuses if the menu changed."""
+        a = self.find_agent(label)
+        if a.label not in self.blocked:
+            raise ValueError(f"{agent_name(a.label)} isn't waiting in its terminal any more.")
+        info = self.read_prompt(a)
+        with self.lock:
+            self.blocked_info[a.label] = info
+        if not info["options"] or info["sig"] != sig:
+            raise ValueError("What its terminal asks has changed. The request now shows what it asks.")
+        if not 0 <= idx < len(info["options"]):
+            raise ValueError("No such option.")
+        step = "down" if idx > info["cursor"] else "up"
+        for _ in range(abs(idx - info["cursor"])):
+            herdr("agent", "send-keys", a.name, step)
+            time.sleep(0.15)
+        if idx != info["cursor"]:
+            time.sleep(0.5)
+            now = parse_terminal_prompt(agent_read_tail(a.name, 40))
+            if now["options"] != info["options"] or now["cursor"] != idx:
+                raise ValueError("Its terminal didn't move to that option, so nothing was chosen. Open its terminal "
+                                 "to answer there.")
+        herdr("agent", "send-keys", a.name, "enter")
+        choice = info["options"][idx]
+        self.ev(f"you chose “{choice}” in {a.label}'s terminal")
+        time.sleep(1.5)
+        try:
+            still = agent_status(herdr("agent", "get", a.name)) == "blocked"
+        except HerdrError:
+            still = False
+        if still:
+            with self.lock:
+                self.blocked_info[a.label] = dict(self.blocked_info.get(a.label) or {}, read=0)  # read it again soon
+            self.mark_blocked(a, True)
+        else:
+            self.mark_blocked(a, False)
+        return f"Chose “{choice}”."
 
     TRUST_QUESTION = "Do you trust the contents of this project?"
 
@@ -3574,6 +3660,7 @@ class Loop(CardsMixin, SwarmMixin):
             s["queued"] = [{"agent": self.agents[aid].label, "n": i + 1, "text": t}
                            for aid, ts in self.st["tells"].items() if aid in self.agents for i, t in enumerate(ts)]
             s["blocked"] = sorted(self.blocked)
+            s["blocked_info"] = [dict({k: v for k, v in (self.blocked_info.get(b) or {}).items() if k != "read"}, agent=b) for b in s["blocked"]]
             s["slides"] = {
                 "busy": self.deck_busy, "stage": self.deck_stage, "reviewer": self.deck_reviewer,
                 "queued": len(self.st.get("deck_requests", [])),
@@ -3759,6 +3846,8 @@ class Loop(CardsMixin, SwarmMixin):
             elif cmd == "respawn":
                 a = self.find_agent(args[0])
                 yield ok(self.respawn_agent(a))
+            elif cmd == "term_pick":  # term_pick <agent> <option index> <sig>: answer the menu in its terminal
+                yield ok(self.term_pick(args[0], int(args[1]), args[2] if len(args) > 2 else ""))
             elif cmd in ("review_retry", "review_respawn", "review_skip"):
                 action = cmd.split("_", 1)[1]
                 eid = args[0] if args else ""

@@ -274,6 +274,95 @@ def rel(path: Path, base: Path) -> str:
         return os.path.relpath(str(path), str(base))
 
 
+# ── what an agent stuck in its terminal is asking (Command Center's request card, Loop.term_pick) ──
+_MENU_CURSOR = re.compile(r"^(\s*)[›❯>▶→●]\s+(\S.*)$")  # the highlighted option: "> Yes", "› 1. Yes", "❯ 1. Yes"
+_BOX_SIDE = "│┃║"
+_RULE = re.compile(r"^\s*[╭╰┌└├]?[─━═┄┈-]{3,}[╮╯┐┘┤]?\s*$")  # a box's top or bottom, or a horizontal rule
+_TRANSCRIPT = ("•", "⏺", "└", "⎿")  # the agent's own transcript (Codex, Claude Code) above a question
+_KEY_HINT = re.compile(r"\s*\((?:[a-z]|esc|enter|tab|shift\+tab|ctrl\+[a-z])\)$", re.I)
+
+
+def parse_terminal_prompt(screen: str) -> dict:
+    """Read a menu from the bottom of a terminal screen, the way Claude Code, Codex and Antigravity draw them: one
+    option highlighted with a marker (>, ›, ❯), the others under it at the same indent. Returns {question: the lines
+    above it, options: their labels, cursor: the highlighted one's index, sig: a fingerprint of both}, with no options
+    when nothing on screen reads as a menu."""
+    lines = []
+    for raw in strip_ansi(screen).splitlines():
+        ln = raw.rstrip()
+        if ln.strip() and _RULE.match(ln):
+            lines.append(None)  # a separator: what's above it isn't part of the question
+            continue
+        if ln.lstrip()[:1] in _BOX_SIDE:  # a box's left side: keep the columns, drop the line
+            i = len(ln) - len(ln.lstrip())
+            ln = ln[:i] + " " + ln[i + 1:]
+        lines.append(ln.rstrip(" " + _BOX_SIDE))
+    indent = lambda s: len(s) - len(s.lstrip())  # noqa: E731
+    best = None
+    for i in range(len(lines) - 1, -1, -1):
+        m = lines[i] is not None and _MENU_CURSOR.match(lines[i])
+        if not m:
+            continue
+        col = len(lines[i]) - len(m.group(2))
+        top = i
+        while top > 0 and lines[top - 1] and lines[top - 1].strip() and indent(lines[top - 1]) == col:
+            top -= 1
+        opts, cursor, j = [], 0, top
+        while j < len(lines) and lines[j] and lines[j].strip():
+            ln = lines[j]
+            c = _MENU_CURSOR.match(ln)
+            if j == i or (not c and indent(ln) == col):
+                if j == i:
+                    cursor = len(opts)
+                opts.append(ln[col:].strip())
+            elif not c and indent(ln) > col and opts:  # a long option wrapped onto the next line
+                opts[-1] += " " + ln.strip()
+            else:
+                break
+            j += 1
+        if len(opts) >= 2:
+            best = (top, opts, cursor)
+            break
+    if not best:
+        return {"question": "", "options": [], "cursor": 0, "sig": ""}
+    top, opts, cursor = best
+    above, blank = [], 0
+    for ln in reversed(lines[max(0, top - 14):top]):
+        if ln is None:
+            break
+        blank = blank + 1 if not ln.strip() else 0
+        if blank >= 2:
+            break
+        above.append(ln)
+    above = [ln for ln in reversed(above)]
+    while above and (not above[0].strip() or above[0].strip().startswith(_TRANSCRIPT)):
+        drop = above[0].strip().startswith(_TRANSCRIPT)
+        above.pop(0)
+        while drop and above and above[0].strip():  # the rest of that transcript paragraph
+            above.pop(0)
+    while above and not above[-1].strip():
+        above.pop()
+    pad = min((indent(ln) for ln in above if ln.strip()), default=0)
+    question = "\n".join(ln[pad:] for ln in above)
+    labels = [_KEY_HINT.sub("", re.sub(r"^\d+[.)]\s+", "", o)).strip() for o in opts]
+    sig = hashlib.sha1((question + "\n\0" + "\n".join(labels)).encode()).hexdigest()[:12]
+    return {"question": question, "options": labels, "cursor": cursor, "sig": sig}
+
+
+def prompt_kind(question: str, options: list) -> str:
+    """trust, update, approval or question (what a parsed terminal menu is about), or unknown with no menu."""
+    if not options:
+        return "unknown"
+    q, o = question.lower(), " ".join(options).lower()
+    if "trust" in q and re.search(r"folder|project|directory|files", q):
+        return "trust"
+    if re.search(r"update available|new version|upgrade", q) or re.search(r"\bupdate now\b", o):
+        return "update"
+    if re.search(r"proceed|allow|approv|permission|run the following|do you want to|grant", q + " " + o):
+        return "approval"
+    return "question"
+
+
 def tail_file(path: Path, lines: int = 20, max_bytes: int = 16_000) -> str:
     """Read the last `lines` lines of a text file safely (ANSI-stripped)."""
     try:

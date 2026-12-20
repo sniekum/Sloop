@@ -634,6 +634,8 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .rhead mark.bad{background:var(--bad);color:#fff}
 .rev-tail,.wlog-pre{margin:6px 0 0;padding:8px 10px;background:var(--paper);border:1px solid var(--rule);border-radius:6px;font:12px/1.4 var(--mono);max-height:200px;overflow:auto;white-space:pre-wrap;word-break:break-word}
 .rev-acts{flex-wrap:wrap}
+.term-q{margin:6px 0;padding:8px 10px;background:var(--paper);border-left:2px solid var(--rule);font:12px/1.45 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}
+.term-opts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
 .wlog{margin-top:6px}.wlog summary{font-size:12.5px;color:var(--soft);cursor:pointer}
 
 .opt-cards{margin:10px 0;display:flex;flex-direction:column;gap:10px}.opt-cards[hidden]{display:none}

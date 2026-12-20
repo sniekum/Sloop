@@ -56,7 +56,7 @@ def herdr(*args: str) -> dict:
     try:
         return json.loads(out) if out else {}
     except json.JSONDecodeError:
-        return {"raw": out}
+        return {"raw": proc.stdout.strip("\n")}  # a screen: its first line keeps its indent
 
 
 def agent_status(resp: dict):
@@ -83,8 +83,8 @@ def agent_read_tail(name: str, lines: int = 25) -> str:
             res = resp["result"]
             if isinstance(res.get("lines"), list):
                 text = "\n".join(str(x) for x in res["lines"])
-        clean = strip_ansi(str(text)).strip()
-        if clean:
+        clean = strip_ansi(str(text)).strip("\n")  # not the first line's indent: a menu's layout depends on it
+        if clean.strip():
             return "\n".join(clean.splitlines()[-lines:])
     return ""
 

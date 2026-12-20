@@ -73,6 +73,7 @@ def unit(code: Path) -> None:
     print("unit checks", flush=True)
     H = load(code / "herdr_loop.py", "hl_new")
     interrupted_steps(H)
+    terminal_prompts(H)
     blocked_agents(H)
     trust_questions(H)
     swarm_unit(H, code)
@@ -2805,6 +2806,51 @@ def unit(code: Path) -> None:
               "warm coder_card with new_directive inlines short DIRECTIVE.md directly")
 
 
+def terminal_prompts(H):
+    """Menus in an agent's terminal, read off its screen as each CLI draws them (Antigravity's is copied from the real
+    one; the others follow their layouts): the question above, the options, which one is highlighted."""
+    U = sys.modules["sloop.util"]
+    agy = ("Accessing workspace:\n\n/Users/x/proj/.herdr-loop/swarms/sw001/r1-s2\n\nDo you trust the contents of this "
+           "project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n"
+           "> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n" + " " * 90 + "auto · Gemini Neon")
+    codex = ("• Ran pytest -q\n  └ 12 passed\n\n  Would you like to run the following command?\n\n  $ git push origin x\n\n"
+             "› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for commands that start with `git push` (p)\n"
+             "  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel")
+    claude = ("╭────────────────────────────────────────╮\n│ Bash command                           │\n"
+              "│                                        │\n│   rm -rf build/cache                   │\n"
+              "│                                        │\n│ Do you want to proceed?                │\n"
+              "│ ❯ 1. Yes                               │\n│   2. Yes, and don't ask again for rm   │\n"
+              "│      commands in this folder           │\n│   3. No (esc)                          │\n"
+              "╰────────────────────────────────────────╯")
+    update = ("  ✨ Update available! 0.178.0 -> 0.179.0\n\n  1. Update now (runs `brew upgrade codex`)\n› 2. Skip\n"
+              "  3. Skip until next version\n\n  Press enter to continue")
+    idle = "───────────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n───────────\n? for shortcuts"
+    a, c, cl, u, i = (U.parse_terminal_prompt(x) for x in (agy, codex, claude, update, idle))
+    check(a["options"] == ["Yes, I trust this folder", "No, exit"] and a["cursor"] == 0
+          and a["question"].startswith("Accessing workspace:") and a["question"].endswith("execute files here.")
+          and U.prompt_kind(a["question"], a["options"]) == "trust", f"Antigravity's folder-trust question ({a})")
+    check(c["options"][0] == "Yes, proceed" and len(c["options"]) == 3 and "Ran pytest" not in c["question"]
+          and c["question"].endswith("$ git push origin x") and U.prompt_kind(c["question"], c["options"]) == "approval",
+          f"a Codex command approval, without the transcript above it and the key hints ({c})")
+    check(cl["options"] == ["Yes", "Yes, and don't ask again for rm commands in this folder", "No"]
+          and "rm -rf build/cache" in cl["question"] and cl["question"].endswith("Do you want to proceed?"),
+          f"a boxed Claude Code approval, with a wrapped option ({cl})")
+    check(u["cursor"] == 1 and U.prompt_kind(u["question"], u["options"]) == "update" and u["sig"] != c["sig"],
+          f"an update menu, highlighted on its second option ({u})")
+    check(not i["options"] and U.prompt_kind(i["question"], i["options"]) == "unknown",
+          "an idle input box isn't read as a menu")
+    Hd = sys.modules["sloop.herdr"]
+    old = Hd.herdr
+    Hd.herdr = lambda *a: {"raw": "  Would you like to run the following command?\n\n  $ git push origin main\n\n"
+                                  "› 1. Yes, proceed\n  2. No"}
+    try:
+        top = U.parse_terminal_prompt(Hd.agent_read_tail("x", 40))
+    finally:
+        Hd.herdr = old
+    check(top["question"] == "Would you like to run the following command?\n\n$ git push origin main",
+          f"a question at the very top of the screen keeps its layout ({top['question']!r})")
+
+
 def blocked_agents(H):
     """Swarm explorers stuck at a prompt in their terminal (say, a CLI's update prompt): each one says so, stays
     listed until it's cleared even while its peers go on, and notifies once. herdr is scripted; no agent processes."""
@@ -2818,6 +2864,16 @@ def blocked_agents(H):
         check([s1.label, s3.label, H.Agent("t1.synth", "claude", "synthesizer", "t1", "x", repo).label]
               == ["t1-s1", "t1-s3", "t1-synth"], "each swarm agent has a label of its own")
         gate = {"x-t1-s1": threading.Event(), "x-t1-s3": threading.Event()}
+        menu = {"cursor": 0, "moves": True}  # explorer 1 sits at Codex's update menu; explorer 3's screen isn't a menu
+        keys = []
+
+        def screen(name):
+            if name != "x-t1-s1":
+                return "Working (3m 12s)\n⠋ thinking"
+            opts = ["Update now (runs `brew upgrade codex`)", "Skip", "Skip until next version"]
+            return ("  ✨ Update available! 0.178.0 -> 0.179.0\n\n" + "\n".join(
+                ("› " if i == menu["cursor"] else "  ") + f"{i + 1}. {o}" for i, o in enumerate(opts))
+                + "\n\n  Press enter to continue")
 
         def fake_herdr(*args):
             if args[:2] == ("agent", "wait"):
@@ -2827,11 +2883,24 @@ def blocked_agents(H):
                     time.sleep(0.05)
                     raise H.HerdrError(args, {"code": "timeout"}, 0.05)
                 return {"result": {"agent": {"agent_status": "blocked"}}}
+            if args[:2] == ("agent", "read"):
+                return {"raw": screen(args[2])}
+            if args[:2] == ("agent", "send-keys"):
+                keys.append(args[3])
+                if args[3] in ("up", "down") and menu["moves"]:
+                    menu["cursor"] += 1 if args[3] == "down" else -1
+                return {}
+            if args[:2] == ("agent", "get"):
+                return {"result": {"agent": {"agent_status": "idle" if gate[args[2]].is_set() else "blocked"}}}
             raise AssertionError(args)
 
         notes = []
-        old = (L.herdr, L.notify_os)
-        L.herdr, L.notify_os = fake_herdr, notes.append
+        old = (L.herdr, L.agent_read_tail.__globals__["herdr"], L.notify_os)
+        L.herdr = L.agent_read_tail.__globals__["herdr"] = fake_herdr
+        L.notify_os = notes.append
+        loop.ev = lambda *a, **k: None
+        loop.agents.update({s1.id: s1, s3.id: s3})
+        loop.st["teams"]["t1"] = {"id": "t1", "active": True}
         try:
             s1.set("swarm sw001 s1")
             ths = [threading.Thread(target=loop.settle, args=(a,), daemon=True) for a in (s1, s3)]
@@ -2840,6 +2909,41 @@ def blocked_agents(H):
             time.sleep(0.4)
             check(loop.blocked == {"t1-s1", "t1-s3"} and s1.activity == s3.activity == "waiting for you in its terminal",
                   f"two blocked explorers are each listed and say they're waiting ({loop.blocked}, {s1.activity!r})")
+            info = dict(loop.blocked_info)
+            i1, i3 = info.get("t1-s1") or {}, info.get("t1-s3") or {}
+            check(i1.get("kind") == "update" and i1.get("options") == ["Update now (runs `brew upgrade codex`)", "Skip",
+                                                                      "Skip until next version"]
+                  and i1.get("plain", "").startswith("Codex found a newer version of itself")
+                  and i3.get("kind") == "unknown" and not i3.get("options") and "thinking" in i3.get("screen", "")
+                  and any("explorer 1 is waiting in its terminal: Codex asks whether to install an update" in n
+                          for n in notes),
+                  f"each says in plain words what its terminal asks, with the menu's options, or shows the screen "
+                  f"when it can't read one ({i1.get('plain')!r}, {i3.get('kind')!r}, {notes})")
+            try:
+                loop.term_pick("t1-s1", 1, "not-the-menu-shown")
+                stale = False
+            except ValueError:
+                stale = True
+            menu["moves"] = False
+            try:
+                loop.term_pick("t1-s1", 1, i1["sig"])
+                stuck = False
+            except ValueError:
+                stuck = True
+            check(stale and stuck and keys == ["down"],
+                  f"an option isn't chosen when the menu changed since it was shown, or the highlight didn't get there "
+                  f"({keys})")
+            menu["moves"], menu["cursor"] = True, 0
+            keys.clear()
+            gate["x-t1-s1"].set()
+            msg = loop.term_pick("t1-s1", 1, i1["sig"])
+            check(keys == ["down", "enter"] and "Skip" in msg and "t1-s1" not in loop.blocked,
+                  f"choosing an option moves the highlight to it, presses Enter, and the request goes ({keys}, {msg!r})")
+            gate["x-t1-s1"].clear()
+            ths[0].join(5)  # that answer let explorer 1's turn go on; its next turn gets stuck again
+            ths[0] = threading.Thread(target=loop.settle, args=(s1,), daemon=True)
+            ths[0].start()
+            time.sleep(0.4)
             gate["x-t1-s3"].set()
             ths[1].join(5)
             time.sleep(0.2)
@@ -2849,10 +2953,10 @@ def blocked_agents(H):
             ths[0].join(5)
             check(not loop.blocked and s1.activity == "swarm sw001 s1",
                   f"once it's cleared, its request goes and its status is back ({s1.activity!r})")
-            check(len(notes) == 2 and any(n.startswith("Team 1's explorer 1 is waiting") for n in notes),
-                  f"each blocked explorer notifies once, by its plain name ({notes})")
+            check(len(notes) == 3 and any(n.startswith("Team 1's explorer 1 is waiting") for n in notes),
+                  f"each time an explorer gets stuck it notifies once, by its plain name ({notes})")
         finally:
-            L.herdr, L.notify_os = old
+            L.herdr, L.agent_read_tail.__globals__["herdr"], L.notify_os = old
 
 
 def trust_questions(H):
