@@ -2245,7 +2245,8 @@ class Loop(CardsMixin, SwarmMixin):
             counts[c.get("status", "?")] = counts.get(c.get("status", "?"), 0) + 1
         return {"on": True, "milestones": [{k: m[k] for k in ("id", "title", "status")} for m in self.milestones()],
                 "claims": counts, "pending": len(self.pending_record()),
-                "proposals": [{k: p[k] for k in ("id", "checkpoint", "why", "plain_why") if k in p}
+                "proposals": [dict({k: p[k] for k in ("id", "checkpoint", "why", "plain_why") if k in p},
+                                   changes=milestones_diff(p.get("base", ""), p.get("text", "")))
                               for p in self.st.get("proposals", [])
                               if p["status"] == "pending"]}
 

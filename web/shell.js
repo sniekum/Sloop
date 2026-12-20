@@ -378,7 +378,7 @@ function phoneHtml(p, o = {}) {
   else if (unsupported) msg = unsupported;
   const checked = o.busy ? o.busy === "Turning on…" : (on || starting);
   return `<div class="set-row phone-row"><span><strong>Phone remote</strong>`
-    + `<span class="hint">Mac only. Questions and stuck agents show up as reminders in the list “${esc(list)}” on an iPhone signed in to this Mac's iCloud account (with Reminders on in iCloud on both); tick one to answer or restart. It stays on after you close Sloop, and keeps the Mac awake while it's on.</span>`
+    + `<span class="hint">Mac only. Questions, stuck agents and milestone proposals show up as reminders in the list “${esc(list)}” on an iPhone signed in to this Mac's iCloud account (with Reminders on in iCloud on both); tick one to answer, restart, or approve a milestone change. It stays on after you close Sloop, and keeps the Mac awake while it's on.</span>`
     + (msg ? `<span class="${cls}">${esc(msg)}</span>` : "") + `</span>`
     + `<input type="checkbox" role="switch" class="switch" data-phone-toggle aria-label="Phone remote"${checked ? " checked" : ""}${!known || o.busy || (off && unsupported) ? " disabled" : ""}></div>`;
 }

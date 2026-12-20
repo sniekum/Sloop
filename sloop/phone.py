@@ -11,7 +11,8 @@ to your phone and watch, and ticking one of those reminders is how you act.
 It opens no port and listens for nothing: it only talks to the loops' sockets and, through osascript, to the Reminders
 app on this Mac. A tick acts only when it is on a reminder this remote made, for an item that is still the same in the
 loop, within PHONE_ACTION_HOURS. Each kind of tick maps to one fixed loop command (answer with one of the question's own
-options, restart a stuck agent, retry or skip a review, pause, resume), and nothing typed on the phone reaches an agent.
+options, restart a stuck agent, retry or skip a review, approve or reject a milestone proposal, pause, resume), and
+nothing typed on the phone reaches an agent.
 Everything it does goes to phone.log in the state folder and, marked as coming from your phone, to the loop's own log.
 """
 from __future__ import annotations
@@ -58,6 +59,9 @@ The Sloop app's Settings can turn it on and off too. Only one runs at a time.
 
 ROLE_NAMES = {"coder": "coder", "bugs": "bug reviewer", "science": "science reviewer"}
 SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+PROPOSAL_ID = re.compile(r"^mp\d+$")
+FIELD_WORDS = {"title": "title", "status": "status", "objective": "objective", "done_when": "done when",
+               "depends_on": "depends on"}
 
 
 class PhoneError(Exception):
@@ -331,6 +335,19 @@ def question_options(req: dict) -> list:
     return out
 
 
+def proposal_changes(p: dict) -> str:
+    """What a milestone proposal changes, one line per milestone, as the Milestones tab lists it."""
+    lines = []
+    for d in (p.get("changes") or [])[:20]:
+        if not isinstance(d, dict):
+            continue
+        what = {"added": "New", "removed": "Removed"}.get(d.get("change"), "Changed")
+        fields = [FIELD_WORDS.get(f, str(f)) for f in d.get("fields") or []]
+        lines.append(f"- {what}: {one_line(d.get('id'), 12)} {one_line(d.get('title'), 120)}"
+                     + (f" ({', '.join(fields)})" if fields else ""))
+    return "What changes:\n" + "\n".join(lines) if lines else ""
+
+
 def items_from_state(project: str, st: dict, tail_for=None) -> dict:
     """The items one loop's state calls for, by key. Each has a header (the reminder that alerts) or None, the
     options under it (each with one fixed action), and what must still hold for an option to act."""
@@ -410,11 +427,22 @@ def items_from_state(project: str, st: dict, tail_for=None) -> dict:
 
     for p in (st.get("record") or {}).get("proposals") or []:
         pid = str(p.get("id") or "")
-        if pid:
-            items[f"p:{pid}"] = {
+        if PROPOSAL_ID.match(pid):
+            items[f"mp:{pid}"] = {
                 "header": {"name": f"The planner proposes changing the milestones{where}",
-                           "body": body(clip(p.get("plain_why") or p.get("why") or "", 2000), "Decide in the app.")},
-                "options": [], "check": {"kind": "info"},
+                           "body": body(clip(p.get("plain_why") or p.get("why") or "", 1500),
+                                        proposal_changes(p) or "The app shows what changes.",
+                                        "Tick Approve or Reject below. Ticking this one only clears it from your "
+                                        "phone. The proposed milestones in full are in the app's Milestones tab.")},
+                "options": [
+                    {"name": "Approve the new milestones", "body": body("They replace the current milestones at the "
+                     "next checkpoint. Statuses changed since the planner wrote them are kept."),
+                     "action": {"do": "approve", "id": pid}},
+                    {"name": "Reject the proposal", "body": body("The milestones stay as they are, and the planner is "
+                     "told you rejected it. To tell it why, reject it in the app instead."),
+                     "action": {"do": "reject", "id": pid}},
+                ],
+                "check": {"kind": "proposal", "id": pid},
             }
 
     for o in (st.get("orders_view") or {}).get("fired") or []:
@@ -495,6 +523,9 @@ def still_valid(item: dict, st: dict, action: dict) -> tuple:
     elif kind == "review":
         if not any(e.get("id") == c.get("id") for e in st.get("review_errors") or []):
             return False, "That review was already dealt with."
+    elif kind == "proposal":
+        if not any(p.get("id") == c.get("id") for p in (st.get("record") or {}).get("proposals") or []):
+            return False, "That milestone proposal was already decided."
     elif kind == "team_error":
         t = next((t for t in st.get("teams") or [] if t.get("id") == c.get("team")), None)
         if not t or h(str(t.get("error") or "").strip()) != c.get("hash"):
@@ -527,6 +558,11 @@ def command_for(action: dict) -> tuple:
         if not SAFE_ID.match(eid):
             raise ValueError("bad review")
         return do, [eid], 240.0 if do == "review_respawn" else 30.0
+    if do in ("approve", "reject"):
+        pid = str(action.get("id") or "")
+        if not PROPOSAL_ID.match(pid):
+            raise ValueError("bad proposal")
+        return do, [pid], 30.0
     if do in ("pause", "resume"):
         return do, [], 30.0
     raise ValueError(f"not a phone action: {do}")
@@ -544,6 +580,10 @@ def done_words(action: dict, item: dict) -> str:
         return "restarted the reviewer and retrying"
     if do == "review_skip":
         return "going ahead with one review"
+    if do == "approve":
+        return "approved the new milestones; they take effect at the next checkpoint"
+    if do == "reject":
+        return "rejected the milestone proposal"
     return f"{'paused' if do == 'pause' else 'resumed'} the run in {item.get('project')}"
 
 

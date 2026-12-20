@@ -175,6 +175,8 @@ class FakeLoop:
                 st["blocked"] = [b for b in st["blocked"] if b != args[0]]
             elif cmd.startswith("review_"):
                 st["review_errors"] = [e for e in st["review_errors"] if e["id"] != args[0]]
+            elif cmd in ("approve", "reject"):
+                st["record"]["proposals"] = [p for p in st["record"]["proposals"] if p["id"] != args[0]]
             elif cmd == "pause":
                 st["paused"] = True
             elif cmd == "resume":
@@ -312,6 +314,49 @@ def test_review_and_pause():
     rem.tick("Resume the run in proj")
     remote.step()
     check(("resume", []) in commands(loop), "the resume reminder resumes the run")
+    loop.stop()
+
+
+def proposal(pid="mp2"):
+    return {"id": pid, "checkpoint": 4, "why": "Milestone 2 turned out to be two problems.", "plain_why": "",
+            "changes": [{"id": "M2", "change": "changed", "title": "Find the agreement circuit",
+                         "fields": ["done_when"]},
+                        {"id": "M5", "change": "added", "title": "Test it on new verbs", "fields": []}]}
+
+
+def test_proposal():
+    print("A milestone proposal can be approved or rejected from the phone")
+    rem = fresh()
+    loop = FakeLoop("proj", "mmm999")
+    loop.state["record"]["proposals"] = [proposal("mp2")]
+    remote = remote_for(rem)
+    remote.step()
+    head = rem.named("The planner proposes changing the milestones (proj)")
+    hbody = head[0][1]["body"] if head else ""
+    check(len(head) == 1 and head[0][1]["alert"] == 30, "the proposal has a reminder that alerts")
+    check("two problems" in hbody and "- Changed: M2 Find the agreement circuit (done when)" in hbody
+          and "- New: M5 Test it on new verbs" in hbody, f"its notes say why and what changes ({hbody[:200]!r})")
+    check(len(rem.named("Approve the new milestones")) == 1 and len(rem.named("Reject the proposal")) == 1,
+          "Approve and Reject are reminders under it")
+    rem.tick("Approve the new milestones")
+    remote.step()
+    sent = [x for x in loop.got if x[0] == "approve"]
+    check(sent == [("approve", ["mp2"], "phone")], f"approving sends approve for that proposal, from the phone ({sent})")
+    check(len(rem.named("Done: approved the new milestones")) == 1 and not rem.named("Reject the proposal"),
+          "its reminder now says it's approved, and Reject is gone")
+    loop.state["record"]["proposals"] = [proposal("mp3")]
+    remote.step()
+    rem.tick("Reject the proposal")
+    loop.state["record"]["proposals"] = []          # decided on the Mac before the phone's tick was read
+    remote.step()
+    check(not [x for x in loop.got if x[0] == "reject"], "a proposal decided on the Mac isn't rejected again")
+    check(len(rem.named("Not done: That milestone proposal was already decided")) == 1, "a reminder says why")
+    loop.state["record"]["proposals"] = [proposal("mp4")]
+    remote.step()
+    rem.tick("Reject the proposal")
+    remote.step()
+    check(("reject", ["mp4"]) in commands(loop) and len(rem.named("Done: rejected the milestone proposal")) == 1,
+          "rejecting sends reject for that proposal, with nothing typed")
     loop.stop()
 
 
@@ -605,7 +650,8 @@ def test_words_and_safety():
     s = phone.scrub("api_key=abc123 sk-ABCDEFGHIJKLMNOP1234 ghp_abcdefghijklmnopqrstuvwxyz0123 plain words")
     check("abc123" not in s and "sk-ABCD" not in s and "ghp_" not in s and "plain words" in s,
           "terminal text has keys and tokens masked")
-    for bad in ({"do": "answer", "qid": "q1; drop", "text": "x"}, {"do": "respawn", "label": "a b"}, {"do": "rollback"}):
+    for bad in ({"do": "answer", "qid": "q1; drop", "text": "x"}, {"do": "respawn", "label": "a b"}, {"do": "rollback"},
+                {"do": "approve", "id": "mp1 now"}, {"do": "reject", "id": "../mp1"}):
         try:
             phone.command_for(bad)
             refused = False
@@ -639,7 +685,7 @@ def main():
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     try:
-        for t in (test_question, test_stale_and_two_ticks, test_blocked, test_review_and_pause, test_clear_and_ignore,
+        for t in (test_question, test_stale_and_two_ticks, test_blocked, test_review_and_pause, test_proposal, test_clear_and_ignore,
                   test_restart_and_age, test_listening_and_loops, test_worker_thread, test_loop_logs_phone,
                   test_list_identity, test_keep_awake, test_switch, test_run_holds_lock, test_words_and_safety):
             t()

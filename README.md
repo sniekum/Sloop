@@ -388,7 +388,7 @@ When you're away from the Mac, `python3 herdr_loop.py phone` puts the moments th
 What it does:
 
 - Each question, stuck agent, review that didn't finish, milestone proposal, fired trigger, team error and finished run becomes a reminder that alerts.
-- What you can do about it is listed right under it, as reminders to tick: one per answer for a question (the recommended one says so), *Restart* or *Pause the run* for a stuck agent, and *Retry the review*, *Restart the reviewer and retry* or *Go ahead with only one review* for a review that didn't finish.
+- What you can do about it is listed right under it, as reminders to tick: one per answer for a question (the recommended one says so), *Restart* or *Pause the run* for a stuck agent, *Retry the review*, *Restart the reviewer and retry* or *Go ahead with only one review* for a review that didn't finish, and *Approve the new milestones* or *Reject the proposal* for a milestone proposal. A proposal's reminder says why the planner wants the change and lists what it changes, milestone by milestone; the proposed milestones in full are in the app. A rejection from the phone can't say why; to tell the planner why, reject it in the app.
 - Each project also has a status line (tick it to refresh it) and a *Pause the run* or *Resume the run* reminder.
 
 Ticking a reminder under an item acts on it; ticking the item itself only clears it from your phone. Once it has acted, the item's reminder reads *Done: …*. If the item changed in the meantime (you answered on the Mac, say), nothing is sent, and a *Not done: …* reminder says why.

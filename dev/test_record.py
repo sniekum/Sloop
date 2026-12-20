@@ -3536,6 +3536,9 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
         ok = r.wait(r"proposes a change to the milestones \(mp1\)")
         check(ok, "the planner's milestone proposal reaches the human")
         if ok:
+            props = (r.state().get("record") or {}).get("proposals") or []
+            check(len(props) == 1 and any(d["id"] == "M9" and d["change"] == "added" for d in props[0].get("changes", [])),
+                  f"the dashboard state lists what the proposal changes, for the phone ({props[:1]})")
             check("Approved mp1" in r.cli("approve", "mp1", "replication matters"), "the proposal is approved")
         if r.wait(r"c02 done", 180):  # the human edits the objective and milestones in the app while the loop runs
             bad = r.send("record_edit", json.dumps({"milestones": "# nothing\n"}))
