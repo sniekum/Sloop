@@ -3,6 +3,9 @@
 Fake agents read task cards (relative to their pane's cwd) and write files, make real git commits, follow integration instructions, answer messages.
 
 Env: FAKE_DIR (state/log), FAKE_RULES (JSON), FAKE_DELAY (s per prompt), FAKE_NL (JSON: substring -> actions).
+  FAKE_AGY_TRUST: "1" makes an agy agent ask Antigravity's folder-trust question when it starts in a folder that isn't
+  in $SLOOP_AGY_SETTINGS's trustedWorkspaces, "always" in any folder. While it asks, it's blocked, its screen shows the
+  question, and `agent send-keys <name> enter` says yes (adding the folder, as agy does); each event goes to trust.jsonl.
 Rule keys: "<team>-<role>:<step>" for step turns, "<team>-<role>:c<k>" for checkpoint reviews, "planner:c<k>".
 Rule values: a marker value (OFF_TRACK, DIRECTIVE_DONE, "NEEDS_HUMAN: why"), MALFORMED, "ORDER_MET:O1",
   "WAITING:<relpath>", CONFLICT (coder edits shared.txt), "PLAN:a,b" (planner workstreams), COMPLETE.
@@ -53,6 +56,22 @@ def agent(st="idle"):
 
 def opt(name):
     return args[args.index(name) + 1] if name in args else None
+
+
+TRUST_Q = "Do you trust the contents of this project?"
+
+
+def agy_trusted():
+    f = os.environ.get("SLOOP_AGY_SETTINGS")
+    try:
+        return json.loads(Path(f).read_text()).get("trustedWorkspaces") or [] if f else []
+    except (OSError, ValueError):
+        return []
+
+
+def trust_log(entry):
+    with open(fd / "trust.jsonl", "a") as f:
+        f.write(json.dumps(entry) + "\n")
 
 
 cmd = args[:2]
@@ -168,10 +187,38 @@ if cmd == ["agent", "start"]:
     S["alive"][name] = {"cwd": S["panes"][opt("--pane")]["cwd"], "ws": S["panes"][opt("--pane")]["ws"],
                         "pane": opt("--pane"),
                         "kind": opt("--kind"), "extra": args[args.index("--") + 1:] if "--" in args else []}
+    cwd, mode = S["alive"][name]["cwd"], os.environ.get("FAKE_AGY_TRUST")
+    if opt("--kind") == "agy" and (mode == "always" or (mode and not {cwd, os.path.realpath(cwd)} & set(agy_trusted()))):
+        S["alive"][name]["trust"] = True  # like herdr: the start times out while agy waits on the question
+        store(S); trust_log({"agent": name, "cwd": cwd, "event": "asked"}); err("agent_not_ready")
     store(S); out(agent())
+if cmd == ["agent", "list"]:
+    out({"result": {"type": "agent_list", "agents": [
+        {"name": n, "agent": v.get("kind"), "cwd": v.get("cwd"), "agent_status": "blocked" if v.get("trust") else "idle"}
+        for n, v in S["alive"].items()]}})
+if cmd == ["agent", "send-keys"]:
+    a = S["alive"].get(args[2]) or err("agent_not_found")
+    if a.get("trust") and args[3:] == ["enter"]:  # "Yes, I trust this folder" is selected: agy adds it and goes on
+        a.pop("trust")
+        f = os.environ.get("SLOOP_AGY_SETTINGS")
+        if f:
+            d = json.loads(Path(f).read_text()) if Path(f).exists() else {}
+            d["trustedWorkspaces"] = (d.get("trustedWorkspaces") or []) + [a["cwd"]]
+            Path(f).write_text(json.dumps(d))
+        trust_log({"agent": args[2], "cwd": a["cwd"], "event": "answered"})
+    store(S); out({"ok": True})
 if cmd in (["agent", "read"], ["agent", "wait"]):
     if args[2] not in S["alive"]:
         err("agent_not_found")
+    if S["alive"][args[2]].get("trust"):  # waiting on the folder-trust question
+        if cmd[1] == "read":
+            print(f"Accessing workspace:\n\n{S['alive'][args[2]]['cwd']}\n\n{TRUST_Q}\n\n"
+                  "Antigravity CLI requires permission to read, edit, and execute files here.\n\n"
+                  "> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm")
+            sys.exit(0)
+        if "--until" in args:  # like herdr: it waits until the agent leaves the question, or times out
+            fcntl.flock(lockf, fcntl.LOCK_UN); time.sleep(0.2); err("timeout")
+        out(agent("blocked"))
     if cmd[1] == "read":   # like herdr: the screen as plain text, not JSON
         scr = fd / f"screen-{args[2]}.log"
         lines = [f"{args[2]} is ready"]
@@ -186,6 +233,8 @@ if cmd != ["agent", "prompt"]:
     err("unknown_command")
 
 name, text = args[2], args[3]
+if S["alive"].get(name, {}).get("trust"):  # the loop must never type a task into the question
+    trust_log({"agent": name, "event": "prompt while asking", "text": text[:80]})
 with open(fd / f"screen-{name}.log", "a") as _f:
     _f.write("> " + text[:160].replace("\n", " ") + "\n")
 me = S["alive"].get(name)

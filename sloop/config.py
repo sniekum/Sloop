@@ -173,6 +173,65 @@ def unattended_args(kind: str) -> list:
             log.info("%s doesn't take %s; its agents may stop at an update prompt", kind, " ".join(flags))
     return list(flags) if _UNATTENDED_OK.get(kind) else []
 
+
+# Antigravity asks "Do you trust the contents of this project?" the first time it starts in a folder, and waits. Its
+# answers are kept in this file's "trustedWorkspaces" list (a trusted folder doesn't cover the folders inside it), so
+# the loop adds each folder inside a project where it starts an Antigravity agent. SLOOP_AGY_SETTINGS moves it (tests).
+_TRUST_LOCK = threading.Lock()
+
+
+def agy_settings_file() -> Path:
+    return Path(os.environ.get("SLOOP_AGY_SETTINGS") or Path.home() / ".gemini" / "antigravity-cli" / "settings.json")
+
+
+def _edit_agy_trust(change) -> bool:
+    """Apply `change(list) -> list` to Antigravity's trusted folders, keeping the rest of the file. False if the file
+    can't be read as Antigravity's settings, so nothing of Antigravity's is overwritten."""
+    f = agy_settings_file()
+    with _TRUST_LOCK:
+        try:
+            d = json.loads(f.read_text()) if f.exists() else {}
+        except (OSError, ValueError):
+            return False
+        tw = d.get("trustedWorkspaces", []) if isinstance(d, dict) else None
+        if not isinstance(tw, list):
+            return False
+        new = change(list(tw))
+        if new == tw:
+            return True
+        d["trustedWorkspaces"] = new
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_name(f.name + ".sloop-tmp")
+            tmp.write_text(json.dumps(d, indent=2) + "\n")
+            if f.exists():
+                os.chmod(tmp, f.stat().st_mode & 0o777)
+            os.replace(tmp, f)
+        except OSError:
+            return False
+    return True
+
+
+def folder_forms(folder) -> list:
+    """A folder as written and with symlinks resolved (/tmp is /private/tmp on a Mac): either may be what a CLI sees."""
+    p = Path(folder).absolute()
+    return list(dict.fromkeys([str(p), str(p.resolve())]))
+
+
+def trust_folder(kind: str, folder) -> bool:
+    """Trust `folder` for `kind`'s CLI before an agent starts there, so it doesn't stop to ask. Only Antigravity needs
+    it: Claude Code and Codex haven't asked in the loop's folders."""
+    if kind != "agy":
+        return False
+    forms = folder_forms(folder)
+    return _edit_agy_trust(lambda tw: tw + [p for p in forms if p not in tw])
+
+
+def untrust_folder(folder) -> None:
+    """Take a folder the loop is deleting (a swarm explorer's) off Antigravity's trusted list."""
+    forms = folder_forms(folder)
+    _edit_agy_trust(lambda tw: [x for x in tw if x not in forms])
+
 # Settings the app's Settings dialog and inline model pickers may safely inspect and edit (Mac-only)
 EDITABLE_KEYS = (
     "PLANNER_MODEL",

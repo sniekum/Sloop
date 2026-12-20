@@ -130,6 +130,9 @@ class Loop(CardsMixin, SwarmMixin):
         self.replies: dict = {}
         self.review_resolutions: dict = {}  # review_error id -> Queue({"action": "retry"|"respawn"|"skip"})
         self.blocked: set = set()           # agents waiting on an approval in their terminal
+        self.blocked_prev: dict = {}        # their status before, put back when they're unblocked
+        self.trust_lock = threading.Lock()  # answer_trust: one answer per question (trust_answered: when)
+        self.trust_answered: dict = {}
         self.deck_wake, self.deck_busy = threading.Event(), False
         self.deck_cancel = threading.Event()
         self.deck_thread, self.deck_target = None, None
@@ -386,6 +389,8 @@ class Loop(CardsMixin, SwarmMixin):
         args = list(ast["args"]) if ast.get("args") is not None else self.role_args(a.role)
         extra = cfg.unattended_args(a.kind)  # e.g. no update prompt; not part of started_args (settings_changed)
         launch = args + (extra if extra and extra[-1] not in args else [])
+        if self.in_project(a.cwd):  # the project or a worktree Sloop made in it: don't stop to ask whether to trust it
+            cfg.trust_folder(a.kind, a.cwd)
         cmd = ["agent", "start", a.name, "--kind", a.kind, "--pane", pane, "--timeout", "120000"]
         if launch:
             cmd += ["--", *launch]
@@ -542,19 +547,11 @@ class Loop(CardsMixin, SwarmMixin):
 
     def settle(self, a: Agent) -> None:
         """Return once the agent is idle/done. Notifies (once) if it's blocked or taking very long.
-        While it's blocked (an approval, a question or an update prompt in its terminal), its status says so and it's
-        listed in `self.blocked`, which the app shows as a request."""
+        While it's blocked (an approval, a question or an update prompt in its terminal), it's listed as waiting
+        (mark_blocked), unless it's Antigravity's folder-trust question for a folder in the project, which is answered."""
         started = time.time()
         next_notify = started + cfg.TURN_NOTIFY_MIN * 60
-        errors, before = 0, None  # before: its status when it got blocked, put back when it's unblocked
-
-        def unblock():
-            nonlocal before
-            if before is not None:
-                a.activity, a.since = before
-                before = None
-                self.blocked.discard(a.label)
-
+        errors, st = 0, ""
         try:
             while True:
                 self._check_deck_cancel()
@@ -567,31 +564,106 @@ class Loop(CardsMixin, SwarmMixin):
                     else:
                         errors += 1
                         if errors >= 3:
+                            st = ""
                             raise AgentGone(f"{a.label} ({a.name}): {e}")
                         time.sleep(5)
                         continue
                 if st in ("idle", "done"):
-                    self.blocked.discard(a.label)
                     return
                 if st == "blocked":
-                    if before is None:
-                        before = (a.activity, a.since)
-                        a.set("waiting for you in its terminal")
-                        self.blocked.add(a.label)
-                        who = agent_name(a.label)
-                        self.alert(f"{who[:1].upper() + who[1:]} is waiting on an approval or a question in its terminal.")
-                    try:
-                        herdr("agent", "wait", a.name, "--until", "working", "--until", "idle", "--until", "done",
-                              "--timeout", str(cfg.CHUNK_MS))
-                    except HerdrError:
-                        pass
+                    if not self.answer_trust(a):
+                        self.mark_blocked(a, True)
+                        try:
+                            herdr("agent", "wait", a.name, "--until", "working", "--until", "idle", "--until", "done",
+                                  "--timeout", str(cfg.CHUNK_MS))
+                        except HerdrError:
+                            pass
                     continue
-                unblock()
+                self.mark_blocked(a, False)
                 if time.time() > next_notify:
                     self.alert(f"{a.label} has been on one turn for {int((time.time() - started) / 60)} min.", False)
                     next_notify += cfg.TURN_NOTIFY_MIN * 60
         finally:
-            unblock()
+            if st != "blocked":  # still blocked (say, the slides were canceled): blocked_watch takes it off later
+                self.mark_blocked(a, False)
+
+    BLOCKED_WAITING = "waiting for you in its terminal"
+
+    def mark_blocked(self, a: Agent, on: bool) -> None:
+        """List `a` as waiting in its terminal (its status says so, the app shows a request, one notification), or
+        take it off the list and put its status back. Idempotent, so settle() and blocked_watch() can both call it."""
+        with self.lock:
+            if on == (a.label in self.blocked):
+                return
+            if on:
+                self.blocked_prev[a.id] = (a.activity, a.since)
+                a.set(self.BLOCKED_WAITING)
+                self.blocked.add(a.label)
+            else:
+                prev = self.blocked_prev.pop(a.id, None)
+                if prev and a.activity == self.BLOCKED_WAITING:
+                    a.activity, a.since = prev
+                self.blocked.discard(a.label)
+        if on:
+            who = agent_name(a.label)
+            self.alert(f"{who[:1].upper() + who[1:]} is waiting on an approval or a question in its terminal.")
+
+    TRUST_QUESTION = "Do you trust the contents of this project?"
+
+    def answer_trust(self, a: Agent) -> bool:
+        """Say yes when an Antigravity agent asks whether to trust the folder it started in, if that folder is inside
+        the project (Sloop made it, or it's the project) and you aren't typing to it. True if it was answered."""
+        if a.kind != "agy" or not self.in_project(a.cwd) or self.held(a):
+            return False
+        with self.trust_lock:  # settle() and blocked_watch() may both see the question: answer it once
+            if time.time() - self.trust_answered.get(a.id, 0) < 10:  # the other one just did
+                return True
+            text = agent_read_tail(a.name, 40)
+            flat = re.sub(r"\s", "", text)  # a long path may wrap on screen
+            if (self.TRUST_QUESTION not in text
+                    or not any(re.sub(r"\s", "", f) in flat for f in cfg.folder_forms(a.cwd))
+                    or not re.search(r"(?m)^\s*>\s*Yes, I trust this folder", text)):
+                return False
+            cfg.trust_folder("agy", a.cwd)
+            try:
+                herdr("agent", "send-keys", a.name, "enter")
+            except HerdrError as e:
+                self.ev(f"{a.label}: couldn't answer Antigravity's folder-trust question ({e.code or e})")
+                return False
+            self.ev(f"{a.label}: told Antigravity to trust {rel(a.cwd, self.repo)}, the folder it works in")
+            self.trust_answered[a.id] = time.time()
+            time.sleep(2)  # its screen moves on before anyone reads it again
+        return True
+
+    def in_project(self, folder) -> bool:
+        """True for the project's folder or one inside it (a team's or a swarm explorer's worktree)."""
+        try:
+            Path(folder).resolve().relative_to(self.repo.resolve())
+            return True
+        except (OSError, ValueError):
+            return False
+
+    BLOCKED_POLL_SEC = 20
+
+    def blocked_watch(self) -> None:
+        """Every BLOCKED_POLL_SEC, ask herdr which of this loop's agents are blocked, including ones the loop isn't
+        waiting on right now (a swarm explorer left at a question while its team is at a checkpoint, say), so each
+        shows as a request and notifies once, and comes off the list when it's cleared."""
+        while not self.exiting.wait(self.BLOCKED_POLL_SEC):
+            try:
+                found = ((herdr("agent", "list").get("result") or {}).get("agents")) or []
+            except HerdrError:
+                continue
+            status = {x.get("name"): x.get("agent_status") for x in found if isinstance(x, dict) and x.get("name")}
+            for a in list(self.agents.values()):
+                try:
+                    if status.get(a.name) == "blocked":
+                        if not self.answer_trust(a):
+                            self.mark_blocked(a, True)
+                    else:
+                        self.mark_blocked(a, False)
+                except Exception as e:  # one agent's trouble mustn't stop the watch
+                    cfg.log.warning("blocked_watch %s: %s", a.label, e)
 
     # ── the human typing in an agent's terminal (the app sends holds) ──
     def held(self, a: Agent) -> bool:
@@ -3058,6 +3130,7 @@ class Loop(CardsMixin, SwarmMixin):
             threading.Thread(target=self.console, daemon=True).start()
             threading.Thread(target=self.deck_worker, daemon=True, name="slides").start()
             threading.Thread(target=self.briefing_worker, daemon=True, name="briefing").start()
+            threading.Thread(target=self.blocked_watch, daemon=True, name="blocked").start()
             self.deck_wake.set()
             print(f"\nOpen the {cfg.APP_TITLE} app (`sloop` or `{Path(sys.argv[0]).name} app`), "
                   "or type plain language here (/help).\n", flush=True)

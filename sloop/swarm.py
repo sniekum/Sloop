@@ -421,6 +421,8 @@ def diff_summary(repo: Path, base_head: str, cand_head: str) -> tuple:
 
 def remove_swarm_worktree(repo: Path, wd: Path, branch: str = "") -> None:
     """Cleanly remove a swarm explorer worktree/clone and delete its temporary branch."""
+    if wd:
+        cfg.untrust_folder(wd)  # the loop added it to Antigravity's trusted folders when an agent started there
     if wd and wd.exists():
         if is_git(repo) and is_worktree(wd):
             subprocess.run(["git", "worktree", "remove", "--force", str(wd)], cwd=repo, capture_output=True)

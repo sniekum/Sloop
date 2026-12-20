@@ -74,6 +74,7 @@ def unit(code: Path) -> None:
     H = load(code / "herdr_loop.py", "hl_new")
     interrupted_steps(H)
     blocked_agents(H)
+    trust_questions(H)
     swarm_unit(H, code)
     ms = H.parse_milestones(MILESTONES + "\n## M3. Later\n- Status: Active (since May)\nSome note.\n")
     check([m["id"] for m in ms] == ["M1", "M2", "M3"], "milestones are read with their ids")
@@ -2854,6 +2855,139 @@ def blocked_agents(H):
             L.herdr, L.notify_os = old
 
 
+def trust_questions(H):
+    """Antigravity asks whether to trust each new folder it starts in, and waits. The loop trusts the project's folders
+    in agy's settings before an agent starts there, answers the question for one inside the project (on a turn, or from
+    blocked_watch for an agent no turn is waiting on), and lists any other question as waiting. herdr is scripted."""
+    L, cfg = sys.modules["sloop.loop"], sys.modules["sloop.config"]
+    f = Path(os.environ["SLOOP_AGY_SETTINGS"])
+    old_file = f.read_text() if f.exists() else None
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp) / "proj"
+        (repo / ".herdr-loop").mkdir(parents=True)
+        wt = repo / ".herdr-loop" / "swarms" / "sw001" / "r1-s2"
+        forms = cfg.folder_forms(wt)
+        f.write_text(json.dumps({"model": "Gemini 4 Neon", "trustedWorkspaces": ["/elsewhere"]}))
+        check(not cfg.trust_folder("codex", wt) and json.loads(f.read_text())["trustedWorkspaces"] == ["/elsewhere"],
+              "only Antigravity's folders are trusted this way")
+        cfg.trust_folder("agy", wt)
+        cfg.trust_folder("agy", wt)
+        d = json.loads(f.read_text())
+        check(d["trustedWorkspaces"] == ["/elsewhere", *forms] and d["model"] == "Gemini 4 Neon" and len(forms) == 2,
+              f"a folder is added once, as written and as resolved, keeping agy's other settings ({d})")
+        cfg.untrust_folder(wt)
+        check(json.loads(f.read_text())["trustedWorkspaces"] == ["/elsewhere"], "untrusting a folder takes only it off")
+        f.write_text("{not json")
+        check(not cfg.trust_folder("agy", wt) and f.read_text() == "{not json",
+              "a settings file that doesn't read as JSON is left alone")
+        f.unlink()
+        check(cfg.trust_folder("agy", wt) and json.loads(f.read_text()) == {"trustedWorkspaces": forms},
+              "a missing settings file is created with the folder")
+        f.write_text("{}")
+
+        p = H.Paths(repo)
+        p.root.mkdir(exist_ok=True)
+        loop = H.Loop(p, H.base_state("test", repo, "test", None, [], [], 5), None)
+        loop.ev = lambda *a, **k: None
+        s2 = H.Agent("t1.s2", "agy", "explorer", "t1", "x-t1-s2", wt)
+        out = H.Agent("t1.s4", "agy", "explorer", "t1", "x-t1-s4", Path(tmp) / "outside")
+        s1 = H.Agent("t1.s1", "codex", "explorer", "t1", "x-t1-s1", repo)
+        asking = {"x-t1-s2", "x-t1-s4"}
+        status = {"x-t1-s1": "blocked"}
+        keys, prompts = [], []
+
+        def screen(name, cwd):
+            if name not in asking:
+                return "> waiting for a prompt"
+            w = str(cwd)
+            return (f"Accessing workspace:\n\n{w[:20]}\n{w[20:]}\n\nDo you trust the contents of this project?\n\n"
+                    "> Yes, I trust this folder\n  No, exit\n")
+
+        def fake_herdr(*args):
+            name = args[2] if len(args) > 2 else ""
+            if args[:2] == ("agent", "read"):
+                return {"raw": screen(name, {"x-t1-s2": wt, "x-t1-s4": out.cwd}.get(name, repo))}
+            if args[:2] == ("agent", "send-keys"):
+                keys.append((name, args[3:]))
+                asking.discard(name)
+                return {}
+            if args[:2] == ("agent", "wait"):
+                st = "blocked" if name in asking else status.get(name, "idle")
+                if st == "blocked" and "--until" in args:
+                    time.sleep(0.05)
+                    raise H.HerdrError(args, {"code": "timeout"}, 0.05)
+                return {"result": {"agent": {"agent_status": st}}}
+            if args[:2] == ("agent", "list"):
+                return {"result": {"agents": [{"name": n, "agent_status": "blocked" if n in asking else status.get(n, "idle")}
+                                              for n in ("x-t1-s1", "x-t1-s2", "x-t1-s4")]}}
+            if args[:2] == ("agent", "prompt"):
+                prompts.append(name)
+                return {}
+            raise AssertionError(args)
+
+        notes = []
+        old = (L.herdr, L.agent_read_tail.__globals__["herdr"], L.notify_os)
+        L.herdr = L.agent_read_tail.__globals__["herdr"] = fake_herdr
+        L.notify_os = notes.append
+        try:
+            loop.holds[s2.id] = time.time() + 60
+            check(not loop.answer_trust(s2) and not keys, "it isn't answered while you're typing in that terminal")
+            loop.holds.clear()
+            check(not loop.answer_trust(out) and not keys, "a folder outside the project isn't trusted for you")
+            check(not loop.answer_trust(s1) and not keys, "only Antigravity's question is answered")
+            th = threading.Thread(target=loop.settle, args=(s2,), daemon=True)
+            th.start()
+            th.join(10)
+            check(not th.is_alive() and keys == [("x-t1-s2", ("enter",))] and not notes and not loop.blocked
+                  and set(forms) <= set(json.loads(f.read_text())["trustedWorkspaces"]),
+                  f"on a turn, the question for a folder in the project is answered once, trusted, and not raised "
+                  f"({keys}, {notes})")
+
+            keys.clear()
+            asking.add("x-t1-s2")
+            loop.trust_answered.clear()  # a later question
+            both = []
+            ths = [threading.Thread(target=lambda: both.append(loop.answer_trust(s2)), daemon=True) for _ in range(2)]
+            for th in ths:
+                th.start()
+            for th in ths:
+                th.join(10)
+            check(both == [True, True] and keys == [("x-t1-s2", ("enter",))],
+                  f"when a turn and the watch both see the question, it's answered once and neither lists it ({keys})")
+            keys.clear()
+            asking.add("x-t1-s2")
+            loop.trust_answered.clear()
+            for a in (s1, s2, out):
+                loop.agents[a.id] = a
+            loop.BLOCKED_POLL_SEC = 0.05
+            watch = threading.Thread(target=loop.blocked_watch, daemon=True)
+            watch.start()
+            time.sleep(3)
+            check(keys == [("x-t1-s2", ("enter",))] and loop.blocked == {"t1-s1", "t1-s4"}
+                  and s1.activity == out.activity == "waiting for you in its terminal" and len(notes) == 2,
+                  f"with no turn waiting, the watch answers the question in the project and lists the others as "
+                  f"waiting, notifying once each ({keys}, {loop.blocked}, {notes})")
+            th = threading.Thread(target=loop.settle, args=(s1,), daemon=True)
+            th.start()
+            time.sleep(0.3)
+            check(len(notes) == 2 and loop.blocked >= {"t1-s1"},
+                  "a turn that finds the same agent already listed doesn't notify again")
+            status["x-t1-s1"] = "idle"
+            asking.discard("x-t1-s4")
+            th.join(5)
+            time.sleep(0.3)
+            check(not loop.blocked and s1.activity == "idle" and out.activity == "idle",
+                  f"once they're cleared, they come off the list ({loop.blocked})")
+            check(not prompts, "no task is typed into a question")
+        finally:
+            loop.exiting.set()
+            L.herdr, L.agent_read_tail.__globals__["herdr"], L.notify_os = old
+    if old_file is None:
+        f.unlink(missing_ok=True)
+    else:
+        f.write_text(old_file)
+
+
 def interrupted_steps(H):
     """Reload a saved step from disk as a new coordinator would. No real agent processes."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -3340,10 +3474,18 @@ def run_without_record(tmp: Path, code: Path, py: str) -> None:
     rules = {"t1-coder:1": "CLAIM_NEW: M1: x: record lines are ignored here", "planner:c1": "PLAN:baseline,ablation",
              "planner:c2": "PLAN:baseline,ablation"}
     r = Run(tmp, code, "b", py, rules, record=False)
+    r.env["FAKE_AGY_TRUST"] = "always"  # Antigravity asks whether to trust a folder whenever one of its agents starts
     r.start()
     p = r.proj
     try:
         check(r.wait(r"c03 done", 180), "the run gets through checkpoint c03")
+        ev = [json.loads(line) for line in text(r.dir / "f" / "trust.jsonl").splitlines()]
+        asked = sorted(e["agent"] for e in ev if e["event"] == "asked")
+        check(asked and asked == sorted(e["agent"] for e in ev if e["event"] == "answered")
+              and not any(e["event"] == "prompt while asking" for e in ev)
+              and "told Antigravity to trust" in text(r.log) and "waiting on an approval" not in text(r.log),
+              f"each time an Antigravity agent asks whether to trust its folder in the project, the loop says yes "
+              f"before giving it a task, without asking you ({asked})")
         check(r.state().get("record") == {"on": False}, "the dashboard state says there's no record")
         log = text(r.log)
         check(not (p / "research").exists(), "no research/ folder appears")
@@ -3632,6 +3774,7 @@ def run_swarm_lifecycle(tmp: Path, code: Path, py: str) -> None:
         "run a 3-explorer swarm": [{"do": "swarm", "team": "t1", "goal": "Solve direction finding", "explorers": 3, "max_rounds": 2}],
     }
     r = Run(tmp, code, "sw", py, rules, nl=nl, record=True)
+    r.env["FAKE_AGY_TRUST"] = "1"  # as Antigravity does: it asks in a folder that isn't on its trusted list
     (r.proj / "models").mkdir()
     r.start(every=6)
     p = r.proj
@@ -3672,6 +3815,11 @@ def run_swarm_lifecycle(tmp: Path, code: Path, py: str) -> None:
               "synthesized winning code landed on Team 1's branch")
         sw1_worktrees = [d for d in (p / ".herdr-loop" / "swarms" / "sw001").iterdir() if d.is_dir() and (d.name.startswith("r1-s") or d.name.startswith("r2-s") or d.name == "synth")]
         check(not sw1_worktrees, f"all sw001 explorer & synthesizer worktrees cleaned up ({sw1_worktrees})")
+        trusted = json.loads(text(Path(os.environ["SLOOP_AGY_SETTINGS"]))).get("trustedWorkspaces") or []
+        check(not (r.dir / "f" / "trust.jsonl").exists() and str(p.resolve()) in trusted
+              and not [t for t in trusted if "/swarms/sw001/" in t],
+              "Antigravity agents never stop to ask about their folder: each is trusted before they start, and an "
+              "explorer's comes off the list with its worktree")
         st_after = r.state()
         leftover_exp = [a for a in st_after.get("agents_info") or [] if a.get("role") in ("explorer", "synthesizer")]
         check(not leftover_exp, f"transient swarm explorer agents removed from agents_info after convergence ({leftover_exp})")
@@ -3712,6 +3860,8 @@ def main() -> int:
     ap.add_argument("--keep", action="store_true")
     args = ap.parse_args()
     tmp = Path(tempfile.mkdtemp(prefix="rl-"))
+    # the loop adds folders to Antigravity's trusted list: never the real one (Run passes this to each loop too)
+    os.environ["SLOOP_AGY_SETTINGS"] = str(tmp / "agy-settings.json")
     try:
         code = setup_code(tmp)
         unit(code)
