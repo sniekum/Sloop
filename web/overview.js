@@ -397,7 +397,6 @@ function renderCheckpoints(s) {
     }).join("")}</ul></div>` : "";
     const recHtml = rec.length ? `<div class="cp-sec"><div class="cp-sec-h">Record updates (${rec.length})</div><ul class="cp-list cp-rec">${rec.map(l => `<li>${esc(fmtRec(l))}</li>`).join("")}</ul></div>` : "";
     const mergeHtml = merges.length ? `<div class="cp-sec"><div class="cp-sec-h">Merge notes</div><ul class="cp-list hint">${merges.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>` : "";
-    const commitBtn = c.commit ? `<button type="button" class="quiet" data-preview-commit="${esc(c.commit)}" title="Inspect commit ${esc(c.commit)}">Commit <code>${esc(c.commit.slice(0, 7))}</code></button>` : "";
     const reportBtn = c.planner_file ? `<button type="button" class="quiet" data-cp-report="${esc(c.planner_file)}" title="Open ${esc(c.planner_file)}">Planner report</button>` : "";
     return `<details class="cp-item" data-cp="${id}"${isOpen ? " open" : ""}>
       <summary class="cp-sum">
@@ -421,7 +420,7 @@ function renderCheckpoints(s) {
         <div class="cp-acts">
           <div class="cp-acts-l">
             <button type="button" class="quiet" data-cp-feed="${esc(c.id)}">View in Feed</button>
-            ${reportBtn}${commitBtn}
+            ${reportBtn}
             <button type="button" class="quiet" data-ask="checkpoint" data-askid="${esc(c.id)}">Ask Advisor</button>
           </div>
           ${c.tag ? `<button type="button" class="quiet cp-rb" data-rollback="${id}" title="Git tag: ${esc(c.tag)}">Roll back to here</button>` : ""}
