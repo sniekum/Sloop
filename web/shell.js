@@ -345,7 +345,7 @@ function phoneHtml(p, o = {}) {
   const list = (p && p.list) || "Sloop";
   const known = !!(p && p.state);
   const on = known && p.state === "on", starting = known && p.state === "starting", off = known && !on && !starting;
-  const unsupported = known && p.supported === false ? "The phone remote needs a Mac with Apple Reminders." : "";
+  const unsupported = known && p.supported === false ? "The phone remote works only on a Mac." : "";
   let msg = "", cls = "hint";
   if (!known) [msg, cls] = [(p && p.msg) || "Couldn't check the phone remote.", "err"];
   else if (o.busy) [msg, cls] = [o.busy, "hint phone-busy"];
@@ -355,7 +355,7 @@ function phoneHtml(p, o = {}) {
   else if (unsupported) msg = unsupported;
   const checked = o.busy ? o.busy === "Turning on…" : (on || starting);
   return `<div class="set-row phone-row"><span><strong>Phone remote</strong>`
-    + `<span class="hint">Questions and stuck agents show up as reminders in the list “${esc(list)}” on your phone; tick one to answer or restart. It stays on after you close Sloop, and keeps the Mac awake while it's on.</span>`
+    + `<span class="hint">Mac only. Questions and stuck agents show up as reminders in the list “${esc(list)}” on an iPhone signed in to this Mac's iCloud account (with Reminders on in iCloud on both); tick one to answer or restart. It stays on after you close Sloop, and keeps the Mac awake while it's on.</span>`
     + (msg ? `<span class="${cls}">${esc(msg)}</span>` : "") + `</span>`
     + `<input type="checkbox" role="switch" class="switch" data-phone-toggle aria-label="Phone remote"${checked ? " checked" : ""}${!known || o.busy || (off && unsupported) ? " disabled" : ""}></div>`;
 }

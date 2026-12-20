@@ -371,7 +371,11 @@ python3 herdr_loop.py panel                                a text version of the
 
 ### From your phone
 
-When you're away from the Mac, `python3 herdr_loop.py phone` puts the moments that need you on your iPhone (and Apple Watch) through Apple Reminders. It keeps one Reminders list, **Sloop**, in step with every running loop:
+When you're away from the Mac, `python3 herdr_loop.py phone` puts the moments that need you on your iPhone (and Apple Watch) through Apple Reminders. It keeps one Reminders list, **Sloop**, in step with every running loop.
+
+**It works only on a Mac, and only with an iPhone signed in to the same iCloud account as that Mac**, with Reminders turned on in iCloud on both. iCloud is what carries the list between them, so the list has to be in your iCloud account in Reminders, not under *On My Mac*. An Apple Watch paired with that iPhone gets the alerts too.
+
+What it does:
 
 - Each question, stuck agent, review that didn't finish, milestone proposal, fired trigger, team error and finished run becomes a reminder that alerts.
 - What you can do about it is listed right under it, as reminders to tick: one per answer for a question (the recommended one says so), *Restart* or *Pause the run* for a stuck agent, and *Retry the review*, *Restart the reviewer and retry* or *Go ahead with only one review* for a review that didn't finish.

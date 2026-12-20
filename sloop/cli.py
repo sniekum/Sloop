@@ -45,6 +45,7 @@ Or from a terminal:
   From another terminal:  python3 herdr_loop.py say "..." | msg <agent> "..." | status | pause | ...
   The text panel:         python3 herdr_loop.py panel
   Your phone, through Apple Reminders:   python3 herdr_loop.py phone   (phone setup | phone clear)
+                                         (Mac only, with an iPhone on the same iCloud account)
 
 Settings: herdr_loop_config.py next to herdr_loop.py overrides defaults (start from herdr_loop_config.example.py).
 """

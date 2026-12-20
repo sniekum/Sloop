@@ -1,5 +1,7 @@
 """Sloop's phone remote: the moments that need you, as reminders in Apple Reminders.
 
+It works only on a Mac, with an iPhone signed in to the same iCloud account and Reminders on in iCloud on both.
+
 Run it with `python3 herdr_loop.py phone` when you leave the Mac. It reads each running loop's state over the loop's
 own local socket and keeps one Reminders list (PHONE_LIST, "Sloop" by default) in step with it. A question, a stuck
 agent, a review that didn't finish, a milestone proposal, a fired trigger, a team error or the end of a run each
@@ -43,6 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 PHONE_DOC = """\
 herdr_loop.py phone: Sloop's moments that need you, as reminders on your phone.
+Mac only. Your iPhone has to be signed in to the same iCloud account as the Mac, with Reminders on in iCloud on both.
 
     python3 herdr_loop.py phone            keep the Reminders list in step with your running loops (Ctrl-C stops)
     python3 herdr_loop.py phone setup      check that Sloop can use Reminders, and time a tick from your phone
@@ -1107,7 +1110,8 @@ def cmd_setup(list_name: str) -> int:
                 print(f"Got your tick {int(time.time() - start)} seconds after the reminder was made. "
                       "The phone remote is ready: run `python3 herdr_loop.py phone` when you leave.")
                 return 0
-        print("No tick arrived within 10 minutes. Check that Reminders uses iCloud on both the Mac and the phone.")
+        print("No tick arrived within 10 minutes. Check that the iPhone is signed in to the same iCloud account as "
+              "this Mac, that Reminders is turned on in iCloud on both, and that the list isn't under On My Mac.")
         return 1
     except KeyboardInterrupt:
         return 1
