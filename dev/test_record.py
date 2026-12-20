@@ -73,6 +73,7 @@ def unit(code: Path) -> None:
     print("unit checks", flush=True)
     H = load(code / "herdr_loop.py", "hl_new")
     interrupted_steps(H)
+    blocked_agents(H)
     swarm_unit(H, code)
     ms = H.parse_milestones(MILESTONES + "\n## M3. Later\n- Status: Active (since May)\nSome note.\n")
     check([m["id"] for m in ms] == ["M1", "M2", "M3"], "milestones are read with their ids")
@@ -2777,6 +2778,56 @@ def unit(code: Path) -> None:
         warm_card = cl.coder_card("t1", 3, fresh=False)
         check("Fresh context" not in warm_card and "**New directive" in warm_card and "> ### Objective" in warm_card,
               "warm coder_card with new_directive inlines short DIRECTIVE.md directly")
+
+
+def blocked_agents(H):
+    """Swarm explorers stuck at a prompt in their terminal (say, a CLI's update prompt): each one says so, stays
+    listed until it's cleared even while its peers go on, and notifies once. herdr is scripted; no agent processes."""
+    L = sys.modules["sloop.loop"]
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        p = H.Paths(repo)
+        p.root.mkdir()
+        loop = H.Loop(p, H.base_state("test", repo, "test", None, [], [], 5), None)
+        s1, s3 = (H.Agent(f"t1.{s}", "codex", "explorer", "t1", f"x-t1-{s}", repo) for s in ("s1", "s3"))
+        check([s1.label, s3.label, H.Agent("t1.synth", "claude", "synthesizer", "t1", "x", repo).label]
+              == ["t1-s1", "t1-s3", "t1-synth"], "each swarm agent has a label of its own")
+        gate = {"x-t1-s1": threading.Event(), "x-t1-s3": threading.Event()}
+
+        def fake_herdr(*args):
+            if args[:2] == ("agent", "wait"):
+                if gate[args[2]].is_set():
+                    return {"result": {"agent": {"agent_status": "idle"}}}
+                if "--until" in args:
+                    time.sleep(0.05)
+                    raise H.HerdrError(args, {"code": "timeout"}, 0.05)
+                return {"result": {"agent": {"agent_status": "blocked"}}}
+            raise AssertionError(args)
+
+        notes = []
+        old = (L.herdr, L.notify_os)
+        L.herdr, L.notify_os = fake_herdr, notes.append
+        try:
+            s1.set("swarm sw001 s1")
+            ths = [threading.Thread(target=loop.settle, args=(a,), daemon=True) for a in (s1, s3)]
+            for th in ths:
+                th.start()
+            time.sleep(0.4)
+            check(loop.blocked == {"t1-s1", "t1-s3"} and s1.activity == s3.activity == "waiting for you in its terminal",
+                  f"two blocked explorers are each listed and say they're waiting ({loop.blocked}, {s1.activity!r})")
+            gate["x-t1-s3"].set()
+            ths[1].join(5)
+            time.sleep(0.2)
+            check(loop.blocked == {"t1-s1"} and s1.activity == "waiting for you in its terminal" and s3.activity == "idle",
+                  f"one explorer going on doesn't clear the other's request or status ({loop.blocked})")
+            gate["x-t1-s1"].set()
+            ths[0].join(5)
+            check(not loop.blocked and s1.activity == "swarm sw001 s1",
+                  f"once it's cleared, its request goes and its status is back ({s1.activity!r})")
+            check(len(notes) == 2 and any(n.startswith("Team 1's explorer 1 is waiting") for n in notes),
+                  f"each blocked explorer notifies once, by its plain name ({notes})")
+        finally:
+            L.herdr, L.notify_os = old
 
 
 def interrupted_steps(H):

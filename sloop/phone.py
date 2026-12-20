@@ -260,13 +260,16 @@ def cap(s: str) -> str:
 
 
 def agent_name(label: str) -> str:
-    """t2-bugs → "Team 2's bug reviewer"; planner → "the planner"."""
+    """t2-bugs → "Team 2's bug reviewer"; t1-s2 → "Team 1's explorer 2"; planner → "the planner"."""
     label = str(label or "")
     if label in ("planner", "reporter"):
         return f"the {label}"
     m = re.match(r"^t(\d+)-(\w+)$", label)
     if m:
-        return f"Team {m.group(1)}'s {ROLE_NAMES.get(m.group(2), m.group(2))}"
+        role = m.group(2)
+        slot = re.match(r"^s(\d+)$", role)
+        name = f"explorer {slot.group(1)}" if slot else "synthesizer" if role == "synth" else ROLE_NAMES.get(role, role)
+        return f"Team {m.group(1)}'s {name}"
     return label or "an agent"
 
 

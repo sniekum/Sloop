@@ -24,6 +24,7 @@ from . import config as cfg
 from .briefing import generate_briefing, is_briefing_busy, read_live_briefing_settings
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings, rewrite_request_plain
 from .cards import CardsMixin
+from .phone import agent_name
 from .swarm import SwarmMixin, parse_swarm_spec
 from .gitops import (
     add_git_exclude,
@@ -538,43 +539,57 @@ class Loop(CardsMixin, SwarmMixin):
             raise _DeckCanceled()
 
     def settle(self, a: Agent) -> None:
-        """Return once the agent is idle/done. Notifies (once) if it's blocked or taking very long."""
+        """Return once the agent is idle/done. Notifies (once) if it's blocked or taking very long.
+        While it's blocked (an approval, a question or an update prompt in its terminal), its status says so and it's
+        listed in `self.blocked`, which the app shows as a request."""
         started = time.time()
         next_notify = started + cfg.TURN_NOTIFY_MIN * 60
-        blocked_told, errors = False, 0
-        while True:
-            self._check_deck_cancel()
-            try:
-                st = agent_status(herdr("agent", "wait", a.name, "--timeout", str(cfg.CHUNK_MS))) or "idle"
-                errors = 0
-            except HerdrError as e:
-                if e.elapsed >= cfg.CHUNK_MS / 1000 * 0.9 or "timeout" in (e.code or ""):
-                    st = "working"
-                else:
-                    errors += 1
-                    if errors >= 3:
-                        raise AgentGone(f"{a.label} ({a.name}): {e}")
-                    time.sleep(5)
-                    continue
-            if st in ("idle", "done"):
+        errors, before = 0, None  # before: its status when it got blocked, put back when it's unblocked
+
+        def unblock():
+            nonlocal before
+            if before is not None:
+                a.activity, a.since = before
+                before = None
                 self.blocked.discard(a.label)
-                return
-            if st == "blocked":
-                if not blocked_told:
-                    self.alert(f"{a.label} is waiting on an approval or a question in its terminal.")
-                    blocked_told = True
-                    self.blocked.add(a.label)
+
+        try:
+            while True:
+                self._check_deck_cancel()
                 try:
-                    herdr("agent", "wait", a.name, "--until", "working", "--until", "idle", "--until", "done",
-                          "--timeout", str(cfg.CHUNK_MS))
-                except HerdrError:
-                    pass
-                continue
-            blocked_told = False
-            self.blocked.discard(a.label)
-            if time.time() > next_notify:
-                self.alert(f"{a.label} has been on one turn for {int((time.time() - started) / 60)} min.", False)
-                next_notify += cfg.TURN_NOTIFY_MIN * 60
+                    st = agent_status(herdr("agent", "wait", a.name, "--timeout", str(cfg.CHUNK_MS))) or "idle"
+                    errors = 0
+                except HerdrError as e:
+                    if e.elapsed >= cfg.CHUNK_MS / 1000 * 0.9 or "timeout" in (e.code or ""):
+                        st = "working"
+                    else:
+                        errors += 1
+                        if errors >= 3:
+                            raise AgentGone(f"{a.label} ({a.name}): {e}")
+                        time.sleep(5)
+                        continue
+                if st in ("idle", "done"):
+                    self.blocked.discard(a.label)
+                    return
+                if st == "blocked":
+                    if before is None:
+                        before = (a.activity, a.since)
+                        a.set("waiting for you in its terminal")
+                        self.blocked.add(a.label)
+                        who = agent_name(a.label)
+                        self.alert(f"{who[:1].upper() + who[1:]} is waiting on an approval or a question in its terminal.")
+                    try:
+                        herdr("agent", "wait", a.name, "--until", "working", "--until", "idle", "--until", "done",
+                              "--timeout", str(cfg.CHUNK_MS))
+                    except HerdrError:
+                        pass
+                    continue
+                unblock()
+                if time.time() > next_notify:
+                    self.alert(f"{a.label} has been on one turn for {int((time.time() - started) / 60)} min.", False)
+                    next_notify += cfg.TURN_NOTIFY_MIN * 60
+        finally:
+            unblock()
 
     # ── the human typing in an agent's terminal (the app sends holds) ──
     def held(self, a: Agent) -> bool:

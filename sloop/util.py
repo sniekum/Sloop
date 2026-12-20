@@ -470,4 +470,8 @@ class Agent:
 
     @property
     def label(self) -> str:
-        return self.role if self.team is None else f"{self.team}-{self.role}"
+        if self.team is None:
+            return self.role
+        if self.role in ("explorer", "synthesizer"):  # several per team: t1-s1, t1-s2, t1-synth
+            return self.id.replace(".", "-")
+        return f"{self.team}-{self.role}"
