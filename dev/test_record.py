@@ -524,6 +524,30 @@ def unit(code: Path) -> None:
     check(k_c == "codex" and "--mode=auto" not in a_c and a_c[:4] == ["--sandbox", "workspace-write", "--ask-for-approval", "never"]
           and k_b == "agy" and a_b[0] == "--mode=auto" and "--ask-for-approval" not in a_b,
           f"a role's flags written for another CLI are replaced by ones that fit its CLI ({a_c}, {a_b})")
+    C = H._config
+    auto = C.resolve_swarm_explorer_specs(3)
+    saved = {k: getattr(C, k) for k in C.SWARM_MODEL_KEYS}
+    try:
+        C.SWARM_EXPLORER_2_MODEL, C.SWARM_SYNTH_MODEL = "codex:gpt-6.3-astra@xhigh", "codex:gpt-6.3-astra@low"
+        got, synth = C.resolve_swarm_explorer_specs(3), C.resolve_swarm_synth_spec()
+        check([e["slot"] for e in got] == ["s1", "s2", "s3"] and got[0] == auto[0] and got[2] == auto[2]
+              and got[1]["kind"] == "codex" and 'model_reasoning_effort="xhigh"' in got[1]["args"]
+              and "--ask-for-approval" in got[1]["args"] and "(XHigh)" in got[1]["model"]
+              and synth["kind"] == "codex" and 'model_reasoning_effort="low"' in synth["args"]
+              and C.resolve_swarm_explorer_specs(3, overrides=False) == auto,
+              f"a swarm explorer's and the synthesizer's own model settings win; the others stay automatic ({got[1]}, {synth})")
+    finally:
+        for k, v in saved.items():
+            setattr(C, k, v)
+    check(C._coerce_setting("SWARM_EXPLORER_4_MODEL", "claude:opus@high") == "claude:opus@high"
+          and "SWARM_SYNTH_MODEL" in C.EDITABLE_KEYS and "SWARM_EXPLORER_1_MODEL" in C.editable_config()["swarm_auto"],
+          "swarm model settings are checked like the others, editable, and Settings learns what Auto means for each")
+    try:
+        C._coerce_setting("SWARM_EXPLORER_1_MODEL", "agy:bad;rm -rf /")
+        bad_sw = False
+    except ValueError:
+        bad_sw = True
+    check(bad_sw, "a bad swarm model setting is refused")
     try:
         H._config.update_user_config({"SHARE_INTO_TEAMS": ["../escape"]})
         bad_cfg = False

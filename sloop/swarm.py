@@ -823,6 +823,7 @@ class SwarmMixin:
         brief = rdir / "brief.md"
         if not brief.exists():
             brief.write_text(self.swarm_idea_brief(tid, sw))
+        cfg.reload_if_changed()
         specs = cfg.resolve_swarm_explorer_specs(k, strategy=sw["model_strategy"])
         self.ev(f"{tid} swarm {sw['id']}: gathering independent ideas from {k} explorers")
         common = read_text(brief)
@@ -1011,6 +1012,7 @@ class SwarmMixin:
             sw["stage"] = "charter"
             self.save()
             return
+        cfg.reload_if_changed()  # explorer models picked in Settings since the run started
         specs = cfg.resolve_swarm_explorer_specs(len(approaches), strategy=sw.get("model_strategy"))
         sdir = self.swarm_dir(sw["id"])
         rdir = sdir / f"r{rnd}"
@@ -1025,9 +1027,12 @@ class SwarmMixin:
         for app, spec in zip(approaches, specs):
             slot = app["slot"]
             if slot in sw.get("explorers", {}) and (self.repo / sw["explorers"][slot]["workdir"] / ".git").exists():
-                wd = self.repo / sw["explorers"][slot]["workdir"]
-                if f"{tid}.{slot}" not in self.agents:
-                    self._register_swarm_agent(tid, slot, "explorer", spec, wd, approach=app["name"])
+                e = sw["explorers"][slot]
+                wd = self.repo / e["workdir"]
+                if f"{tid}.{slot}" not in self.agents:  # resumed: the model it runs, not today's settings
+                    self._register_swarm_agent(tid, slot, "explorer", {"kind": e.get("kind") or spec["kind"],
+                                               "args": list(e["args"]) if e.get("args") is not None else spec["args"],
+                                               "model": e.get("model") or spec["model"]}, wd, approach=app["name"])
                 continue
             wd = sdir / f"r{rnd}-{slot}"
             branch = f"loop/{self.st['run_id']}-{sw['id']}-r{rnd}-{slot}"
@@ -1261,12 +1266,8 @@ class SwarmMixin:
             setup_team_checkout(self.repo, synth_wd, e_i["branch"], synth_branch)
             self._mirror_into_explorer(tid, sw, synth_wd)
             base_head = git_head(synth_wd) or e_i.get("head") or sw["base_head"]
-            coder_spec = cfg.resolve_role_spec("coder")
-            spec = {
-                "kind": coder_spec["kind"],
-                "args": list(coder_spec.get("args") or []),
-                "model": cfg.agent_model_label(coder_spec["kind"], args=coder_spec.get("args") or []),
-            }
+            cfg.reload_if_changed()
+            spec = cfg.resolve_swarm_synth_spec()
             sa = self._register_swarm_agent(
                 tid, "synth", "synthesizer", spec, synth_wd,
                 approach=f"Synthesize {s_i} + {s_j}",

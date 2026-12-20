@@ -250,6 +250,13 @@ document.addEventListener("keydown", (e) => {
 const MODEL_SETTING_KEYS = new Set(["BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL", "DATAVIZ_REVIEW_MODEL", "PLAIN_MODEL", "PLAIN_REVIEW_MODEL", "REPORTER_MODEL", "SLIDES_REVIEW_MODEL"]);
 const ROLE_MODEL_KEYS = ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"];
 const ROLE_MODEL_SET = new Set(ROLE_MODEL_KEYS);
+const SWARM_MODEL_KEYS = [1, 2, 3, 4, 5, 6].map(i => `SWARM_EXPLORER_${i}_MODEL`).concat("SWARM_SYNTH_MODEL");
+// show a picker for each explorer the swarm may have, as "Max explorers per swarm" changes
+document.addEventListener("input", (e) => {
+  if (!e.target.matches || !e.target.matches('#settings-body [data-setk="SWARM_MAX_EXPLORERS"]')) return;
+  const n = parseInt(e.target.value, 10) || 0;
+  for (const row of $("#settings-body").querySelectorAll("[data-swslot]")) row.hidden = Number(row.dataset.swslot) > Math.max(2, n);
+});
 const ROLE_MODEL_META = {
   PLANNER_MODEL: ["Planner", "Plans workstreams, updates the notebook, and coordinates checkpoints"],
   CODER_MODEL: ["Coder", "Implements code and runs experiments across all teams"],
@@ -325,14 +332,23 @@ async function openSettings() {
     }
     return `<label class="set-row"><span><strong>${esc(lbl)}</strong><span class="hint">${esc(help)}</span></span><input type="number" data-setk="${esc(k)}" data-settype="int" value="${esc(v)}"></label>`;
   };
-  const swarmRows = SWARM_KEYS.filter(k => k in r.values).map(k => renderRow([k, r.values[k]])).join("");
+  const swAuto = r.swarm_auto || {}, maxExp = Number(r.values.SWARM_MAX_EXPLORERS) || 3;
+  const swarmModelRows = SWARM_MODEL_KEYS.filter(k => k in r.values).map(k => {
+    const n = (/^SWARM_EXPLORER_(\d)_MODEL$/.exec(k) || [])[1];
+    const lbl = n ? `Explorer ${n}` : "Synthesizer";
+    const help = n ? "" : "Combines the two best explorers' work when the planner asks for it";
+    const picker = modelSelectHtml(k, r.values[k], {ariaLabel: `${lbl} model`, autoLabel: swAuto[k] ? `Auto: ${swAuto[k]}` : "Auto", deferSave: true});
+    return `<div class="set-row set-role-row"${n ? ` data-swslot="${n}"${Number(n) > maxExp ? " hidden" : ""}` : ""}><span><strong>${esc(lbl)}</strong>${help ? `<span class="hint">${esc(help)}</span>` : ""}</span>${picker}</div>`;
+  }).join("");
+  const swarmRows = SWARM_KEYS.filter(k => k in r.values).map(k => renderRow([k, r.values[k]])).join("")
+    + (swarmModelRows ? `<div class="set-sub hint">Models for each explorer and the synthesizer. Auto follows “Explorer models” above and the loop agents' models. Changes apply from the next swarm round.</div>${swarmModelRows}` : "");
   const swarmSection = swarmRows
     ? `<div class="set-group-head"><h4>Swarm exploration</h4><span class="hint">Opt-in parallel exploration inside a team. Request one via Direct the Planner or approve a Planner suggestion.</span></div>${swarmRows}`
     : "";
   const roleSection = roleRows
     ? `<div class="set-group-head"><h4>Loop agent models</h4><span class="hint">Shared across all teams. Leave on Default to use each CLI's own default model.</span>${pfNote}</div>${roleRows}${swarmSection}<div class="set-group-head"><h4>Loop &amp; automation</h4></div>`
     : swarmSection;
-  const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k) && !SWARM_SET.has(k)).map(renderRow).join("");
+  const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k) && !SWARM_SET.has(k) && !SWARM_MODEL_KEYS.includes(k)).map(renderRow).join("");
   PHONE = ph;
   body.innerHTML = `<div id="phone-set">${phoneHtml(ph)}</div>` + roleSection + otherRows;
   if (ph && ph.state === "starting") phoneTimer = setTimeout(refreshPhone, 2000);

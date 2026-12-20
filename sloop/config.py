@@ -53,6 +53,13 @@ SWARM_ALLOW_SUGGESTIONS = True     # planner may suggest a swarm via Requests wh
 SWARM_MAX_EXPLORERS = 3            # max isolated parallel explorers per swarm round (2-6)
 SWARM_MAX_ROUNDS = 2               # max exploration rounds before forced convergence (1-4)
 SWARM_EXPLORER_MODELS = "diverse_frontier"  # "diverse_frontier" (installed frontier CLIs) or "same" (CODER_MODEL)
+SWARM_EXPLORER_1_MODEL = ""        # model/effort for each swarm explorer, like CODER_MODEL ("codex:gpt-6.3-astra@high");
+SWARM_EXPLORER_2_MODEL = ""        # empty = picked by SWARM_EXPLORER_MODELS. Used from the next swarm round.
+SWARM_EXPLORER_3_MODEL = ""
+SWARM_EXPLORER_4_MODEL = ""
+SWARM_EXPLORER_5_MODEL = ""
+SWARM_EXPLORER_6_MODEL = ""
+SWARM_SYNTH_MODEL = ""             # model/effort for the swarm's synthesizer (empty = the coder's)
 SWARM_MAX_LOCAL_HEAVY = 1          # legacy fallback constant (planner sets per-swarm Local heavy max from machine specs)
 CHECKPOINT_EVERY = 5               # steps (per team) between scheduled checkpoints
 TRIGGER_NO_COMMIT_STEPS = 3        # early checkpoint: a team's coder made no commit this many steps in a row
@@ -131,6 +138,7 @@ ROLE_MODEL_KEYS = (
     "SCIENCE_MODEL",
     "REPORTER_MODEL",
 )
+SWARM_MODEL_KEYS = (*(f"SWARM_EXPLORER_{i}_MODEL" for i in range(1, 7)), "SWARM_SYNTH_MODEL")
 _ROLE_SETTING_MAP = (
     ("PLANNER_MODEL", "planner"),
     ("CODER_MODEL", "coder"),
@@ -177,6 +185,7 @@ EDITABLE_KEYS = (
     "SWARM_MAX_EXPLORERS",
     "SWARM_MAX_ROUNDS",
     "SWARM_EXPLORER_MODELS",
+    *SWARM_MODEL_KEYS,
     "CHECKPOINT_EVERY",
     "TRIGGER_SINGLE_REVIEWER_CHANGES",
     "PLANNER_COMPACT_CHECKPOINTS",
@@ -467,13 +476,45 @@ def resolve_role_spec(role: str, path: str = None) -> dict:
 SWARM_MODEL_STRATEGIES = ("diverse_frontier", "same")
 
 
-def resolve_swarm_explorer_specs(k: int, strategy: str = None, path: str = None) -> list:
+def resolve_swarm_explorer_specs(k: int, strategy: str = None, path: str = None, overrides: bool = True) -> list:
     """Resolve (kind, args, model) for `k` swarm explorers.
     - `"diverse_frontier"` (default): Explorer 1 uses resolved `coder`; Explorers 2..K round-robin across
       other installed frontier CLIs reusing each CLI's configured frontier role args (never weak/mini models).
       Automatically falls back to single-model Self-MoA (`coder`) when only 1 CLI is installed.
     - `"same"`: All K explorers use the resolved `coder` model/args (Self-MoA with distinct approach charters).
+    `SWARM_EXPLORER_<i>_MODEL`, when set (and `overrides`), picks explorer i's model instead.
     """
+    out = _auto_swarm_explorer_specs(k, strategy, path)
+    if overrides:
+        for i, e in enumerate(out):
+            kind, args = _swarm_override(f"SWARM_EXPLORER_{i + 1}_MODEL", e["kind"], e["args"], path)
+            if (kind, args) != (e["kind"], e["args"]):
+                e.update(kind=kind, args=args, model=agent_model_label(kind, args=args))
+    return out
+
+
+def resolve_swarm_synth_spec(path: str = None) -> dict:
+    """(kind, args, model) for the swarm's synthesizer: SWARM_SYNTH_MODEL if set, else the coder's."""
+    coder = resolve_role_spec("coder", path=path)
+    kind, args = _swarm_override("SWARM_SYNTH_MODEL", coder["kind"], list(coder.get("args") or []), path)
+    return {"kind": kind, "args": args, "model": agent_model_label(kind, args=args)}
+
+
+def _swarm_override(key: str, kind: str, args: list, path: str = None) -> tuple:
+    """(kind, args) with the model setting `key` applied, or unchanged when it's empty or names a CLI that isn't
+    installed (an explorer that can't start would only drop out of the round)."""
+    spec = str(globals().get(key) or "").strip()
+    if not spec:
+        return kind, list(args)
+    g = globals()
+    nk, na = _role_flags_for_spec(spec, kind, args, [g["PLANNER"], g["REPORTER"], *(g["TEAM_ROLES"] or {}).values()])
+    if not _cli_installed(nk, path=path):
+        log.info("%s asks for %s, which isn't installed; using the automatic choice", key, nk)
+        return kind, list(args)
+    return nk, na
+
+
+def _auto_swarm_explorer_specs(k: int, strategy: str = None, path: str = None) -> list:
     n = max(1, int(k or 1))
     strat = str(strategy or globals().get("SWARM_EXPLORER_MODELS") or "diverse_frontier").strip().lower()
     if strat not in SWARM_MODEL_STRATEGIES:
@@ -911,6 +952,7 @@ def editable_config(path: str = None) -> dict:
         ek, _ = _resolve_default_kind(role, bk, avail, coder_kind=coder_eff)
         role_defaults[key] = _CLI_NAMES.get(ek, ek)
     pf = preflight_roles(path=path, include_reporter=False)
+    coder = resolve_role_spec("coder", path=path)
     vals = {k: g[k] for k in EDITABLE_KEYS}
     # If a role is using a built-in default whose CLI isn't installed, show Default (auto-fallback) in Settings
     # so saving unrelated Settings never accidentally pins an uninstalled CLI into herdr_loop_config.py.
@@ -924,6 +966,12 @@ def editable_config(path: str = None) -> dict:
         "defaults": {k: _DEFAULT_SETTINGS[k] for k in EDITABLE_KEYS},
         "model_groups": cat["groups"],
         "role_defaults": role_defaults,
+        # what each swarm picker's Auto stands for now (by SWARM_EXPLORER_MODELS and the loop agents' models)
+        "swarm_auto": {
+            **{f"SWARM_EXPLORER_{i + 1}_MODEL": e["model"]
+               for i, e in enumerate(resolve_swarm_explorer_specs(6, path=path, overrides=False))},
+            "SWARM_SYNTH_MODEL": agent_model_label(coder["kind"], args=coder.get("args") or []),
+        },
         "preflight": {k: pf[k] for k in ("ok", "installed_clis", "missing", "fallbacks", "message", "fallback_note")},
         "choices": {
             "SWARM_EXPLORER_MODELS": [
@@ -1273,7 +1321,7 @@ def _coerce_setting(key: str, val):
             if low not in SWARM_MODEL_STRATEGIES:
                 raise ValueError(f"{key} must be one of: {', '.join(SWARM_MODEL_STRATEGIES)}")
             return low
-        if key in MODEL_SETTING_KEYS or key in ROLE_MODEL_KEYS:
+        if key in MODEL_SETTING_KEYS or key in ROLE_MODEL_KEYS or key in SWARM_MODEL_KEYS:
             chat_models = globals().get("CHAT_MODELS") or []
             valid_kinds = {str(m.get("kind") or "") for m in chat_models} & {"claude", "codex", "agy"}
             valid = {""} | {str(m.get("name") or m.get("kind") or "") for m in chat_models} | valid_kinds

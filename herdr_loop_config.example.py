@@ -71,6 +71,9 @@ CHECKPOINT_EVERY = 5     # steps per team between scheduled checkpoints
 # SWARM_MAX_EXPLORERS = 3                      # max isolated parallel explorers per swarm round (2-6)
 # SWARM_MAX_ROUNDS = 2                         # max exploration rounds before forced convergence (1-4)
 # SWARM_EXPLORER_MODELS = "diverse_frontier"   # "diverse_frontier" (installed frontier CLIs) or "same" (CODER_MODEL)
+# SWARM_EXPLORER_1_MODEL = "codex:gpt-6.3-astra@xhigh"  # a model for each explorer (1-6), like CODER_MODEL;
+# SWARM_EXPLORER_2_MODEL = "claude:opus@xhigh"         # empty = picked by SWARM_EXPLORER_MODELS
+# SWARM_SYNTH_MODEL = ""                           # the synthesizer's model (empty = the coder's)
 # SWARM_MAX_LOCAL_HEAVY = 1                    # max concurrent heavy local runs (0 = unlimited; remote/Unity stay parallel)
 
 # Early-checkpoint trigger when a single reviewer asks for CHANGES this many steps in a row (even if the other

@@ -752,6 +752,7 @@ dialog.wide{width:min(860px,95vw)}
 .set-group-head:first-child{margin-top:0;padding-top:0;border-top:none}
 .set-group-head h4{margin:0 0 4px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--soft)}
 .set-group-head .hint{display:block;font-size:12px}
+.set-sub{display:block;font-size:12px;margin:10px 0 2px}
 .set-role-row .mpick{flex:none;flex-direction:row;align-items:center;flex-wrap:nowrap;gap:6px}
 .set-role-row select.msel{width:195px;max-width:195px}
 .set-role-row select.msel-eff{width:100px;max-width:100px}

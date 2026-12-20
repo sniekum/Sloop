@@ -1015,7 +1015,8 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#settings-btn")
     pg.wait_for_selector("#settings-dlg[open] .set-role-row select[data-model-key='CODER_MODEL']", timeout=5000)
     role_keys = pg.locator("#settings-dlg .set-role-row select[data-model-key]").evaluate_all("els => els.map(e => e.dataset.modelKey)")
-    check(role_keys == ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"]
+    swarm_keys = [f"SWARM_EXPLORER_{i}_MODEL" for i in range(1, 7)] + ["SWARM_SYNTH_MODEL"]
+    check(role_keys == ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"] + swarm_keys
           and pg.locator("#settings-dlg [data-setk$='_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='REPORTER_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='SLIDES_REVIEW_MODEL']").count() == 0
@@ -1079,6 +1080,28 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         "BUGS_MODEL": "agy:gemini-4-neon@high",
         "SCIENCE_MODEL": "claude:opus@xhigh",
     }})
+    # Swarm: a picker per explorer the swarm may have (following "Max explorers"), Auto saying what it stands for
+    pg.click("#settings-btn")
+    pg.wait_for_selector("#settings-dlg[open] select[data-model-key='SWARM_EXPLORER_1_MODEL']", timeout=5000)
+    shown = lambda: pg.locator("#settings-dlg [data-swslot]:visible").count()
+    n_before = shown()
+    pg.fill("#settings-dlg [data-setk='SWARM_MAX_EXPLORERS']", "5")
+    n_after = shown()
+    auto1 = pg.locator("#settings-dlg select[data-model-key='SWARM_EXPLORER_1_MODEL'] option[value='']").inner_text()
+    pg.select_option("#settings-dlg select[data-model-key='SWARM_EXPLORER_2_MODEL']", "claude:opus")
+    pg.wait_for_selector("#settings-dlg select[data-effort-key='SWARM_EXPLORER_2_MODEL']", timeout=5000)
+    pg.select_option("#settings-dlg select[data-effort-key='SWARM_EXPLORER_2_MODEL']", "high")
+    pg.locator("#settings-dlg [data-swslot='1']").scroll_into_view_if_needed()
+    pg.locator("#settings-dlg").screenshot(path=str(out / "settings-swarm.png"))
+    pg.click("#settings-form button[type='submit']")
+    pg.wait_for_selector("#settings-dlg", state="hidden", timeout=5000)
+    sw_saved = app.get("/api/config").get("values", {})
+    check(n_before == 3 and n_after == 5 and auto1.startswith("Auto: ") and "Astra" in auto1
+          and sw_saved.get("SWARM_EXPLORER_2_MODEL") == "claude:opus@high" and sw_saved.get("SWARM_EXPLORER_1_MODEL") == ""
+          and sw_saved.get("SWARM_MAX_EXPLORERS") == 5,
+          f"Settings sets each swarm explorer's model; the pickers follow Max explorers ({n_before}, {n_after}, {auto1!r}, "
+          f"{ {k: sw_saved.get(k) for k in swarm_keys + ['SWARM_MAX_EXPLORERS']} })")
+    app.post("/api/config", {"values": {"SWARM_EXPLORER_2_MODEL": "", "SWARM_MAX_EXPLORERS": 3}})
     pg.click("#settings-btn")
     pg.wait_for_selector("#settings-dlg[open] #settings-storage-btn", timeout=5000)
     pg.click("#settings-storage-btn")
