@@ -20,6 +20,10 @@ Sloop is built around those problems:
 - **Escalation to user.** If a reviewer crashes or says nothing usable, Sloop stops and asks you rather than treating silence as approval.
 - **Humans in the loop without babysitting it.** Questions arrive as short decision briefs with options and a recommendation. You can redirect the planner in a sentence, set standing rules, schedule a pause, or type straight into any agent's terminal.
 
+![Sloop's six tabs on a live research project: Command Center, Overview Slides, Milestones, DataViz, File Explorer and Agents](screenshots/sloop-overview.png)
+
+*Sloop on a live research project. Top: Command Center, Overview Slides and Milestones. Bottom: DataViz, the code browser (File Explorer) and Agents.*
+
 ## What it does
 
 - **Runs the research loop.** A planner and up to three teams in parallel, each team in its own git worktree. Checkpoints come every few steps, or sooner when something looks off, and each is tagged in git so you can roll back. A team can also run a *swarm*: several explorers try different approaches to the same problem, and the planner compares them before one is kept.
