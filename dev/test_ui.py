@@ -1796,29 +1796,33 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "Project Brief Big picture context starts collapsed cleanly")
     pg.click("#br-ctx > summary")
     ctx_txt = pg.locator("#br-ctx").inner_text()
-    at = [ctx_txt.find(x) for x in ("Scientific goal:", "Current milestone:", "Current subgoal:", "Subgoal progress:")]
+    at = [ctx_txt.find(x) for x in ("Scientific goal:", "Current milestone:")]
     check(pg.locator("#br-ctx").get_attribute("open") is not None and pg.locator("#br-ctx ul").count() == 0
-          and -1 not in at and at == sorted(at) and "fair bar" in ctx_txt and "Current work:" not in ctx_txt,
-          f"expanding Big picture flows from Scientific goal -> Current milestone -> Current subgoal -> Subgoal progress ({ctx_txt[:160]!r})")
+          and -1 not in at and at == sorted(at) and "fair bar" in ctx_txt and "subgoal" not in ctx_txt.lower(),
+          f"expanding Big picture gives the Scientific goal, then the Current milestone, and nothing about the teams ({ctx_txt[:160]!r})")
+    nx_txt = pg.locator("#briefing-slot .br-md").last.inner_text()
+    check("Team 1" in nx_txt.split("Coming next")[-1] and "Team 2" in nx_txt.split("Coming next")[-1],
+          f"Coming next says what each team does now and next ({nx_txt[-160:]!r})")
     pg.locator("#br-ctx").screenshot(path=str(out / "big-picture.png"))
     fb = pg.evaluate("() => { const b = document.querySelector('#br-ctx .br-ctx-body'); b.innerHTML = fallbackContextHtml(BR.context, true); return b.innerText; }")
     pg.locator("#br-ctx").screenshot(path=str(out / "big-picture-record.png"))
-    # Also verify cached older briefs (with Current work and without Scientific goal) upgrade cleanly in UI
+    # Briefs saved before this change still list each team's subgoal and progress in their Big picture
     legacy_up = pg.evaluate("""() => {
       const saved = BR.brief.text;
-      BR.brief.text = 'Lead.\\n\\n### Big picture\\n**Current milestone:** [M1](#M1) sets a bar.\\n\\n**Current subgoal:** Check leakage.\\n\\n**Current work:** Ran seed 1.\\n\\n### Recent progress\\n- Done.';
+      BR.brief.text = 'Lead.\\n\\n### Big picture\\n**Current milestone:** [M1](#M1) sets a bar.\\n\\n**Current subgoal (Team 1):** Check leakage.\\n\\n**Subgoal progress (Team 1):** Ran seed 1.\\n\\n**Current work:** Ran seed 2.\\n\\n### Recent progress\\n- Done.';
       renderBriefing();
       const txt = document.querySelector('#br-ctx').innerText;
       BR.brief.text = saved;
       renderBriefing();
       return txt;
     }""")
-    at_leg = [legacy_up.find(x) for x in ("Scientific goal:", "Current milestone:", "Current subgoal:", "Subgoal progress:")]
-    check(-1 not in at_leg and at_leg == sorted(at_leg) and "Current work:" not in legacy_up,
-          f"cached pre-rename briefs gracefully prepend Scientific goal and relabel Current work -> Subgoal progress ({legacy_up!r})")
-    at = [fb.find(x) for x in ("Scientific goal", "Current milestone", "Current subgoal", "Subgoal progress")]
-    check(-1 not in at and at == sorted(at) and re.search(r"milestone \d of \d", fb) and "Refresh" in fb and "Current work" not in fb,
-          f"until the brief's model writes it, the record fallback gives all four parts cleanly ({fb!r})")
+    at_leg = [legacy_up.find(x) for x in ("Scientific goal:", "Current milestone:")]
+    check(-1 not in at_leg and at_leg == sorted(at_leg) and "sets a bar" in legacy_up
+          and not any(x in legacy_up for x in ("Check leakage", "seed 1", "seed 2")),
+          f"older briefs gain the Scientific goal and lose the teams' paragraphs ({legacy_up!r})")
+    at = [fb.find(x) for x in ("Scientific goal", "Current milestone")]
+    check(-1 not in at and at == sorted(at) and re.search(r"milestone \d of \d", fb) and "Refresh" in fb and "subgoal" not in fb.lower(),
+          f"until the brief's model writes it, the record fallback gives the goal and the milestone ({fb!r})")
     pg.click("#br-ctx > summary")
     pg.click("#briefing-slot [data-ask='briefing']")
     check("About the Project Brief" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),

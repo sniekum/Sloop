@@ -332,6 +332,34 @@ def unit(code: Path) -> None:
     clean_br, br_terms = H.extract_briefing_terms(raw_br)
     check("```glossary" not in clean_br and len(br_terms) == 1 and br_terms[0]["term"] == "MLP freezing",
           "extract_briefing_terms strips the glossary fence from displayed brief text and parses terms")
+    # Project Brief: notes ahead of the lead are dropped, and the Big picture context leaves the teams' work out
+    BRF = sys.modules["sloop.briefing"]
+    noted = "I couldn't open the feed; this draws on the reviews.\n\n---\n\nThe real lead.\n\n### Recent progress\n- A.\n\n---\n\n- B."
+    check(BRF._strip_preamble(noted).startswith("The real lead.") and BRF._strip_preamble(noted).endswith("---\n\n- B.")
+          and BRF._strip_preamble("Lead.\n\n### Coming next\n- X.") == "Lead.\n\n### Coming next\n- X."
+          and BRF._strip_preamble("Only a note.\n\n---\n") == "Only a note.\n\n---",
+          "the brief drops a model's notes set off before its lead, and nothing else")
+    with tempfile.TemporaryDirectory() as btd:
+        br_repo = Path(btd)
+        (br_repo / "research").mkdir()
+        (br_repo / "research" / "OBJECTIVE.md").write_text("# Objective\n\nDoes the new loss beat the old one?\n")
+        (br_repo / "research" / "MILESTONES.md").write_text(
+            "# Milestones\n\n## M1: Baseline\n- Status: done\n\n## M2: Ablate\n- Status: active\n- Objective: Test each part.\n\n"
+            "## M3: Scale\n- Status: planned\n\n## M4: Write up\n- Status: planned\n")
+        (br_repo / H.LOOP).mkdir()
+        (br_repo / H.LOOP / "state.json").write_text(json.dumps({"teams": {
+            "t1": {"active": True, "milestone": "M2"}, "t2": {"active": True, "milestone": "M3"},
+            "t3": {"active": False, "milestone": "M4"}}}))
+        (br_repo / H.LOOP / "briefing.json").write_text(json.dumps({
+            "text": "Notes on what I read.\n\n---\n\nM2 is half done.\n\n### Coming next\n- More.", "headline": "Notes on what I read.",
+            "t": time.time()}))
+        ctx = BRF._briefing_context(br_repo)
+        bv = BRF.briefing_view(br_repo)
+        check([m["id"] for m in ctx["milestones"]] == ["M2", "M3"] and ctx["done"] == ["M1"] and ctx["total"] == 4
+              and "work" not in ctx and "loss" in ctx["question"],
+              f"the Big picture context gives the objective and the milestones in play, not each team's work ({ctx})")
+        check(bv["brief"]["text"].startswith("M2 is half done.") and bv["brief"]["headline"] == "M2 is half done.",
+              f"a brief saved with notes ahead of its lead shows its real lead ({bv['brief']})")
     with tempfile.TemporaryDirectory() as gtd:
         gr = Path(gtd)
         (gr / "research").mkdir()

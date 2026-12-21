@@ -63,21 +63,13 @@ function fallbackContextHtml(ctx, olderBrief = false) {   // the Big picture fro
   if (!ctx) return "";
   const msLink = (id) => `<button class="link" data-xms="${esc(id)}">${esc(id)}</button>`;
   const end = (t) => /[.!?…]$/.test(t) ? t : t + ".";
-  const work = (ctx.work || []).filter(w => w.title), many = work.length > 1, done = ctx.done || [];
-  const ms = [...(ctx.milestones || [])];
-  for (const w of work) if (w.milestone && !ms.some(m => m.id === w.milestone)) ms.push({id: w.milestone});
-  const label = (l, w) => `<strong>${l}${many ? ` (${esc(teamName(w.team))})` : ""}:</strong>`;
-  const workParas = (ws) => ws.flatMap(w => [
-    `<p>${label("Current subgoal", w)} ${mdInline(end(w.title))}${w.summary ? " " + mdInline(end(w.summary)) : ""}</p>`,
-    w.last ? `<p>${label("Subgoal progress", w)} ${mdInline(end(w.last))}</p>` : ""]);
+  const done = ctx.done || [];
   const paras = [];
   if (ctx.question) paras.push(`<p><strong>Scientific goal:</strong> ${mdInline(end(ctx.question))}</p>`);
-  ms.forEach((m) => {
+  (ctx.milestones || []).forEach((m) => {
     const where = m.n && ctx.total ? ` It's milestone ${m.n} of ${ctx.total}${done.length ? ` (${done.map(msLink).join(", ")} ${done.length === 1 ? "is" : "are"} done)` : ""}.` : "";
     paras.push(`<p><strong>Current milestone:</strong> ${msLink(m.id)}${m.title ? " " + esc(m.title) : ""}${m.objective ? ": " + mdInline(end(m.objective)) : "."}${where}</p>`);
-    paras.push(...workParas(work.filter(w => w.milestone === m.id)));
   });
-  paras.push(...workParas(work.filter(w => !w.milestone)));
   if (!paras.length) return "";
   return paras.join("") + (olderBrief && !SNAP ? `<p class="hint">Click <strong>Refresh</strong> to have these described in plain words.</p>` : "");
 }
@@ -117,7 +109,9 @@ function renderBriefing() {
     const parts = splitBriefText(b.text);
     let ctxInner;
     if (/current milestone/i.test(parts.bigPic)) {
-      let bp = parts.bigPic.replace(/(^|\n)\*\*Current work(\s*\([^)]*\))?:\*\*/gi, "$1**Subgoal progress$2:**");
+      // the teams' work is in Recent progress, Coming next and the Teams panel; older briefs also put it here
+      let bp = parts.bigPic.split(/\n\s*\n/)
+        .filter(x => !/^\s*\*\*(Current subgoal|Subgoal progress|Current work)\b/i.test(x)).join("\n\n");
       if (!/scientific goal/i.test(bp) && ctx.question) {
         const qEnd = /[.!?…]$/.test(ctx.question) ? ctx.question : ctx.question + ".";
         bp = `**Scientific goal:** ${qEnd}\n\n` + bp;

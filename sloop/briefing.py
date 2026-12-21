@@ -15,7 +15,7 @@ from .glossary import extract_briefing_terms, merge_glossary_terms
 from .prompts import load_rules
 from .record import parse_milestones
 from .slides_feed import briefing_since
-from .util import Paths, clip_words, communicate_generation, directive_plain, jsonl_dicts, load_json, read_text, save_json, section
+from .util import Paths, clip_words, communicate_generation, jsonl_dicts, load_json, read_text, save_json, section
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
@@ -30,36 +30,32 @@ Read the project's current state from disk:
 - Recent step reports and **both** bug and science reviews under `.herdr-loop/steps/` and `.herdr-loop/checkpoints/`
 
 Synthesize what actually happened recently (roughly the last 24 hours or last 2–3 checkpoints) into a candid,
-executive-grade briefing. Use this exact structure:
+executive-grade briefing the researcher can take in within a minute. **Say each thing once:** the lead is the only
+summary, and each section adds what the others don't. Start your reply with the lead itself: no notes about what you
+read or couldn't read, and no horizontal rules. Use this exact structure:
 
-1. **Lead takeaway (first paragraph, NO heading):** 1–2 plain sentences capturing both the biggest recent progress AND
-   the main snag, tension, or open risk.
-2. `### Big picture` — where today's work sits in the project, from the top down, as four short paragraphs that
-   each start with a bold label. Write them for a smart reader from outside the field: describe each thing
-   intuitively, in everyday words, with no technical details, jargon, file names, step numbers or directive IDs (link
-   milestones as `[M5](#M5)`).
-   - `**Scientific goal:**` 1–2 plain sentences summarizing the project's overarching scientific goal — what we are
-     ultimately trying to find out or prove and why it matters — in everyday words so the next paragraph can refer
-     back to it directly.
-   - `**Current milestone:**` what the active milestone is trying to achieve, in plain terms; how achieving it
-     advances that scientific goal (referring back to it without restating it); and where it fits in the overall
-     project: what earlier milestones established, and what this one opens the way to. 2–3 sentences.
-   - `**Current subgoal:**` what the team is trying to get done now (its current directive, in
-     `.herdr-loop/directives/`; `.herdr-loop/state.json` says which one each team is on), and how that moves the
-     milestone forward. 1–2 sentences.
-   - `**Subgoal progress:**` what the team accomplished most recently toward this subgoal, what remains, and what
-     it's doing next. 1–2 sentences.
-   When several teams are active, give each its own `**Current subgoal (Team 2):**` and
-   `**Subgoal progress (Team 2):**` paragraphs, after the milestone they serve; if they serve different milestones,
-   repeat `**Current milestone:**`, `**Current subgoal:**`, and `**Subgoal progress:**` for each milestone (keeping a
-   single `**Scientific goal:**` at the top).
-3. `### Recent progress` — 2–4 concrete bullets on what was accomplished scientifically and technically. Ground
-   abstract ideas in the project's concrete running examples (from `OBJECTIVE.md` when present), reference milestones
-   as `[M2](#M2)` and claims as `[claim-id](#claim-id)` where helpful, and state key caveats honestly inline.
-4. `### Sticking points & tensions` — What is holding back a milestone or slowing progress: unresolved scientific
-   gates, **any overruled reviewer concerns or planner–reviewer disagreements** you find in recent reviews, and
-   multi-round engineering/audit churn. If nothing is blocked or contentious, say so honestly in one short bullet.
-5. `### Coming next` — 1–3 short bullets on what is running/queued next and any human decisions likely coming up soon.
+1. **Lead takeaway (first paragraph, NO heading):** 1–2 plain sentences, at most 50 words, capturing both the biggest
+   recent progress AND the main snag, tension, or open risk.
+2. `### Big picture` — the slow-changing context, at most 120 words, as short paragraphs that each start with a bold
+   label. Write them for a smart reader from outside the field: describe each thing intuitively, in everyday words,
+   with no technical details, jargon, file names, step numbers or directive IDs (link milestones as `[M5](#M5)`).
+   - `**Scientific goal:**` 1–2 plain sentences: what we are ultimately trying to find out or prove, and why it
+     matters.
+   - `**Current milestone:**` 1–2 sentences: what the active milestone is trying to achieve, how that advances the
+     goal (without restating it), and where it fits: what earlier milestones established and what this one opens the
+     way to. When active teams serve different milestones, give each its own `**Current milestone:**` paragraph.
+   Say nothing here about what the teams did recently or will do next: the sections below cover that, and Sloop shows
+   each team's current work beside the brief.
+3. `### Recent progress` — 2–4 bullets on what was accomplished scientifically and technically, each at most 50 words,
+   with no nested bullets. Give the details behind the lead rather than repeating it. Ground abstract ideas in the
+   project's concrete running examples (from `OBJECTIVE.md` when present), reference milestones as `[M2](#M2)` and
+   claims as `[claim-id](#claim-id)` where helpful, and state key caveats honestly inline.
+4. `### Sticking points & tensions` — 1–4 bullets, each at most 50 words and with no nested bullets, on what is
+   holding back a milestone or slowing progress: unresolved scientific gates, **any overruled reviewer concerns or planner–reviewer
+   disagreements** you find in recent reviews, and multi-round engineering/audit churn. If nothing is blocked or
+   contentious, say so honestly in one short bullet.
+5. `### Coming next` — one short bullet per active team, naming it (what it's doing now and what follows, in one
+   sentence), then one bullet for any decisions likely to come to the researcher soon.
 6. Optionally, if the brief or recent project work uses domain-specific technical terms or jargon that aren't everyday
    English (skip ordinary words), append a compact fenced ```` ```glossary ```` JSON array at the very end (stripped
    before display and merged into Sloop's hover glossary):
@@ -219,6 +215,18 @@ def _parse_cli_output(kind: str, out: str) -> tuple:
     return text, err
 
 
+def _strip_preamble(text: str) -> str:
+    """Drop notes a model wrote before its lead and set off with a horizontal rule ("I couldn't read X ... ---")."""
+    s = (text or "").strip()
+    head = re.search(r"^#{1,6}\s", s, re.M)
+    top = s[:head.start()] if head else s
+    rules = list(re.finditer(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$", top, re.M))
+    if not rules:
+        return s
+    rest = s[rules[-1].end():].strip()
+    return rest if rest else s
+
+
 def _extract_headline(text: str) -> str:
     """Pull the first non-heading prose paragraph as the 1-2 sentence lead takeaway."""
     paras = [p.strip() for p in re.split(r"\n\s*\n", (text or "").strip()) if p.strip()]
@@ -346,7 +354,7 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
         real = os.path.realpath(str(repo))
         for base in {str(repo), real}:
             text = text.replace(f"file://{base}/", "")
-        text, new_terms = extract_briefing_terms(text.strip())
+        text, new_terms = extract_briefing_terms(_strip_preamble(text))
         if new_terms:
             try:
                 merge_glossary_terms(repo, new_terms, source="brief")
@@ -403,8 +411,12 @@ def _briefing_context(repo: Path) -> dict:
     active_ms = [m for m in ms_list if m.get("status") == "active"]
     if not active_ms and ms_list:
         active_ms = [m for m in ms_list if m.get("status") not in ("done", "dropped")][:2]
+    st = load_json(p.state, {}) or {}
+    shown = {m["id"] for m in active_ms[:3]}
+    # with a milestone an active team serves, though it isn't marked active
+    shown |= {t.get("milestone") for t in (st.get("teams") or {}).values() if t.get("active") and t.get("milestone")}
     milestones = []
-    for m in active_ms[:3]:
+    for m in [x for x in ms_list if x["id"] in shown]:
         crit = m.get("done_when") or []
         checks = (prog.get(m["id"]) or {}).get("criteria") or {}
         met = sum(1 for c in crit if (checks.get(c) or {}).get("state") == "met")
@@ -417,25 +429,7 @@ def _briefing_context(repo: Path) -> dict:
             "met": met,
             "total": len(crit),
         })
-    st = load_json(p.state, {}) or {}
-    steps = [e for e in jsonl_dicts(p.feed) if e.get("kind") == "step"]
-    work = []
-    for tid, t in sorted((st.get("teams") or {}).items()):
-        if not t.get("active"):
-            continue
-        plain = directive_plain(p.root, t.get("directive"), tid)
-        last = next((e for e in reversed(steps) if e.get("team") == tid), {})
-        lines = [re.sub(r"^\s*(?:[-*+]|\d+\.)\s+", "", x) for x in str(last.get("summary") or "").splitlines()
-                 if x.strip() and not x.lstrip().startswith("#")]  # its report's first line of text
-        did = re.sub(r"[*_`]", "", lines[0]) if lines else ""
-        work.append({
-            "team": tid,
-            "milestone": t.get("milestone") or "",
-            "title": plain.get("title") or t.get("workstream") or "",
-            "summary": clip_words(plain.get("summary") or "", 160),
-            "last": clip_words(did.strip(), 160),  # what its latest step did
-        })
-    return {"question": question, "milestones": milestones, "work": work, "total": len(ms_list),
+    return {"question": question, "milestones": milestones, "total": len(ms_list),
             "done": [m["id"] for m in ms_list if m.get("status") == "done"]}
 
 
@@ -453,6 +447,10 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
     brief = load_json(briefing_file(repo), None)
     if not isinstance(brief, dict):
         brief = None
+    elif brief.get("text"):  # a brief saved before notes ahead of its lead were dropped
+        clean = _strip_preamble(brief["text"])
+        if clean != brief["text"].strip():
+            brief.update(text=clean, headline=_extract_headline(clean))
     busy = is_briefing_busy(repo)
 
     steps_since = len(steps)
