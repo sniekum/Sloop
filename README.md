@@ -82,7 +82,7 @@ herdr is young and changes often, so Sloop keeps track of which version it works
 
 ### Add a project and start a run
 
-**Add a project** in the sidebar and pick a folder, usually a git repo. The sidebar shows whether each project's loop is running, paused, stopped or waiting for you. The « button folds the sidebar into a narrow strip that still counts the requests waiting for you.
+**Add a project** in the sidebar and pick a folder, usually a git repo. The sidebar shows whether each project's loop is running, paused, stopped or waiting for you. The « button folds the sidebar into a narrow strip that still counts the requests waiting for you. The × beside a project closes it: nothing in its folder changes, and it moves to *Recently closed* at the bottom of the list, where one click opens it again. Closing a project whose run is going first stops the run after its agents' current turns, as *Stop* does.
 
 A project with no run yet shows two steps in **Command Center**:
 1. **Set up your scientific objective and milestones.** You can draft them with a model, import your own planning documents, or write them yourself. See [Setting up the record](#setting-up-the-record).

@@ -34,7 +34,7 @@ aside{background:var(--spine);border-right:1px solid var(--rule);display:flex;fl
 .side-badge{display:none}
 .app.side-off{grid-template-columns:52px minmax(0,1fr)}
 .app.side-off .brand{flex-direction:column;padding:14px 0 10px;gap:10px}
-.app.side-off .bname,.app.side-off .projects,.app.side-off .addp,.app.side-off .herdr span:not(.dot){display:none}
+.app.side-off .bname,.app.side-off .projects,.app.side-off .recent,.app.side-off .addp,.app.side-off .herdr span:not(.dot){display:none}
 .app.side-off .herdr{margin-top:auto;justify-content:center;padding:12px 0 16px}
 .app.side-off .side-badge:not([hidden]){display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--wait);color:#fff;font-size:12px;text-align:center}
 .projects{list-style:none;margin:0;padding:4px 10px;overflow-y:auto;flex:1}
@@ -48,6 +48,12 @@ aside{background:var(--spine);border-right:1px solid var(--rule);display:flex;fl
 .projects .rm{position:absolute;right:4px;top:8px;opacity:0}
 .projects li:hover .rm,.projects .rm:focus-visible{opacity:1}
 .addp{margin:8px 18px 12px;align-self:flex-start}
+.recent{margin:4px 18px 0;font-size:13px;color:var(--soft)}
+.recent[hidden]{display:none}
+.recent > summary{cursor:pointer;padding:3px 0}
+.recent > summary:hover{color:var(--ink)}
+.recent ul{list-style:none;margin:2px 0 4px;padding:0 0 0 14px;max-height:30vh;overflow-y:auto}
+.recent .rc{display:block;max-width:100%;padding:3px 0;font-size:13.5px;color:var(--ink);text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .herdr{padding:12px 18px 16px;border-top:1px solid var(--rule);font-size:13px;color:var(--soft);display:flex;gap:8px;align-items:center}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--idle);flex:none;display:inline-block}
 .dot.working,.dot.on{background:var(--work)}.dot.waiting{background:var(--wait)}.dot.bad{background:var(--bad)}.dot.good{background:var(--good)}

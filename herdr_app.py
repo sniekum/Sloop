@@ -137,16 +137,28 @@ def projects_file() -> Path:
     return H.state_dir() / "projects.json"
 
 
-def load_projects() -> list:
+CLOSED_MAX = 8   # how many closed projects the list remembers
+
+
+def _projects_data() -> dict:
     try:
         data = json.loads(projects_file().read_text())
-        return [p for p in data.get("projects", []) if isinstance(p, dict) and p.get("path")]
+        return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
-        return []
+        return {}
 
 
-def save_projects(items: list) -> None:
-    H.save_json(projects_file(), {"projects": items})
+def load_projects() -> list:
+    return [p for p in _projects_data().get("projects", []) if isinstance(p, dict) and p.get("path")]
+
+
+def load_closed() -> list:
+    """Projects closed from the list, newest first (`pid`: the run that was stopping when it was closed)."""
+    return [c for c in _projects_data().get("closed", []) if isinstance(c, dict) and c.get("path")]
+
+
+def save_projects(items: list, closed=None) -> None:
+    H.save_json(projects_file(), {"projects": items, "closed": load_closed() if closed is None else closed})
 
 
 def add_project(path: str) -> Path:
@@ -158,24 +170,49 @@ def add_project(path: str) -> Path:
         items = load_projects()
         if not any(x["path"] == str(repo) for x in items):
             items.append({"path": str(repo), "added": time.time()})
-            save_projects(items)
+        save_projects(items, [c for c in load_closed() if c["path"] != str(repo)])
     return repo
 
 
-def remove_project(path: str) -> None:
+def remove_project(path: str) -> dict:
+    """Close a project: off the list and onto Recently closed. A run still going stops after its current turns."""
+    repo = Path(path)
+    if starting_proc(repo):
+        raise ValueError("Its run is still starting. Close it once it's up.")
+    info = live_info(repo)
+    if info:
+        r = ask(Path(info["sock"]), "stop", [], timeout=10)
+        if not r.get("ok"):
+            raise ValueError(f"Couldn't stop its run: {r.get('msg') or 'no answer'}")
+    entry = {"path": path, "closed": time.time()}
+    if info:
+        entry["pid"] = info.get("pid")   # so the list doesn't take it back while that run winds down
     with LOCK:
-        save_projects([x for x in load_projects() if x["path"] != path])
+        closed = [entry] + [c for c in load_closed() if c["path"] != path]
+        save_projects([x for x in load_projects() if x["path"] != path], closed[:CLOSED_MAX])
+    return {"stopped": bool(info)}
+
+
+def closed_view(listed: list) -> list:
+    """Recently closed, for the project list: folders that still exist and aren't listed again."""
+    shown = {str(p) for p in listed}
+    return [{"path": c["path"], "name": Path(c["path"]).name, "closed": c.get("closed")}
+            for c in load_closed() if c["path"] not in shown and Path(c["path"]).is_dir()]
 
 
 def project_paths() -> list:
     items = load_projects()
     known = {x["path"] for x in items}
+    closed = load_closed()
+    stopping = {c["path"]: c.get("pid") for c in closed if c.get("pid")}
     for info in H.live_loops():  # loops started elsewhere (a terminal) show up too
-        if info.get("repo") and info["repo"] not in known:
-            items.append({"path": info["repo"], "added": time.time()})
-            known.add(info["repo"])
-            with LOCK:
-                save_projects(items)
+        repo = info.get("repo")
+        if not repo or repo in known or (repo in stopping and stopping[repo] == info.get("pid")):
+            continue
+        items.append({"path": repo, "added": time.time()})
+        known.add(repo)
+        with LOCK:
+            save_projects(items, [c for c in load_closed() if c["path"] != repo])
     return [Path(x["path"]) for x in items]
 
 
@@ -2054,7 +2091,8 @@ def make_handler(conf: dict):
                     return self._json(dict(phone.remote_status(), ok=True))
                 if u.path == "/api/overview":
                     reap()
-                    return self._json({"projects": [project_summary(p) for p in project_paths()],
+                    listed = project_paths()
+                    return self._json({"projects": [project_summary(p) for p in listed], "closed": closed_view(listed),
                                        "herdr": dict(HERDR, found=bool(shutil.which("herdr"))),
                                        "window": MODE["window"], "hold_sec": H.TYPING_HOLD_SEC})
                 if u.path == "/api/state":
@@ -2252,8 +2290,7 @@ def make_handler(conf: dict):
                     repo = add_project(str(body.get("path", "")))
                     return self._json({"ok": True, "path": str(repo)})
                 if path == "/api/projects/remove":
-                    remove_project(str(body.get("path", "")))
-                    return self._json({"ok": True})
+                    return self._json(dict(remove_project(str(body.get("path", ""))), ok=True))
                 if path == "/api/pick-folder":
                     supported = sys.platform == "darwin" or bool(shutil.which("zenity"))
                     return self._json({"ok": True, "path": pick_folder_native() if supported else None,

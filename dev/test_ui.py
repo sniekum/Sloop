@@ -339,12 +339,57 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             render_checks(pg, out)
         else:
             print("  (this version has no content renderer; skipped its checks)")
+        if pg.locator("#recent").count():
+            close_checks(pg, app, toy, fresh, out)   # last: it stops the toy's run
         check(not errors, "no errors in the page" + (": " + " | ".join(errors[:5]) if errors else ""))
         expected = [f for f in failed if f.startswith("404 ") and "/api/file?" in f]  # planted images that don't exist
         rest = [f for f in failed if f not in expected]
         check(not rest, "no failed requests" + (": " + " | ".join(rest[:6]) if rest else ""))
         check(not outside, "the page never contacts anything but the app" + (": " + " | ".join(outside[:4]) if outside else ""))
         b.close()
+
+
+def close_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
+    """× closes a project onto Recently closed, from where one click opens it again; a running project stops first."""
+    listed = lambda: pg.locator(f'#projects button.proj[data-proj="{fresh}"]').count()
+    pg.locator(f'#projects li:has(button.proj[data-proj="{fresh}"])').hover()
+    pg.click(f'#projects [data-rm="{fresh}"]')
+    pg.wait_for_function(f"() => !document.querySelector('#projects button.proj[data-proj=\"{fresh}\"]')", timeout=10000)
+    check(pg.locator("#dlg[open]").count() == 0 and listed() == 0 and pg.locator("#recent").is_visible()
+          and pg.locator(f'#recent [data-reopen="{fresh}"]').count() == 1,
+          "× closes a project with no run at once, and it moves to Recently closed")
+    pg.click("#recent > summary")
+    pg.wait_for_timeout(200)
+    pg.screenshot(path=str(out / "recently-closed.png"))
+    pg.click(f'#recent [data-reopen="{fresh}"]')
+    pg.wait_for_selector(f'#projects button.proj.sel[data-proj="{fresh}"]', timeout=10000)
+    check(pg.locator("#recent").is_hidden(), "one click on it opens it again and takes it off Recently closed")
+    # a running project: × asks, then the run stops after its current turns, and the list doesn't take it back meanwhile
+    pg.locator(f'#projects li:has(button.proj[data-proj="{toy}"])').hover()
+    pg.click(f'#projects [data-rm="{toy}"]')
+    pg.wait_for_selector("#dlg[open]", timeout=5000)
+    title = pg.locator("#dlg-title").inner_text()
+    check(title == "Stop the run and close toy?" and pg.locator("#dlg-ok").inner_text() == "Stop and close",
+          f"closing a running project asks first ({title!r})")
+    pg.click("#dlg-ok")
+    pg.wait_for_function(f"() => !document.querySelector('#projects button.proj[data-proj=\"{toy}\"]')", timeout=15000)
+    log = toy / ".herdr-loop" / "logs" / "loop.log"
+    stopped, back = False, False
+    end = time.time() + 120
+    while time.time() < end and not stopped:
+        ov = app.get("/api/overview")
+        back = back or any(x["path"] == str(toy) for x in ov["projects"])
+        stopped = "stopped (stop requested)" in (log.read_text() if log.exists() else "")
+        time.sleep(1)
+    ov = app.get("/api/overview")
+    check(stopped and not back and not any(x["path"] == str(toy) for x in ov["projects"])
+          and [c["name"] for c in ov["closed"]] == ["toy"],
+          f"its run stops, and it stays on Recently closed while that happens (stopped={stopped}, came back={back})")
+    pg.click(f'#recent [data-reopen="{toy}"]')
+    pg.wait_for_selector(f'#projects button.proj.sel[data-proj="{toy}"]', timeout=10000)
+    pg.wait_for_function(f"() => document.querySelector('#projects button.proj[data-proj=\"{toy}\"] .ps')?.textContent.includes('Stopped')", timeout=15000)
+    pg.wait_for_selector("#resume-btn", timeout=15000)
+    check(pg.locator("#resume-btn").is_enabled(), "reopened, the stopped run is ready to resume")
 
 
 def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:

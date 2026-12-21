@@ -23,8 +23,11 @@ function renderSidebar() {
     const [txt, cls] = projState(p);
     return `<li><button class="proj ${p.path === SEL ? "sel" : ""}" data-proj="${esc(p.path)}" title="${esc(p.path)}">
       <span class="pn">${esc(p.name)}</span><span class="ps"><span class="dot ${cls}"></span>${txt}</span></button>
-      <button class="quiet rm" data-rm="${esc(p.path)}" title="Remove from the list" aria-label="Remove ${esc(p.name)} from the list">×</button></li>`;
+      <button class="quiet rm" data-rm="${esc(p.path)}" title="Close this project" aria-label="Close ${esc(p.name)}">×</button></li>`;
   }).join("");
+  const closed = OV.closed || [];
+  $("#recent").hidden = !closed.length;
+  setHtml($("#recent-list"), closed.map(c => `<li><button class="quiet rc" data-reopen="${esc(c.path)}" title="Open ${esc(c.path)} again">${esc(c.name)}</button></li>`).join(""));
   const h = OV.herdr, ok = h.state === "running" || h.state === "started", warn = h.found && h.warn;
   $("#herdr").innerHTML = `<span class="dot ${!h.found ? "bad" : warn ? "waiting" : ok ? "good" : ""}"></span><span>${
     !h.found ? "herdr isn't installed or isn't on PATH" : warn ? (/^Sloop was tested/.test(h.warn) ? "herdr: not the tested version" : "herdr: needs attention")
@@ -136,8 +139,10 @@ document.addEventListener("click", async (e) => {
   }
   if (b.tagName !== "BUTTON") return;
   if (d.proj) { selectProject(d.proj); return; }
-  if (d.rm) { if (await ask({title: "Remove this project from the list?", body: `<p>Nothing in <code>${esc(d.rm)}</code> changes, and a running loop keeps running. You can add it again any time.</p>`, ok: "Remove"})) {
-      await post("/api/projects/remove", {path: d.rm}); if (SEL === d.rm) SEL = null; refreshAll(); } return; }
+  if (d.rm) { closeProject(d.rm); return; }
+  if (d.reopen) { const r = await post("/api/projects/add", {path: d.reopen});
+    if (!r.ok) return tell("Couldn't open it", `<p>${esc(r.msg)}</p>`);
+    await refreshAll(); selectProject(r.path); return; }
   if (d.agent) { openAgent(d.agent); return; }
   if (d.term) { openAgent(d.term); return; }
   if (d.pin) { await runCmd("hold", [d.pin, "0"]); return; }
@@ -653,6 +658,15 @@ async function exportSnapshot() {
 }
 $("#snapshot-btn").onclick = exportSnapshot;
 
+async function closeProject(path) {   // off the list and onto Recently closed; a live run stops first
+  const p = (OV.projects || []).find(x => x.path === path) || {name: path};
+  if (p.running && !await ask({title: `Stop the run and close ${p.name}?`, ok: "Stop and close",
+      body: "<p>The agents finish what they're doing, then the run stops. They stay up in herdr, and nothing in the folder changes. The project moves to <strong>Recently closed</strong> at the bottom of the list, where one click opens it again, ready to resume.</p>"})) return;
+  const r = await post("/api/projects/remove", {path});
+  if (!r.ok) return tell("Couldn't close it", `<p>${esc(r.msg)}</p>`);
+  if (SEL === path) SEL = null;
+  refreshAll();
+}
 async function addProject() {
   let path = null;
   if (inWindow()) path = await window.pywebview.api.pick_folder();
