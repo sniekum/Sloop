@@ -934,7 +934,7 @@ class SwarmMixin:
                         e["status"] = "waiting"
                         e["wait"] = w
                         self.save()
-                    a.set(f"waiting on external job ({slot})")
+                    a.set(f"background job running ({slot})")
                     wait_res = "timeout"
                     try:
                         while True:

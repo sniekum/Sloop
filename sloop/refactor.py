@@ -332,7 +332,7 @@ class RefactorMixin:
             w = parse_wait_for(read_text(out))
             _require(w and w["kind"] == "file", f"{out} needs WAIT_FOR: file <path>")
             self.refactor_waits[a.team] = dict(w, since=out.stat().st_mtime)
-            a.set("waiting on its job")
+            a.set("background job running")
             try:
                 while not (a.cwd / w["target"]).exists():
                     if self.stop_req.wait(1):

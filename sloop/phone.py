@@ -496,7 +496,7 @@ def status_summary(project: str, st: dict) -> tuple:
     for t in st.get("teams") or []:
         what = t.get("plain") or t.get("workstream") or "its directive"
         coder = (t.get("agents") or {}).get("coder") or ["", 0]
-        doing = "waiting on its job" if t.get("wait") else (coder[0] or "idle")
+        doing = "background job running" if t.get("wait") else (coder[0] or "idle")
         mins = coder[1] if len(coder) > 1 else 0
         lines.append(f"{team_name(t.get('id'))} ({one_line(what, 80)}): coder {doing}"
                      + (f", {mins} min" if mins and doing != "idle" else ""))

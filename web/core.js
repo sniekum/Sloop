@@ -551,11 +551,12 @@ function activeRole(role) {
   return (refactorNow() && roles[role]) || nice[role] || role;
 }
 // Use the team's actual wait, even while the checkpoint holds all its agent turns.
+const JOB_RUNNING = /^(background job running|waiting on its job)$/;   // the second from loops started before Dec 21
 function refactorWait(s, team) {
   const c = s?.cleanup?.now;
   if (c?.mode !== "refactor" || c.stage === "complete" || c.error || s.starting || s.stopping || s.paused || s.phase === "done") return null;
   const t = (s.teams || []).find(t => (!team || t.id === team) && !t.error &&
-    (t.wait || t.agents?.coder?.[0] === "waiting on its job"));
+    (t.wait || JOB_RUNNING.test(t.agents?.coder?.[0] || "")));
   if (!t) return null;
   const p = t.test_progress || {};
   const tests = p.suite || /pytest|run_checks\.py/.test(t.wait_log?.tail || "");
@@ -565,7 +566,7 @@ function refactorWait(s, team) {
 }
 function agentActivity(activity, team) {
   const wait = ST?.running && refactorWait(ST.state, team);
-  if (!wait || (activity !== "idle" && activity !== "waiting on its job")) return activity;
+  if (!wait || (activity !== "idle" && !JOB_RUNNING.test(activity))) return activity;
   return wait.baseline ? "held for baselines" : "waiting for " + wait.label;
 }
 // The saved stage and merged waves measure work completed. Test percentages belong to one suite.
@@ -587,7 +588,7 @@ function refactorProgress(c) {
   return "Refactoring · " + refactorStage(c).detail;
 }
 const kindName = {agy: "Antigravity", codex: "Codex", claude: "Claude Code"};
-const phaseText = {coder: "coding", review: "reviewing", wait: "waiting on a job", swarm: "swarm exploration"};
+const phaseText = {coder: "coding", review: "reviewing", wait: "background job running", swarm: "swarm exploration"};
 function teamName(tid) {
   const s = String(tid || "").trim();
   const m = /^t(\d+)$/i.exec(s);

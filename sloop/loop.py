@@ -2547,7 +2547,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         if not w:
             return self.set_team_phase(tid, "coder")
         wake = self.wakes.setdefault(tid, threading.Event())
-        a.set("waiting on its job")
+        a.set("background job running")
         try:
             while True:
                 if self.wait_met(w, tid):
@@ -3697,7 +3697,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             if a.team is not None and not self.team(a.team).get("active"):
                 continue
             mins = int((now - a.since) / 60)
-            if a.activity not in ("idle", "waiting on its job") and mins >= 60:
+            if a.activity not in ("idle", "background job running") and mins >= 60:
                 long_turns.append({"agent": a.label, "activity": a.activity, "min": mins})
         return {
             "steps_total": total,
@@ -4029,7 +4029,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                     raise ValueError("the refactor needs confirmed job completion")
                 tid = args[0] if args else next((t for t in self.active_teams() if self.team(t).get("wait")), None)
                 if not tid or not self.team(tid).get("wait"):
-                    raise ValueError("no team is waiting on a job")
+                    raise ValueError("no team has a background job running")
                 self.wakes.setdefault(tid, threading.Event()).set()
                 yield ok(f"Ending {tid}'s wait; its coder gets its next task.")
             elif cmd == "rollback":

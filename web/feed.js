@@ -3,7 +3,7 @@
 // marked new; pre-registered experiments show compact Predict -> Observe cards.
 
 let FD = null, fdSig = "", fdRepo = null, fdLimit = 60, fdSeen = 0, fdOpen = new Set(), fdLoading = false, fdAgain = false;
-const STEP_STATUS = {DIRECTIVE_DONE: "Assignment done", WAITING: "Waiting on a job", NEEDS_HUMAN: "Asked you"};
+const STEP_STATUS = {DIRECTIVE_DONE: "Assignment done", WAITING: "Started a background job", NEEDS_HUMAN: "Asked you"};
 const VERDICT = {
   OK: ["fine", "ok"],
   CHANGES: ["asked for changes", "warn"],

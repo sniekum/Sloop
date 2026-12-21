@@ -337,7 +337,7 @@ function renderDash(s) {
           heavyCue || (e.status === "ready" ? `ready${e.commits ? ` · ${e.commits} commit${e.commits === 1 ? "" : "s"}` : ""}`
             : e.status === "abandoned" ? "abandoned"
             : e.status === "error" ? "error"
-            : e.wait ? "waiting on external job"
+            : e.wait ? "background job running"
             : (e.activity && e.activity !== "idle" ? `${e.activity}, ${e.min} min` : e.status || "pending")),
         ].filter(Boolean);
         return `<li><button type="button" class="ag-row swarm-row" data-term="${esc(e.label)}" title="Open ${esc(swarmSlotName(e.slot))} in Agents"><span class="dot ${cls}"></span><span class="role">${esc(swarmSlotName(e.slot))}</span><span class="sw-app">${esc(e.approach || "")}</span>
