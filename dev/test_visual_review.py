@@ -27,6 +27,22 @@ class ReviewTests(unittest.TestCase):
         cmd = briefing._cli_command("claude", [], "blind", Path.cwd(), no_tools=True, images=paths)
         self.assertNotIn("--add-dir", cmd)
 
+    def test_chrome_error_names_the_command(self):
+        import os
+        import types
+        out_r, out_w = os.pipe()
+        in_r, in_w = os.pipe()
+        proc = types.SimpleNamespace(stdin=os.fdopen(in_w, "wb"), stdout=os.fdopen(out_r, "rb"))
+        try:
+            os.write(out_w, json.dumps({"id": 1, "error": {"code": -32000, "message": "No target"}}).encode() + b"\0")
+            with self.assertRaisesRegex(RuntimeError, "Page.navigate failed: No target"):
+                browser._Tab(proc, None).send("Page.navigate", url="about:blank")
+        finally:
+            for f in (proc.stdin, proc.stdout):
+                f.close()
+            os.close(in_r)
+            os.close(out_w)
+
     def test_no_browser_and_unconfirmed_images(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(browser, "chrome_binary", return_value=None):
             rev, err = slides.review_slides_deck(Path(tmp), SLIDE, REVIEWER, lint={}, run_cold_read=False,

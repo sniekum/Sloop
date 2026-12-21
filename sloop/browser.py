@@ -55,9 +55,9 @@ class _Tab:
         while data:
             self._ready(False)
             data = data[os.write(self.proc.stdin.fileno(), data):]
-        return self.receive()
+        return self.receive(method=method)
 
-    def receive(self, wait_for_load=False):
+    def receive(self, wait_for_load=False, method="Chrome"):
         while True:
             while 0 not in self.buffer:
                 self._ready(True)
@@ -75,7 +75,7 @@ class _Tab:
                 self.exceptions += 1
             if response.get("id") == self.seq:
                 if "error" in response:
-                    raise RuntimeError(method + " failed")
+                    raise RuntimeError(f"{method} failed: {response['error'].get('message') or response['error']}")
                 return response["result"]
 
     def js(self, expr, **params):
