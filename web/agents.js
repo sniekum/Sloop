@@ -52,7 +52,7 @@ function renderAgents() {
   $("#tact").textContent = headBits.join(" · ");
   $("#tact").title = turnsAge ? `${headBits.join(" · ")} (turns since last context reset)` : headBits.join(" · ");
   $("#tag-acts").innerHTML = ST.running && !a.headless
-    ? `<button class="quiet" data-restart="${esc(a.label)}">Reset context</button><button class="quiet" data-respawn="${esc(a.label)}">Restart process</button>` : "";
+    ? `<button class="tool" data-restart="${esc(a.label)}">Reset context</button><button class="tool" data-respawn="${esc(a.label)}">Restart process</button>` : "";
   renderHold(a);
   if (VIEW === "agents") showTerm(a);
   updateHint();
@@ -69,13 +69,13 @@ function renderHold(a) {
   const hb = $("#holdbar"), n = OV ? OV.hold_sec : 60;
   if (!ST.running) { hb.className = "holdbar"; hb.innerHTML = `<span>The loop isn't running, so nothing else types into this agent.</span>`; return; }
   if (a.held === "pinned") { hb.className = "holdbar held";
-    hb.innerHTML = `<span class="txt">Held for you until you hand it back. The loop sends it nothing meanwhile.</span><button data-release="${esc(a.label)}">Hand back to the loop</button>`; return; }
+    hb.innerHTML = `<span class="txt">Held for you until you hand it back. The loop sends it nothing meanwhile.</span><button class="tool" data-release="${esc(a.label)}">Hand back to the loop</button>`; return; }
   if (a.held !== null && a.held !== undefined) { hb.className = "holdbar held";
     hb.innerHTML = `<span class="txt">Held while you type: the loop waits until ${n} s after your last key (${a.held} s left).</span>
-      <button data-pin="${esc(a.label)}">Keep holding</button><button data-release="${esc(a.label)}">Hand back now</button>`; return; }
+      <button class="tool" data-pin="${esc(a.label)}">Keep holding</button><button class="tool" data-release="${esc(a.label)}">Hand back now</button>`; return; }
   if (a.activity && a.activity !== "idle") { hb.className = "holdbar busy";
-    hb.innerHTML = `<span>Working on a loop task. What you type goes into that task.</span><button class="quiet" data-pin="${esc(a.label)}">Hold its next task</button>`; return; }
-  hb.className = "holdbar"; hb.innerHTML = `<span>Typing here holds this agent's next loop task until ${n} s after your last key.</span><button class="quiet" data-pin="${esc(a.label)}">Hold it until I hand it back</button>`;
+    hb.innerHTML = `<span>Working on a loop task. What you type goes into that task.</span><button class="tool" data-pin="${esc(a.label)}">Hold its next task</button>`; return; }
+  hb.className = "holdbar"; hb.innerHTML = `<span>Typing here holds this agent's next loop task until ${n} s after your last key.</span><button class="tool" data-pin="${esc(a.label)}">Hold it until I hand it back</button>`;
 }
 function showTerm(a) {
   for (const t of TERMS.values()) t.el.hidden = true;

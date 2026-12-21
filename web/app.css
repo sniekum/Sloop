@@ -14,6 +14,10 @@ button:hover{border-color:var(--soft)}
 button.primary{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
 button.quiet{border:none;background:none;padding:2px 6px;color:var(--soft);font-size:13px}
 button.quiet:hover{color:var(--ink);text-decoration:underline}
+/* every action in a bar (a tab's toolbar, a panel's header or footer) is a small bordered button */
+button.tool{font-size:12.5px;padding:3px 10px}
+a.tool{display:inline-block;font-size:12.5px;padding:3px 10px;border:1px solid var(--rule);border-radius:6px;background:var(--sheet);color:var(--ink);text-decoration:none}
+a.tool:hover{border-color:var(--soft)}
 button.danger{color:var(--bad)}
 button:disabled{opacity:.5;cursor:default}
 :focus-visible{outline:2px solid var(--work);outline-offset:2px}
@@ -333,9 +337,7 @@ button.link:hover{text-decoration:underline}
 .xp{display:grid;grid-template-columns:290px minmax(0,1fr);height:100%}
 .xlist{border-right:1px solid var(--rule);background:var(--sheet);display:flex;flex-direction:column;min-height:0}
 .xlist-nav{flex:1;overflow-y:auto;padding:12px 10px}
-.xlist-foot{flex:none;border-top:1px solid var(--rule);padding:8px 10px;display:flex;flex-direction:column;gap:2px}
-.xlist-foot button{font-size:13px;padding:5px 8px;width:100%;text-align:left;border-radius:6px}
-.xlist-foot button:hover:not(:disabled){background:var(--paper)}
+.xlist-foot{flex:none;border-top:1px solid var(--rule);padding:8px 10px;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
 .xlist h3{font-size:13px;color:var(--soft);font-weight:600;margin:16px 8px 4px}
 .xi{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;border:none;background:none;border-radius:7px;padding:8px 10px}
 .xi:hover{background:var(--paper)}.xi.sel{background:var(--paper);box-shadow:inset 3px 0 0 var(--ink)}
@@ -459,11 +461,10 @@ ul.pgroups>li.pgroup{display:block;padding:8px 0}ul.pgroups>li.pgroup.prow{displ
 .slbadge{font-size:11px;color:var(--wait);border:1px solid var(--wait);border-radius:9px;padding:0 6px;white-space:nowrap}
 .slmain{overflow-y:auto;padding:16px 28px 30px;display:flex;flex-direction:column;gap:12px;min-width:0}
 .slmain.solo{max-width:900px}
-.sltool{display:flex;gap:8px;align-items:center;flex-wrap:wrap;max-width:1200px}.sltool .grow{flex:1;min-width:160px}
+.sltool{display:flex;gap:8px;align-items:center;flex-wrap:wrap;max-width:1200px}.sltool .grow{flex:1;min-width:160px}.sltool select{font-size:12.5px;padding:3px 7px}
 .slgen{display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:1200px;padding:7px 11px;border:1px solid var(--rule);border-radius:8px;background:var(--sheet);font-size:13px}
 .slgen.slgen-busy{border-style:dashed}
 .slgen-acts{margin-left:auto;display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
-.slgen-acts button{font-size:12.5px;padding:4px 11px}
 .slchg{background:var(--sheet);border:1px dashed var(--wait);border-radius:8px;padding:8px 12px;font-size:14px;max-width:1200px}
 .slchg summary{color:var(--soft)}.slchg summary strong{color:var(--ink)}.slchg p{margin:6px 0}
 .sl-belief-list{margin:4px 0 6px;padding-left:18px;font-size:13.5px}.sl-belief-list li{margin:2px 0}
@@ -591,7 +592,6 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .br-meta{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--soft);font-size:12.5px}
 .br-sep{opacity:.5}
 .br-acts{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
-.br-acts button{font-size:12.5px;padding:2px 7px}
 .br-acts .msel{max-width:185px}
 .br-preview{margin:6px 0 0;font-size:13.5px;color:var(--soft);line-height:1.45}
 .briefing.br-open .br-preview{display:none}
@@ -679,7 +679,6 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .plbar.plbar-busy{border-style:dashed;color:var(--ink)}
 .plbar-note{font-size:12.5px;color:var(--soft)}
 .plbar-acts{margin-left:auto;display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
-.plbar-acts button{font-size:12.5px;padding:3px 10px}
 .plbar-err{flex:1 0 100%;font-size:12.5px;color:var(--bad)}
 .prog-head{display:flex;align-items:center;gap:8px;flex:1 0 100%;min-width:0}
 .prog-head-title{font-weight:600;color:var(--ink)}
@@ -816,7 +815,6 @@ dialog.wide{width:min(860px,95vw)}
 .vz-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .vz-genbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 11px;margin:0 0 10px;border:1px solid var(--rule);border-radius:8px;background:var(--sheet);font-size:13px}
 .vz-genbar-acts{margin-left:auto;display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
-.vz-genbar-acts button{font-size:12.5px;padding:3px 10px}
 .vz-ver{padding:2px 6px;font-size:12.5px}
 .btn-link.quiet{color:var(--soft);font-size:13px;padding:2px 6px;text-decoration:none;cursor:pointer}
 .btn-link.quiet:hover{color:var(--ink);text-decoration:underline}

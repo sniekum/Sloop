@@ -2238,13 +2238,13 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_selector('[data-expf="all"]', timeout=5000)
     pg.click('[data-expf="all"]')
 
-    # Explorer summary toolbar: inline Writer/Reviewer model pickers + crisp "Update" button, NO Original mode toggle
+    # Explorer summary toolbar: inline Writer/Reviewer model pickers + "Write summaries" before any exist, NO Original mode toggle
     pg.click('[data-xsel="M1"]')
     pg.wait_for_selector(".plbar [data-plain='refresh']", timeout=5000)
-    check(pg.locator(".pl-gist").count() == 0 and pg.locator(".plbar [data-plain='refresh']").inner_text().strip() == "Update"
+    check(pg.locator(".pl-gist").count() == 0 and pg.locator(".plbar [data-plain='refresh']").inner_text().strip() == "Write summaries"
           and pg.locator(".plbar select[data-model-key='PLAIN_MODEL']").count() == 1
           and pg.locator(".plbar select[data-model-key='PLAIN_REVIEW_MODEL']").count() == 1,
-          f"Explorer shows the toolbar with inline Writer/Reviewer pickers and crisp Update button ({pg.locator('.plbar').inner_text()!r})")
+          f"Explorer shows the toolbar with inline Writer/Reviewer pickers and a Write summaries button ({pg.locator('.plbar').inner_text()!r})")
     pg.click(".plbar [data-plain='refresh']")
     pg.wait_for_selector(".pl-lead .pl-gist", timeout=60000)
     pg.wait_for_selector(".plbar [data-plain='rewrite']", timeout=30000)
@@ -2284,20 +2284,16 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         claim.locator("summary").click()
     check(claim.locator(".evid li").first.inner_text().startswith("Plain evidence"),
           "a claim's evidence reads in plain words")
-    # "Update" stays visible beside scoped "Rewrite M1" and "Rewrite all"; clicking Update when up-to-date makes 0 LLM calls
+    # with every summary current there is nothing to update: the bar says so, and offers only the from-scratch rewrites
     prev_calls = len(calls)
-    upd_btn = pg.locator('.plbar [data-plain="refresh"]')
     rw_ms_btn = pg.locator('.plbar [data-plain="rewrite"][data-plain-ms="M1"]')
     rw_all_btn = pg.locator('.plbar [data-plain="rewrite"]:not([data-plain-ms])')
-    check(upd_btn.is_visible() and upd_btn.inner_text().strip() == "Update"
-          and rw_ms_btn.is_visible() and rw_ms_btn.inner_text().strip() == "Rewrite M1"
-          and rw_all_btn.is_visible() and rw_all_btn.inner_text().strip() == "Rewrite all",
-          f"'Update', 'Rewrite M1', and 'Rewrite all' appear cleanly in Milestones toolbar ({pg.locator('.plbar').inner_text()!r})")
-    upd_btn.click()
-    pg.wait_for_timeout(400)
-    after_upd = [json.loads(x) for x in (app.tmp / "f" / "plain-calls.jsonl").read_text().splitlines()]
-    check(len(after_upd) == prev_calls,
-          f"clicking Update when everything is already up to date triggers zero LLM calls ({prev_calls} -> {len(after_upd)})")
+    check(pg.locator('.plbar [data-plain="refresh"]').count() == 0 and "Up to date" in pg.locator(".plbar").inner_text()
+          and rw_ms_btn.is_visible() and rw_ms_btn.inner_text().strip() == "Rewrite M1 from scratch"
+          and rw_all_btn.is_visible() and rw_all_btn.inner_text().strip() == "Rewrite all from scratch",
+          f"an up-to-date Milestones toolbar says so and offers 'Rewrite M1 from scratch' and 'Rewrite all from scratch' ({pg.locator('.plbar').inner_text()!r})")
+    check(pg.evaluate("""() => [...document.querySelectorAll('.plbar button')].every(b => b.classList.contains('tool'))"""),
+          "every action in the Milestones toolbar is a toolbar button, not text")
     rw_ms_btn.click()
     deadline = time.time() + 60
     after_calls = calls
@@ -2330,7 +2326,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     finally:
         if pl_busy_f.exists():
             pl_busy_f.unlink()
-    pg.wait_for_selector('.plbar:not(.plbar-busy) [data-plain="refresh"]', timeout=10000)
+    pg.wait_for_selector('.plbar:not(.plbar-busy) [data-plain="rewrite"]', timeout=10000)
     pg.click(f'button.proj[data-proj="{fresh}"]')
     check(pg.locator("#tab-overview").get_attribute("aria-selected") == "true",
           "switching from Milestones on one project keeps the other project on its own active tab")

@@ -104,9 +104,9 @@ function renderBriefing() {
   }
   const modelSel = !SNAP && !BR.busy ? modelSelectHtml("BRIEFING_MODEL", BR.model_configured, {ariaLabel: "Project Brief model"}) : "";
   const actions = BR.busy
-    ? `<button type="button" class="quiet" data-brief-stop="1">Stop</button>`
-    : `${modelSel}<button type="button" class="quiet" data-brief-refresh="1"${BR.model_ok ? "" : " disabled"}>${hasText ? "Refresh" : "Generate brief"}</button>`
-      + (hasText ? `<button type="button" class="quiet" data-ask="briefing" data-askid="briefing">Ask Advisor</button>` : "");
+    ? `<button type="button" class="tool" data-brief-stop="1">Stop</button>`
+    : `${modelSel}<button type="button" class="tool" data-brief-refresh="1"${BR.model_ok ? "" : " disabled"}>${hasText ? "Refresh" : "Generate brief"}</button>`
+      + (hasText ? `<button type="button" class="tool" data-ask="briefing" data-askid="briefing">Ask Advisor</button>` : "");
   const errNote = (b && (b.last_error || b.error)) ? `<div class="hint br-err">Last update issue: ${esc(b.last_error || b.error)}</div>` : "";
   const ctx = BR.context || {};
   const ctxHint = (ctx.milestones || []).length

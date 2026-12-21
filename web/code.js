@@ -364,10 +364,10 @@ function fileViewHtml(f) {
   const crumb = f.path.split("/").map((seg, i, arr) => i === arr.length - 1 ? `<strong>${esc(seg)}</strong>` : `<span>${esc(seg)}</span>`).join(`<span class="cd-sep">/</span>`);
   const isData = DATA_FILE_RE.test(f.path);
   const acts = [
-    f.markdown ? `<button type="button" class="quiet" id="cd-md-toggle">${cdMdRaw ? "Rendered" : "Source"}</button>` : "",
-    isData ? `<button type="button" class="quiet" data-viz="file" data-vizid="${esc(f.path)}">Visualize</button>` : "",
-    (f.commits || []).length ? `<button type="button" class="quiet" id="cd-hist-btn">${cdHistOpen ? "Hide history" : `History (${f.commits.length})`}</button>` : "",
-    `<button type="button" class="quiet" data-ask="code" data-askid="${esc(f.path)}">Ask Advisor${cdHlRanges.length ? ` (${esc(fmtRanges(cdHlRanges.slice(0, 1)))})` : ""}</button>`,
+    f.markdown ? `<button type="button" class="tool" id="cd-md-toggle">${cdMdRaw ? "Rendered" : "Source"}</button>` : "",
+    isData ? `<button type="button" class="tool" data-viz="file" data-vizid="${esc(f.path)}">Visualize</button>` : "",
+    (f.commits || []).length ? `<button type="button" class="tool" id="cd-hist-btn">${cdHistOpen ? "Hide history" : `History (${f.commits.length})`}</button>` : "",
+    `<button type="button" class="tool" data-ask="code" data-askid="${esc(f.path)}">Ask Advisor${cdHlRanges.length ? ` (${esc(fmtRanges(cdHlRanges.slice(0, 1)))})` : ""}</button>`,
   ].filter(Boolean).join("");
 
   const refsBar = (f.refs || []).length
@@ -418,7 +418,7 @@ function commitViewHtml(cm) {
   return `<div class="cd-view">
     <div class="cd-head">
       <div class="cd-crumb"><strong>Commit <code>${esc(cm.short)}</code></strong></div>
-      <div class="cd-acts"><button type="button" class="quiet" data-ask="code" data-askid="commit:${esc(cm.sha)}">Ask Advisor</button></div>
+      <div class="cd-acts"><button type="button" class="tool" data-ask="code" data-askid="commit:${esc(cm.sha)}">Ask Advisor</button></div>
     </div>
     <p class="cd-csubj"><strong>${esc(cm.subject)}</strong> <span class="hint">· ${esc(cm.author)} · ${esc(cm.date)}</span></p>
     ${filesHtml}
@@ -485,7 +485,7 @@ function codeTopHtml() {
   const tip = "Lines of code: the project's source files in git, not its data, notes, vendored libraries or Sloop's files. " +
     "On disk: everything in the project folder, including git's history and Sloop's files (Clean up storage breaks it down).";
   const stats = s ? `<span class="cd-stats" data-tip="${esc(tip)}">${parts.join(`<span class="br-sep">·</span>`)}</span>` : `<span class="hint">Measuring…</span>`;
-  const storage = SNAP ? "" : `<button type="button" class="quiet" data-open-storage="1">Clean up storage…</button>`;
+  const storage = SNAP ? "" : `<button type="button" class="tool" data-open-storage="1">Clean up storage…</button>`;
   return `${stats}<span class="grow"></span>${storage}${cleanupCtlHtml()}`;
 }
 function cleanupCtlHtml() {
@@ -493,8 +493,8 @@ function cleanupCtlHtml() {
   if (now && now.status === "running") return `<span class="hint">${esc(teamName(now.team || "t1"))} is cleaning up the code. The cleanup ends at the next checkpoint.</span>`;
   if (now) return `<span class="hint">Code cleanup asked for: a checkpoint plans it after the teams' current steps.</span>`;
   if (SNAP) return "";
-  if (!st || st.phase === "done") return `<span data-tip="Team 1 does the cleanup, so it needs a running loop."><button type="button" class="quiet" disabled>Clean up the code…</button></span>`;
-  return `<button type="button" class="quiet" id="cd-clean-btn">Clean up the code…</button>`;
+  if (!st || st.phase === "done") return `<span data-tip="Team 1 does the cleanup, so it needs a running loop."><button type="button" class="tool" disabled>Clean up the code…</button></span>`;
+  return `<button type="button" class="tool" id="cd-clean-btn">Clean up the code…</button>`;
 }
 function renderCodeTop() {
   const el = $("#cd-top"), html = codeTopHtml();

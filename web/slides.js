@@ -192,8 +192,8 @@ function renderStorylineHtml(slides) {
     </li>`).join("")}</ol>
   </div>`).join("");
   const acts = SNAP ? "" : `<div class="sl-st-acts">
-    <button type="button" data-slstory-edit>Edit story</button>
-    <button type="button" class="quiet" data-slexport-quiz>Export HTML + “Check yourself” quiz</button>
+    <button type="button" class="tool" data-slstory-edit>Edit story</button>
+    <button type="button" class="tool" data-slexport-quiz>Export HTML + “Check yourself” quiz</button>
   </div>`;
   const contractHtml = SL && SL.story
     ? `<details class="sl-st-contract"><summary>Show story contract (<code>story.md</code>)</summary><div class="prose">${md(SL.story)}</div></details>`
@@ -248,8 +248,8 @@ function renderSlides() {
       <select id="sl-ver" aria-label="Version"><option value="0">Latest</option>${SL.versions.map(x => `<option value="${x.v}"${x.v === slVer ? " selected" : ""}>Version ${x.v}, ${esc(slWhen(x.t))}</option>`).join("")}</select>
       ${viewToggle}
       <span class="hint grow">${esc(status)}</span>
-      ${slViewMode === "slides" && canCompare ? `<button data-slcmp class="${slCompare ? "primary" : ""}">${slCompare ? "Hide diff" : `Compare with v${SL.v - 1}`}</button>` : ""}
-      ${n ? `<button data-ask="slide" data-askid="${slIdx}">Ask Advisor</button><button data-slexport>Export HTML</button><button data-slprint>Print / PDF</button>` : ""}</div>`;
+      ${slViewMode === "slides" && canCompare ? `<button data-slcmp class="tool${slCompare ? " primary" : ""}">${slCompare ? "Hide diff" : `Compare with v${SL.v - 1}`}</button>` : ""}
+      ${n ? `<button class="tool" data-ask="slide" data-askid="${slIdx}">Ask Advisor</button><button class="tool" data-slexport>Export HTML</button><button class="tool" data-slprint>Print / PDF</button>` : ""}</div>`;
   const autoLbl = SL.model_default ? `Default (${SL.model_default})` : "Default";
   const writerSel = typeof modelSelectHtml === "function"
     ? `<span class="msel-lbl"><span>Writer</span>${modelSelectHtml("REPORTER_MODEL", SL.model_configured, {ariaLabel: "Overview Slides writer model", autoLabel: autoLbl})}</span>`
@@ -277,8 +277,8 @@ function renderSlides() {
     : loopStage === "revising" ? `Revising slides${rndTag(loopRnd, loopStage)}…`
     : loopBusy ? "Writing slides…" : "Update queued…";
   const genActs = anyBusy
-    ? `<span class="dot working"></span><span class="hint">${saBusy ? saStageTxt : loopStageTxt}</span><button type="button" class="quiet" data-slstop>Cancel generation</button>`
-    : `<button type="button" data-slregen>${n ? "Regenerate" : "Generate slides"}</button><button type="button" data-slask>Ask for a change…</button>`;
+    ? `<span class="dot working"></span><span class="hint">${saBusy ? saStageTxt : loopStageTxt}</span><button type="button" class="tool" data-slstop>Cancel generation</button>`
+    : `<button type="button" class="tool" data-slregen>${n ? "Regenerate" : "Generate slides"}</button><button type="button" class="tool" data-slask>Ask for a change…</button>`;
   const slProg = anyBusy && busyObj ? progressBarHtml({
     pct: busyObj.pct != null ? busyObj.pct : (stageFallbackPct[busyObj.stage] || 15),
     ariaLabel: "Overview Slides generation progress",

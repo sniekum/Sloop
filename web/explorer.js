@@ -109,7 +109,7 @@ function renderExplorer() {
   const isMs = ids.includes(xpSel);
   const showPlainBar = (P && P.busy) || isMs;
   const footBtns = SNAP ? "" : `<div class="xlist-foot">
-      <button type="button" class="quiet" data-reedit>Edit record</button>
+      <button type="button" class="tool" data-reedit>Edit record</button>
     </div>`;
   box.innerHTML = `<div class="xp"><nav class="xlist"><div class="xlist-nav">
       <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
@@ -165,25 +165,31 @@ function plainBar() {
         <span class="dot working"></span>
         <span class="prog-head-title">${esc(who)}</span>
         ${countTxt ? `<span class="prog-head-count">${esc(countTxt)}</span>` : ""}
-        <button type="button" class="quiet" data-plain="stop">Cancel generation</button>
+        <button type="button" class="tool" data-plain="stop">Cancel generation</button>
       </div>
       ${progressBarHtml({pct, ariaLabel: "Milestones plain-language progress", detail, startedAt: P.busy.started_at || P.busy.t || 0})}
     </div>`;
   }
   const hasAny = !!Object.keys(P.items || {}).length;
-  const status = !hasAny ? `<span class="plbar-note">Not written yet</span>` : "";
+  const upTip = `Every summary matches its milestone, finding or claim.${P.auto ? " New or changed ones are written after each checkpoint." : ""}`;
+  const status = !hasAny ? `<span class="plbar-note">Not written yet</span>`
+    : !P.stale ? `<span class="plbar-note" data-tip="${esc(upTip)}">Up to date</span>` : "";
   const writerSel = `<span class="msel-lbl"><span>Writer</span>${modelSelectHtml("PLAIN_MODEL", P.model_configured, {ariaLabel: "Writer model"})}</span>`;
   const revSel = `<span class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("PLAIN_REVIEW_MODEL", P.review_configured, {ariaLabel: "Reviewer model", autoLabel: "Auto (other provider)"})}</span>`;
   const dis = P.model_ok ? "" : " disabled";
   const curMs = (XP.milestones || []).some(m => m.id === xpSel) ? xpSel : "";
   const multiMs = (XP.milestones || []).length > 1;
-  const updLbl = !hasAny ? "Update" : P.stale ? `Update (${P.stale})` : "Update";
-  const updTip = P.stale ? `Update only the ${P.stale} changed part${P.stale === 1 ? "" : "s"}` : "Update only summaries whose record changed";
-  const updBtn = `<button type="button" data-plain="refresh" title="${esc(updTip)}"${dis}>${esc(updLbl)}</button>`;
+  // Update writes only what's missing or out of date; Rewrite throws the summaries away and writes them again
+  const nStale = `${P.stale} milestone${P.stale === 1 ? ", finding or claim that is" : "s, findings or claims that are"} new or changed`;
+  const updBtn = !hasAny
+    ? `<button type="button" class="tool" data-plain="refresh" data-tip="Write a plain-words summary of every milestone, finding and claim."${dis}>Write summaries</button>`
+    : P.stale ? `<button type="button" class="tool" data-plain="refresh" data-tip="Write summaries only for the ${esc(nStale)} since the last summaries were written. The rest stay as they are."${dis}>Update ${P.stale} changed</button>`
+    : "";
+  const rwTip = (what) => `Throw away ${what} summaries and write them all again, for example after choosing a different writer.`;
   const rwBtns = !hasAny ? ""
     : curMs && multiMs
-      ? `<button type="button" class="quiet" data-plain="rewrite" data-plain-ms="${esc(curMs)}" title="Rewrite all summaries in ${esc(curMs)} from scratch"${dis}>Rewrite ${esc(curMs)}</button><button type="button" class="quiet" data-plain="rewrite" title="Rewrite every milestone summary from scratch"${dis}>Rewrite all</button>`
-      : `<button type="button" class="quiet" data-plain="rewrite" title="Rewrite all summaries from scratch"${dis}>Rewrite</button>`;
+      ? `<button type="button" class="tool" data-plain="rewrite" data-plain-ms="${esc(curMs)}" data-tip="${esc(rwTip(curMs + "'s"))}"${dis}>Rewrite ${esc(curMs)} from scratch</button><button type="button" class="tool" data-plain="rewrite" data-tip="${esc(rwTip("all the"))}"${dis}>Rewrite all from scratch</button>`
+      : `<button type="button" class="tool" data-plain="rewrite" data-tip="${esc(rwTip("all the"))}"${dis}>Rewrite all from scratch</button>`;
   const err = P.last_error && P.last_error !== "Stopped." ? `<div class="plbar-err">Last run issue: ${esc(clipText(P.last_error, 140))}</div>` : "";
   return `<div class="plbar">${writerSel}${revSel}<span class="plbar-acts">${status}${updBtn}${rwBtns}</span>${err}</div>`;
 }

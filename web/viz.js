@@ -554,17 +554,17 @@ function vizViewHtml(d) {
     : "";
 
   const staleBar = d.stale && !d.busy
-    ? `<div class="vz-stale"><span>Source data changed since this visual was built.</span><button type="button" class="quiet" data-vz-rerun="${esc(d.id)}">Re-run data</button></div>`
+    ? `<div class="vz-stale"><span>Source data changed since this visual was built.</span><button type="button" class="tool" data-vz-rerun="${esc(d.id)}">Re-run data</button></div>`
     : "";
 
   const exportUrl = withT(`/api/viz/export?repo=${encodeURIComponent(SEL)}&id=${encodeURIComponent(d.id)}&v=${encodeURIComponent(d.v || 0)}&theme=${vzDark() ? "dark" : "light"}`);
   const acts = d.busy
     ? ""
     : `${verSel}
-       <button type="button" class="quiet" id="vz-refine-btn">${vzRefineOpen ? "Close refine" : "Refine"}</button>
-       <button type="button" class="quiet" data-ask="viz" data-askid="${esc(d.id)}">Ask Advisor</button>
-       ${(d.has_spec || d.has_html) ? `<a class="btn-link quiet" href="${esc(exportUrl)}" download>Export HTML</a>` : ""}
-       <button type="button" class="quiet danger" data-vz-del="${esc(d.id)}">Delete</button>`;
+       <button type="button" class="tool" id="vz-refine-btn">${vzRefineOpen ? "Close refine" : "Refine"}</button>
+       <button type="button" class="tool" data-ask="viz" data-askid="${esc(d.id)}">Ask Advisor</button>
+       ${(d.has_spec || d.has_html) ? `<a class="btn-link tool" href="${esc(exportUrl)}" download>Export HTML</a>` : ""}
+       <button type="button" class="tool danger" data-vz-del="${esc(d.id)}">Delete</button>`;
 
   const modelOk = !VZ || VZ.model_ok !== false;
   const modelLbl = (VZ && VZ.model_effective) || "configured model";
@@ -575,8 +575,8 @@ function vizViewHtml(d) {
     <span class="vz-genbar-acts">
       ${!modelOk ? `<span class="busy err">${esc(modelLbl)} isn't installed</span>` : ""}
       ${d.busy
-        ? `<button type="button" class="quiet" data-vz-stop="${esc(d.id)}">Cancel generation</button>`
-        : `<button type="button" data-vz-regen="${esc(d.id)}" title="Rebuild this visualization from scratch with the selected model and reviewer"${!modelOk ? " disabled" : ""}>Regenerate</button>`}
+        ? `<button type="button" class="tool" data-vz-stop="${esc(d.id)}">Cancel generation</button>`
+        : `<button type="button" class="tool" data-vz-regen="${esc(d.id)}" title="Rebuild this visualization from scratch with the selected model and reviewer"${!modelOk ? " disabled" : ""}>Regenerate</button>`}
     </span>
   </div>` : "";
   const refineBox = vzRefineOpen && !d.busy ? `<form id="vz-refine-form" class="vz-refine">
