@@ -1826,7 +1826,7 @@ def refactor_wait_checks(pg):
     result = pg.evaluate("""() => {
       const before = ST, box = document.createElement("div");
       const t = {id: "t1", step: 265, wait: {since: Date.now()/1000 - 60},
-        test_progress: {suite: "full", percent: 11, age_sec: 40, failures: ["links (exit 1)", "lint (exit 2)"],
+        test_progress: {suite: "full", percent: 11, age_sec: 40, path: "job/full/pytest.log", failures: ["links (exit 1)", "lint (exit 2)"],
           link_report: {path: "job/links.log", broken: 12}}};
       const c = {mode: "refactor", stage: "drain", upgrading: true};
       const s = {pending: [], teams: [t], checkpoint: {id: 68}, cleanup: {now: c}};
@@ -1834,11 +1834,15 @@ def refactor_wait_checks(pg):
         box.innerHTML = refactorBanner(s);
         const bar = box.querySelector('[role="progressbar"]');
         return {title: headerState()[0], text: box.textContent, value: Number(bar.getAttribute("aria-valuenow")),
+          viewLog: [...box.querySelectorAll("[data-cp-report]")].some(b => b.textContent === "View log"),
           bad: !!box.querySelector(".note.bad"), report: box.querySelector(".note [data-cp-report]")?.dataset.cpReport};
       };
       ST = {running: true, state: s};
       try {
         const start = render(), idle = agentActivity("idle", "t1"), busy = agentActivity("reviewing", "t1");
+        t.test_progress.log_useful = true; t.test_progress.failed_so_far = 5;
+        const useful = render();
+        delete t.test_progress.log_useful; delete t.test_progress.failed_so_far;
         t.test_progress.percent = 100;
         const testsDone = render();
         s.pending = [{id: "q1"}];
@@ -1860,18 +1864,20 @@ def refactor_wait_checks(pg):
         const stages = ["plan", "prepare", "implement", "integrate", "validate", "publish", "complete"]
           .map((stage, i) => { c.stage = stage; c.wave = i < 3 ? 0 : i === 3 ? 1 : 2; return render(); });
         s.cleanup.now = null;
-        return {start, testsDone, idle, busy, pause, question, review, disk, blocked, inspect, stages, after: headerState()[0]};
+        return {start, useful, testsDone, idle, busy, pause, question, review, disk, blocked, inspect, stages, after: headerState()[0]};
       } finally { ST = before; }
     }""")
     start = result["start"]
     check(start["title"] == result["inspect"]["title"] == "Pre-refactor baselines running"
-          and "Refactor progress" in start["text"] and "Full suite · 11%" in start["text"]
+          and "Refactor progress" in start["text"] and "Baseline suite · 11%" in start["text"]
+          and not start["viewLog"] and result["useful"]["viewLog"] and "5 failed so far" in result["useful"]["text"]
+          and "failed so far" not in start["text"]
           and start["value"] == result["testsDone"]["value"] == 0
           and "12 broken documentation links before edits" in start["text"] and start["report"] == "job/links.log"
           and "lint (exit 2)" in start["text"] and "links (exit 1)" not in start["text"]
           and result["idle"] == "held for baselines" and result["busy"] == "reviewing"
           and "No action needed now" in start["text"] and not start["bad"],
-          "baseline findings stay visible without implying the run stopped")
+          "baseline findings stay visible without implying the run stopped, and the log shows only once it has news")
     blocked = result["blocked"]
     check(blocked["bad"] and blocked["title"] == "Refactor paused" and "Resume" in blocked["text"]
           and blocked["report"] == "inspect-t1-result.md" and "retry this stage" in blocked["text"]
@@ -1883,7 +1889,7 @@ def refactor_wait_checks(pg):
     stages = result["stages"]
     check([item["value"] for item in stages] == [1, 2, 2, 2.5, 3, 4, 5]
           and stages[2]["title"] == "Code refactoring" and "Wave 2 of 2" in stages[3]["text"]
-          and "Full suite" not in stages[2]["text"] and result["after"] == "Checkpoint c68",
+          and not any(x in stages[2]["text"] for x in ("Baseline suite", "Full suite")) and result["after"] == "Checkpoint c68",
           "refactor progress follows merged waves through verification and publication")
 
 

@@ -233,11 +233,12 @@ function queuedHtml(items, forPlanner = false) {
 }
 
 function refactorJob({baseline, label, t, p}) {
-  const suite = p.suite === "full" ? "Full suite" : p.suite;
-  const title = suite || (baseline ? "Baseline tests" : "Waiting for " + label);
+  const suite = baseline ? "Baseline suite" : label === "integrated tests" ? "Integrated tests" : p.suite === "full" ? "Full suite" : p.suite;
+  const title = suite || "Waiting for " + label;
   const pct = Number.isInteger(p.percent) ? ` · ${p.percent}%` : "";
   const age = p.age_sec ?? t.wait_log?.age_sec;
-  const log = p.path || t.wait_log?.path;
+  // a test log that only shows progress isn't worth opening; show it once it has a failure or an error
+  const log = p.suite && !p.log_useful ? "" : p.path || t.wait_log?.path;
   const elapsed = fmtProgElapsed(t.wait?.since);
   const details = [teamName(t.id), t.step && "Step " + t.step, elapsed && elapsed + " elapsed",
     age != null && ("Log updated " + (age < 60 ? "just now" : ago(Date.now() / 1000 - age) + " ago"))].filter(Boolean);
@@ -248,7 +249,8 @@ function refactorJob({baseline, label, t, p}) {
   const runner = t.wait_log?.path;
   const issues = failures.length ? `<div class="note">${baseline ? "Baseline checks" : "Checks"} with issues · ${esc(failures.join(", "))}
     ${runner && runner !== log ? ` · <button class="link" data-cp-report="${esc(runner)}">View check log</button>` : ""}</div>` : "";
-  return `<div class="job-top"><span><strong>${esc(title + pct)}</strong>
+  const failed = p.failed_so_far ? ` · <span class="job-fails">${p.failed_so_far} failed so far</span>` : "";
+  return `<div class="job-top"><span><strong>${esc(title + pct)}</strong>${failed}
     ${log ? ` · <button class="link" data-cp-report="${esc(log)}" title="${esc(log)}">View log</button>` : ""}</span>
     <span class="hint">${esc(details.join(" · "))}</span></div>
     ${links}${issues}`;

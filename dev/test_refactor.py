@@ -75,6 +75,7 @@ class ProgressTests(unittest.TestCase):
             (suite / "pytest.log").write_text("... [  0%]\n.... [ 11%]\n..")
             result = read_progress(repo, log)
             self.assertEqual(result["percent"], 11)
+            self.assertNotIn("failed_so_far", result)
             self.assertEqual(result["suite"], "full")
             self.assertEqual(result["failures"], ["links (exit 1)"])
             self.assertEqual(result["path"], "job/full/pytest.log")
@@ -82,6 +83,18 @@ class ProgressTests(unittest.TestCase):
             self.assertEqual(read_progress(repo, log)["percent"], 12)
             (suite / "outcome.json").touch()
             self.assertNotIn("percent", read_progress(repo, log))
+
+    def test_log_shown_only_with_news(self):
+        def useful(text):
+            return read_progress(Path("/nonexistent"), dict(path="pytest.log", tail=text))["log_useful"]
+        self.assertFalse(useful("== test session starts ==\ncollected 586 items\n\ntests/a.py ........ [ 11%]\n.... [ 12%]"))
+        self.assertTrue(useful("tests/a.py ...F.... [ 11%]"))
+        self.assertTrue(useful(".....E.. [ 40%]"))
+        self.assertTrue(useful("FAILED tests/a.py::test_x - AssertionError"))
+        self.assertTrue(useful("Traceback (most recent call last):\n  File \"x.py\""))
+        self.assertFalse(useful("tests/test_E2E.py ........ [ 50%]"))
+        info = read_progress(Path("/nonexistent"), dict(path="pytest.log", tail="..F.... [ 10%]\ntests/b.py .E..F [ 20%]\n.... [ 21%]"))
+        self.assertEqual(info["failed_so_far"], 3)
 
     def test_no_speculative_percent_or_external_reads(self):
         with tempfile.TemporaryDirectory() as tmp:

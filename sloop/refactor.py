@@ -89,6 +89,11 @@ def _link_report(repo, directory):
     return None
 
 
+# What makes a test log worth opening: a failure, an error or a traceback, not only its progress lines.
+LOG_NEWS = re.compile(r"^(?:FAILED|ERROR)\b|Traceback \(most recent call last\)|^E\s|\b\d+ (?:failed|errors?)\b", re.M)
+PROGRESS_LINE = re.compile(r"^(?:\S+\s+)?([.sxXFE]+)\s+\[\s*\d+%\]\s*$", re.M)   # pytest's dots; F and E are failures
+
+
 def test_progress(repo, log):
     """Report failed checks and the active suite. A percentage never signals job completion."""
     text = log.get("tail") or ""
@@ -115,16 +120,22 @@ def test_progress(repo, log):
                     or (source.parent / "outcome.json").exists()):
                 return info
             text = tail_file(source)
+            whole = source.read_text(errors="replace") if source.stat().st_size <= 2_000_000 else text
             info.update(suite=name, path=rel(source, repo), age_sec=max(0, int(time.time() - source.stat().st_mtime)))
         except (OSError, RuntimeError):
             return info
     elif path.name == "pytest.log" or re.search(r"^[.FsxXE]{3,}\s+\[\s*\d+%\]", text, re.M):
         info.update(suite="pytest", path=str(path), age_sec=log.get("age_sec"))
+        whole = text
     else:
         return info
     marks = re.findall(r"\[\s*(100|\d{1,2})%\]\s*$", text, re.M)
     if marks:
         info["percent"] = int(marks[-1])
+    failed = sum(len(re.findall(r"[FE]", dots)) for dots in PROGRESS_LINE.findall(whole))
+    if failed:
+        info["failed_so_far"] = failed
+    info["log_useful"] = bool(failed or LOG_NEWS.search(text))
     return info
 
 

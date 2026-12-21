@@ -93,6 +93,7 @@ h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
 .refactor-bar .current{color:var(--work);font-weight:600}
 .refactor-bar .current::before{box-shadow:inset 0 0 0 1.5px var(--work);background:linear-gradient(to right,var(--work) var(--merged),var(--spine) var(--merged))}
 .job-top{display:flex;align-items:center;gap:6px 18px;flex-wrap:wrap;justify-content:space-between;font-variant-numeric:tabular-nums}
+.job-fails{color:var(--bad);font-weight:600}
 .job-status{margin-top:5px;font-size:13px;color:var(--soft)}
 .job-status strong{color:var(--ink)}
 .job-details{font-size:13px;overflow-wrap:anywhere}
