@@ -308,7 +308,6 @@ function renderDash(s) {
       ${swarmBlock}<ul class="agents">${agents}</ul>${tQueued}${notes}</div>`;
   }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;
   renderCheckpoints(s);
-  $("#events").innerHTML = [...s.events].reverse().map(e => `<div>${esc(e.t)} ${esc(e.text)}</div>`).join("");
   renderInstructions(s);
   firstLoad = false;
 }
@@ -511,7 +510,7 @@ function renderRequests(s) {
   }
   for (const t of s.teams.filter(t => t.error))
     want.push(["e:" + t.id, `<div class="rhead"><mark>${esc(teamName(t.id))} stopped because of an error</mark></div>
-      <p>${esc(t.error)}</p><p class="hint">Check its agents' terminals and the activity log, then resume.</p>
+      <p>${esc(t.error)}</p><p class="hint">Check its agents' terminals, then resume.</p>
       <div class="row end"><button class="primary" data-resume="1">Resume</button></div>`]);
   // least urgent last: a suggested code cleanup (Sloop's own, not an agent's)
   const cs = s.cleanup && s.cleanup.suggest;

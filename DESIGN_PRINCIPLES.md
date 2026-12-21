@@ -46,7 +46,7 @@ The interface is for a researcher steering science, not debugging the loop's int
   - Avoid leaking internal words like *directive*, *sub-goal*, *standing orders*, or IDs like `new directive D003` into primary labels.
 - **Cut redundant granularity.** Don't offer overlapping options in menus (e.g., `directive_done` is redundant once `step_done` and `next_checkpoint` exist).
 - **Make routine actions one-click.** Only open a confirmation or input modal when an action is destructive (`Stop now`, `Roll back`, `Restart process`, `Remove rule`) or genuinely requires text (`Custom watchpoint…`). Routine actions like *Schedule → Run checkpoint after current steps* should execute in one click with a toast.
-- **Tuck secondary/rare tools away by default.** `Checkpoints` (rollback), `Activity log`, paused rules, and retracted claims start collapsed.
+- **Tuck secondary/rare tools away by default.** `Checkpoints` (rollback), paused rules, and retracted claims start collapsed.
 
 ---
 

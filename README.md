@@ -122,7 +122,7 @@ The page for running the project, top to bottom:
 - **Teams:** what every agent is doing right now. When a team waits on a long experiment, you see the live end of its log. Clicking an agent opens its terminal in the **Agents** tab.
 - **Direct the Planner:** tell the planner how to steer, in plain words (*"try approach B in parallel"*, *"stop chasing the last half-point"*). A small receipt under its reply lists exactly what changed, or says nothing did. One-off notes for a team show as chips on that team's card, where you can withdraw them.
 - **Standing Rules:** instructions every agent follows on every task, kept in the project's `.herdr-loop/NOTES.md`. Each rule is a card you can **Edit**, **Pause** (hidden from the agents but kept), **Resume** or **Remove**. Paste several `- ` bullets to add several rules at once, or use **Edit Markdown** to rework the file directly.
-- **Checkpoints** (with *Roll back*) and the **activity log**, folded away by default.
+- **Checkpoints** (with *Roll back*), folded away by default.
 
 The header also has **Search** (⌘K), **Settings**, **Export snapshot** and **Show in Finder**. The page updates live as the run moves.
 

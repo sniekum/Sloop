@@ -187,7 +187,6 @@ button.cp-rev-pill:hover{border-color:var(--ink)}
 button.quiet.cp-rb{color:var(--bad);font-size:12.5px}
 button.quiet.cp-rb:hover{color:var(--bad)}
 .sum{margin-bottom:16px}.sum h3{font-size:14px;margin:0 0 4px;font-weight:600}
-.events{font-size:13px;color:var(--soft);max-height:40vh;overflow:auto}.events div{padding:2px 0}
 details > summary{cursor:pointer}
 pre.out{font:12px/1.45 var(--mono);background:var(--paper);border:1px solid var(--rule);border-radius:6px;padding:10px;
  max-height:280px;overflow:auto;white-space:pre-wrap;margin:8px 0 0}

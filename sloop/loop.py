@@ -3682,8 +3682,6 @@ class Loop(CardsMixin, SwarmMixin):
         with self.lock:
             s["convo"] = [{"t": time.strftime("%H:%M", time.localtime(c["t"])), "who": c["who"], "text": c["text"]}
                           for c in self.st["convo"][-40:]]
-            s["events"] = [{"t": time.strftime("%H:%M:%S", time.localtime(t)), "text": m}
-                           for t, m in list(self.events)[-60:]]
             live = [a for a in self.agents.values() if a.team is None or self.team(a.team).get("active")]
             s["agents_list"] = [a.label for a in live]
             s["agents_info"] = [{"label": a.label, "name": a.name, "role": a.role, "team": a.team, "kind": a.kind,
