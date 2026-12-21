@@ -106,11 +106,11 @@ The header has **Pause**, **Resume**, **Schedule** and **Stop**. They stay in pl
 The page for running the project, top to bottom:
 
 - **Requests** appear at the very top, highlighted, only when something needs you:
-  - **Questions from the agents**, each with its context: the team's work, its milestone, its report so far, and what it did last. Agents write questions as a decision brief: the crux, two to four options with upside, risk, cost and reversibility, where the team stands, and a recommendation. Clicking an option card fills in your answer.
+  - **Questions from the agents**, each with its context: the team's work in plain words, its milestone, its report so far, and what it did last. Agents write questions as a decision brief: what happened, the crux, two to four options with upside, risk, cost and reversibility, where the team stands, and a recommendation. Clicking an option card fills in your answer.
     - *Ask a follow-up* gets a reply from the agent before you decide. It keeps waiting, with its context intact.
     - *Send answer* lets it continue. Your answer is recorded as a decision, with the full question, under the team's milestone.
     - If you settle it in the agent's terminal instead, the request disappears by itself.
-  - **Questions and proposals cluttered with file paths, IDs or jargon** are rewritten in plain words automatically. The agent's own wording stays one click away, under *Original agent wording*.
+  - **Questions and proposals cluttered with file paths, IDs or jargon** are rewritten in plain words automatically, and so is every question from a team. A team's rewrite is told what the team is working on, its report for the step and your last answers to that agent, so it can say what happened in terms you'll follow. The agent's own wording stays one click away, under *Original agent wording*.
   - **Milestone proposals** from the planner, which you approve or reject in Milestones.
   - **Review outages.** If a reviewer crashes or ends without a valid verdict (an expired login or a used-up quota, say), the loop holds that review and shows the end of its terminal, with *Open terminal*, *Retry review*, *Restart agent & retry* and *Proceed single-reviewed once*. It never approves the step by itself.
   - **An agent waiting in its terminal.** The request says in plain words what it's asking, for example whether to install an update or to run a command, and shows the command. If its terminal shows a menu, its options are buttons: click one to choose it there. Sloop checks that the menu hasn't changed since you saw it, and an option that would close the agent's program asks first. When Sloop can't read a menu, the request shows what the terminal shows, with *Open its terminal*.

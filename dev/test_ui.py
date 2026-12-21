@@ -1469,6 +1469,10 @@ def file_explorer_top_checks(pg, app: App, toy: Path, out: Path) -> None:
           f"File Explorer's top line shows the lines of code and the size on disk, with both cleanups ({top!r})")
     pg.screenshot(path=str(out / "file-explorer-top.png"))
     # storage: one checkbox per kind of Sloop file, priced for the keep counts, deleted together after one more question
+    # (a rotated log, so one kind always has something to delete, whatever the earlier checks left behind)
+    (toy / ".herdr-loop" / "logs").mkdir(parents=True, exist_ok=True)
+    (toy / ".herdr-loop" / "logs" / "loop.log.1").write_text("an old log\n")
+    app.get("/api/storage?refresh=1&repo=" + urllib.request.quote(str(toy)))
     pg.click("#cd-top [data-open-storage]")
     pg.wait_for_selector("#storage-dlg[open] #st-clean-go", timeout=20000)
     st_txt = pg.locator("#storage-body").inner_text()
@@ -1479,8 +1483,8 @@ def file_explorer_top_checks(pg, app: App, toy: Path, out: Path) -> None:
                          "stFrees({items: [{bytes: 10}, {bytes: 20}], keep_min: 2}, 0)]")
     check(priced == [45, 0], f"a keep count prices what deleting the older ones frees ({priced})")
     pg.screenshot(path=str(out / "storage-cleanup.png"))
-    for cb in pg.locator("#storage-body [data-st-opt]:checked").all():
-        cb.uncheck()
+    while pg.locator("#storage-body [data-st-opt]:checked").count():
+        pg.locator("#storage-body [data-st-opt]:checked").first.uncheck()
     check(pg.locator("#st-clean-go").is_disabled() and "Nothing selected" in pg.locator("#st-clean-sum").inner_text(),
           "with nothing ticked, Delete selected is greyed out")
     pg.locator("#storage-body [data-st-opt]:not([disabled])").first.check()
@@ -1843,8 +1847,12 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "switching Project Brief model inline updates manual Refresh to use Codex and shows it clearly")
     app.post("/api/config", {"values": {"BRIEFING_MODEL": ""}})
     ctx = card.locator(".ctx").inner_text()
-    check("Team 1" in ctx and "baseline" in ctx and "M1" in ctx and "Do baseline well" in ctx,
-          f"a request shows its context with human Team 1 name, workstream, milestone and directive ({ctx!r})")
+    check("Team 1" in ctx and "Get the baseline right" in ctx and "So the baseline result can be trusted" in ctx
+          and "M1" in ctx and "Do baseline well" not in ctx,
+          f"a request's context gives the team's work in the planner's plain words, and its milestone ({ctx!r})")
+    check(not card.locator(".dir-box").is_hidden() and card.locator(".dir-box").get_attribute("open") is None
+          and "Do baseline well" in card.locator(".dir").text_content(),
+          "the directive as written for the team is folded away under the request")
     check(card.locator(".last-box summary").inner_text().startswith("What the team did last"),
           "a request offers what the team did last")
     # a follow-up gets a reply, without resetting the agent's context and without ending the wait
@@ -1892,10 +1900,11 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
       const optBox = rq.querySelector('.opt-cards');
       const qtext = rq.querySelector('.qtext');
       const rawBox = rq.querySelector('.raw-req-box');
+      const reasonHidden = !rq.querySelector('.ctx').innerText.includes("Choose whether to keep or adjust");
       const cruxCount = visibleText.split("clean standard without moving goalposts").length - 1;
       const titleCount = visibleText.split("revisiting anything at the milestone checkpoint").length - 1;
       return {
-        optVisible: !optBox.hidden,
+        optVisible: !optBox.hidden, reasonHidden,
         qtextHidden: qtext.hidden,
         rawPresent: !rawBox.hidden && !rawBox.open,
         cruxCount,
@@ -1911,6 +1920,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and req_chk["cruxCount"] == 1 and req_chk["titleCount"] == 1 and not req_chk["hasEllipsis"]
           and req_chk["hasStance"] and req_chk["hasRec"],
           f"structured Request shows ONE complete untruncated copy with hidden .qtext and collapsed raw wording ({req_chk})")
+    check(req_chk["reasonHidden"], "a request rewritten in plain words doesn't repeat the agent's own one-line reason")
     check(pg.evaluate("""() => {
       const el = document.createElement("div");
       const q = {id: "q99", agent: "planner", question: "Three original choices", since: Date.now() / 1000,
@@ -2190,8 +2200,17 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#dlg-ok")
     pg.wait_for_selector(".claim .pend", timeout=10000)
     check("Contested" in claim.locator(".pend").inner_text(), "challenging a claim holds 'contested' for the checkpoint")
+    short = pg.add_style_tag(content="#explorer .xlist-nav{max-height:150px}")
+    nav_top = "() => document.querySelector('#explorer .xlist-nav').scrollTop"
+    pg.evaluate("() => { const n = document.querySelector('#explorer .xlist-nav'); n.scrollTop = n.scrollHeight; }")
+    pg.locator('[data-xsel="M2"]').scroll_into_view_if_needed()
+    before = pg.evaluate(nav_top)
     pg.click('[data-xsel="M2"]')
     pg.wait_for_selector(".xh .mid:text('M2')", timeout=5000)
+    after = pg.evaluate(nav_top)
+    check(before > 0 and after == before,
+          f"clicking a milestone keeps the list where it was scrolled (from {before} to {after})")
+    short.evaluate("e => e.remove()")
     now = pg.locator(".stands ul.now li").all_inner_texts()
     check(pg.locator(".claim.pending-new").count() >= 1 and any("Team 2" in x for x in now),
           f"M2 shows Team 2's waiting claims and its work ({pg.locator('.claim').count()} claims; {now})")

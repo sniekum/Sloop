@@ -547,6 +547,7 @@ function buildQuestion(el, q) {
     <div class="prose qtext"></div>
     <details class="more raw-req-box" hidden><summary>Original agent wording</summary><div class="prose raw-req"></div></details>
     <details class="more rep-box"><summary>Its report so far</summary><div class="prose rep"></div></details>
+    <details class="more dir-box" hidden><summary>Its directive, as the planner wrote it for the team</summary><div class="prose dir"></div></details>
     <details class="more last-box"><summary></summary><div class="prose last"></div></details>
     <div class="thread"></div>
     <textarea rows="2" placeholder="Your answer, or a question about it (or click an option above)"></textarea>
@@ -588,9 +589,10 @@ function updateQuestion(el, q) {
   const opts = new Set(candidates.map(o => o.key)).size === candidates.length ? candidates : [];
   const ms = q.milestone ? ` toward <button class="link" data-xms="${esc(q.milestone)}">${esc(q.milestone)}${q.milestone_title ? " " + esc(q.milestone_title) : ""}</button>` : "";
   const ctxEl = el.querySelector(".ctx");
-  const showReason = q.reason && q.reason.trim() !== displayQ.trim() && q.reason.trim() !== (parsed.crux || "").trim();
-  if (setHtml(ctxEl, q.team ? `<strong>Context:</strong> ${esc(teamName(q.team))} is working on <strong>${esc(q.workstream || "its directive")}</strong>${ms}${q.step ? `, step ${esc(q.step)}` : ""}.
-      ${q.objective ? `<div class="hint">Its directive: ${mdInline(q.objective)}</div>` : ""}${showReason ? `<div class="hint">Why it's asking: ${esc(q.reason)}</div>` : ""}`
+  // a plain rewrite opens with what happened, so the agent's own one-line reason would only repeat it less clearly
+  const showReason = !q.plain_question && q.reason && q.reason.trim() !== displayQ.trim() && q.reason.trim() !== (parsed.crux || "").trim();
+  if (setHtml(ctxEl, q.team ? `<strong>Context:</strong> ${esc(teamName(q.team))} is working on <strong>${esc(q.plain_title || q.workstream || "its directive")}</strong>${ms}${q.step ? `, step ${esc(q.step)}` : ""}.
+      ${q.plain_summary ? `<div class="hint">${mdInline(q.plain_summary)}</div>` : ""}${showReason ? `<div class="hint">Why it's asking: ${esc(q.reason)}</div>` : ""}`
     : `<strong>Context:</strong> the planner is asking, at a checkpoint.${showReason ? ` <span class="hint">${esc(q.reason)}</span>` : ""}`)) markTerms(ctxEl);
   // Single complete copy: structured clickable brief when options exist, plain markdown otherwise (never both!)
   const optBox = el.querySelector(".opt-cards"), qtextEl = el.querySelector(".qtext");
@@ -624,6 +626,8 @@ function updateQuestion(el, q) {
   if (hasRaw && setHtml(el.querySelector(".raw-req"), md(q.question))) markTerms(el.querySelector(".raw-req"));
   const repBox = el.querySelector(".rep-box"); repBox.hidden = !q.report || q.report.trim() === (q.question || "").trim();
   if (setHtml(el.querySelector(".rep"), md(q.report || "", {repo: SEL, base: (q.file || "").replace(/[^/]*$/, "")}))) markTerms(el.querySelector(".rep"));
+  el.querySelector(".dir-box").hidden = !q.objective;
+  if (setHtml(el.querySelector(".dir"), md(q.objective || ""))) markTerms(el.querySelector(".dir"));
   const last = el.querySelector(".last-box"); last.hidden = !q.last_summary;
   last.querySelector("summary").textContent = `What the team did last (step ${q.last_step || "?"})`;
   if (setHtml(el.querySelector(".last"), md(q.last_summary || ""))) markTerms(el.querySelector(".last"));

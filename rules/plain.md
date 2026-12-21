@@ -81,12 +81,14 @@ Reply with ONLY one fenced ```json block:
 You are rewriting an AI research agent's request to the human researcher into clean, scannable, jargon-free plain language (matching Sloop's Milestones and Overview Slides standards).
 **Do NOT read files, search the repository, or run tools.** Everything you need is pasted below. NEVER create, modify, or delete any file.
 
-Your job is STRICTLY translation for clarity — **preserve every option, decision point, trade-off, caveat, disagreement, and number that matters**, while removing internal clutter:
+Your job is translation for clarity — **preserve every option, decision point, trade-off, caveat, disagreement, and number that matters**, while removing internal clutter. The human hasn't followed the agent's work, so also make the request stand on its own, using only facts in the draft or under `About this request`:
 - **Zero internal clutter:** Replace file paths (`.herdr-loop/...`, `docs/...`), commit hashes, event/record/directive/step/plan IDs (`eid ...`, `t1`, `D036`, `c36`, `P037`), and `snake_case` code names with plain descriptions of what they are (e.g., "the queued evidence entry", "the proposed milestone update", "Team 1's science reviewer").
 - **Zero unexplained jargon or coined hyphenated shorthand:** Replace coined compounds (`OS-custody`, `quiet-head`, `bounded-refit`, `source-carried`, `donor-copy`) with plain words, or define any genuinely necessary domain term briefly in plain words on first use. Follow the project's `story.md` term choices and running examples when present.
 - **Decisive numbers only:** Keep the few numbers the human needs to decide (rounded, paired with their bar/baseline); drop raw byte counts, hash strings, and long tables of internal counts.
 - **Faithful and complete:** Never drop an option, change which option is recommended, hide a risk or reviewer dissent, or weaken a caveat. Keep the exact meaning so the human's answer maps cleanly back to the agent's choices.
+- **Say what everything is:** When the draft leans on something the human hasn't seen or may not remember ("the launcher", "the approved change", "the shared index", "the saved commit"), say what it is in plain words, from the context given. If the context doesn't say, describe it as generally as the draft does rather than guess.
 - **Format for a question:** Preserve the exact Decision Brief structure:
+  - `### What happened` — 2–4 plain sentences for someone who hasn't followed the work: what the team was trying to do, what it ran into, and any earlier answer of the human's this follows up on, said in full. Write it from the draft and `About this request` even when the draft has no such section.
   - `### The Crux` — 1–3 plain sentences naming the real decision and why it matters now.
   - `### Options` — numbered `1. **Short option title (≤ 12 words)** — ...` (add `(Recommended)` ONLY on the single option the agent recommended, if any), with concise `- **Upside:**`, `- **Pre-mortem risk:**`, `- **Cost/time:**`, and `- **Reversibility:**` bullets.
   - `### Where the team stands` — 1–2 sentences summarizing agreement or dissent.

@@ -99,6 +99,7 @@ function renderExplorer() {
   if (!xpSel || !(["goals", "capabilities", "experiments", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))
     xpSel = (XP.milestones.find(m => m.status === "active") || XP.milestones[0] || {id: "goals"}).id;
   const detail = box.querySelector(".xdetail"), scroll = detail ? detail.scrollTop : 0;
+  const nav = box.querySelector(".xlist-nav"), navScroll = nav ? nav.scrollTop : 0;
   const un = XP.unlinked, nUn = un.steps_total + un.results_total + un.claims.length + un.subgoals.length;
   const nExp = (XP.experiments || []).length;
   const caps = XP.capabilities || [], liveCaps = caps.filter(c => c.status !== "dropped");
@@ -121,6 +122,7 @@ function renderExplorer() {
     </div>${footBtns}</nav><div class="xdetail">${showPlainBar ? plainBar() : ""}${proposalsHtml()}${pendingHtml()}${detailHtml()}</div></div>`;
   if (xpSel !== "goals") markTerms(box.querySelector(".xdetail"));
   box.querySelector(".xdetail").scrollTop = scroll;
+  box.querySelector(".xlist-nav").scrollTop = navScroll;
   for (const d of box.querySelectorAll("details[data-open]")) {
     if (d.open) d.dataset.termsMarked = "1";
     d.ontoggle = () => {

@@ -92,6 +92,7 @@ REQUEST_REWRITE_PROMPT = """# Plain-language request rewrite (read-only)
 Rewrite this agent request to the human researcher into clean, scannable, jargon-free plain language.
 **Do NOT read files, search the repository, or run tools.** Everything you need is pasted below. NEVER create, modify, or delete any file.
 Remove file paths, commit hashes, internal IDs, `snake_case` names, and unexplained coined compounds while preserving EVERY option, trade-off, caveat, disagreement, and decisive number faithfully.
+Open a question with `### What happened`: 2–4 plain sentences, from the draft and `About this request`, saying what the team was trying to do and what it ran into, so the human can follow it without having read the agent's work.
 Reply with ONLY the rewritten Markdown text."""
 
 REWRITE_NOTE = """
@@ -1035,17 +1036,21 @@ def rewrite_request_plain(
     env: dict = None,
     call=None,
     is_stopped=None,
+    about: str = "",
 ) -> dict:
-    """Lint an incoming agent question or milestone proposal; ONLY if lint flags internal clutter (file paths,
-    hashes, IDs, `snake_case`, undefined jargon/coined compounds, or number dumps), run one fast read-only
-    plain-language rewrite using the Milestones writer model. Fails open to original text on any error."""
+    """Lint an incoming agent question or milestone proposal and run one fast read-only plain-language rewrite
+    using the Milestones writer model: when lint flags internal clutter (file paths, hashes, IDs, `snake_case`,
+    undefined jargon/coined compounds, or number dumps), and always when `about` is given (a team's question,
+    with what the team is doing and the human's earlier answers, so the rewrite can say what happened).
+    Fails open to original text on any error."""
     from .slides_feed import question_for_display
 
     raw = str(text or "").strip()
     if not raw:
         return {"rewritten": False, "text": raw, "issues": []}
     issues = lint_request_text(repo, raw)
-    if not issues:
+    about = str(about or "").strip()
+    if not issues and not about:
         return {"rewritten": False, "text": raw, "issues": []}
     writer, _ = plain_models()
     if not writer:
@@ -1057,8 +1062,10 @@ def rewrite_request_plain(
     prompt = "\n".join([
         prules["request_rewrite"],
         _context(root, rv),
+        *(["## About this request", about[:6000], ""] if about else []),
         "## Issues flagged in the agent's draft",
-        *(f"- {x}" for x in issues[:8]),
+        *([f"- {x}" for x in issues[:8]] or ["- No clutter was flagged. Make it stand on its own for someone who "
+                                              "hasn't followed the team's work (see What happened)."]),
         "",
         f"## Original {label} to rewrite",
         raw,

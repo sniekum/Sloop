@@ -90,6 +90,7 @@ from .storage import (
 from .util import (
     Agent,
     Paths,
+    clip_words,
     directive_plain,
     first_line_of,
     format_note_block,
@@ -1128,7 +1129,7 @@ class Loop(CardsMixin, SwarmMixin):
         resolved directly (the human talked to the agent in its pane)."""
         question = (strip_markers(section(read_text(out), "Question for the human")) or reason)[:8000]
         rw = rewrite_request_plain(
-            self.repo, question, kind="question",
+            self.repo, question, kind="question", about=self.request_about(a, out),
             is_stopped=lambda: self.stop_req.is_set() or self.exiting.is_set(),
         )
         plain_q = rw["text"][:8000] if rw.get("rewritten") else ""
@@ -1170,6 +1171,37 @@ class Loop(CardsMixin, SwarmMixin):
                 self.st["pending"] = [q for q in self.st["pending"] if q["id"] != qid]
                 self.replies.pop(qid, None)
                 self.save()
+
+    def request_about(self, a: Agent, out: Path) -> str:
+        """For a team's question: who asks, what the team is working on, its report for this step, and the human's
+        last answers to it, so the plain rewrite can say what happened. Empty for the planner."""
+        if not a.team or a.team not in self.st["teams"]:
+            return ""
+        t = self.team(a.team)
+        L = [f"Asked by {agent_name(a.label)}."]
+        pl = directive_plain(self.p.root, t.get("directive"), a.team)
+        if pl:
+            L.append(f"The team's current work, in the planner's plain words: {pl['title']}. {pl.get('summary', '')}".strip())
+        elif t.get("workstream"):
+            L.append(f"The team's current workstream: {t['workstream']}.")
+        ms = next((m for m in self.milestones() if m["id"] == t.get("milestone")), None) if self.record_on() else None
+        if ms:
+            L.append(f"It works toward milestone {ms['id']}: {ms['title']}.")
+        rep = strip_markers(section(read_text(out), "For the human")).strip()
+        if rep:
+            L += ["", "Its report for this step, for the human:", rep[:2500]]
+        asked, answers = {}, []
+        for e in jsonl_dicts(self.p.feed):
+            if e.get("agent") == a.label and e.get("kind") == "question":
+                asked[e.get("id")] = e
+            elif e.get("agent") == a.label and e.get("kind") == "answer" and e.get("id") in asked:
+                answers.append((asked[e["id"]], e))
+        if answers:
+            L += ["", "Its last questions to the human, and the human's answers (the newest last):"]
+            for q, ans in answers[-2:]:
+                L.append(f"- It asked: {clip_words(q.get('reason') or q.get('question') or '', 400)}\n"
+                         f"  The human answered: {clip_words(ans.get('answer') or '', 600)}")
+        return "\n".join(L)
 
     def answer(self, qid, text: str) -> str:
         with self.lock:
@@ -3747,7 +3779,9 @@ class Loop(CardsMixin, SwarmMixin):
             t = self.team(tid)
             ms = next((m for m in self.milestones() if m["id"] == t.get("milestone")), None) if self.record_on() else None
             n = t.get("last_step")
+            pl = directive_plain(self.p.root, t.get("directive"), tid)
             out.update(team=tid, workstream=t.get("workstream"), step=t.get("step") or n,
+                       plain_title=pl.get("title"), plain_summary=pl.get("summary"),
                        milestone=t.get("milestone"), milestone_title=ms["title"] if ms else None,
                        objective=heading_body(read_text(self.loop_dir(tid) / "DIRECTIVE.md"), "Objective")[:2000],
                        last_step=n, last_summary=strip_markers(section(read_text(self.step_dir(tid, n) / "coder.md"),

@@ -1247,6 +1247,13 @@ def unit(code: Path) -> None:
             rw_clean = PL.rewrite_request_plain(repo, clean_req, kind="question", call=lambda *a: ("SHOULD NOT RUN", ""))
             check(not rw_clean["rewritten"] and rw_clean["text"] == clean_req and not rw_clean["issues"],
                   f"clean human request passes lint with zero rewrite call ({rw_clean})")
+            seen = []
+            with_ctx = "### What happened\nThe team ran one seed; Git refused its commit.\n" + clean_req
+            rw_team = PL.rewrite_request_plain(repo, clean_req, kind="question", about="Asked by Team 1's coder.",
+                                               call=lambda *a: (seen.append(a[1]) or with_ctx, ""))
+            check(rw_team["rewritten"] and rw_team["text"].startswith("### What happened") and len(seen) == 1
+                  and "## About this request\nAsked by Team 1's coder." in seen[0] and "What happened" in seen[0],
+                  f"a team's question is rewritten with its context even when nothing is flagged ({rw_team})")
             messy_req = (
                 "### The Crux\nCheck `scripts/run_eval.py` and `eid 1f33a29ea201` from P026 / c36 before running `strict_eval_gate`.\n"
                 "### Options\n1. **Keep gate** — Use `scripts/run_eval.py`.\n2. **Lower gate** — Edit `research/MILESTONES.md`."
@@ -2632,7 +2639,7 @@ def unit(code: Path) -> None:
             "agent_of", "active_teams", "R", "header", "directive_label", "record_lines", "record_part",
             "rule_lines", "orders_block", "write_block", "coder_card", "turn", "cp_apply", "cp_planner",
             "local_replan_team", "local_replan_card", "new_team_state", "add_team", "role_spec",
-            "reminder", "last_tag", "code_base",
+            "reminder", "last_tag", "code_base", "request_about",
         ):
             setattr(FakeCtxLoop, mname, getattr(H.Loop, mname))
 
@@ -2828,6 +2835,29 @@ def unit(code: Path) -> None:
         warm_card = cl.coder_card("t1", 3, fresh=False)
         check("Fresh context" not in warm_card and "**New directive" in warm_card and "> ### Objective" in warm_card,
               "warm coder_card with new_directive inlines short DIRECTIVE.md directly")
+        # A team's question gets what its plain rewrite needs: the team's work in plain words, its report, and the
+        # human's last answers to that agent. The planner's gets nothing extra.
+        feed_before = p.feed.read_text() if p.feed.exists() else ""
+        coder = cl.agents["t1.coder"]
+        cl.st["teams"]["t1"]["directive"] = "D901"
+        (p.directives / "D901-t1.md").write_text(
+            "# D001\n### In plain words\n- Check the baseline on data it never saw\n- Three seeds on the held-out split.\n")
+        with p.feed.open("a") as f:
+            for e in ({"kind": "question", "id": "q7", "agent": coder.label, "reason": "Git refuses the commit."},
+                      {"kind": "answer", "id": "q7", "agent": coder.label, "answer": "Give it write access to git."},
+                      {"kind": "answer", "id": "q8", "agent": "t1-bugs", "answer": "Someone else's answer."}):
+                f.write(json.dumps(e) + "\n")
+        rep = p.root / "ask-report.md"
+        rep.write_text("## For the human\n**The commit is still blocked.**\n## Question for the human\n### The Crux\nRetry?\n")
+        about = cl.request_about(coder, rep)
+        check(f"Asked by {sys.modules['sloop.phone'].agent_name(coder.label)}" in about and "Check the baseline on data it never saw" in about
+              and "The commit is still blocked" in about and "Give it write access to git" in about
+              and "Git refuses the commit" in about and "Someone else's answer" not in about,
+              f"a team's question carries its plain work, its report and the human's last answers to it ({about!r})")
+        check(cl.request_about(cl.agents["planner"], rep) == "", "the planner's question carries no team context")
+        p.feed.write_text(feed_before)
+        (p.directives / "D901-t1.md").unlink()
+        rep.unlink()
 
 
 def codex_sandbox(H):

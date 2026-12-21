@@ -334,7 +334,7 @@ class CardsMixin:
             f"`## For the human`: a short incremental summary (headline + 3-5 bullets, <=120 words). {self.reminder}",
             "`## For the team`: Did · Commits · Ran · Pre-registration / Results · Decisions · Next",
             *self.record_part(),
-            "only if you critically need the human: `## Question for the human` (The Crux, numbered Options with "
+            "only if you critically need the human: `## Question for the human` (What happened, The Crux, numbered Options with "
             "Upside / Pre-mortem Risk / Cost / Reversibility, Where the team stands, Recommendation + 'Choose another "
             "option if…'), and end with NEEDS_HUMAN",
             "WAITING needs a `WAIT_FOR: file <path>` line just above the STATUS line (and optional `WAIT_LOG: <path>`)"
