@@ -243,8 +243,10 @@ def inspect_retired_teams(repo: Path, active_teams: set = None, main_branch: str
     teams_dir = Paths(repo).root / "teams"
     if not teams_dir.is_dir():
         return []
+    st = load_json(Paths(repo).state, {})
+    if st.get("research_sessions"):
+        return []  # all research worktrees are parked for a refactor
     if active_teams is None:
-        st = load_json(Paths(repo).state, {})
         active_teams = {tid for tid, v in (st.get("teams") or {}).items() if isinstance(v, dict) and v.get("active")}
         if main_branch is None:
             main_branch = st.get("branch")

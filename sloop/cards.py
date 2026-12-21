@@ -236,6 +236,10 @@ class CardsMixin:
 
     def step_resume_prompt(self, a: Agent, card: Path, out: Path) -> str:
         """Inspect the agent's checkout after it settles. Keep the original one-off instructions intact."""
+        if self.st.get("research_sessions"):
+            return (f"Resume the interrupted refactor. Re-read `{self.R(a, card)}`. Inspect the partial report "
+                    f"`{self.R(a, out)}`, commits, changes, logs and any active jobs. Preserve unrelated changes. "
+                    "Do only the remaining work. Never duplicate a job or commit. Finish the original report.")
         t = self.team(a.team)
         ld = self.loop_dir(a.team)
         parts = [
@@ -506,7 +510,7 @@ class CardsMixin:
                      "`\"step\": 0`, and their actual commit/metrics/artifact paths) so the Experiments view starts "
                      "populated."] if not pw.get("has_results") else []), ""]
         cl = self.st.get("code_cleanup")
-        if cl and cl.get("status") == "queued":
+        if cl and cl.get("status") == "queued" and not self.wants_refactor():
             with self.lock:
                 cl["planned_at"] = k  # this checkpoint starts it (see cp_apply)
                 self.save()

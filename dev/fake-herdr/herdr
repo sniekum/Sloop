@@ -415,6 +415,26 @@ if m:
         out(agent())
     outrel = re.search(r"^- `([^`]+)`(?:, with:|\.)$", card, re.M).group(1)
     key = re.search(r"^\s{4}(STATUS|VERDICT|ASSESSMENT|PLAN|DECK|STORY|EXPLORER|SWARM_REVIEW|SWARM_DECISION):", card, re.M).group(1)
+    if title.startswith("# Refactor"):
+        label = Path(outrel).stem
+        logcall({"event": "refactor", "name": name, "label": label, "cwd": str(cwd)})
+        mark = {"STATUS": "DIRECTIVE_DONE", "PLAN": "CONTINUE", "VERDICT": "OK"}[key]
+        body = "TESTS: PASS " + sh("git", "rev-parse", "HEAD").stdout
+        if label.startswith("inspect-"):
+            mark = "STEP_DONE"
+        elif key == "PLAN":
+            plan = {"waves": [{"t1": {"task": "lead", "paths": ["a.py"]},
+                               "t2": {"task": "second", "paths": ["b.py"]}},
+                              {"t2": {"task": "migrate caller", "paths": ["a.py"]}}]}
+            body = "```json\n" + json.dumps(plan) + "\n```\n"
+        elif key == "STATUS" and label.startswith("wave-"):
+            path = "b.py" if label.startswith("wave-1-t2") else "a.py"
+            write(path, "# " + label + "\n")
+            sh("git", "add", path)
+            sh("git", "commit", "-q", "-m", label)
+        mark = rules.get("refactor:" + label, mark)
+        write(outrel, body + key + ": " + mark + "\n")
+        out(agent())
     # ── Swarm cards (charter, explorer, synthesizer, comparative review, decision, synthesis review) ──
     sw_m = re.search(r"\b(sw\d+)\b", title)
     if sw_m and ("charter" in title.lower() or key in ("EXPLORER", "SWARM_REVIEW", "SWARM_DECISION") or "synthesis review" in title.lower()):
@@ -639,6 +659,8 @@ if m:
 
 m = re.search(r"Your file `([^`]+)` is missing", text)
 if m:
+    if "/refactor/" in m.group(1) and rules.get("refactor:" + Path(m.group(1)).stem) == "MALFORMED":
+        out(agent())
     if (S.get("crash_active") or {}).get(name):
         with open(fd / f"screen-{name}.log", "a") as _f:
             _f.write("Error: 429 rate limit exceeded on fix retry\n")

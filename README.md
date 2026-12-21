@@ -204,13 +204,20 @@ A read-only browser for the project's code and history.
 - **And back:** a file that claims or experiments cite shows *Referenced by* links to them. Data files have *Visualize*, and *Ask Advisor* sends the file, or the lines you selected, to the Research Advisor.
 - **The top line** shows the project's lines of code (its source files in git, not data, notes or vendored libraries) and its size on disk (everything in the folder, git's history and Sloop's files included).
 - **Clean up storage…** shows where the space went (your files, git's history, Sloop's own files, and the largest items) and frees Sloop's own files. Tick what may go, each with the space it frees: finished teams' working copies, old run and step archives and old slide versions (keeping the newest few; you choose how many), old DataViz versions, old logs, and compacting git's history. Two start unticked because what they delete can't come back: finished working copies that still hold files of their own, and compacting git's history, which also drops the tags that keep the steps a rollback undid (git then deletes those steps, at once or within about a month). *Delete selected* asks once more, listing what goes. It never touches your project's files or experiment outputs. You can also set a soft disk budget for the project here.
-- **Clean up the code…** asks the loop for a cleanup: Team 1 makes the code easier to read and change, without changing what it computes. It deletes code nothing uses, retires old versions and finished one-off experiments, archives old notes, and makes each file say what it does. You choose:
-  - **How thorough:** *Light* (about 2 steps) or *Thorough*, which also merges code repeated across experiments into shared modules and splits very large files (about 4 steps; `CLEANUP_STEPS`).
-  - **The other teams:** pause them (recommended, so the cleanup doesn't collide with new work) or keep them working.
-  - Anything in particular, in your own words.
-  - **When the cleanup is done**, if the run is paused or stopped: pause the run again (recommended) or carry on with the research. Starting the cleanup resumes a paused run, or starts a stopped one, for it.
+### Refactoring and code cleanup
 
-  A checkpoint after the teams' current steps plans it: the planner writes the cleanup for Team 1, and Sloop adds the rules in `rules/cleanup.md` and the files the record cites as evidence, which stay where they are. The reviewers check that the tests give the same results and that every claim's evidence still exists. The checkpoint after its steps ends it, and the paused teams pick up again. It takes hours of agent time.
+Open **File Explorer → Clean up the code…**. Add any boundaries you want the planner to respect, such as “simplify the experiment runners and keep the plotting API stable.” If the run is stopped or paused, you can have Sloop pause again afterward. A thorough cleanup can take hours.
+
+- **Light** gives Team 1 about two steps to check unused code, old versions, one-off scripts, notes and file headers.
+- **Thorough** also looks for duplicated functionality and large modules worth splitting. Choose **Pause them** on a Git branch to let teams refactor together. **Keep them working** leaves other research running and assigns cleanup to Team 1 alone. Projects without a Git branch also use a single team.
+
+For a thorough cleanup with research paused, the checkpoint waits for outstanding steps and jobs. Sloop preserves the research sessions and starts fresh contexts with the same role settings. Each team inspects the code independently. The lead checks the full test baseline. The planner acts as lead architect and assigns disjoint paths to teams in separate Git worktrees, up to `MAX_TEAMS`. Later waves can depend on earlier ones. The default limit is four waves (`CLEANUP_STEPS`).
+
+The bug and science reviewer slots become **correctness** and **architecture** reviewers. Both review each assignment and the combined result. The lead reruns the full suite. Sloop requires a passing test report for the integrated commit and both approvals before fast-forwarding your branch. It pauses on conflicts, unexpected edits or missing evidence. Command Center shows **Refactor progress** across baselines, planning, code changes, verification and applying changes. The bar advances by stage and merged wave. A percentage next to a test suite covers that suite alone.
+
+If a check reports an issue while Sloop is monitoring a job, let the job finish. Sloop reviews the results automatically. **Requests** shows any questions or reviews that need your input. If the refactor pauses because Sloop cannot verify the baseline, open the inspection report, check the missing or failing tests and choose **Resume** to retry that stage. Reports live under `.herdr-loop/checkpoints/cNN/refactor/`. See [the cleanup rules](rules/cleanup.md).
+
+**To interrupt or upgrade a cleanup**, choose **Stop** and then **Resume run** in Command Center. **Stop now** can leave an agent finishing its turn. Sloop reconnects and checks saved reports. An older thorough cleanup with research paused transfers at the next safe boundary, keeping its commits and waiting for any active job. Starting a new run archives the old one.
 
 ### Agents
 

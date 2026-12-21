@@ -53,10 +53,19 @@ function headerState() {
     const s = ST.state;
     if (s.starting) return ["Starting", "starting"];
     if (s.stopping) return ["Stopping", "stopping"];
+    const c = s.cleanup?.now;
+    if (s.paused && c?.mode === "refactor" && c.error) return ["Refactor paused", "failed"];
     if (s.paused) return ["Paused", "paused"];
     if ((s.review_errors || []).length) return ["Review outage", "failed"];
     if (s.pending.length) return ["Waiting for you", "you"];
     if (s.phase === "done") return ["Done", "running"];
+    if (c?.mode === "refactor") {
+      if (c.error || s.teams?.some(t => t.error)) return ["Refactor blocked", "failed"];
+      if (s.blocked?.length) return ["Waiting for you", "you"];
+      if (c.stage === "complete") return ["Refactor complete", "running"];
+      if (c.stage === "inspect" || refactorWait(s)?.baseline) return ["Pre-refactor baselines running", "running"];
+      return [c.stage === "drain" ? "Preparing to refactor" : "Code refactoring", "running"];
+    }
     if (s.checkpoint) return [`Checkpoint c${String(s.checkpoint.id).padStart(2, "0")}`, "checkpoint"];
     return ["Running", "running"];
   }
@@ -719,7 +728,7 @@ function selectProject(p) {
   }
   SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
   const newMsg = $("#msg"); if (newMsg) newMsg.value = msgDrafts.get(p) || "";
-  $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; $("#banners").innerHTML = "";
+  $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; setHtml($("#banners"), "");
   const hb = $("#health-bar"); if (hb) { hb.hidden = true; hb.innerHTML = ""; delete hb.dataset.sig; }
   $("#state").textContent = ""; $("#sub").textContent = ""; $("#pname").textContent = p.split("/").pop();
   showTerm(null); resetExplorer(); resetFeed(); resetBriefing(); resetSlides(); if (typeof resetViz === "function") resetViz(); if (typeof resetCode === "function") resetCode(); resetChat();
@@ -735,7 +744,8 @@ function renderProject() {
   if (chOpen && CH) renderChat();
   const banners = [];
   if (ST.running && ST.state.starting) banners.push(`<div class="banner wait">Starting the agents in herdr. This takes a minute the first time.</div>`);
-  $("#banners").innerHTML = banners.join("");
+  if (ST.running && ST.state.cleanup?.now?.mode === "refactor") banners.push(refactorBanner(ST.state));
+  setHtml($("#banners"), banners.join(""));
   $("#dash").hidden = !ST.running; $("#start").hidden = ST.running || !!SNAP;   // a snapshot shows the brief and the feed
   if (ST.running) { startSig = ""; renderDash(ST.state); } else { $("#requests").hidden = true; $("#reqs").innerHTML = ""; if (!SNAP) renderStart(ST.setup); }
   if (VIEW === "agents") renderAgents();

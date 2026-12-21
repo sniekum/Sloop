@@ -1,6 +1,4 @@
-<!-- How a code cleanup is done. Not part of PROTOCOL.md: it goes into the planner's task card at the checkpoint
-     that plans a cleanup, and into the cleanup's directive, which its coder and both reviewers read. The loop adds
-     the mechanics: how thorough this cleanup is, its steps, the files the record cites, and the human's note. -->
+<!-- Shared by the checkpoint refactor and the single-team cleanup directive. -->
 **What a cleanup is for.** Make the code easier for a newcomer, and for the agents, to read and change, **without changing what it computes**. A cleanup adds no features and runs no new experiments.
 
 **What to do, most valuable first:**
@@ -17,7 +15,16 @@
 - **Work in progress:** code that another team is changing, or that an active milestone's experiments still run.
 - **Behavior:** the same inputs give the same outputs. If you find a bug, report it under `## For the team` instead of fixing it inside the cleanup.
 
-**How to check it:**
+**When the task card says Refactor**
+
+- The planner acts as lead architect. Use the notebook, current research plan, earlier cleanup reports and independent inspections. Decide which changes are worth doing. Specify interfaces before assigning callers. Keep related changes together. Order dependencies in waves and list the files each team owns. Preserve scripts, tests and reproduction paths for current work. Leave uncertain deletions alone.
+- During inspection, stay read-only. The lead engineer establishes the full test baseline. Report gaps in environment, missing data and skipped checks. Never claim a pass based on a completion file alone.
+- As an engineer, work only on your current assignment. Check each deletion against callers, entry points, configuration and reproduction instructions. Use focused tests for each change. Keep commits small. Report unfinished work, problems and evidence. Leave merging to Sloop.
+- As correctness reviewer, independently check the diff and test evidence. Trace removed names and compatibility imports. Check that every cited file remains in place, results and data are unchanged, archived code can be reproduced, and the same inputs produce the same outputs.
+- As architecture reviewer, compare the new design with the old one. Look for duplication, accidental coupling, misleading names, unnecessary abstractions and broken module boundaries. Give specific reasons for accepting or requesting changes. Keep optional polish separate.
+- After integration, the lead engineer runs the full original suite, including slow and golden checks. Both reviewers inspect the combined change, interactions between teams, test coverage, behavior and outstanding risks. Request changes on regressions or missing evidence. A step limit never implies approval.
+
+**For a single-team cleanup outside refactor mode**
 - **Before the first change,** run the project's full test suite, including slow tests and any golden or ledger checks, and note the result. Run it again after each step: the same tests must pass.
 - **Coder:** keep each commit to one kind of change (deletions, moves, merges, headers) so it can be reviewed quickly. In your report, list what you removed or moved and why that was safe, with rough line counts before and after.
 - **Bug reviewer:** check that behavior didn't change. The tests pass before and after, nothing still imports or calls what was removed (search for every removed name), and moved code kept its callers working.

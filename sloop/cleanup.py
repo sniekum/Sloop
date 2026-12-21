@@ -1,8 +1,7 @@
 """Code cleanups: how much code there is, when to suggest a cleanup, and how a cleanup is planned.
 
-A cleanup is one workstream, `cleanup`, for team t1. The human asks for one (the Code tab, or a suggestion in Requests);
-the next checkpoint plans it, and the checkpoint after its steps ends it. What to clean and what to leave alone is
-judgment, in rules/cleanup.md; the mechanics are here and in Loop."""
+A thorough cleanup with research paused runs in isolated worktrees (refactor.py).
+Light, concurrent and non-Git cleanups use a regular workstream on team t1."""
 from __future__ import annotations
 
 import subprocess
@@ -127,6 +126,12 @@ def planner_lines(cl: dict, now: dict, base: dict, rules: str) -> list:
 
 def planner_end_lines(cl: dict, now: dict) -> list:
     """The planner's task card at the checkpoint that ends the cleanup."""
+    if cl.get("mode") == "refactor":
+        return ["### The code cleanup has ended",
+                f"The integrated result passed correctness and architecture review. See `{cl['reports']}`. "
+                f"Commits {cl['base']}..{cl['tip']}. Note the outcome and remaining work in the notebook. "
+                "Restore research assignments and account for moved files. Do not repeat completed work.",
+                cl.get("summary", ""), ""]
     return ["### The code cleanup has ended",
             f"Team {cl.get('team') or 't1'}'s cleanup ran since checkpoint c{int(cl.get('cp') or 0):02d} (the code had "
             f"{_n(cl.get('lines_before'))} lines then and has {_n(now.get('lines'))} now). Note in the notebook what it "

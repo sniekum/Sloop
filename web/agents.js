@@ -28,14 +28,14 @@ function renderAgents() {
   let label = selAgent();
   if (!list.some(a => a.label === label)) label = list[0].label;
   const groups = [];
-  for (const a of list) { const g = a.team ? teamName(a.team) : nice[a.role] || a.role; if (!groups.length || groups[groups.length - 1][0] !== g) groups.push([g, []]); groups[groups.length - 1][1].push(a); }
+  for (const a of list) { const g = a.team ? teamName(a.team) : activeRole(a.role); if (!groups.length || groups[groups.length - 1][0] !== g) groups.push([g, []]); groups[groups.length - 1][1].push(a); }
   const teamWs = {}; if (ST.running) for (const t of ST.state.teams) teamWs[t.id] = t.workstream;
   $("#alist").innerHTML = groups.map(([g, as]) => `<h3>${esc(g)}${as[0].team && teamWs[as[0].team] ? " · " + esc(teamWs[as[0].team]) : ""}</h3>` + as.map(a => {
-    const act = ST.running ? (a.activity || "idle") : "", cls = !ST.running || act === "idle" ? "" : /held|waiting|blocked/.test(act) ? "waiting" : "working";
+    const act = ST.running ? agentActivity(a.activity || "idle", a.team) : "", cls = !ST.running || act === "idle" ? "" : /held|waiting|blocked/.test(act) ? "waiting" : "working";
     const harness = kindName[a.kind] || a.kind || "", model = a.model || "";
     const roleLbl = a.role === "explorer"
       ? `${swarmSlotName(a.swarm_slot || (a.label || "").split("-").slice(1).join("-"))}${a.approach ? " · " + a.approach : ""}`
-      : (nice[a.role] || a.role);
+      : (activeRole(a.role));
     const sub = [harness, act].filter(Boolean).join(" · ");
     return `<button class="ag ${a.label === label ? "sel" : ""}" data-agent="${esc(a.label)}" title="${esc([model, harness].filter(Boolean).join(" · "))}"><span class="dot ${cls}"></span>
       <span class="an">${esc(roleLbl)}${a.held !== null && a.held !== undefined ? '<span class="tag">held</span>' : ""}</span>
@@ -46,8 +46,9 @@ function renderAgents() {
   $("#tname").textContent = agentTitle(a);
   const turnsAge = !a.headless && a.turns_since_reset > 0
     ? `${a.turns_since_reset} turn${a.turns_since_reset === 1 ? "" : "s"}` : "";
+  const activity = agentActivity(a.activity, a.team);
   const headBits = [a.model || "", kindName[a.kind] || a.kind || "",
-    ST.running && a.activity ? `${a.activity}${a.activity !== "idle" ? ", " + a.min + " min" : ""}` : "",
+    ST.running && activity ? `${activity}${activity === a.activity && activity !== "idle" ? ", " + a.min + " min" : ""}` : "",
     turnsAge].filter(Boolean);
   $("#tact").textContent = headBits.join(" · ");
   $("#tact").title = turnsAge ? `${headBits.join(" · ")} (turns since last context reset)` : headBits.join(" · ");
@@ -81,7 +82,7 @@ function showTerm(a) {
   for (const t of TERMS.values()) t.el.hidden = true;
   $("#detached").hidden = true;
   if (!a) { curTerm = null; return; }
-  const key = SEL + "|" + a.label;
+  const key = SEL + "|" + a.label + "|" + a.name;
   let t = TERMS.get(key);
   if (!t) t = makeTerm(key, a);
   t.el.hidden = false; t.used = Date.now(); curTerm = t;

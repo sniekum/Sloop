@@ -542,6 +542,50 @@ function savedView(repo = SEL) {
 }
 let VIEW = savedView(SEL);
 const nice = {coder: "Coder", bugs: "Bug reviewer", science: "Science reviewer", planner: "Planner", reporter: "Reporter", explorer: "Explorer", synthesizer: "Synthesizer"};
+function refactorNow() {
+  const c = ST && (ST.running ? ST.state.cleanup?.now : ST.setup?.run?.code_cleanup);
+  return c?.mode === "refactor" && !["drain", "complete"].includes(c.stage) ? c : null;
+}
+function activeRole(role) {
+  const roles = {planner: "Lead architect", coder: "Refactoring engineer", bugs: "Correctness reviewer", science: "Architecture reviewer"};
+  return (refactorNow() && roles[role]) || nice[role] || role;
+}
+// Use the team's actual wait, even while the checkpoint holds all its agent turns.
+function refactorWait(s, team) {
+  const c = s?.cleanup?.now;
+  if (c?.mode !== "refactor" || c.stage === "complete" || c.error || s.starting || s.stopping || s.paused || s.phase === "done") return null;
+  const t = (s.teams || []).find(t => (!team || t.id === team) && !t.error &&
+    (t.wait || t.agents?.coder?.[0] === "waiting on its job"));
+  if (!t) return null;
+  const p = t.test_progress || {};
+  const tests = p.suite || /pytest|run_checks\.py/.test(t.wait_log?.tail || "");
+  const baseline = t.id === "t1" && (c.stage === "inspect" || (c.stage === "drain" && c.upgrading && !!tests));
+  const label = baseline ? "baseline tests" : c.stage === "validate" ? "integrated tests" : tests ? "tests" : "a background job";
+  return {label, baseline, t, p};
+}
+function agentActivity(activity, team) {
+  const wait = ST?.running && refactorWait(ST.state, team);
+  if (!wait || (activity !== "idle" && activity !== "waiting on its job")) return activity;
+  return wait.baseline ? "held for baselines" : "waiting for " + wait.label;
+}
+// The saved stage and merged waves measure work completed. Test percentages belong to one suite.
+const refactorStages = ["Baselines", "Planning", "Code changes", "Verification", "Apply changes"];
+function refactorStage(c) {
+  const [index, detail] = ({
+    drain: [0, "Finishing earlier work"], inspect: [0, "Inspecting code and checking baselines"],
+    plan: [1, "Planning changes and assigning files"], prepare: [2, "Preparing worktrees"],
+    implement: [2, "Editing and reviewing"], integrate: [2, "Combining changes"],
+    validate: [3, "Testing and reviewing the combined result"], publish: [4, "Applying the reviewed commit"],
+    complete: [5, "Restoring research assignments"]
+  })[c.stage] || [0, "Preparing"];
+  const total = index === 2 && c.waves?.length, merged = c.wave || 0;
+  return {index, fraction: total ? merged / total : 0,
+    detail: total ? `${detail} · Wave ${merged + 1} of ${total}` : detail};
+}
+function refactorProgress(c) {
+  if (c.error) return "Refactor paused · " + c.error + ". Resolve the issue before resuming";
+  return "Refactoring · " + refactorStage(c).detail;
+}
 const kindName = {agy: "Antigravity", codex: "Codex", claude: "Claude Code"};
 const phaseText = {coder: "coding", review: "reviewing", wait: "waiting on a job", swarm: "swarm exploration"};
 function teamName(tid) {
@@ -561,7 +605,7 @@ const agentTitle = (a) => {
     const nm = swarmSlotName(a.swarm_slot || (a.label || "").split("-").slice(1).join("-"));
     return `${teamName(a.team)} · ${nm}${a.approach ? ` (${a.approach})` : ""}`;
   }
-  return a.team ? `${teamName(a.team)} · ${nice[a.role] || a.role}` : nice[a.role] || a.role;
+  return a.team ? `${teamName(a.team)} · ${activeRole(a.role)}` : activeRole(a.role);
 };
 
 function fmtProgElapsed(startedAt) {

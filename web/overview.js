@@ -1,12 +1,12 @@
 // Command Center tab: running dashboard, Welcome-Back Delta briefing, run health, triggers, Standing Rules, and start/resume panel.
 // ── overview: running dashboard ──
 const whoIs = (label) => {
-  if (!label || label === "planner") return "The planner";
+  if (!label || label === "planner") return refactorNow() ? "The lead architect" : "The planner";
   if (label === "reporter") return "The reporter";
   const [t, r] = label.split("-");
   if (r && /^s\d+$/i.test(r)) return `${swarmSlotName(r)} (${teamName(t)})`;
   if (r === "synth") return `Synthesizer (${teamName(t)})`;
-  return `${nice[r] || r} (${teamName(t)})`;
+  return `${activeRole(r)} (${teamName(t)})`;
 };
 const ago = (t) => { const m = Math.round(((SNAP ? SNAP.taken : Date.now() / 1000) - t) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 const clock = (t) => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
@@ -223,8 +223,70 @@ function queuedHtml(items, forPlanner = false) {
   if (!items.length) return "";
   return `<div class="team-queued">${items.map(x => {
     const role = forPlanner ? "planner" : (x.agent.split("-").slice(1).join("-") || x.agent);
-    return `<span class="qchip-tell"><span class="qt-lbl">Next ${esc(nice[role] || role)}:</span> ${esc(x.text)}<button type="button" class="trig-x" data-untell="${esc(x.agent)}" data-n="${x.n}" title="Withdraw queued message" aria-label="Withdraw queued message">×</button></span>`;
+    return `<span class="qchip-tell"><span class="qt-lbl">Next ${esc(activeRole(role))}:</span> ${esc(x.text)}<button type="button" class="trig-x" data-untell="${esc(x.agent)}" data-n="${x.n}" title="Withdraw queued message" aria-label="Withdraw queued message">×</button></span>`;
   }).join("")}</div>`;
+}
+
+function refactorJob({baseline, label, t, p}) {
+  const suite = p.suite === "full" ? "Full suite" : p.suite;
+  const title = suite || (baseline ? "Baseline tests" : "Waiting for " + label);
+  const pct = Number.isInteger(p.percent) ? ` · ${p.percent}%` : "";
+  const age = p.age_sec ?? t.wait_log?.age_sec;
+  const log = p.path || t.wait_log?.path;
+  const elapsed = fmtProgElapsed(t.wait?.since);
+  const details = [teamName(t.id), t.step && "Step " + t.step, elapsed && elapsed + " elapsed",
+    age != null && ("Log updated " + (age < 60 ? "just now" : ago(Date.now() / 1000 - age) + " ago"))].filter(Boolean);
+  const report = p.link_report;
+  const failures = (p.failures || []).filter(name => !report || !name.startsWith("links (exit "));
+  const links = report ? `<div class="note">${baseline ? "The baseline check" : "The link checker"} found ${esc(report.broken)} broken documentation link${report.broken === 1 ? "" : "s"}${baseline ? " before edits" : ""}.
+    <button class="link" data-cp-report="${esc(report.path)}">View report</button></div>` : "";
+  const runner = t.wait_log?.path;
+  const issues = failures.length ? `<div class="note">${baseline ? "Baseline checks" : "Checks"} with issues · ${esc(failures.join(", "))}
+    ${runner && runner !== log ? ` · <button class="link" data-cp-report="${esc(runner)}">View check log</button>` : ""}</div>` : "";
+  return `<div class="job-top"><span><strong>${esc(title + pct)}</strong>
+    ${log ? ` · <button class="link" data-cp-report="${esc(log)}" title="${esc(log)}">View log</button>` : ""}</span>
+    <span class="hint">${esc(details.join(" · "))}</span></div>
+    ${links}${issues}`;
+}
+
+// A check's exit code describes that check. Only the loop knows whether it needs the user.
+function refactorNotice(s, wait) {
+  const c = s.cleanup.now;
+  if (s.starting || s.stopping || s.phase === "done") return "";
+  if (c.error) {
+    const reason = c.baseline_report
+      ? `Sloop could not verify the baseline. <button class="link" data-cp-report="${esc(c.baseline_report)}">View inspection report</button>`
+      : esc(c.error);
+    return `<div class="note bad"><strong>Refactor paused.</strong> ${reason}</div>
+      <div>${c.baseline_report ? "Check the missing or failing tests" : "Resolve the issue"}, then choose <strong>Resume</strong> to retry this stage.</div>`;
+  }
+  if (s.review_errors?.length) return '<div class="note bad">A review needs attention. Check the output in <strong>Requests</strong> below and retry the review.</div>';
+  if (s.teams?.some(t => t.error)) return '<div class="note bad">A team stopped. Follow the steps in <strong>Requests</strong> below before resuming.</div>';
+  if (s.pending?.length || s.blocked?.length) return '<div class="note">An agent needs your input. Respond in <strong>Requests</strong> below.</div>';
+  if (s.health?.disk_alerts?.some(a => a.code === "low_disk_critical"))
+    return `<div class="note bad">Disk space is critically low. Free up space${s.paused ? ", then choose <strong>Resume</strong>" : " to avoid a pause"}.</div>`;
+  if (s.paused) return '<div class="note">Refactor paused. Choose <strong>Resume</strong> when you’re ready to continue.</div>';
+  return wait ? '<div class="job-status"><strong>No action needed now.</strong> Sloop is monitoring the job and will review the results when it finishes.</div>' : "";
+}
+
+function refactorBanner(s) {
+  const c = s.cleanup.now, wait = refactorWait(s);
+  const {index, fraction, detail} = refactorStage(c);
+  const n = refactorStages.length;
+  const stage = index === n ? "Complete" : `Stage ${index + 1} of ${n}`;
+  const description = [stage, refactorStages[index], fraction ? detail : ""].filter(Boolean).join(" · ");
+  const bars = refactorStages.map((name, i) => {
+    const cls = i < index ? "done" : i === index ? "current" : "";
+    return `<span class="${cls}">${name}</span>`;
+  }).join("");
+  return `<div class="banner refactor">
+    <div class="job-top"><strong>Refactor progress</strong><span class="hint">${stage}</span></div>
+    <div class="refactor-bar" role="progressbar" aria-label="Refactor progress" aria-valuemin="0"
+      aria-valuemax="${n}" aria-valuenow="${index + fraction}" aria-valuetext="${esc(description)}"
+      style="--merged:${fraction * 100}%">${bars}</div>
+    ${!wait?.baseline && !c.error && !s.paused ? `<div>${esc(detail)}</div>` : ""}
+    ${wait ? refactorJob(wait) : ""}
+    ${refactorNotice(s, wait)}</div>`;
 }
 
 function renderDash(s) {
@@ -233,8 +295,11 @@ function renderDash(s) {
   renderTriggers(s);
   const queued = s.queued || [];
   const [pa, pm] = s.planner;
-  $("#planner").innerHTML = `<button type="button" class="ag-row" data-term="planner" title="Open Planner in Agents"><span class="dot ${pa === "idle" ? "" : /held|waiting|blocked|failed/.test(pa) ? "waiting" : "working"}"></span><strong>Planner</strong>
-    <span class="act">${pa === "idle" ? "idle" : esc(pa) + ", " + pm + " min"}</span></button>`;
+  const cleanup = s.cleanup?.now;
+  const plannerAct = agentActivity(pa);
+  const plannerWait = plannerAct !== pa;
+  $("#planner").innerHTML = `<button type="button" class="ag-row" data-term="planner" title="Open Planner in Agents"><span class="dot ${plannerAct === "idle" ? "" : /held|waiting|blocked|failed/.test(plannerAct) ? "waiting" : "working"}"></span><strong>${activeRole("planner")}</strong>
+    <span class="act">${plannerWait || pa === "idle" ? esc(plannerAct) : esc(pa) + ", " + pm + " min"}</span></button>`;
   setHtml($("#planner-queued"), queuedHtml(queued.filter(x => x.agent === "planner"), true));
   const swarmStageLabel = {
     brainstorm: "Proposing ideas independently",
@@ -248,10 +313,11 @@ function renderDash(s) {
   $("#teams").innerHTML = s.teams.map(t => {
     const sw = t.swarm;
     const agents = Object.entries(t.agents).filter(([r]) => !(sw && r === "coder")).map(([r, [act, min]]) => {
-      const cls = act === "idle" ? "" : /failed/.test(act) ? "bad" : /held|waiting|blocked/.test(act) ? "waiting" : "working";
+      const activity = agentActivity(act, t.id);
+      const cls = activity === "idle" ? "" : /failed/.test(activity) ? "bad" : /held|waiting|blocked/.test(activity) ? "waiting" : "working";
       const label = `${t.id}-${r}`;
-      return `<li><button type="button" class="ag-row" data-term="${label}" title="Open in Agents"><span class="dot ${cls}"></span><span class="role">${nice[r] || r}</span>
-        <span class="act">${act === "idle" ? "idle" : esc(act) + ", " + min + " min"}</span></button></li>`;
+      return `<li><button type="button" class="ag-row" data-term="${label}" title="Open in Agents"><span class="dot ${cls}"></span><span class="role">${activeRole(r)}</span>
+        <span class="act">${activity !== act || act === "idle" ? esc(activity) : esc(act) + ", " + min + " min"}</span></button></li>`;
     }).join("");
     let swarmBlock = "";
     if (sw) {
@@ -286,15 +352,23 @@ function renderDash(s) {
     } else if (t.pending_swarm) {
       swarmBlock = `<div class="note">Swarm exploration queued to start after the current step.</div>`;
     }
+    const teamWait = refactorWait(s, t.id);
     let waitNote = "";
     if (t.wait) {
       const wl = t.wait_log;
-      const tailBox = wl && wl.tail ? `<details class="wlog"><summary>Job log: <code>${esc(wl.path)}</code> <span class="hint">(updated ${wl.age_sec < 60 ? wl.age_sec + "s" : Math.round(wl.age_sec / 60) + "m"} ago)</span></summary><pre class="wlog-pre">${esc(wl.tail)}</pre></details>` : "";
-      waitNote = `<div class="note">Waiting on background job (<code>${esc(t.wait.target || "")}</code>). <button class="quiet" data-wake="${t.id}">Stop waiting</button>${tailBox}</div>`;
+      const open = $(`#teams .team[data-team="${CSS.escape(t.id)}"] .wlog`)?.open;
+      const tailBox = wl && wl.tail ? `<details class="wlog"${open ? " open" : ""}><summary>Job log: <code>${esc(wl.path)}</code> <span class="hint">(updated ${wl.age_sec < 60 ? wl.age_sec + "s" : Math.round(wl.age_sec / 60) + "m"} ago)</span></summary><pre class="wlog-pre">${esc(wl.tail)}</pre></details>` : "";
+      waitNote = teamWait
+        ? `<details class="wlog job-details"${open ? " open" : ""}><summary>Background job details</summary>
+          Waiting for <code>${esc(t.wait.target)}</code>
+          ${wl?.tail ? `<div>Runner log <code>${esc(wl.path)}</code></div><pre class="wlog-pre">${esc(wl.tail)}</pre>` : ""}</details>`
+        : `<div class="note">Waiting on background job (<code>${esc(t.wait.target || "")}</code>). ${cleanup?.mode === "refactor" ? "" : `<button class="quiet" data-wake="${t.id}">Stop waiting</button>`}${tailBox}</div>`;
     }
     const tQueued = queuedHtml(queued.filter(x => x.agent.startsWith(t.id + "-")));
     const notes = (t.error ? `<div class="note bad">Stopped by an error: ${esc(t.error)}. Check its agents' terminals, then press Resume.</div>` : "") + waitNote;
-    const stepRight = sw
+    const job = cleanup?.waves?.[cleanup.wave]?.[t.id];
+    if (refactorNow() && job) swarmBlock += `<div class="note">${esc(job.task)}<br><code>${esc(job.paths.join(", "))}</code></div>`;
+    const stepRight = teamWait ? (t.step ? "step " + t.step : "") : refactorNow() ? (cleanup.pending?.includes(t.id) ? "assigned" : "") : sw
       ? `swarm round ${sw.round}/${sw.max_rounds}`
       : `${t.step ? "step " + t.step + ", " : ""}${t.parked ? "holding" : phaseText[t.phase] || t.phase}`;
     return `<div class="team" data-team="${esc(t.id)}"><div class="thead"><strong>${esc(teamName(t.id))}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream yet")}</span>
@@ -461,7 +535,7 @@ function renderRequests(s) {
   const box = $("#reqs"), want = [];
   // Fail-closed review outages appear at the very top so they are never missed
   for (const re of s.review_errors || []) {
-    const whereTxt = re.scope === "checkpoint" ? `checkpoint c${String(re.checkpoint ?? 0).padStart(2, "0")}` : `step ${re.step ?? "?"}`;
+    const whereTxt = re.scope === "refactor" ? "refactoring" : re.scope === "checkpoint" ? `checkpoint c${String(re.checkpoint ?? 0).padStart(2, "0")}` : `step ${re.step ?? "?"}`;
     const crashTag = re.fast_crash ? `<span class="spill bad">exited in ${esc(re.elapsed)}s — possible CLI/auth/quota outage</span>` : `<span class="hint">${esc(re.elapsed)}s</span>`;
     want.push(["re:" + re.id, `<div class="rhead"><mark class="bad">${esc(whoIs(re.agent))} review failed (${esc(whereTxt)})</mark><span class="qid">${esc(re.id)}</span>${crashTag}</div>
       <p>The loop paused this review instead of auto-approving it. No valid <code>${esc(re.key)}</code> marker was written to <code>${esc(re.file)}</code>.</p>
@@ -470,7 +544,7 @@ function renderRequests(s) {
         ${!re.headless ? `<button class="quiet" data-term="${esc(re.agent)}">Open terminal</button>` : ""}
         <button class="primary" data-rev-retry="${esc(re.id)}">Retry review</button>
         ${!re.headless ? `<button data-rev-respawn="${esc(re.id)}">Restart agent &amp; retry</button>` : ""}
-        <button class="danger" data-rev-skip="${esc(re.id)}">Proceed single-reviewed once</button>
+        ${re.scope === "refactor" ? "" : `<button class="danger" data-rev-skip="${esc(re.id)}">Proceed single-reviewed once</button>`}
       </div>`]);
   }
   for (const q of s.requests || []) want.push(["q:" + q.id, null, q]);
@@ -909,6 +983,9 @@ function renderStart(u) {
     html += `<section><h2>Resume this run</h2><ul class="facts">
       <li>Started ${esc(r.id.replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/, "$1-$2-$3 at $4:$5"))}; plan ${esc(r.plan)} after ${r.checkpoints} checkpoint${r.checkpoints === 1 ? "" : "s"}.</li>
       <li>Teams: ${teams || "none yet (the planner sets them up at the first checkpoint)"}.</li>
+      ${r.code_cleanup?.mode === "refactor" ? `<li>${esc(refactorProgress(r.code_cleanup))}. Resume to continue from saved work.</li>` :
+        r.code_cleanup?.size === "thorough" && r.code_cleanup.others === "pause" && r.branch && r.branch !== "HEAD"
+        ? "<li>Resume keeps the cleanup’s work, waits for outstanding jobs and uses isolated teams for remaining changes.</li>" : ""}
       ${r.paused ? "<li>It was paused; it stays paused until you press Resume in the header.</li>" : ""}
       ${sw ? `<li>It works on the branch <code>${esc(r.branch)}</code>; you're on <code>${esc(u.branch)}</code>, so resuming switches back to it.</li>` : ""}
       ${r.version < 3 ? "<li>It was made by an older version; resuming upgrades it (Team 1 takes over your coder and reviewers).</li>" : ""}

@@ -24,6 +24,7 @@ from . import config as cfg
 from .briefing import generate_briefing, is_briefing_busy, read_live_briefing_settings
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings, rewrite_request_plain
 from .cards import CardsMixin
+from .refactor import RefactorMixin
 from .phone import agent_name
 from .swarm import SwarmMixin, parse_swarm_spec
 from .cleanup import (SIZES as CLEANUP_SIZES, cited_files, code_size, directive_lines as cleanup_directive,
@@ -124,7 +125,7 @@ class _DeckCanceled(Exception):
     """Leave a canceled reporter turn without retrying a missing marker."""
 
 
-class Loop(CardsMixin, SwarmMixin):
+class Loop(CardsMixin, SwarmMixin, RefactorMixin):
     def __init__(self, paths: Paths, st: dict, args):
         self.p, self.repo, self.st, self.args = paths, paths.repo, st, args
         self.wait_poll = int(getattr(args, "wait_poll_sec", None) or cfg.WAIT_POLL_SEC)
@@ -132,6 +133,7 @@ class Loop(CardsMixin, SwarmMixin):
         self.events: deque = deque(maxlen=300)
         self.stop_req, self.exiting, self.recheck = threading.Event(), threading.Event(), threading.Event()
         self.wakes: dict = {}
+        self.refactor_waits: dict = {}  # display only, reconstructed from durable reports on resume
         self.replies: dict = {}
         self.review_resolutions: dict = {}  # review_error id -> Queue({"action": "retry"|"respawn"|"skip"})
         self.blocked: set = set()           # agents waiting on an approval in their terminal
@@ -545,6 +547,8 @@ class Loop(CardsMixin, SwarmMixin):
                           self.team_dir(tid))
 
     def ensure_all_agents(self) -> None:
+        if self.st.get("research_sessions"):
+            return  # run_refactor reconnects the correct sessions in their own worktrees
         self.ensure_planner()
         for tid in self.active_teams():
             self.ensure_team_agents(tid)
@@ -1011,7 +1015,7 @@ class Loop(CardsMixin, SwarmMixin):
         Retry, Restart agent, or explicit Proceed single-reviewed once (or direct fix of `out`)."""
         headless = bool(cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES)
         missing_val = "SKIPPED" if key == "VERDICT" else "UNAVAILABLE"
-        resume = scope == "step" and card.is_file()
+        resume = scope in ("step", "refactor") and card.is_file()
         while True:
             v, det, bad = self.marker_turn(a, card, make_card, out, key, missing_val, label,
                                            fail_closed=True, headless=headless, resume=resume)
@@ -1094,6 +1098,8 @@ class Loop(CardsMixin, SwarmMixin):
             if not errs:
                 raise ValueError("no failed review is waiting for you")
             e = next((x for x in errs if x["id"].lower() == eid.lower()), None) if eid else errs[0]
+            if e and e["scope"] == "refactor" and action == "skip":
+                raise ValueError("a refactor requires both reviews")
             if not e:
                 raise ValueError(f"no open review error {eid} (open: {', '.join(x['id'] for x in errs)})")
             q = self.review_resolutions.get(e["id"])
@@ -2600,10 +2606,13 @@ class Loop(CardsMixin, SwarmMixin):
         checkpoint now. A paused run resumes for it; with `after: pause`, the checkpoint that ends it pauses the run."""
         if self.st.get("phase") == "done":
             raise ValueError("this run is finished")
-        if self.st.get("code_cleanup"):
-            raise ValueError("a code cleanup is already planned or running")
+        if spec.get("size") == "thorough" and spec.get("others") != "keep" and any(
+                self.team(tid).get("swarm") for tid in self.active_teams()):
+            raise ValueError("finish the active swarm before requesting a thorough cleanup")
         repause = spec.get("after") == "pause"
         with self.lock:
+            if self.st.get("code_cleanup"):
+                raise ValueError("a code cleanup is already planned or running")
             was_paused = bool(self.st.get("paused"))
             self.st["code_cleanup"] = {
                 "status": "queued", "size": spec.get("size") if spec.get("size") in CLEANUP_SIZES else "light",
@@ -2611,11 +2620,11 @@ class Loop(CardsMixin, SwarmMixin):
                 "note": str(spec.get("note") or "").strip()[:2000], "asked": time.time(), "repause": repause}
             self.st["cleanup_suggest"] = None
             self.st["paused"] = False
-            self.save()
+            self.queue_refactor()
+            self.request_checkpoint("you asked for a code cleanup")
         if was_paused:
             self.recheck.set()
             self.ev("resumed for the code cleanup")
-        self.request_checkpoint("you asked for a code cleanup")
         return ("A checkpoint after the teams' current steps plans the cleanup."
                 + (" The run pauses again when the cleanup is done." if repause else ""))
 
@@ -2638,15 +2647,27 @@ class Loop(CardsMixin, SwarmMixin):
         if cp.get("stage") == "merge" and not cp.get("announced"):
             self.ev(f"checkpoint c{k:02d}: {cp['reason']}")
             cp["announced"] = True
-        order = ["rollback", "merge", "reviews", "planner", "apply"]
+        self.queue_refactor()
+        cl = self.st.get("code_cleanup") or {}
+        refactor = cl.get("mode") == "refactor" and cl.get("stage") != "complete"
+        order = ["rollback", "merge", *(["refactor"] if refactor else []), "reviews", "planner", "apply"]
         stage = cp.get("stage", "merge")
         for s in order[order.index(stage):]:
             if self.stop_req.is_set():
                 raise StopLoop("stop requested")
             if s == "rollback":
                 self.do_rollback(cp)
-            elif s == "merge" and k > 0:
-                self.merge_teams(cp)
+            elif s == "merge":
+                if refactor and not self.refactor_boundary():
+                    return
+                if k > 0:
+                    self.merge_teams(cp)
+                if refactor:
+                    self.begin_refactor()
+                    continue
+            elif s == "refactor":
+                self.run_refactor()
+                return
             elif s == "reviews":
                 self.cp_reviews(k)
             elif s == "planner":
@@ -2665,6 +2686,8 @@ class Loop(CardsMixin, SwarmMixin):
             cp["merge_notes"] = notes
             return
         for tid in sorted(self.st["teams"]):
+            if (self.st.get("code_cleanup") or {}).get("mode") == "refactor" and not self.team(tid).get("active"):
+                continue
             if self.team(tid).get("workdir", ".") == "." or not (self.team_dir(tid) / ".git").exists():
                 continue
             t, wd = self.team(tid), self.team_dir(tid)
@@ -3200,7 +3223,7 @@ class Loop(CardsMixin, SwarmMixin):
                 ph = t["phase"]
                 if self.stop_req.is_set() or t.get("error") or (ph in ("coder", "wait", "swarm") and self.hold_needed(tid)):
                     self.parked[tid] = True
-                    while self.hold_needed(tid) and t.get("active") and not self.exiting.is_set():
+                    while (self.st.get("research_sessions") or self.hold_needed(tid)) and t.get("active") and not self.exiting.is_set():
                         time.sleep(0.5)
                     self.parked[tid] = False
                     continue
@@ -3234,7 +3257,7 @@ class Loop(CardsMixin, SwarmMixin):
                     self.save()
 
     def sync_threads(self) -> None:
-        if self.stop_req.is_set():
+        if self.stop_req.is_set() or self.st.get("research_sessions"):
             return
         for tid in self.active_teams():
             th = self.threads.get(tid)
@@ -3271,6 +3294,7 @@ class Loop(CardsMixin, SwarmMixin):
         return out
 
     def main_loop(self) -> None:
+        self.queue_refactor()  # an older run may still be in its single-team cleanup
         self.sync_threads()
         while True:
             if self.recheck.is_set():
@@ -3292,6 +3316,15 @@ class Loop(CardsMixin, SwarmMixin):
                     and not any(self.team(tid).get("step") for tid in self.active_teams())):
                 try:
                     self.run_checkpoint()
+                except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as e:
+                    cl = self.st.get("code_cleanup") or {}
+                    if cl.get("mode") != "refactor":
+                        raise
+                    with self.lock:
+                        cl["error"] = str(e)
+                        self.st["paused"] = True
+                        self.save()
+                    self.alert(f"Refactoring paused. {e}. Check the worktrees and resume.")
                 except AgentGone as e:
                     self.alert(f"checkpoint stalled: {e}. Check the planner's and reviewers' terminals, then resume.")
                     with self.lock:
@@ -3688,7 +3721,7 @@ class Loop(CardsMixin, SwarmMixin):
                 t = st["teams"][tid]
                 if not t.get("active"):
                     continue
-                w = t.get("wait")
+                w = t.get("wait") or self.refactor_waits.get(tid)
                 teams.append({"id": tid, "workstream": t.get("workstream"), "directive": t.get("directive"),
                               "plain": directive_plain(self.p.root, t.get("directive"), tid).get("title"),
                               "phase": t["phase"], "step": t.get("step") or t.get("last_step"),
@@ -3783,7 +3816,7 @@ class Loop(CardsMixin, SwarmMixin):
                            for aid, ts in self.st["tells"].items() if aid in self.agents for i, t in enumerate(ts)]
             s["blocked"] = sorted(self.blocked)
             s["blocked_info"] = [dict({k: v for k, v in (self.blocked_info.get(b) or {}).items() if k != "read"}, agent=b) for b in s["blocked"]]
-            s["cleanup"] = {"now": self.st.get("code_cleanup"), "suggest": self.st.get("cleanup_suggest"),
+            s["cleanup"] = {"now": self.cleanup_view(), "suggest": self.st.get("cleanup_suggest"),
                             "size": self.st.get("code_size"), "base": self.st.get("code_base"),
                             "last": (self.st.get("cleanups") or [None])[-1]}
             s["slides"] = {
@@ -3843,6 +3876,7 @@ class Loop(CardsMixin, SwarmMixin):
                 with self.lock:
                     self.st["paused"] = new
                     if not new:
+                        (self.st.get("code_cleanup") or {}).pop("error", None)
                         for t in self.st["teams"].values():
                             t["error"] = None
                     self.save()
@@ -3991,6 +4025,8 @@ class Loop(CardsMixin, SwarmMixin):
                 eid = args[0] if args else ""
                 yield ok(self.resolve_review_error(eid, action))
             elif cmd == "wake":
+                if (self.st.get("code_cleanup") or {}).get("stage") == "drain":
+                    raise ValueError("the refactor needs confirmed job completion")
                 tid = args[0] if args else next((t for t in self.active_teams() if self.team(t).get("wait")), None)
                 if not tid or not self.team(tid).get("wait"):
                     raise ValueError("no team is waiting on a job")
@@ -4007,6 +4043,8 @@ class Loop(CardsMixin, SwarmMixin):
                                         rollback_to=k)
                 yield ok(f"Rolling back to c{k:02d} once the teams finish their current steps, then re-planning.")
             elif cmd == "swarm":
+                if (self.st.get("code_cleanup") or {}).get("mode") == "refactor":
+                    raise ValueError("wait for the refactor to finish before starting a swarm")
                 # Direct human/CLI swarm trigger: `swarm <tid> <json_or_goal>`
                 tid = args[0] if args else cfg.LEAD
                 raw = " ".join(args[1:]).strip() if len(args) > 1 else ""

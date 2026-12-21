@@ -28,5 +28,5 @@ These files are the judgment part of the agents' rulebook: how they write for yo
 | `plain.md` | Prompts for plain-language Milestones/Claims/Evidence (writer, blind cold read, accuracy check) and lint-triggered request rewrites |
 | `slides-kit.html` | The slides' building blocks (including `.poe`/`.surprise` and `.traj`), styled by `web/deck.css` |
 | `THIRD_PARTY.md` | Licenses, copyrights, and adaptations for upstream skills and code used in the slides rules and checks |
-| `cleanup.md` | How a code cleanup is done: what to remove, what to leave alone, and how the reviewers check it (in the planner's task card when it plans a cleanup, and in the cleanup's directive; not in the rulebook) |
+| `cleanup.md` | What a cleanup may change and how teams, the architect and both reviewers check it. Used in refactor task cards and single-team cleanup directives. |
 | `setup.md` | How the model in the app's objective-and-milestones editor helps you set them up or change them |

@@ -73,7 +73,7 @@ TEAM_LOCAL_REPLAN = True           # replan a finished team locally when another
 CLEANUP_SUGGEST = True             # suggest a code cleanup in Requests when a milestone is done or the code grew
 CLEANUP_GROWTH = 0.5               # ... by this fraction since the last cleanup (or the run's start)
 CLEANUP_MIN_LINES = 2000           # never suggest one for less code than this
-CLEANUP_STEPS = {"light": 2, "thorough": 4}  # steps a cleanup gets before the checkpoint that ends it
+CLEANUP_STEPS = {"light": 2, "thorough": 4}  # single-team steps, or maximum waves in a thorough refactor
 RESET_AT_CHECKPOINT = False        # legacy: force hard context clear on all team roles at every checkpoint
 PLANNER_COMPACT_CHECKPOINTS = 8    # soft-compact planner every N checkpoints where supported (0 = off)
 PLANNER_RESET_CHECKPOINTS = 16     # hard-reset planner every N checkpoints (0 = off)

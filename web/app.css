@@ -78,6 +78,18 @@ h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
 .banner.bad{border-color:var(--bad);color:var(--bad)}.banner.wait{border-color:var(--wait)}
 
 /* overview */
+.banner.refactor{border-left:4px solid var(--work);overflow-wrap:anywhere;font-size:14px}
+.refactor>.job-top:first-child{font-size:16px}
+.refactor-bar{display:flex;gap:5px;margin:8px 0 10px;color:var(--soft);font-size:13px;text-align:center}
+.refactor-bar span{flex:1;min-width:0}
+.refactor-bar span::before{content:"";display:block;height:8px;border-radius:4px;margin-bottom:4px;background:var(--rule)}
+.refactor-bar .done::before{background:var(--work)}
+.refactor-bar .current{color:var(--work);font-weight:600}
+.refactor-bar .current::before{box-shadow:inset 0 0 0 1.5px var(--work);background:linear-gradient(to right,var(--work) var(--merged),var(--spine) var(--merged))}
+.job-top{display:flex;align-items:center;gap:6px 18px;flex-wrap:wrap;justify-content:space-between;font-variant-numeric:tabular-nums}
+.job-status{margin-top:5px;font-size:13px;color:var(--soft)}
+.job-status strong{color:var(--ink)}
+.job-details{font-size:13px;overflow-wrap:anywhere}
 .cols{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;padding:24px 28px;max-width:1440px}
 section{background:var(--sheet);border:1px solid var(--rule);border-radius:8px;padding:16px 18px;margin-bottom:20px}
 h2{margin:0 0 12px;font-size:16px;font-weight:600}

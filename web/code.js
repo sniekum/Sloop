@@ -495,12 +495,14 @@ function cleanupRun() {   // how a code cleanup would run: "running", "paused" (
 }
 function cleanupCtlHtml() {
   const st = ST && ST.running ? ST.state : null, now = st && st.cleanup && st.cleanup.now;
+  if (now?.mode === "refactor") return `<span class="hint">${esc(refactorProgress(now))}</span>`;
   if (now && now.status === "running") return `<span class="hint">${esc(teamName(now.team || "t1"))} is cleaning up the code. The cleanup ends at the next checkpoint.</span>`;
   if (now) return `<span class="hint">Code cleanup asked for: a checkpoint plans it after the teams' current steps.</span>`;
   const held = !st && ST && ST.setup && ST.setup.run && ST.setup.run.code_cleanup;
+  if (held?.mode === "refactor") return `<span class="hint">${esc(refactorProgress(held))}. Resume the run to continue.</span>`;
   if (held) return `<span class="hint">This run has a code cleanup ${held.status === "running" ? "under way" : "asked for"}. Resume the run to carry it on.</span>`;
   if (SNAP) return "";
-  if (!cleanupRun()) return `<span data-tip="Team 1 does the cleanup, so it needs a run that isn't finished."><button type="button" class="tool" disabled>Clean up the code…</button></span>`;
+  if (!cleanupRun()) return `<span data-tip="A cleanup needs a run that can still resume."><button type="button" class="tool" disabled>Clean up the code…</button></span>`;
   return `<button type="button" class="tool" id="cd-clean-btn">Clean up the code…</button>`;
 }
 function renderCodeTop() {

@@ -49,6 +49,7 @@ else:
     import herdr_loop as H  # noqa: E402
 
 from sloop.render_assets import IMAGE_TYPES, project_image, inline_katex_css  # noqa: E402
+from sloop.refactor import enrich_refactor_progress  # noqa: E402
 
 STATIC_TYPES = {".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2",
                 ".png": "image/png", ".svg": "image/svg+xml"}  # what /web/ and /vendor/ serve
@@ -2065,6 +2066,7 @@ def make_handler(conf: dict):
                             r = ask(Path(info["sock"]), "state", [], timeout=5)
                             if r.get("ok"):
                                 enrich_agents_models(r["state"].get("agents_info") or [])
+                                enrich_refactor_progress(repo, r["state"])
                                 cps = r["state"].get("checkpoint_list")
                                 if isinstance(cps, list) and cps and "headline" not in cps[0]:
                                     st_disk = read_state(repo) or {}
