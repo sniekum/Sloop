@@ -1516,6 +1516,41 @@ def file_explorer_top_checks(pg, app: App, toy: Path, out: Path) -> None:
     sent = pg.evaluate("window._sent")
     check(sent[0] == "cleanup" and json.loads(sent[1][0]) == {"size": "thorough", "others": "keep", "note": "focus on src"},
           f"starting it sends the options to the loop ({sent})")
+    check(pg.locator("#cl-after-f").is_hidden(), "on a running run, the dialog doesn't ask what happens after the cleanup")
+    # a paused run: the dialog says the run resumes for the cleanup, and asks whether it pauses again after
+    pg.evaluate("() => { ST = Object.assign({}, ST, {state: Object.assign({}, ST.state, {paused: true})}); openCleanupDlg(); }")
+    pg.wait_for_selector("#cleanup-dlg[open]", timeout=5000)
+    dl = pg.locator("#cleanup-dlg").inner_text()
+    check("When the cleanup is done" in dl and "The run is paused, so it resumes for the cleanup" in dl
+          and pg.locator("#cl-go").inner_text() == "Resume and clean up",
+          f"on a paused run, the dialog says the run resumes for the cleanup and asks what happens after ({dl[-260:]!r})")
+    pg.locator("#cleanup-dlg").screenshot(path=str(out / "cleanup-dialog-paused.png"))
+    pg.click("#cleanup-form button[type=submit]")
+    pg.wait_for_selector("#cleanup-dlg", state="hidden", timeout=5000)
+    sent = pg.evaluate("window._sent")
+    check(sent[0] == "cleanup" and json.loads(sent[1][0]).get("after") == "pause",
+          f"by default the run pauses again after the cleanup ({sent})")
+    # a stopped run: the button stays usable, and the dialog starts the run with the cleanup asked for
+    stopped = pg.evaluate("""async () => {
+      const realPost = post; let started = null;
+      post = async (url, body) => url === '/api/start' ? (started = body, {ok: true}) : realPost(url, body);
+      ST = Object.assign({}, ST, {running: false, setup: Object.assign({}, ST.setup, {run: {phase: 'running'}, starting: false, old_loop: false})});
+      renderCodeTop();
+      const btn = document.querySelector('#cd-clean-btn');
+      openCleanupDlg();
+      const txt = document.querySelector('#cleanup-dlg').innerText, go = document.querySelector('#cl-go').textContent;
+      document.querySelector("#cleanup-form input[name='cl-after'][value='run']").checked = true;
+      document.querySelector('#cleanup-form').requestSubmit();
+      await new Promise(r => setTimeout(r, 300));
+      post = realPost;
+      return {btn: !!btn && !btn.disabled, txt, go, started};
+    }""")
+    check(stopped["btn"] and "The run is stopped, so Sloop starts it for the cleanup" in stopped["txt"]
+          and stopped["go"] == "Resume and clean up"
+          and stopped["started"] == {"repo": str(toy), "mode": "resume",
+                                     "cleanup": {"size": "light", "others": "pause", "note": "", "after": "run"}},
+          f"on a stopped run, the button works and starts the run with the cleanup asked for ({stopped})")
+    pg.wait_for_selector("#cleanup-dlg", state="hidden", timeout=5000)
     # a suggested cleanup in Requests: its reason, and the same dialog, or Not now
     pg.evaluate("""() => renderRequests(Object.assign({}, ST.state, {cleanup: {suggest: {why: "milestone", milestones: ["M1"],
         lines: 30000, base_lines: 12000, base_why: "run", at: 1}}}))""")

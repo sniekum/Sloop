@@ -208,6 +208,7 @@ A read-only browser for the project's code and history.
   - **How thorough:** *Light* (about 2 steps) or *Thorough*, which also merges code repeated across experiments into shared modules and splits very large files (about 4 steps; `CLEANUP_STEPS`).
   - **The other teams:** pause them (recommended, so the cleanup doesn't collide with new work) or keep them working.
   - Anything in particular, in your own words.
+  - **When the cleanup is done**, if the run is paused or stopped: pause the run again (recommended) or carry on with the research. Starting the cleanup resumes a paused run, or starts a stopped one, for it.
 
   A checkpoint after the teams' current steps plans it: the planner writes the cleanup for Team 1, and Sloop adds the rules in `rules/cleanup.md` and the files the record cites as evidence, which stay where they are. The reviewers check that the tests give the same results and that every claim's evidence still exists. The checkpoint after its steps ends it, and the paused teams pick up again. It takes hours of agent time.
 

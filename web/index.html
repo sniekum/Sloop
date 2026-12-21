@@ -175,9 +175,12 @@
  <div class="field"><label>The other teams</label>
   <label class="check"><input type="radio" name="cl-others" value="pause" checked><span><strong>Pause them (recommended)</strong> <span class="hint">Only Team 1 works, so the cleanup doesn't collide with new work. The others pick up again when it ends.</span></span></label>
   <label class="check"><input type="radio" name="cl-others" value="keep"><span><strong>Keep them working</strong> <span class="hint">Faster overall, but their changes may clash with the cleanup when they're merged.</span></span></label></div>
+ <div class="field" id="cl-after-f" hidden><label>When the cleanup is done</label>
+  <label class="check"><input type="radio" name="cl-after" value="pause" checked><span><strong>Pause the run (recommended)</strong> <span class="hint"><span id="cl-was"></span>. The checkpoint that ends the cleanup pauses it again.</span></span></label>
+  <label class="check"><input type="radio" name="cl-after" value="run"><span><strong>Carry on with the research</strong> <span class="hint">At that checkpoint, every team gets its work back.</span></span></label></div>
  <div class="field"><label for="cl-note">Anything in particular? <span class="hint">(optional)</span></label><textarea id="cl-note" rows="2" placeholder="e.g. focus on the experiment scripts; leave the plotting code alone"></textarea></div>
  <p class="cl-warn">This can take hours and a lot of agent time: a checkpoint to plan it, the cleanup itself (a coder changing many files, and two reviewers running the full test suite after each step), and a checkpoint when it ends.</p>
- <div class="row end"><span class="busy" id="cl-busy"></span><button type="button" id="cl-cancel">Cancel</button><button type="submit" class="primary">Start cleanup</button></div>
+ <div class="row end"><span class="busy" id="cl-busy"></span><button type="button" id="cl-cancel">Cancel</button><button type="submit" class="primary" id="cl-go">Start cleanup</button></div>
 </form></dialog>
 <dialog id="search-dlg" aria-labelledby="search-title"><form method="dialog">
  <div class="search-head"><h3 id="search-title">Search project</h3><span class="hint">⌘K · Esc to close</span></div>

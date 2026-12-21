@@ -311,6 +311,11 @@ def cmd_run(args) -> int:
         with loop.lock:
             st["teams"][cfg.LEAD]["active"] = True
             loop.save()
+    if args.cleanup:  # the File Explorer's code cleanup, asked for while the run was stopped
+        try:
+            loop.ask_cleanup(json.loads(args.cleanup))
+        except (ValueError, TypeError, AttributeError) as e:
+            loop.ev(f"couldn't ask for the code cleanup: {e}")
     return loop.run()
 
 
@@ -520,6 +525,7 @@ def main() -> int:
         ap.add_argument("--name", help="prefix for the herdr agent names (default: repo folder name)")
         ap.add_argument("--checkpoint-every", type=int, help=f"steps between checkpoints (default {cfg.CHECKPOINT_EVERY})")
         ap.add_argument("--wait-poll-sec", type=int, help=argparse.SUPPRESS)
+        ap.add_argument("--cleanup", help=argparse.SUPPRESS)  # JSON {size, others, note, after}: ask for a code cleanup
         return cmd_run(ap.parse_args(argv[1:]))
     if cmd.startswith("@"):
         return cmd_client("msg", [cmd[1:]] + argv[1:])

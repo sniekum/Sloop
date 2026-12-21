@@ -3476,11 +3476,11 @@ class Run:
         self.log = self.proj / ".herdr-loop" / "logs" / "loop.log"
         self.proc = None
 
-    def start(self, every: int = 2) -> None:
-        self.out = open(self.dir / "run.out", "w")
+    def start(self, every: int = 2, extra: tuple = ()) -> None:
+        self.out = open(self.dir / "run.out", "a")
         self.proc = subprocess.Popen([self.py, str(self.code / "herdr_loop.py"), "run", "--repo", str(self.proj),
                                       "--yes", "--prompt", "Build a baseline, then an ablation.",
-                                      "--checkpoint-every", str(every)], env=self.env, stdout=self.out,
+                                      "--checkpoint-every", str(every), *extra], env=self.env, stdout=self.out,
                                      stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=self.dir)
 
     def cli(self, *args) -> str:
@@ -3947,14 +3947,32 @@ def run_cleanup(tmp: Path, code: Path, py: str) -> None:
               and "### The code cleanup has ended" in text(p / ".herdr-loop" / "checkpoints" / "c03" / "planner.task.md")
               and teams.get("t2", {}).get("workstream") == "ablation",
               "after it, the planner wraps it up and team 2 gets its work back")
-        out = r.send("cleanup", json.dumps({"size": "thorough", "others": "keep"}))
-        check(out.get("ok") and r.wait(r"c04 done", 120), "a second cleanup can be asked for once the first ended")
+        # a paused run resumes for a cleanup, and pauses again at the checkpoint that ends it
+        check(r.send("pause").get("ok") and r.state().get("paused"), "the run is paused")
+        out = r.send("cleanup", json.dumps({"size": "thorough", "others": "keep", "after": "pause"}))
+        check(out.get("ok") and "pauses again" in out.get("msg", "") and not r.state().get("paused")
+              and r.wait(r"resumed for the code cleanup", 30),
+              f"on a paused run, asking for a cleanup resumes it ({out.get('msg')})")
+        check(r.wait(r"c04 done", 120), "a second cleanup can be asked for once the first ended")
         st = r.state()
         teams = {t["id"]: t for t in st.get("teams") or []}
         directive = text(p / ".herdr-loop" / "DIRECTIVE.md")
         check(teams.get("t1", {}).get("workstream") == "cleanup" and teams.get("t2", {}).get("workstream") == "ablation"
               and "including step 6" in directive and "## How to do this cleanup" in directive,
               "with the other teams kept working, the planner's own cleanup workstream goes to team 1 beside them")
+        check(r.wait(r"pausing the run again now that the code cleanup is done", 300) and r.state().get("paused"),
+              "the checkpoint that ends it pauses the run again, as asked")
+        # a stopped run started again for a cleanup (as the app's dialog does), carrying on afterwards
+        r.stop()
+        k = json.loads(text(p / ".herdr-loop" / "state.json"))["checkpoints"][-1]["id"]
+        r.start(every=3, extra=("--cleanup", json.dumps({"size": "light", "others": "pause", "after": "run"})))
+        check(r.wait(rf"c{k + 1:02d} done", 120), "a stopped run started with a cleanup plans it at once")
+        st = r.state()
+        teams = {t["id"]: t for t in st.get("teams") or []}
+        now = (st.get("cleanup") or {}).get("now") or {}
+        check(not st.get("paused") and now.get("status") == "running" and now.get("repause") is False
+              and teams.get("t1", {}).get("workstream") == "cleanup",
+              f"it resumes the paused run, and team 1 cleans up ({now}, { {k2: v.get('workstream') for k2, v in teams.items()} })")
     finally:
         r.stop()
 

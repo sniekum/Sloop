@@ -488,12 +488,19 @@ function codeTopHtml() {
   const storage = SNAP ? "" : `<button type="button" class="tool" data-open-storage="1">Clean up storage…</button>`;
   return `${stats}<span class="grow"></span>${storage}${cleanupCtlHtml()}`;
 }
+function cleanupRun() {   // how a code cleanup would run: "running", "paused" (it resumes the run), "stopped" (it starts it), or ""
+  if (ST && ST.running) return ST.state.phase === "done" ? "" : ST.state.paused ? "paused" : "running";
+  const u = (ST && ST.setup) || {};
+  return u.run && u.run.phase !== "done" && !u.starting && !u.old_loop ? "stopped" : "";
+}
 function cleanupCtlHtml() {
   const st = ST && ST.running ? ST.state : null, now = st && st.cleanup && st.cleanup.now;
   if (now && now.status === "running") return `<span class="hint">${esc(teamName(now.team || "t1"))} is cleaning up the code. The cleanup ends at the next checkpoint.</span>`;
   if (now) return `<span class="hint">Code cleanup asked for: a checkpoint plans it after the teams' current steps.</span>`;
+  const held = !st && ST && ST.setup && ST.setup.run && ST.setup.run.code_cleanup;
+  if (held) return `<span class="hint">This run has a code cleanup ${held.status === "running" ? "under way" : "asked for"}. Resume the run to carry it on.</span>`;
   if (SNAP) return "";
-  if (!st || st.phase === "done") return `<span data-tip="Team 1 does the cleanup, so it needs a running loop."><button type="button" class="tool" disabled>Clean up the code…</button></span>`;
+  if (!cleanupRun()) return `<span data-tip="Team 1 does the cleanup, so it needs a run that isn't finished."><button type="button" class="tool" disabled>Clean up the code…</button></span>`;
   return `<button type="button" class="tool" id="cd-clean-btn">Clean up the code…</button>`;
 }
 function renderCodeTop() {
@@ -501,9 +508,9 @@ function renderCodeTop() {
   if (el && el.dataset.sig !== html) { el.dataset.sig = html; el.innerHTML = html; }
 }
 function openCleanupDlg() {
-  const st = ST && ST.running ? ST.state : null;
-  if (!st) return;
-  const c = st.cleanup || {}, base = c.base, last = c.last, bits = [];
+  const how = cleanupRun();
+  if (!how) return;
+  const st = ST.running ? ST.state : {}, c = st.cleanup || {}, base = c.base, last = c.last, bits = [];
   const lines = cdStatsRepo === SEL && cdStats && cdStats.lines != null ? cdStats.lines : c.size && c.size.lines;
   const since = {cleanup: "after the last cleanup", dismissed: "when you last put a cleanup off"}[base && base.why] || "when this run started";
   if (lines != null) bits.push(`The code has ${fmtNum(lines)} lines` + (base && base.lines != null ? ` (${fmtNum(base.lines)} ${since}).` : "."));
@@ -512,18 +519,34 @@ function openCleanupDlg() {
   $("#cl-size").hidden = !bits.length;
   $("#cleanup-form").reset();
   $("#cl-busy").textContent = "";
+  const idle = how !== "running";   // a paused or stopped run: it runs for the cleanup, then pauses unless asked not to
+  $("#cleanup-dlg").dataset.idle = idle ? "1" : "";
+  $("#cl-after-f").hidden = !idle;
+  $("#cl-was").textContent = how === "stopped" ? "The run is stopped, so Sloop starts it for the cleanup" : "The run is paused, so it resumes for the cleanup";
+  $("#cl-go").textContent = idle ? "Resume and clean up" : "Start cleanup";
   $("#cleanup-dlg").showModal();
 }
 $("#cl-cancel")?.addEventListener("click", () => $("#cleanup-dlg").close());
 $("#cleanup-form")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const pick = (name) => (document.querySelector(`#cleanup-form input[name="${name}"]:checked`) || {}).value;
+  const idle = !!$("#cleanup-dlg").dataset.idle;   // as the dialog showed it, even if the run changed meanwhile
   const spec = {size: pick("cl-size") || "light", others: pick("cl-others") || "pause", note: $("#cl-note").value.trim()};
+  if (idle) spec.after = pick("cl-after") || "pause";
+  if (!(ST && ST.running)) {   // no loop to ask: start the run with the cleanup asked for
+    $("#cl-busy").textContent = "Starting the run. This can take a minute while herdr starts the agents.";
+    const r = await post("/api/start", {repo: SEL, mode: "resume", cleanup: spec});
+    if (!r.ok) { $("#cl-busy").textContent = r.msg || "The run didn't start."; return; }
+    $("#cleanup-dlg").close();
+    toast("Resumed for the cleanup");
+    startSig = ""; await refreshAll();
+    return;
+  }
   $("#cl-busy").textContent = "Asking the loop…";
   const r = await runCmd("cleanup", [JSON.stringify(spec)]);
   if (!r.ok) { $("#cl-busy").textContent = r.msg || "The loop didn't take it."; return; }
   $("#cleanup-dlg").close();
-  toast("Cleanup asked for");
+  toast(idle ? "Resumed for the cleanup" : "Cleanup asked for");
   renderCodeTop();
 });
 document.addEventListener("click", async (e) => {

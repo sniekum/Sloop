@@ -2595,6 +2595,30 @@ class Loop(CardsMixin, SwarmMixin):
                 return [f.result() for f in futs]
 
     # ── checkpoints (main thread, while every team is parked) ──
+    def ask_cleanup(self, spec: dict) -> str:
+        """Queue a code cleanup (the File Explorer's dialog, or `run --cleanup` resuming a stopped run), planned at a
+        checkpoint now. A paused run resumes for it; with `after: pause`, the checkpoint that ends it pauses the run."""
+        if self.st.get("phase") == "done":
+            raise ValueError("this run is finished")
+        if self.st.get("code_cleanup"):
+            raise ValueError("a code cleanup is already planned or running")
+        repause = spec.get("after") == "pause"
+        with self.lock:
+            was_paused = bool(self.st.get("paused"))
+            self.st["code_cleanup"] = {
+                "status": "queued", "size": spec.get("size") if spec.get("size") in CLEANUP_SIZES else "light",
+                "others": "keep" if spec.get("others") == "keep" else "pause",
+                "note": str(spec.get("note") or "").strip()[:2000], "asked": time.time(), "repause": repause}
+            self.st["cleanup_suggest"] = None
+            self.st["paused"] = False
+            self.save()
+        if was_paused:
+            self.recheck.set()
+            self.ev("resumed for the code cleanup")
+        self.request_checkpoint("you asked for a code cleanup")
+        return ("A checkpoint after the teams' current steps plans the cleanup."
+                + (" The run pauses again when the cleanup is done." if repause else ""))
+
     def request_checkpoint(self, reason: str, **extra) -> None:
         with self.lock:
             cp = self.st.get("checkpoint")
@@ -2969,6 +2993,9 @@ class Loop(CardsMixin, SwarmMixin):
             self.st["planner_health"] = new_health()
             self.st["checkpoint"] = None
             if ending:
+                if cl.get("repause"):  # asked for while the run was paused or stopped
+                    self.st["paused"] = True
+                    self.ev(f"c{k:02d}: pausing the run again now that the code cleanup is done, as you asked")
                 self.st.setdefault("cleanups", []).append({**cl, "status": "done", "cp_end": k, "ended": time.time(),
                                                            "lines_after": now.get("lines"),
                                                            "files_after": now.get("files")})
@@ -3835,21 +3862,8 @@ class Loop(CardsMixin, SwarmMixin):
             elif cmd == "checkpoint":
                 self.request_checkpoint(" ".join(args).strip() or "the human asked for one")
                 yield ok("A checkpoint will run after the teams' current steps.")
-            elif cmd == "cleanup":  # cleanup <json {size, others, note}>: a code cleanup, planned at a checkpoint now
-                spec = json.loads(" ".join(args)) if args else {}
-                if self.st.get("phase") == "done":
-                    raise ValueError("this run is finished")
-                if self.st.get("code_cleanup"):
-                    raise ValueError("a code cleanup is already planned or running")
-                with self.lock:
-                    self.st["code_cleanup"] = {
-                        "status": "queued", "size": spec.get("size") if spec.get("size") in CLEANUP_SIZES else "light",
-                        "others": "keep" if spec.get("others") == "keep" else "pause",
-                        "note": str(spec.get("note") or "").strip()[:2000], "asked": time.time()}
-                    self.st["cleanup_suggest"] = None
-                    self.save()
-                self.request_checkpoint("you asked for a code cleanup")
-                yield ok("A checkpoint after the teams' current steps plans the cleanup.")
+            elif cmd == "cleanup":  # cleanup <json {size, others, note, after}>: a code cleanup, planned at a checkpoint now
+                yield ok(self.ask_cleanup(json.loads(" ".join(args)) if args else {}))
             elif cmd == "cleanup_dismiss":  # "Not now" on a suggested cleanup: ask again once the code grows from here
                 with self.lock:
                     sug = self.st.get("cleanup_suggest")

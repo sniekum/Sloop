@@ -465,7 +465,7 @@ def setup_info(repo: Path) -> dict:
         d["agents"] = agents_from_state(st)
         d["run"] = {"id": st.get("run_id"), "phase": st.get("phase"), "version": st.get("version", 2),
                     "plan": f"P{int(st.get('plan_no') or 0):03d}", "checkpoints": len(st.get("checkpoints", [])),
-                    "paused": bool(st.get("paused")), "branch": st.get("branch"),
+                    "paused": bool(st.get("paused")), "branch": st.get("branch"), "code_cleanup": st.get("code_cleanup"),
                     "every": st.get("checkpoint_every"),
                     "teams": [{"id": t, "workstream": v.get("workstream")}
                               for t, v in sorted(st.get("teams", {}).items()) if v.get("active")],
@@ -521,6 +521,8 @@ def start_run(repo: Path, body: dict) -> dict:
                 cmd += ["--goal-files"] + ok
         elif mode != "resume":
             raise ValueError("mode must be 'new' or 'resume'")
+        elif isinstance(body.get("cleanup"), dict):  # the File Explorer's code cleanup, starting a stopped run for it
+            cmd += ["--cleanup", json.dumps({k: body["cleanup"].get(k) for k in ("size", "others", "note", "after")})]
         try:
             every = int(body.get("checkpoint_every") or 0)
         except (TypeError, ValueError):
