@@ -46,32 +46,53 @@ function resetBriefing() {
   clearTimeout(brPoll); BR = null; brSig = ""; brRepo = null; brLastT = 0;
   const el = $("#briefing-slot"); if (el) el.innerHTML = "";
 }
-function splitBriefText(text) {
+function briefSections(text) {   // the lead (before any heading), then each "### Heading" with its body, in order
   const s = String(text || "").trim();
-  const re = /(^|\n)#{2,3}[ \t]+Big picture[^\n]*\n([\s\S]*?)(?=\n#{2,3}[ \t]+|$)/i;
-  const m = re.exec(s);
-  if (m) {
-    const before = s.slice(0, m.index).trim();
-    const after = s.slice(m.index + m[0].length).trim();
-    return {lead: before, bigPic: m[2].trim(), rest: after};
-  }
-  const h = /(^|\n)#{2,3}[ \t]+/.exec(s);
-  if (h && h.index > 0) return {lead: s.slice(0, h.index).trim(), bigPic: "", rest: s.slice(h.index).trim()};
-  return {lead: "", bigPic: "", rest: s};
+  const heads = [], re = /(^|\n)#{2,3}[ \t]+([^\n]+)(?:\n|$)/g;
+  let m;
+  while ((m = re.exec(s))) heads.push({title: m[2].trim(), start: m.index + m[1].length, body: m.index + m[0].length});
+  return {
+    lead: (heads.length ? s.slice(0, heads[0].start) : s).trim(),
+    secs: heads.map((h, i) => ({title: h.title, body: s.slice(h.body, i + 1 < heads.length ? heads[i + 1].start : s.length).trim()})),
+  };
 }
-function fallbackContextHtml(ctx, olderBrief = false) {   // the Big picture from the record, until the brief's model writes it
-  if (!ctx) return "";
+function briefKind(title) {
+  const t = title.toLowerCase();
+  return /big picture/.test(t) ? "big" : /recent progress/.test(t) ? "done"
+    : /sticking/.test(t) ? "stuck" : /coming next/.test(t) ? "next" : "other";
+}
+function bigPicCols(bp, ctx) {   // [{label, html}] from the brief's "**Label:** text" paragraphs, or null if they aren't
+  const cols = [];
+  for (const para of String(bp || "").split(/\n\s*\n/).map(x => x.trim()).filter(Boolean)) {
+    const m = /^\*\*([^*:]+):?\*\*:?\s*([\s\S]*)$/.exec(para);
+    if (!m) return null;
+    if (/^(current subgoal|subgoal progress|current work)\b/i.test(m[1])) continue;   // older briefs put the teams' work here
+    cols.push({label: m[1].trim(), html: md(m[2])});
+  }
+  if (cols.length && !cols.some(c => /scientific goal/i.test(c.label)) && ctx.question)
+    cols.unshift({label: "Scientific goal", html: md(/[.!?…]$/.test(ctx.question) ? ctx.question : ctx.question + ".")});
+  return cols.length ? cols : null;
+}
+function contextCols(ctx) {   // the Big picture from the record, until the brief's model writes it
+  if (!ctx) return [];
   const msLink = (id) => `<button class="link" data-xms="${esc(id)}">${esc(id)}</button>`;
   const end = (t) => /[.!?…]$/.test(t) ? t : t + ".";
   const done = ctx.done || [];
-  const paras = [];
-  if (ctx.question) paras.push(`<p><strong>Scientific goal:</strong> ${mdInline(end(ctx.question))}</p>`);
+  const cols = [];
+  if (ctx.question) cols.push({label: "Scientific goal", html: `<p>${mdInline(end(ctx.question))}</p>`});
   (ctx.milestones || []).forEach((m) => {
     const where = m.n && ctx.total ? ` It's milestone ${m.n} of ${ctx.total}${done.length ? ` (${done.map(msLink).join(", ")} ${done.length === 1 ? "is" : "are"} done)` : ""}.` : "";
-    paras.push(`<p><strong>Current milestone:</strong> ${msLink(m.id)}${m.title ? " " + esc(m.title) : ""}${m.objective ? ": " + mdInline(end(m.objective)) : "."}${where}</p>`);
+    cols.push({label: "Current milestone", html: `<p>${msLink(m.id)}${m.title ? " " + esc(m.title) : ""}${m.objective ? ": " + mdInline(end(m.objective)) : "."}${where}</p>`});
   });
-  if (!paras.length) return "";
-  return paras.join("") + (olderBrief && !SNAP ? `<p class="hint">Click <strong>Refresh</strong> to have these described in plain words.</p>` : "");
+  return cols;
+}
+function briefSecHtml(kind, title, inner, extra = "") {
+  return `<div class="br-sec br-${kind}${extra}"><h4 class="br-h">${esc(title)}</h4>${inner}</div>`;
+}
+function bigPicHtml(cols, note = "") {
+  if (!cols.length) return "";
+  const inner = `<div class="br-cols">${cols.map(c => `<div class="br-col"><div class="br-k">${esc(c.label)}</div><div class="prose br-md">${c.html}</div></div>`).join("")}</div>`;
+  return briefSecHtml("big", "Big picture", inner + note);
 }
 function renderBriefing() {
   const slot = $("#briefing-slot"); if (!slot) return;
@@ -79,7 +100,6 @@ function renderBriefing() {
   const hasText = !!(b && b.text);
   if (!BR || (!BR.has_activity && !hasText && !BR.busy)) { slot.innerHTML = ""; return; }
   const open = store.get("briefOpen:" + SEL, true);
-  const ctxOpen = store.get("briefCtxOpen:" + SEL, false);
   const modelLbl = BR.busy ? (BR.busy_model || BR.model_effective || "model")
     : (hasText ? (b.model || BR.model_effective || "") : (BR.model_effective || ""));
   const metaBits = [];
@@ -101,37 +121,30 @@ function renderBriefing() {
       + (hasText ? `<button type="button" class="tool" data-ask="briefing" data-askid="briefing">Ask Advisor</button>` : "");
   const errNote = (b && (b.last_error || b.error)) ? `<div class="hint br-err">Last update issue: ${esc(b.last_error || b.error)}</div>` : "";
   const ctx = BR.context || {};
-  const ctxHint = (ctx.milestones || []).length
-    ? ` — ${(ctx.milestones || []).map(m => `${m.id}: ${m.title}`).join(", ")}`
-    : " — how this connects to the objective and active milestone";
   let bodyHtml;
   if (hasText) {
-    const parts = splitBriefText(b.text);
-    let ctxInner;
-    if (/current milestone/i.test(parts.bigPic)) {
-      // the teams' work is in Recent progress, Coming next and the Teams panel; older briefs also put it here
-      let bp = parts.bigPic.split(/\n\s*\n/)
-        .filter(x => !/^\s*\*\*(Current subgoal|Subgoal progress|Current work)\b/i.test(x)).join("\n\n");
-      if (!/scientific goal/i.test(bp) && ctx.question) {
-        const qEnd = /[.!?…]$/.test(ctx.question) ? ctx.question : ctx.question + ".";
-        bp = `**Scientific goal:** ${qEnd}\n\n` + bp;
-      }
-      ctxInner = md(bp);
-    } else {
-      ctxInner = fallbackContextHtml(ctx, true);   // an older brief's isn't structured yet
+    const {lead, secs} = briefSections(b.text);
+    const tiles = [];
+    if (lead) tiles.push(briefSecHtml("now", "Current status", `<div class="prose br-md br-lead">${md(lead)}</div>`));
+    const big = secs.find(x => briefKind(x.title) === "big");
+    const structured = big && /current milestone/i.test(big.body);
+    const cols = structured && bigPicCols(big.body, ctx);
+    if (cols) tiles.push(bigPicHtml(cols));
+    else if (structured) tiles.push(briefSecHtml("big", "Big picture", `<div class="prose br-md">${md(big.body)}</div>`));
+    else tiles.push(bigPicHtml(contextCols(ctx), SNAP ? ""   // an older brief's isn't structured yet: the record's, for now
+      : `<p class="hint">Click <strong>Refresh</strong> to have these described in plain words.</p>`));
+    const rest = secs.filter(x => x !== big);
+    const pair = rest.some(x => briefKind(x.title) === "done") && rest.some(x => briefKind(x.title) === "stuck");
+    for (const x of rest) {
+      const kind = briefKind(x.title);
+      const half = pair && (kind === "done" || kind === "stuck") ? " br-half" : "";
+      tiles.push(briefSecHtml(kind, x.title, `<div class="prose br-md">${md(x.body)}</div>`, half));
     }
-    const ctxBlock = ctxInner
-      ? `<details class="br-ctx" id="br-ctx"${ctxOpen ? " open" : ""}><summary>Big picture<span class="hint">${esc(ctxHint)}</span></summary><div class="prose br-ctx-body">${ctxInner}</div></details>`
-      : "";
-    bodyHtml = `${parts.lead ? `<div class="prose br-md br-lead">${md(parts.lead)}</div>` : ""}${ctxBlock}${parts.rest ? `<div class="prose br-md">${md(parts.rest)}</div>` : ""}${errNote}`;
+    bodyHtml = `<div class="br-grid">${tiles.join("")}</div>${errNote}`;
   } else if (BR.busy) {
     bodyHtml = `<p class="hint">Synthesizing recent progress, sticking points, overruled reviewer concerns, and next steps with <strong>${esc(modelLbl)}</strong>…</p>`;
   } else {
-    const ctxInner = fallbackContextHtml(ctx);
-    const ctxBlock = ctxInner
-      ? `<details class="br-ctx" id="br-ctx"${ctxOpen ? " open" : ""}><summary>Big picture<span class="hint">${esc(ctxHint)}</span></summary><div class="prose br-ctx-body">${ctxInner}</div></details>`
-      : "";
-    bodyHtml = `${BR.latest_digest ? `<p class="br-dig">${esc(BR.latest_digest)}</p>` : ""}${ctxBlock}
+    bodyHtml = `<div class="br-grid">${BR.latest_digest ? briefSecHtml("now", "Current status", `<p class="br-dig">${esc(BR.latest_digest)}</p>`) : ""}${bigPicHtml(contextCols(ctx))}</div>
       ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for a candid summary of recent progress, sticking points, overruled reviewer concerns, and what's coming next${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
   }
   const preview = (hasText && b.headline) ? `<div class="br-preview">${esc(b.headline)}</div>` : "";
@@ -157,14 +170,6 @@ function renderBriefing() {
       if (caret) caret.textContent = nowOpen ? "▾" : "▸";
       store.set("briefOpen:" + SEL, nowOpen);
       if (nowOpen && !body.dataset.termsMarked) { body.dataset.termsMarked = "1"; markTerms(body); }
-    };
-  }
-  const cdet = $("#br-ctx");
-  if (cdet) {
-    if (cdet.open) cdet.dataset.termsMarked = "1";
-    cdet.ontoggle = () => {
-      store.set("briefCtxOpen:" + SEL, cdet.open);
-      if (cdet.open && !cdet.dataset.termsMarked) { cdet.dataset.termsMarked = "1"; markTerms(cdet); }
     };
   }
   markTerms(slot);
@@ -324,7 +329,7 @@ function renderDash(s) {
       const stgTxt = swarmStageLabel[sw.stage] || sw.stage || "";
       const expRows = (sw.explorers || []).map(e => {
         const cls = e.status === "ready" ? "good" : (e.status === "error" || e.status === "abandoned") ? "bad"
-          : (e.wait || e.heavy === "waiting" || /waiting|held|blocked/.test(e.activity || "")) ? "waiting"
+          : (e.heavy === "waiting" || /waiting|held|blocked/.test(e.activity || "")) ? "waiting"
           : (e.status === "running" || (e.activity && e.activity !== "idle")) ? "working" : "";
         const heavyCue = e.heavy === "waiting" ? "waiting for heavy local slot" : e.heavy === "running" ? "heavy local run" : "";
         const actBits = [

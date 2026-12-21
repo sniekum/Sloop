@@ -57,11 +57,12 @@ The interface is for a researcher steering science, not debugging the loop's int
 Never force the user to parse raw logs, flattened text walls, or mechanical counters to figure out what is going on.
 
 - **Lead with candid synthesis (`Project Brief`).** Replace dry mechanical counts (*"6 steps · 1 checkpoint"*) with an independent, read-only synthesis structured as:
-  1. **1–2 sentence lead takeaway** (visible even when collapsed)
-  2. **Recent progress** (plain, concrete bullets grounded in running examples, with caveats inline)
+  1. **Current status**: a 1–2 sentence takeaway that states the conclusion (visible even when collapsed)
+  2. **Recent progress** (the results behind it: plain, concrete bullets grounded in running examples, with caveats inline)
   3. **Sticking points & tensions** (bottlenecks, **overruled reviewer concerns**, and multi-round engineering/audit churn — audited independently from recent reviews, not just the planner's narrative)
   4. **Coming next** (what each team does now and next, and looming decisions)
-  - A collapsed **Big picture** drawer holds only the slow-changing context (the scientific goal and how the current milestone serves it). **Say each thing once:** the lead is the only summary, and no section restates another or the Teams panel.
+  - An always-visible **Big picture** holds only the slow-changing context (the scientific goal and how the current milestone serves it). **Say each thing once:** the lead is the only summary, and no section restates another or the Teams panel.
+  - Each part is its own panel with a gentle tint (Current status blue, Recent progress green, Sticking points amber, the rest neutral), so a long brief is easy to scan. The tints belong to the sections and never change with what's in them, so they aren't alerts.
   - Auto-refresh in the background after checkpoints, always display clearly **which model** generated it, and let the user switch concrete models inline right beside `Refresh`.
 - **Keep `Direct the Planner` stateless and clutter-free (no chat history).**
   - Show only the input composer + `Send` button when idle (no empty placeholder box, no multi-turn thread, no `Earlier exchanges`, and no `Last conversation` dump on stopped runs).

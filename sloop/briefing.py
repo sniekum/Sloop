@@ -34,8 +34,9 @@ executive-grade briefing the researcher can take in within a minute. **Say each 
 summary, and each section adds what the others don't. Start your reply with the lead itself: no notes about what you
 read or couldn't read, and no horizontal rules. Use this exact structure:
 
-1. **Lead takeaway (first paragraph, NO heading):** 1–2 plain sentences, at most 50 words, capturing both the biggest
-   recent progress AND the main snag, tension, or open risk.
+1. **Lead takeaway (first paragraph, NO heading):** Sloop shows it as **Current status**. 1–2 plain sentences, at
+   most 50 words: where the work stands now, including the main snag, tension, or open risk. State the conclusion;
+   the events and results behind it go under Recent progress.
 2. `### Big picture` — the slow-changing context, at most 120 words, as short paragraphs that each start with a bold
    label. Write them for a smart reader from outside the field: describe each thing intuitively, in everyday words,
    with no technical details, jargon, file names, step numbers or directive IDs (link milestones as `[M5](#M5)`).
@@ -46,8 +47,8 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
      way to. When active teams serve different milestones, give each its own `**Current milestone:**` paragraph.
    Say nothing here about what the teams did recently or will do next: the sections below cover that, and Sloop shows
    each team's current work beside the brief.
-3. `### Recent progress` — 2–4 bullets on what was accomplished scientifically and technically, each at most 50 words,
-   with no nested bullets. Give the details behind the lead rather than repeating it. Ground abstract ideas in the
+3. `### Recent progress` — 2–4 bullets on what was done and found, scientifically and technically, each at most 50
+   words, with no nested bullets. Give the results and work behind the lead rather than repeating its conclusion. Ground abstract ideas in the
    project's concrete running examples (from `OBJECTIVE.md` when present), reference milestones as `[M2](#M2)` and
    claims as `[claim-id](#claim-id)` where helpful, and state key caveats honestly inline.
 4. `### Sticking points & tensions` — 1–4 bullets, each at most 50 words and with no nested bullets, on what is

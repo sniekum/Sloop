@@ -1856,7 +1856,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(req_box and brief_box and req_box["y"] < brief_box["y"],
           f"Requests panel appears above Project Brief (req y={req_box and req_box['y']}, brief y={brief_box and brief_box['y']})")
     br_txt = pg.locator("#briefing-slot").text_content() or ""
-    check("Project Brief" in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
+    check("Project Brief" in br_txt and "Current status" in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
           and "Coming next" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
           f"Project Brief auto-refreshes after checkpoints with structured sections, clear model badge, and stripped glossary fence ({br_txt[:140]!r})")
     # Hover glossary: terms auto-harvested from Project Brief + core terms work immediately without reload race
@@ -1893,38 +1893,51 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check("accuracy" in pg.locator("#term-pop").inner_text().lower(),
           "clicking floating Explain explains the selected phrase in project context and caches it")
     pg.keyboard.press("Escape")
-    check(pg.locator("#br-ctx").count() == 1 and pg.locator("#br-ctx").get_attribute("open") is None,
-          "Project Brief Big picture context starts collapsed cleanly")
-    pg.click("#br-ctx > summary")
-    ctx_txt = pg.locator("#br-ctx").inner_text()
-    at = [ctx_txt.find(x) for x in ("Scientific goal:", "Current milestone:")]
-    check(pg.locator("#br-ctx").get_attribute("open") is not None and pg.locator("#br-ctx ul").count() == 0
-          and -1 not in at and at == sorted(at) and "fair bar" in ctx_txt and "subgoal" not in ctx_txt.lower(),
-          f"expanding Big picture gives the Scientific goal, then the Current milestone, and nothing about the teams ({ctx_txt[:160]!r})")
-    nx_txt = pg.locator("#briefing-slot .br-md").last.inner_text()
-    check("Team 1" in nx_txt.split("Coming next")[-1] and "Team 2" in nx_txt.split("Coming next")[-1],
-          f"Coming next says what each team does now and next ({nx_txt[-160:]!r})")
-    pg.locator("#br-ctx").screenshot(path=str(out / "big-picture.png"))
-    fb = pg.evaluate("() => { const b = document.querySelector('#br-ctx .br-ctx-body'); b.innerHTML = fallbackContextHtml(BR.context, true); return b.innerText; }")
-    pg.locator("#br-ctx").screenshot(path=str(out / "big-picture-record.png"))
-    # Briefs saved before this change still list each team's subgoal and progress in their Big picture
-    legacy_up = pg.evaluate("""() => {
+    # Each part is its own panel: the lead under a title, then Big picture (always shown), Recent progress beside
+    # Sticking points, and Coming next across the width
+    tiles = pg.evaluate("""() => [...document.querySelectorAll('#briefing-slot .br-sec')].map(t => {
+      const r = t.getBoundingClientRect();
+      return {cls: t.className, title: t.querySelector('.br-h').textContent, x: r.x, y: r.y, w: r.width, bg: getComputedStyle(t).backgroundColor}; })""")
+    check([t["title"] for t in tiles] == ["Current status", "Big picture", "Recent progress", "Sticking points & tensions", "Coming next"],
+          f"the brief's parts come in order, each under its title ({[t['title'] for t in tiles]})")
+    done, stuck = tiles[2], tiles[3]
+    check(abs(done["y"] - stuck["y"]) < 1 and stuck["x"] > done["x"] + done["w"] - 1 and tiles[4]["w"] > done["w"] * 1.8,
+          "Recent progress sits beside Sticking points, with Coming next across the width below")
+    check(len({t["bg"] for t in tiles}) >= 3, f"the panels are told apart by gentle tints ({[t['bg'] for t in tiles]})")
+    lead_w = pg.evaluate("() => getComputedStyle(document.querySelector('#briefing-slot .br-lead p')).fontWeight")
+    check(int(lead_w) < 600, f"the lead isn't bold now that it has a title (weight {lead_w})")
+    check(pg.locator("#briefing-slot details").count() == 0, "Big picture is always shown, not folded away")
+    big = pg.locator("#briefing-slot .br-big")
+    ctx_txt = big.inner_text()
+    labels = big.locator(".br-k").all_inner_texts()
+    check(labels == ["Scientific goal", "Current milestone"] and big.locator("ul").count() == 0
+          and "fair bar" in ctx_txt and "subgoal" not in ctx_txt.lower(),
+          f"Big picture gives the Scientific goal, then the Current milestone, and nothing about the teams ({labels}, {ctx_txt[:120]!r})")
+    nx_txt = pg.locator("#briefing-slot .br-next").inner_text()
+    check("Team 1" in nx_txt and "Team 2" in nx_txt, f"Coming next says what each team does now and next ({nx_txt[-160:]!r})")
+    pg.locator("#briefing-slot .briefing").screenshot(path=str(out / "project-brief.png"))
+    # Briefs saved before the Big picture was cut down still list each team's work there
+    legacy = pg.evaluate("""() => {
       const saved = BR.brief.text;
       BR.brief.text = 'Lead.\\n\\n### Big picture\\n**Current milestone:** [M1](#M1) sets a bar.\\n\\n**Current subgoal (Team 1):** Check leakage.\\n\\n**Subgoal progress (Team 1):** Ran seed 1.\\n\\n**Current work:** Ran seed 2.\\n\\n### Recent progress\\n- Done.';
       renderBriefing();
-      const txt = document.querySelector('#br-ctx').innerText;
+      const big = document.querySelector('#briefing-slot .br-big').innerText;
+      const heads = [...document.querySelectorAll('#briefing-slot .br-h')].map(h => h.textContent);
+      BR.brief.text = 'Lead.\\n\\n### Recent progress\\n- Done.';   // older still: no Big picture at all
+      renderBriefing();
+      const fb = document.querySelector('#briefing-slot .br-big').innerText;
       BR.brief.text = saved;
       renderBriefing();
-      return txt;
+      return {big, heads, fb};
     }""")
-    at_leg = [legacy_up.find(x) for x in ("Scientific goal:", "Current milestone:")]
-    check(-1 not in at_leg and at_leg == sorted(at_leg) and "sets a bar" in legacy_up
+    legacy_up, fb = legacy["big"], legacy["fb"]
+    at_leg = [legacy_up.find(x) for x in ("Scientific goal", "Current milestone")]
+    check(-1 not in at_leg and at_leg == sorted(at_leg) and "sets a bar" in legacy_up and "Recent progress" in legacy["heads"]
           and not any(x in legacy_up for x in ("Check leakage", "seed 1", "seed 2")),
-          f"older briefs gain the Scientific goal and lose the teams' paragraphs ({legacy_up!r})")
+          f"older briefs gain the Scientific goal, and lose the teams' paragraphs ({legacy!r})")
     at = [fb.find(x) for x in ("Scientific goal", "Current milestone")]
     check(-1 not in at and at == sorted(at) and re.search(r"milestone \d of \d", fb) and "Refresh" in fb and "subgoal" not in fb.lower(),
           f"until the brief's model writes it, the record fallback gives the goal and the milestone ({fb!r})")
-    pg.click("#br-ctx > summary")
     pg.click("#briefing-slot [data-ask='briefing']")
     check("About the Project Brief" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
           "Ask Advisor on Project Brief attaches the brief to the Advisor")
