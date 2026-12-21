@@ -127,6 +127,8 @@ def review_tab(stopped=None):
     with tempfile.TemporaryDirectory(prefix="sloop-chrome-") as profile:
         cmd = [sys.executable, "-I", "-S", "-c", _PIPE, chrome, "--headless=new", "--remote-debugging-pipe",
                "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check", "--disable-sync",
+               # a throwaway profile needs no keychain: without these, macOS asks for one (and Linux for a wallet)
+               "--use-mock-keychain", "--password-store=basic",
                "--disable-background-networking", "--disable-extensions", "--disable-component-update",
                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                "--proxy-server=http://127.0.0.1:0", "--proxy-bypass-list=<-loopback>",
