@@ -750,7 +750,7 @@ dialog.wide{width:min(860px,95vw)}
 .s-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
 .s-snip{font-size:12.5px;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
-#settings-dlg{width:min(720px,94vw)}
+#settings-dlg{width:min(720px,94vw);overflow-x:hidden}
 .set-group-head{margin:10px 0 4px;padding-top:6px;border-top:1px solid var(--rule)}
 .set-group-head:first-child{margin-top:0;padding-top:0;border-top:none}
 .set-group-head h4{margin:0 0 4px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--soft)}
@@ -759,7 +759,10 @@ dialog.wide{width:min(860px,95vw)}
 .set-role-row .mpick{flex:none;flex-direction:row;align-items:center;flex-wrap:nowrap;gap:6px}
 .set-role-row select.msel{width:195px;max-width:195px}
 .set-role-row select.msel-eff{width:100px;max-width:100px}
-.settings-body{display:flex;flex-direction:column;gap:10px;max-height:58vh;overflow-y:auto;margin:10px 0;padding-right:4px}
+.settings-body{display:flex;flex-direction:column;gap:10px;max-height:58vh;overflow-y:auto;overflow-x:hidden;margin:10px 0;padding-right:4px}
+/* never wider than the dialog, so it never scrolls sideways (the window's scroll bar takes its width from here) */
+.settings-body select,.settings-body input{max-width:100%}
+#settings-path code{overflow-wrap:anywhere}
 .set-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 0;border-bottom:1px solid var(--rule)}
 .set-row > span:not(.mpick){display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
 .set-row input[type="number"]{width:84px;padding:4px 7px;border:1px solid var(--rule);border-radius:6px;background:var(--sheet);color:var(--ink)}

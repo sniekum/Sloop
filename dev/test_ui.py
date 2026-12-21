@@ -1043,6 +1043,9 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
       });
     }""")
     check(bool_ok, "Settings boolean rows stack bold heading cleanly above its description text")
+    side = pg.evaluate("""() => ['#settings-dlg', '#settings-body'].map(q => {
+      const e = document.querySelector(q); return [getComputedStyle(e).overflowX, e.scrollWidth <= e.clientWidth]; })""")
+    check(all(o == "hidden" and fits for o, fits in side), f"Settings never scrolls sideways ({side})")
     # Changing a role model in Settings updates its paired effort picker without saving on Cancel
     pg.select_option("#settings-dlg select[data-model-key='CODER_MODEL']", "claude:opus")
     pg.wait_for_selector("#settings-dlg select[data-effort-key='CODER_MODEL']", timeout=5000)
