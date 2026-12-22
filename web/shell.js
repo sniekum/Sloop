@@ -158,6 +158,16 @@ document.addEventListener("click", async (e) => {
     if (r.ok) toast(r.msg || "Done"); else { b.disabled = false; tell("Nothing was chosen", `<p>${esc(r.msg)}</p>`); }
     return; }
   if (d.revRetry) { const r = await runCmd("review_retry", [d.revRetry]); toast(r.ok ? "Retrying review" : "Couldn't retry"); return; }
+  if (d.refactorAcceptBaseline && await ask({
+    title: "Accept baseline with known pre-existing failures?",
+    body: "<p>Sloop will move straight to refactor planning using the recorded inspection reports without re-running the baseline. Post-refactor validation will still require <strong>zero new failures</strong> compared to this baseline.</p>",
+    ok: "Accept & continue",
+  })) {
+    const r = await runCmd("refactor_accept_baseline");
+    toast(r.ok ? "Baseline accepted; moving to planning" : "Couldn't accept baseline");
+    if (!r.ok) tell("Couldn't accept baseline", `<p>${esc(r.msg)}</p>`);
+    return;
+  }
   if (d.revRespawn && await ask({title: "Restart agent and retry review?", body: "<p>Closes the reviewer's pane, starts a fresh process, and re-runs this review.</p>", ok: "Restart & retry"})) {
     const r = await runCmd("review_respawn", [d.revRespawn]); toast(r.ok ? "Restarting & retrying" : "Couldn't restart"); return; }
   if (d.revSkip && await ask({title: "Proceed single-reviewed once?", body: "<p>The step or checkpoint will continue without this reviewer's sign-off and will be marked <strong>Single-reviewed</strong> in the Research Feed and run health telemetry.</p>", ok: "Proceed single-reviewed", danger: true})) {

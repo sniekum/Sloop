@@ -207,7 +207,8 @@ def enrich_refactor_progress(repo, state):
 class RefactorMixin:
     def cleanup_view(self):
         cl = self.st.get("code_cleanup")
-        return {k: v for k, v in cl.items() if k not in ("inspections", "plan", "feedback", "protected")} if cl else None
+        hide = ("inspections", "pending_inspections", "plan", "feedback", "protected")
+        return {k: v for k, v in cl.items() if k not in hide} if cl else None
 
     def wants_refactor(self):
         cl = self.st.get("code_cleanup") or {}
@@ -464,9 +465,64 @@ class RefactorMixin:
             _require(v == "STEP_DONE" and checked_head(self.team_dir(tid), self.team(tid)["branch"]) == cl["base"],
                      f"check {tid}'s read-only inspection")
         if not tests_passed(reports[0][1], cl["base"]):
-            cl["baseline_retry"] = cl.get("baseline_retry", 0) + 1
+            with self.lock:
+                cl["baseline_retry"] = cl.get("baseline_retry", 0) + 1
+                cl["pending_inspections"] = [r for _, r in reports]
+                self.save()
             raise ValueError(BASELINE_ERROR)
-        self.refactor_advance("plan", inspections=[r for _, r in reports])
+        with self.lock:
+            cl.pop("pending_inspections", None)
+        self.refactor_advance("plan", inspections=[r for _, r in reports], baseline_accepted=False)
+
+    def load_inspect_reports(self, cl):
+        """Return all teams' completed read-only inspection reports from memory or saved files."""
+        teams = list(cl.get("teams") or [])
+        _require(bool(teams), "no refactor teams recorded")
+        pending = cl.get("pending_inspections")
+        if isinstance(pending, list) and len(pending) == len(teams) and all(isinstance(x, str) and x.strip() for x in pending):
+            return pending
+        folder = self.refactor_dir()
+        attempt = max(0, int(cl.get("baseline_retry") or 1) - 1)
+        out = []
+        for tid in teams:
+            names = []
+            if tid == cfg.LEAD and attempt:
+                names.extend([f"inspect-{tid}-retry{attempt}-result.md", f"inspect-{tid}-retry{attempt}.md"])
+            names.extend([f"inspect-{tid}-result.md", f"inspect-{tid}.md"])
+            found = None
+            for base_dir in (folder, self.team_dir(tid) / cfg.LOOP / "refactor"):
+                for nm in names:
+                    p = base_dir / nm
+                    if p.is_file():
+                        txt = read_text(p)
+                        lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+                        if lines and lines[-1] == "STATUS: STEP_DONE":
+                            found = txt
+                            break
+                if found is not None:
+                    break
+            _require(found is not None, f"missing completed inspection report for {tid}")
+            out.append(found)
+        return out
+
+    def accept_refactor_baseline(self):
+        """Accept a baseline with documented pre-existing failures and advance straight to planning."""
+        cl = self.st.get("code_cleanup") or {}
+        _require(cl.get("mode") == "refactor" and cl.get("stage") == "inspect" and cl.get("error") == BASELINE_ERROR,
+                 "no unverified refactor baseline is waiting for approval")
+        for tid in cl.get("teams") or []:
+            _require(checked_head(self.team_dir(tid), self.team(tid)["branch"]) == cl["base"],
+                     f"check {tid}'s read-only worktree before accepting the baseline")
+        reports = self.load_inspect_reports(cl)
+        with self.lock:
+            cl.pop("error", None)
+            cl.pop("pending_inspections", None)
+            self.st["paused"] = False
+            self.st["code_cleanup"].update(stage="plan", inspections=reports, baseline_accepted=True)
+            self.save()
+        self.recheck.set()
+        self.ev("Human accepted baseline with known pre-existing failures; moving to refactor planning.")
+        return "Accepted baseline with known pre-existing failures; moving to refactor planning."
 
     def refactor_plan(self, cl):
         task = (f"Read-only. Read the research notebook and current plan, then use these independent inspections "
@@ -515,8 +571,15 @@ class RefactorMixin:
                 "and safe, otherwise VERDICT: CHANGES. ")
         jobs = []
         for role in cfg.REVIEW_ROLES:
+            known_note = (
+                " The human accepted the pre-refactor baseline's documented pre-existing failures; verify zero new "
+                "failures or regressions against the lead inspection report (do not reject solely for those "
+                "documented pre-existing failures)."
+                if cl.get("baseline_accepted") else ""
+            )
             focus = ("Check behavior, callers, reproduction commands, test results against the agreed baseline "
                      "(do not reject for documented exclusions of multi-hour experiment suites), and unchanged evidence."
+                     + known_note
                      if role == "bugs" else
                      "Judge cohesion, duplication, interfaces, maintainability and whether the design improved.")
             jobs.append((self.refactor_task, f"{tid}.{role}", f"{label}-{role}", task + focus, "VERDICT"))
@@ -574,13 +637,21 @@ class RefactorMixin:
         label = f"integrated-{cl['attempt']}"
         correction = (f"Address this feedback only within the plan's owned paths, then commit: {cl['feedback']}"
                       if cl.get("feedback") else "No more edits. Check the integrated result.")
+        allow_baseline = bool(cl.get("baseline_accepted"))
+        verdict_rule = (
+            "The human accepted the pre-refactor baseline with its documented pre-existing failures. Compare every "
+            "failure and broken link against the lead inspection report: include a separate line "
+            "TESTS: NO_NEW_FAILURES <full Git HEAD> (or TESTS: PASS <full Git HEAD> if all pass) ONLY if there are "
+            "zero new failures and every remaining failure matches a documented pre-existing baseline failure."
+            if allow_baseline else
+            "Include a separate line TESTS: PASS <full Git HEAD> only if all required checks pass."
+        )
         task = (f"{correction}\nPlan:\n{cl['plan']}\nVerified baseline:\n{cl['inspections'][0]}\n"
                 "Re-run the exact verification baseline suite recorded in the lead inspection report on the "
                 "integrated commit (do not add heavy/slow experiment suites that were documented as excluded). "
                 "Include exact commands, counts and logs. "
-                "Trace callers and evidence, report remaining risks and skipped work. Include a separate line "
-                "TESTS: PASS <full Git HEAD> only if all required checks pass. Replace the placeholder with the "
-                "actual commit hash. End with STATUS: DIRECTIVE_DONE on success.")
+                f"Trace callers and evidence, report remaining risks and skipped work. {verdict_rule} "
+                "Replace the placeholder with the actual commit hash. End with STATUS: DIRECTIVE_DONE on success.")
         status, report = self.refactor_task("t1.coder", label, task)
         wd = self.team_dir(cfg.LEAD)
         head = checked_head(wd, self.team(cfg.LEAD)["branch"])
@@ -590,8 +661,11 @@ class RefactorMixin:
         feedback = self.refactor_reviews(cl, cfg.LEAD, label, cl["base"], head,
                                          "Check the whole integrated result against the original goals.\n"
                                          + cl["inspections"][0] + "\n" + report)
-        if status != "DIRECTIVE_DONE" or not tests_passed(report, head):
-            feedback += "\nResolve test failures and verify the full suite."
+        if status != "DIRECTIVE_DONE" or not tests_passed(report, head, allow_baseline=allow_baseline):
+            feedback += (
+                "\nResolve any new regressions and verify zero new failures against the accepted baseline."
+                if allow_baseline else "\nResolve test failures and verify the full suite."
+            )
         if feedback:
             self.refactor_advance("validate", tip=head, feedback=feedback, attempt=cl["attempt"] + 1)
             _require(cl["attempt"] <= cl["limit"], "integrated checks still fail. Review before resuming")
@@ -621,7 +695,7 @@ class RefactorMixin:
             self.st.update(sessions)
             self.swap_sessions()
             cl.update(stage="complete", reports=rel(self.refactor_dir(), self.repo))
-            for key in ("waves", "plan", "inspections", "feedback", "protected", "reviewed_heads"):
+            for key in ("waves", "plan", "inspections", "pending_inspections", "baseline_accepted", "feedback", "protected", "reviewed_heads"):
                 cl.pop(key, None)
             self.st["checkpoint"].update(stage="reviews", stage_started=time.time())
             self.save()
@@ -680,5 +754,7 @@ def retire_worktree(repo, wd, branch, tip, reports):
     return True
 
 
-def tests_passed(report, head):
-    return [line.strip() for line in report.splitlines() if line.startswith("TESTS:")] == [f"TESTS: PASS {head}"]
+def tests_passed(report, head, allow_baseline=False):
+    lines = [line.strip() for line in report.splitlines() if line.startswith("TESTS:")]
+    allowed = [f"TESTS: PASS {head}"] + ([f"TESTS: NO_NEW_FAILURES {head}"] if allow_baseline else [])
+    return len(lines) == 1 and lines[0] in allowed

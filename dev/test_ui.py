@@ -1834,6 +1834,9 @@ def refactor_wait_checks(pg):
         box.innerHTML = refactorBanner(s);
         const bar = box.querySelector('[role="progressbar"]');
         return {title: headerState()[0], text: box.textContent, value: Number(bar.getAttribute("aria-valuenow")),
+          active: !!box.querySelector(".refactor-bar .current.active"),
+          pulse: !!box.querySelector(".dot.rf-pulse"),
+          acceptBtn: !!box.querySelector("[data-refactor-accept-baseline]"),
           viewLog: [...box.querySelectorAll("[data-cp-report]")].some(b => b.textContent === "View log"),
           bad: !!box.querySelector(".note.bad"), report: box.querySelector(".note [data-cp-report]")?.dataset.cpReport};
       };
@@ -1859,7 +1862,13 @@ def refactor_wait_checks(pg):
         delete c.error; delete c.baseline_report;
         s.paused = false; t.wait = null;
         c.stage = "inspect";
+        s.teams = [
+          {id: "t1", agents: {coder: ["inspect-t1", 16], bugs: ["idle", 17], science: ["idle", 17]}},
+          {id: "t2", agents: {coder: ["idle", 9], bugs: ["idle", 17], science: ["idle", 17]}},
+          {id: "t3", agents: {coder: ["idle", 9], bugs: ["idle", 17], science: ["idle", 17]}},
+        ];
         const inspect = render();
+        s.teams = [t];
         c.waves = [{}, {}];
         const stages = ["plan", "prepare", "implement", "integrate", "validate", "publish", "complete"]
           .map((stage, i) => { c.stage = stage; c.wave = i < 3 ? 0 : i === 3 ? 1 : 2; return render(); });
@@ -1881,11 +1890,15 @@ def refactor_wait_checks(pg):
     blocked = result["blocked"]
     check(blocked["bad"] and blocked["title"] == "Refactor paused" and "Resume" in blocked["text"]
           and blocked["report"] == "inspect-t1-result.md" and "retry this stage" in blocked["text"]
+          and blocked["acceptBtn"] and not result["pause"]["acceptBtn"]
           and result["pause"]["title"] == "Paused" and "Resume" in result["pause"]["text"]
           and "Free up space" in result["disk"]["text"] and "Requests" in result["question"]["text"]
           and "retry the review" in result["review"]["text"]
+          and all(not result[k]["active"] for k in ("blocked", "pause", "question", "review"))
+          and result["inspect"]["active"] and result["inspect"]["pulse"]
+          and "2 of 3 teams done" in result["inspect"]["text"] and "Team 1 working (16m)" in result["inspect"]["text"]
           and all("No action needed" not in result[k]["text"] for k in ("blocked", "pause", "disk", "question", "review")),
-          "actual pauses, questions and reviews give the right next action")
+          "actual pauses, questions and reviews give the right next action, and active stages show live team progress")
     stages = result["stages"]
     check([item["value"] for item in stages] == [1, 2, 2, 2.5, 3, 4, 5]
           and stages[2]["title"] == "Code refactoring" and "Wave 2 of 2" in stages[3]["text"]

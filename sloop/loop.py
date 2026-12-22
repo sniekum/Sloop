@@ -3898,6 +3898,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 yield ok("A checkpoint will run after the teams' current steps.")
             elif cmd == "cleanup":  # cleanup <json {size, others, note, after}>: a code cleanup, planned at a checkpoint now
                 yield ok(self.ask_cleanup(json.loads(" ".join(args)) if args else {}))
+            elif cmd == "refactor_accept_baseline":
+                yield ok(self.accept_refactor_baseline())
             elif cmd == "cleanup_dismiss":  # "Not now" on a suggested cleanup: ask again once the code grows from here
                 with self.lock:
                     sug = self.st.get("cleanup_suggest")

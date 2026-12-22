@@ -316,6 +316,53 @@ class RefactorTests(unittest.TestCase):
             refactor_agent_name("circuit-hyp", "rf68-20261212-1000", "t1.science"),
         )
 
+    def test_accept_refactor_baseline_advances_to_plan_and_enforces_no_new_failures(self):
+        # tests_passed accepts NO_NEW_FAILURES only when allow_baseline=True
+        self.assertFalse(tests_passed(f"TESTS: NO_NEW_FAILURES {self.base}", self.base))
+        self.assertTrue(tests_passed(f"TESTS: NO_NEW_FAILURES {self.base}", self.base, allow_baseline=True))
+        self.assertTrue(tests_passed(f"TESTS: PASS {self.base}", self.base, allow_baseline=True))
+        self.assertFalse(tests_passed(f"TESTS: FAIL\nTESTS: NO_NEW_FAILURES {self.base}", self.base, allow_baseline=True))
+        self.assertFalse(tests_passed("TESTS: NO_NEW_FAILURES wrongsha", self.base, allow_baseline=True))
+
+        # accept_refactor_baseline loads saved reports from disk (even if pending_inspections wasn't cached)
+        loop = self.seed(False)
+        loop.prepare_files()
+        loop.st["checkpoint"] = {"id": 68, "stage": "refactor"}
+        loop.st["paused"] = True
+        loop.st["code_cleanup"] = {
+            "mode": "refactor", "stage": "inspect", "base": self.base, "tip": self.base,
+            "teams": ["t1", "t2"], "baseline_retry": 1, "error": BASELINE_ERROR,
+        }
+        rdir = loop.refactor_dir()
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "inspect-t1.md").write_text("Pre-existing failures documented.\nSTATUS: STEP_DONE\n")
+        (rdir / "inspect-t2.md").write_text("Slice 2 audit complete.\nSTATUS: STEP_DONE\n")
+        with patch.object(loop, "team_dir", return_value=self.repo), \
+             patch.object(loop, "team", return_value={"branch": "main"}):
+            msg = loop.accept_refactor_baseline()
+        self.assertIn("Accepted baseline", msg)
+        cl = loop.st["code_cleanup"]
+        self.assertEqual(cl["stage"], "plan")
+        self.assertTrue(cl["baseline_accepted"])
+        self.assertNotIn("error", cl)
+        self.assertFalse(loop.st["paused"])
+        self.assertEqual(len(cl["inspections"]), 2)
+        self.assertIn("Pre-existing failures documented", cl["inspections"][0])
+
+        # Verify refactor_validate asks for NO_NEW_FAILURES and accepts it when baseline_accepted=True
+        cl.update(stage="validate", plan="Plan text", waves=[{"t1": {"paths": ["a.py"], "task": "clean"}}], attempt=1)
+        seen_validate = {}
+        def fake_val_task(aid, name, task, key="STATUS"):
+            seen_validate["task"] = task
+            return "DIRECTIVE_DONE", f"Verified zero new failures.\nTESTS: NO_NEW_FAILURES {self.base}\nSTATUS: DIRECTIVE_DONE\n"
+        with patch.object(loop, "refactor_task", side_effect=fake_val_task), \
+             patch.object(loop, "team_dir", return_value=self.repo), \
+             patch.object(loop, "team", return_value={"branch": "main"}), \
+             patch.object(loop, "refactor_reviews", return_value=""):
+            loop.refactor_validate(cl)
+        self.assertIn("TESTS: NO_NEW_FAILURES", seen_validate["task"])
+        self.assertEqual(cl["stage"], "publish")
+
 
 if __name__ == "__main__":
     unittest.main()

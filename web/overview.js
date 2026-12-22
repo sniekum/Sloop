@@ -264,8 +264,11 @@ function refactorNotice(s, wait) {
     const reason = c.baseline_report
       ? `Sloop could not verify the baseline. <button class="link" data-cp-report="${esc(c.baseline_report)}">View inspection report</button>`
       : esc(c.error);
+    const acceptBtn = c.baseline_report
+      ? `<div class="row" style="margin-top:8px"><button type="button" class="primary" data-refactor-accept-baseline="1">Accept baseline with known failures &amp; continue</button></div>`
+      : "";
     return `<div class="note bad"><strong>Refactor paused.</strong> ${reason}</div>
-      <div>${c.baseline_report ? "Check the missing or failing tests" : "Resolve the issue"}, then choose <strong>Resume</strong> to retry this stage.</div>`;
+      <div>${c.baseline_report ? "Check the missing or failing tests, then choose <strong>Resume</strong> to retry this stage—or accept these documented pre-existing failures to proceed (validation will still enforce zero new regressions)." : "Resolve the issue, then choose <strong>Resume</strong> to retry this stage."}</div>${acceptBtn}`;
   }
   if (s.review_errors?.length) return '<div class="note bad">A review needs attention. Check the output in <strong>Requests</strong> below and retry the review.</div>';
   if (s.teams?.some(t => t.error)) return '<div class="note bad">A team stopped. Follow the steps in <strong>Requests</strong> below before resuming.</div>';
@@ -276,22 +279,52 @@ function refactorNotice(s, wait) {
   return wait ? '<div class="job-status"><strong>No action needed now.</strong> Sloop is monitoring the job and will review the results when it finishes.</div>' : "";
 }
 
+function refactorActiveWorkers(s) {
+  const c = s.cleanup?.now || {};
+  const parts = [];
+  const [pa, pm] = s.planner || [];
+  if (pa && pa !== "idle") parts.push(`Lead architect working${pm ? ` (${pm}m)` : ""}`);
+  const teams = s.teams || [];
+  const workingTeams = [];
+  for (const t of teams) {
+    const entries = Object.entries(t.agents || {}).filter(([, v]) => v && v[0] && v[0] !== "idle");
+    if (!entries.length) continue;
+    const revOnly = entries.every(([r]) => r !== "coder");
+    const mins = Math.max(...entries.map(([, v]) => Number(v[1]) || 0));
+    const verb = revOnly ? "reviewing" : c.stage === "validate" ? "testing" : "working";
+    workingTeams.push(`${teamName(t.id)} ${verb}${mins ? ` (${mins}m)` : ""}`);
+  }
+  if (c.stage === "inspect" && teams.length > 1 && workingTeams.length && workingTeams.length < teams.length) {
+    const done = teams.length - workingTeams.length;
+    parts.push(`${done} of ${teams.length} teams done`);
+  }
+  parts.push(...workingTeams);
+  return parts.join(" · ");
+}
+
 function refactorBanner(s) {
   const c = s.cleanup.now, wait = refactorWait(s);
   const {index, fraction, detail} = refactorStage(c);
   const n = refactorStages.length;
   const stage = index === n ? "Complete" : `Stage ${index + 1} of ${n}`;
   const description = [stage, refactorStages[index], fraction ? detail : ""].filter(Boolean).join(" · ");
+  const held = !!(c.error || s.paused || s.starting || s.stopping || s.phase === "done" || c.stage === "complete"
+    || s.pending?.length || s.blocked?.length || s.review_errors?.length || s.teams?.some(t => t.error));
+  const active = !held;
   const bars = refactorStages.map((name, i) => {
-    const cls = i < index ? "done" : i === index ? "current" : "";
+    const cls = i < index ? "done" : i === index ? (active ? "current active" : "current") : "";
     return `<span class="${cls}">${name}</span>`;
   }).join("");
+  const live = active && !wait?.baseline ? refactorActiveWorkers(s) : "";
+  const statusRow = !wait?.baseline && !c.error && !s.paused
+    ? `<div class="refactor-live"><span class="refactor-live-l">${active ? `<span class="dot working rf-pulse" aria-hidden="true"></span>` : ""}<span>${esc(detail)}${active ? "…" : ""}</span></span>${live ? `<span class="hint">${esc(live)}</span>` : ""}</div>`
+    : "";
   return `<div class="banner refactor">
     <div class="job-top"><strong>Refactor progress</strong><span class="hint">${stage}</span></div>
     <div class="refactor-bar" role="progressbar" aria-label="Refactor progress" aria-valuemin="0"
       aria-valuemax="${n}" aria-valuenow="${index + fraction}" aria-valuetext="${esc(description)}"
       style="--merged:${fraction * 100}%">${bars}</div>
-    ${!wait?.baseline && !c.error && !s.paused ? `<div>${esc(detail)}</div>` : ""}
+    ${statusRow}
     ${wait ? refactorJob(wait) : ""}
     ${refactorNotice(s, wait)}</div>`;
 }
