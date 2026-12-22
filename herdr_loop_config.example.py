@@ -109,6 +109,7 @@ SHARE_INTO_TEAMS = ["data", "datasets", ".venv*", "venv*", "models"]
 # CLEANUP_GROWTH = 0.5
 # CLEANUP_MIN_LINES = 2000
 # CLEANUP_STEPS = {"light": 2, "thorough": 4}
+# CLEANUP_BASELINE_MAX_MIN = 20      # target max minutes for pre/post-refactor verification suites (0 = unlimited)
 
 # Opt-in: run step and checkpoint reviewers via stateless headless CLI calls (codex exec / claude -p / agy -p)
 # instead of persistent herdr terminal panes.

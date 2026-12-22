@@ -11,7 +11,7 @@ from test_record import Run, setup_code, jsonl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sloop.refactor import parse_waves, check_scope, checked_head, tests_passed, retire_worktree
-from sloop.refactor import BASELINE_ERROR, enrich_refactor_progress, test_progress as read_progress
+from sloop.refactor import BASELINE_ERROR, baseline_budget_guidance, enrich_refactor_progress, refactor_agent_name, test_progress as read_progress
 from sloop.cli import base_state
 from sloop.loop import Loop
 from sloop.util import Paths, save_json
@@ -273,6 +273,48 @@ class RefactorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "branch moved"):
             loop.refactor_publish(dict(base=self.base, tip=self.base))
         self.assertEqual(self.r.git("rev-parse", "HEAD"), head)
+
+    def test_baseline_budget_guidance_bounds_heavy_suites(self):
+        bounded = baseline_budget_guidance(20)
+        self.assertIn("~20 minutes", bounded)
+        self.assertIn("NEEDS_HUMAN", bounded)
+        self.assertIn("TESTS: PASS <full Git HEAD>", bounded)
+        self.assertNotIn("including slow and golden checks", bounded)
+        unlimited = baseline_budget_guidance(0)
+        self.assertNotIn("Target at most", unlimited)
+        self.assertIn("bounded behavioral verification baseline", unlimited)
+        # Verify inspect prompt passes bounded guidance to lead team only
+        loop = self.seed(False)
+        loop.prepare_files()
+        cl = dict(base=self.base, teams=["t1", "t2"])
+        seen = {}
+        def fake_task(aid, name, task, key="STATUS"):
+            seen[aid] = task
+            return "STEP_DONE", f"TESTS: PASS {self.base}\n"
+        with patch.object(loop, "refactor_task", side_effect=fake_task), \
+             patch.object(loop, "parallel", side_effect=lambda jobs: [fn(*a) for fn, *a in jobs]), \
+             patch.object(loop, "team_dir", return_value=self.repo), \
+             patch.object(loop, "team", return_value={"branch": "main"}), \
+             patch.object(loop, "refactor_advance"):
+            loop.refactor_inspect(cl)
+        self.assertIn("bounded behavioral verification baseline", seen["t1.coder"])
+        self.assertIn("NEEDS_HUMAN", seen["t1.coder"])
+        self.assertNotIn("TESTS: PASS", seen["t2.coder"])
+
+    def test_refactor_agent_name_fits_herdr_32_char_limit(self):
+        import re
+        pat = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+        names = set()
+        for prefix in ("circuit-hyp", "very-long-project-name-20", "123numeric", ""):
+            for tok in ("rf68-20261212-0939", "rf999-20261231-2359"):
+                for aid in ("planner", "t1.coder", "t1.bugs", "t8.science"):
+                    nm = refactor_agent_name(prefix, tok, aid)
+                    self.assertRegex(nm, pat, f"invalid herdr agent name: {nm!r}")
+                    names.add((prefix, tok, aid, nm))
+        self.assertNotEqual(
+            refactor_agent_name("circuit-hyp", "rf68-20261212-0939", "t1.science"),
+            refactor_agent_name("circuit-hyp", "rf68-20261212-1000", "t1.science"),
+        )
 
 
 if __name__ == "__main__":

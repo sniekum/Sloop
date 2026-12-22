@@ -74,6 +74,7 @@ CLEANUP_SUGGEST = True             # suggest a code cleanup in Requests when a m
 CLEANUP_GROWTH = 0.5               # ... by this fraction since the last cleanup (or the run's start)
 CLEANUP_MIN_LINES = 2000           # never suggest one for less code than this
 CLEANUP_STEPS = {"light": 2, "thorough": 4}  # single-team steps, or maximum waves in a thorough refactor
+CLEANUP_BASELINE_MAX_MIN = 20      # target max minutes for pre/post-refactor verification suites (0 = unlimited)
 RESET_AT_CHECKPOINT = False        # legacy: force hard context clear on all team roles at every checkpoint
 PLANNER_COMPACT_CHECKPOINTS = 8    # soft-compact planner every N checkpoints where supported (0 = off)
 PLANNER_RESET_CHECKPOINTS = 16     # hard-reset planner every N checkpoints (0 = off)
@@ -318,6 +319,7 @@ EDITABLE_KEYS = (
     "ISOLATE_LEAD_TEAM",
     "TEAM_LOCAL_REPLAN",
     "CLEANUP_SUGGEST",
+    "CLEANUP_BASELINE_MAX_MIN",
     "SHARE_INTO_TEAMS",
     "TYPING_HOLD_SEC",
     "TURN_NOTIFY_MIN",
@@ -1403,6 +1405,7 @@ def _coerce_setting(key: str, val):
             "REVIEWER_RESET_TURNS": (0, 100),
             "TYPING_HOLD_SEC": (5, 600),
             "TURN_NOTIFY_MIN": (5, 720),
+            "CLEANUP_BASELINE_MAX_MIN": (0, 480),
             "DISK_WARN_FREE_GB": (0, 2000),
             "DISK_PAUSE_FREE_GB": (0, 500),
             "DISK_SPIKE_GB": (0, 500),

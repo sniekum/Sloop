@@ -5,6 +5,7 @@ commit can publish the combined result. The checkpoint phase, wave and task repo
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -20,6 +21,21 @@ from .util import Paths, new_health, parse_wait_for, read_text, rel, strip_marke
 
 TITLES = {"planner": "Lead architect", "coder": "Refactoring engineer",
           "bugs": "Correctness reviewer", "science": "Architecture reviewer"}
+
+
+def refactor_agent_name(prefix, token, aid):
+    """Build a unique herdr-valid agent name (^[a-z][a-z0-9_-]{0,31}$)."""
+    suffix = re.sub(r"[^a-z0-9_-]+", "-", str(aid or "agent").lower().replace(".", "-")).strip("-_")[:10] or "agent"
+    m = re.match(r"^(rf\d+)", str(token or "").lower())
+    rf_part = (m.group(1) if m else "rf")[:6]
+    digest = hashlib.sha1(f"{prefix}:{token}".encode("utf-8")).hexdigest()[:4]
+    short_tok = f"{rf_part}{digest}"
+    clean_pfx = re.sub(r"[^a-z0-9_-]+", "-", str(prefix or "").lower()).strip("-_")
+    if not clean_pfx or not ("a" <= clean_pfx[0] <= "z"):
+        clean_pfx = "p" + clean_pfx
+    budget = 32 - len(short_tok) - len(suffix) - 2
+    pfx = clean_pfx[:max(1, budget)].rstrip("-_") or "p"
+    return f"{pfx}-{short_tok}-{suffix}"[:32]
 
 
 def _require(ok, why):
@@ -142,6 +158,31 @@ def test_progress(repo, log):
 BASELINE_ERROR = "baseline tests are unverified. Check the lead inspection report before retrying"
 
 
+def baseline_budget_guidance(max_min=None):
+    """Prompt guidance keeping pre-refactor baselines focused on fast behavioral equivalence checks."""
+    budget = cfg.CLEANUP_BASELINE_MAX_MIN if max_min is None else max_min
+    budget = max(0, int(budget or 0))
+    base = (
+        " Establish a bounded behavioral verification baseline before any edits: run fast unit/integration tests, "
+        "import/CLI entry-point checks, and small deterministic golden checks (parallelizing workers where safe, "
+        "e.g. pytest -n auto if installed). Honor any baseline command specified in .herdr-loop/NOTES.md or the "
+        "human's request. Do not blindly run multi-hour full-model training, heavy GPU/experiment sweeps, or slow "
+        "integration suites unless explicitly requested."
+    )
+    if budget:
+        base += (
+            f" Target at most ~{budget} minutes total for the baseline suite; exclude heavier suites and list them "
+            f"with reasons, or if a suite expected to exceed ~{budget} minutes is essential and not already "
+            "authorized, ask via NEEDS_HUMAN with fast vs. full options and rough runtimes before launching it."
+        )
+    base += (
+        " Record exact commands, counts, excluded heavy suites (and why), and log paths so post-refactor "
+        "validation re-runs the exact same suite. Add a separate line TESTS: PASS <full Git HEAD> only if "
+        "verified. Replace the placeholder with the actual commit hash."
+    )
+    return base
+
+
 def enrich_refactor_progress(repo, state):
     """Load display details in the app, including for loops already running before an upgrade."""
     cl = (state.get("cleanup") or {}).get("now") or {}
@@ -261,7 +302,7 @@ class RefactorMixin:
             teams[tid] = team
             for role in (("planner",) if i == 1 else ()) + tuple(cfg.TEAM_ROLES):
                 aid = "planner" if role == "planner" else f"{tid}.{role}"
-                agents[aid] = dict(name=f"{self.st['prefix']}-{token}-{aid.replace('.', '-')}",
+                agents[aid] = dict(name=refactor_agent_name(self.st["prefix"], token, aid),
                                    role=role, team=None if role == "planner" else tid, workdir=team["workdir"],
                                    kind=self.role_spec(role)["kind"], fresh=True, turns=0, pane=None)
         with self.lock:
@@ -288,6 +329,17 @@ class RefactorMixin:
 
     def prepare_refactor_agents(self):
         cl = self.st["code_cleanup"]
+        # Heal any unstarted refactor agent names created before the 32-char herdr name limit fix.
+        fixed_names = False
+        with self.lock:
+            for aid, ast in self.st.get("agents", {}).items():
+                if ast.get("role") in TITLES and not ast.get("pane") and len(str(ast.get("name") or "")) > 32:
+                    ast["name"] = refactor_agent_name(self.st["prefix"], cl.get("token", ""), aid)
+                    if aid in self.agents:
+                        self.agents[aid].name = ast["name"]
+                    fixed_names = True
+            if fixed_names:
+                self.save()
         for tid in cl["teams"]:
             wd, branch = self.team_dir(tid), self.team(tid)["branch"]
             if not (wd / ".git").exists():
@@ -402,9 +454,7 @@ class RefactorMixin:
                     "of sorted tracked source files and trace their callers. Propose specific changes, owned paths, "
                     "dependencies, risks and tests. Do not edit any project file. End with STATUS: STEP_DONE.")
             if tid == cfg.LEAD:
-                task += (" Establish the full test baseline, including slow and golden checks, before any edits. "
-                         "Include commands, counts and log paths. Add a separate line TESTS: PASS <full Git HEAD> "
-                         "only if verified. Replace the placeholder with the actual commit hash.")
+                task += baseline_budget_guidance()
             suffix = f"-retry{cl['baseline_retry']}" if tid == cfg.LEAD and cl.get("baseline_retry") else ""
             if suffix:
                 task += " On this retry inspect the existing baseline reports and logs first. Never repeat a live job."
@@ -465,7 +515,8 @@ class RefactorMixin:
                 "and safe, otherwise VERDICT: CHANGES. ")
         jobs = []
         for role in cfg.REVIEW_ROLES:
-            focus = ("Check behavior, callers, reproduction commands, test results and unchanged evidence."
+            focus = ("Check behavior, callers, reproduction commands, test results against the agreed baseline "
+                     "(do not reject for documented exclusions of multi-hour experiment suites), and unchanged evidence."
                      if role == "bugs" else
                      "Judge cohesion, duplication, interfaces, maintainability and whether the design improved.")
             jobs.append((self.refactor_task, f"{tid}.{role}", f"{label}-{role}", task + focus, "VERDICT"))
@@ -524,7 +575,9 @@ class RefactorMixin:
         correction = (f"Address this feedback only within the plan's owned paths, then commit: {cl['feedback']}"
                       if cl.get("feedback") else "No more edits. Check the integrated result.")
         task = (f"{correction}\nPlan:\n{cl['plan']}\nVerified baseline:\n{cl['inspections'][0]}\n"
-                "Run the entire baseline suite on the integrated commit. Include exact commands, counts and logs. "
+                "Re-run the exact verification baseline suite recorded in the lead inspection report on the "
+                "integrated commit (do not add heavy/slow experiment suites that were documented as excluded). "
+                "Include exact commands, counts and logs. "
                 "Trace callers and evidence, report remaining risks and skipped work. Include a separate line "
                 "TESTS: PASS <full Git HEAD> only if all required checks pass. Replace the placeholder with the "
                 "actual commit hash. End with STATUS: DIRECTIVE_DONE on success.")

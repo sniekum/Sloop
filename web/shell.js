@@ -305,6 +305,7 @@ const SETTING_META = {
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],
   ISOLATE_LEAD_TEAM: ["Isolate Team 1 in worktree", "Keep your main checkout clean by giving Team 1 its own worktree too (new runs)"],
   CLEANUP_SUGGEST: ["Suggest code cleanups", "Ask in Requests whether to clean up the code when a milestone is done, or when the code has grown by half since the last cleanup"],
+  CLEANUP_BASELINE_MAX_MIN: ["Refactor baseline time budget (min)", "Target max minutes for pre/post-refactor verification suites; asks you before launching slower runs (0 = unlimited)"],
   TEAM_LOCAL_REPLAN: ["Local replan for finished teams", "Replan a finished team immediately while another team is on a long wait/turn"],
   SHARE_INTO_TEAMS: ["Shared folders / globs", "Comma-separated top-level folders or globs linked into team worktrees (e.g. data, .venv*, models)"],
   TYPING_HOLD_SEC: ["Terminal typing hold (sec)", "Pause loop tasks for an agent this long after you type in its terminal"],
