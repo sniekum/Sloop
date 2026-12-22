@@ -14,11 +14,13 @@ Coding agents can now run experiments for hours at a time. Left alone, a few thi
 - **You find out late.** A wrong turn or a crashed reviewer can go unnoticed until hours of work rest on it.
 
 Sloop is built around those problems:
-- **Structure.** A planner owns the direction and takes stock at regular checkpoints. Every step gets two reviews, one for bugs and one for the science, by default from different model families than the coder. Interactions between agents are structured via a data contract that is enforced via code.
-- **A record organized by scientific objects and evidence.** Results become *claims* with linked evidence. Claims add up to *findings*, and findings to *milestones*. Only a reviewer can mark a claim supported, never the agent that proposed it. The objective and milestones stay yours: the planner proposes changes, and you approve or reject them.
-- **Plain language explanations.** The brief, the milestones, the slides and the charts are written for someone who wasn't there, and a second model checks each one before you see it.
-- **Escalation to user.** If a reviewer crashes or says nothing usable, Sloop stops and asks you rather than treating silence as approval.
-- **Humans in the loop without babysitting it.** Questions arrive as short decision briefs with options and a recommendation. You can redirect the planner in a sentence, set standing rules, schedule a pause, or type straight into any agent's terminal.
+- **Structured research workflow.** You define the scientific objective and milestones (with concrete acceptance criteria), while a planner automatically derives subgoals and experimental designs at regular checkpoints.
+- **Evidence-backed scientific record.** Results become *claims* connected to clear evidence chains that roll up into *findings* and *milestones*, while the objective and milestones stay yours to approve or reject.
+- **Independent dual review.** Every step gets a bug review and a science review (by default from different model families than the coder), and only a reviewer can mark a claim supported, never the agent that proposed it.
+- **Code-enforced data contracts.** Structured handoffs between agents are enforced in code to prevent communication breakdown.
+- **Insight into agent activities and project state.** Auto-generated progress summaries, explanatory slides, data visualizations, and subgoal/claim-centric code inspection explain the work in plain language, each checked by a second model before you see it.
+- **Tools to manage, steer, and inspect agent orchestrators, teams, and swarms.** Questions arrive as decision briefs with options and a recommendation, and you can redirect the planner in a sentence, set standing rules, schedule pauses, or open a live terminal into any agent.
+- **Escalation to the user.** If a reviewer crashes or says nothing usable, Sloop stops and asks you rather than treating silence as approval.
 
 ![Four of Sloop's tabs on a live research project: Command Center, Overview Slides, Milestones and DataViz](screenshots/sloop-overview.png)
 
