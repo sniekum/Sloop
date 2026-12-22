@@ -2205,6 +2205,7 @@ def make_handler(conf: dict):
                     active, _, _ = storage_ctx(repo)
                     size, disk = H.code_size(repo), H.storage_scan(repo, active_teams=active)
                     return self._json({"lines": size.get("lines"), "files": size.get("files"),
+                                       "breakdown": size.get("breakdown"),
                                        "bytes": (disk.get("buckets") or {}).get("total_bytes"),
                                        "partial": bool(disk.get("truncated"))})
                 if u.path == "/api/code/tree":  # Code tab file list + claim/experiment backlinks

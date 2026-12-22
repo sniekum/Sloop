@@ -172,7 +172,7 @@
  <p class="hint" id="cl-size"></p>
  <div class="field"><label>How thorough</label>
   <label class="check"><input type="radio" name="cl-size" value="light" checked><span><strong>Light</strong> <span class="hint">Team 1 checks unused code, old experiments, notes and file headers. About two steps.</span></span></label>
-  <label class="check"><input type="radio" name="cl-size" value="thorough"><span><strong>Thorough</strong> <span class="hint">Also extracts shared code and splits large files. Pause research to let teams refactor in parallel on a Git branch.</span></span></label></div>
+  <label class="check"><input type="radio" name="cl-size" value="thorough"><span><strong>Thorough (refactor)</strong> <span class="hint">Also unifies duplicated code, splits large monoliths, and cleans up module boundaries to make upcoming milestones easier to extend. Pause research to let teams refactor in parallel on a Git branch.</span></span></label></div>
  <div class="field"><label>Other research tasks</label>
   <label class="check"><input type="radio" name="cl-others" value="pause" checked><span><strong>Pause them (recommended)</strong> <span class="hint">For a thorough cleanup, the planner assigns independent edits to teams in separate worktrees. Correctness and architecture reviewers check the combined result before it reaches your branch.</span></span></label>
   <label class="check"><input type="radio" name="cl-others" value="keep"><span><strong>Keep them working</strong> <span class="hint">Team 1 cleans up alone while other teams continue research. Their edits may conflict.</span></span></label></div>

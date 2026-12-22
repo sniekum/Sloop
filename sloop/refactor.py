@@ -177,8 +177,13 @@ def baseline_budget_guidance(max_min=None):
         )
     base += (
         " Record exact commands, counts, excluded heavy suites (and why), and log paths so post-refactor "
-        "validation re-runs the exact same suite. Add a separate line TESTS: PASS <full Git HEAD> only if "
-        "verified. Replace the placeholder with the actual commit hash."
+        "validation re-runs the exact same suite. Add a separate line TESTS: PASS <full Git HEAD> if all baseline "
+        "checks pass. If the suite ran substantially and established a reliable regression baseline with only "
+        "documented pre-existing failures (e.g. stale assertions, sandbox-blocked tests, or pre-existing link "
+        "errors), list every pre-existing failure clearly and emit TESTS: BASELINE_WITH_FAILURES <full Git HEAD> "
+        "so refactoring can proceed while validation enforces zero new failures. Omit the TESTS: line completely "
+        "if the test environment is broken, collection crashed, or too little ran to establish a usable baseline. "
+        "Replace the placeholder with the actual commit hash."
     )
     return base
 
@@ -191,17 +196,19 @@ def enrich_refactor_progress(repo, state):
     for team in state.get("teams", []):
         if team.get("wait") and team.get("wait_log"):
             team["test_progress"] = test_progress(repo, team["wait_log"])
-    if cl.get("error") != BASELINE_ERROR or not state.get("checkpoint"):
+    if (cl.get("error") != BASELINE_ERROR and not cl.get("baseline_accepted")) or not state.get("checkpoint"):
         return
-    # The retry counter already points to the next attempt. A background job has a follow-up report.
-    attempt = cl.get("baseline_retry", 1) - 1
-    name = f"inspect-{cfg.LEAD}" + (f"-retry{attempt}" if attempt else "")
+    # On BASELINE_ERROR, baseline_retry was already incremented; on accepted baselines it may or may not have been.
+    raw = int(cl.get("baseline_retry") or 0)
+    attempts = [max(0, raw - 1)] if cl.get("error") == BASELINE_ERROR else list(dict.fromkeys([raw, max(0, raw - 1)]))
     folder = Paths(repo).cp(state["checkpoint"]["id"]) / "refactor"
-    for suffix in ("-result.md", ".md"):
-        report = folder / (name + suffix)
-        if report.is_file() and report.resolve() == report:
-            cl["baseline_report"] = rel(report, repo)
-            break
+    for attempt in attempts:
+        name = f"inspect-{cfg.LEAD}" + (f"-retry{attempt}" if attempt else "")
+        for suffix in ("-result.md", ".md"):
+            report = folder / (name + suffix)
+            if report.is_file() and report.resolve() == report:
+                cl["baseline_report"] = rel(report, repo)
+                return
 
 
 class RefactorMixin:
@@ -445,9 +452,11 @@ class RefactorMixin:
         self.ev(f"Refactor · {stage}")
 
     def refactor_inspect(self, cl):
-        fields = ["unused code, old versions, callers and reproduction paths",
-                  "module boundaries, duplication, large files and shared APIs",
-                  "test coverage, dependencies, documentation and obsolete notes"]
+        fields = [
+            "unused code, finished-milestone studies (with their study-only tests/scripts), callers and reproduction paths",
+            "module boundaries, divergent or duplicated implementations, oversized monoliths (1,000+ lines), and shared APIs worth unifying",
+            "extensibility friction for upcoming capabilities and milestones (read research/CAPABILITIES.md and research/MILESTONES.md if present), tight coupling, test coverage, and obsolete notes",
+        ]
         jobs = []
         for i, tid in enumerate(cl["teams"]):
             task = (f"Read-only inspection of {cl['base']}.\n"
@@ -464,15 +473,19 @@ class RefactorMixin:
         for tid, (v, _) in zip(cl["teams"], reports):
             _require(v == "STEP_DONE" and checked_head(self.team_dir(tid), self.team(tid)["branch"]) == cl["base"],
                      f"check {tid}'s read-only inspection")
-        if not tests_passed(reports[0][1], cl["base"]):
+        verdict = tests_verdict(reports[0][1], cl["base"])
+        if verdict not in ("PASS", "BASELINE_WITH_FAILURES"):
             with self.lock:
                 cl["baseline_retry"] = cl.get("baseline_retry", 0) + 1
                 cl["pending_inspections"] = [r for _, r in reports]
                 self.save()
             raise ValueError(BASELINE_ERROR)
+        known_failures = verdict == "BASELINE_WITH_FAILURES"
         with self.lock:
             cl.pop("pending_inspections", None)
-        self.refactor_advance("plan", inspections=[r for _, r in reports], baseline_accepted=False)
+        if known_failures:
+            self.ev("Baseline recorded with documented pre-existing failures; moving to planning (validation will enforce zero new failures).")
+        self.refactor_advance("plan", inspections=[r for _, r in reports], baseline_accepted=known_failures)
 
     def load_inspect_reports(self, cl):
         """Return all teams' completed read-only inspection reports from memory or saved files."""
@@ -525,8 +538,17 @@ class RefactorMixin:
         return "Accepted baseline with known pre-existing failures; moving to refactor planning."
 
     def refactor_plan(self, cl):
-        task = (f"Read-only. Read the research notebook and current plan, then use these independent inspections "
+        task = (f"Read-only. Read the research notebook, current plan, and (if present) research/OBJECTIVE.md, "
+                f"research/CAPABILITIES.md, and research/MILESTONES.md, then use these independent inspections "
                 f"to plan only the remaining work.\n{chr(10).join(cl['inspections'])}\n"
+                "Prioritize meaningful architectural simplification alongside pruning rather than spending every wave "
+                "on leaf notes and docstrings: (1) unify divergent copies of shared concepts (runners, loaders, "
+                "metrics, evaluation harnesses) into canonical tested interfaces, (2) split oversized/tangled "
+                "monoliths (1,000+ lines) along clear domain seams that make active and upcoming milestones easier "
+                "to extend, and (3) retire finished-milestone experiment/study code together with its own study-only "
+                "tests and scripts (do not treat a finished study's own tests or historical doc links as active "
+                "callers unless protected or explicitly frozen by the human). Avoid speculative over-abstraction "
+                "with only one caller. "
                 "Specify shared interfaces and order dependent changes in successive waves. Use as many teams as "
                 "independent work warrants. Each team owns every file it changes, including tests and callers. "
                 "Assign a shared file to one owner per wave. Use literal repository-relative files or directories "
@@ -572,7 +594,7 @@ class RefactorMixin:
         jobs = []
         for role in cfg.REVIEW_ROLES:
             known_note = (
-                " The human accepted the pre-refactor baseline's documented pre-existing failures; verify zero new "
+                " The pre-refactor baseline recorded documented pre-existing failures; verify zero new "
                 "failures or regressions against the lead inspection report (do not reject solely for those "
                 "documented pre-existing failures)."
                 if cl.get("baseline_accepted") else ""
@@ -581,7 +603,8 @@ class RefactorMixin:
                      "(do not reject for documented exclusions of multi-hour experiment suites), and unchanged evidence."
                      + known_note
                      if role == "bugs" else
-                     "Judge cohesion, duplication, interfaces, maintainability and whether the design improved.")
+                     "Judge cohesion, eliminated duplication, clean domain interfaces, extensibility for upcoming "
+                     "milestones, and whether the design genuinely improved without adding speculative over-abstraction.")
             jobs.append((self.refactor_task, f"{tid}.{role}", f"{label}-{role}", task + focus, "VERDICT"))
         reviews = self.parallel(jobs)
         _require(checked_head(self.team_dir(tid), self.team(tid)["branch"]) == head, "reviewed commit changed")
@@ -639,7 +662,7 @@ class RefactorMixin:
                       if cl.get("feedback") else "No more edits. Check the integrated result.")
         allow_baseline = bool(cl.get("baseline_accepted"))
         verdict_rule = (
-            "The human accepted the pre-refactor baseline with its documented pre-existing failures. Compare every "
+            "The pre-refactor baseline recorded documented pre-existing failures. Compare every "
             "failure and broken link against the lead inspection report: include a separate line "
             "TESTS: NO_NEW_FAILURES <full Git HEAD> (or TESTS: PASS <full Git HEAD> if all pass) ONLY if there are "
             "zero new failures and every remaining failure matches a documented pre-existing baseline failure."
@@ -754,7 +777,16 @@ def retire_worktree(repo, wd, branch, tip, reports):
     return True
 
 
-def tests_passed(report, head, allow_baseline=False):
+def tests_verdict(report, head):
     lines = [line.strip() for line in report.splitlines() if line.startswith("TESTS:")]
-    allowed = [f"TESTS: PASS {head}"] + ([f"TESTS: NO_NEW_FAILURES {head}"] if allow_baseline else [])
-    return len(lines) == 1 and lines[0] in allowed
+    if len(lines) != 1:
+        return ""
+    for kind in ("PASS", "BASELINE_WITH_FAILURES", "NO_NEW_FAILURES"):
+        if lines[0] == f"TESTS: {kind} {head}":
+            return kind
+    return ""
+
+
+def tests_passed(report, head, allow_baseline=False):
+    v = tests_verdict(report, head)
+    return v == "PASS" or (allow_baseline and v == "NO_NEW_FAILURES")

@@ -1513,8 +1513,19 @@ def file_explorer_top_checks(pg, app: App, toy: Path, out: Path) -> None:
     top = pg.locator("#cd-top").inner_text()
     stats = app.get("/api/code/stats?repo=" + urllib.request.quote(str(toy)))
     check(f"{stats['lines']:,} lines of code" in top and "on disk" in top and stats["bytes"] > 0
+          and isinstance(stats.get("breakdown"), dict) and {"core", "experiments", "tests"} <= set(stats["breakdown"])
           and pg.locator("#cd-top [data-open-storage]").count() == 1 and pg.locator("#cd-clean-btn").count() == 1,
-          f"File Explorer's top line shows the lines of code and the size on disk, with both cleanups ({top!r})")
+          f"File Explorer's top line shows the lines of code with breakdown and size on disk, with both cleanups ({top!r})")
+    bd_html = pg.evaluate("""() => {
+      const prev = cdStats, prevR = cdStatsRepo;
+      cdStatsRepo = SEL;
+      cdStats = {lines: 362138, files: 988, bytes: 1024, breakdown: {core: {lines: 39867, files: 229}, experiments: {lines: 174080, files: 314}, tests: {lines: 148191, files: 445}}};
+      const h = codeTopHtml();
+      cdStats = prev; cdStatsRepo = prevR;
+      return h;
+    }""")
+    check("40k core" in bd_html and "174k experiments &amp; scripts" in bd_html and "148k tests" in bd_html,
+          f"File Explorer top line renders compact core / experiments & scripts / tests breakdown ({bd_html[:220]!r})")
     pg.screenshot(path=str(out / "file-explorer-top.png"))
     # storage: one checkbox per kind of Sloop file, priced for the keep counts, deleted together after one more question
     # (a rotated log, so one kind always has something to delete, whatever the earlier checks left behind)
@@ -1869,11 +1880,14 @@ def refactor_wait_checks(pg):
         ];
         const inspect = render();
         s.teams = [t];
+        c.stage = "plan"; c.baseline_accepted = true; c.baseline_report = "inspect-t1.md";
+        const knownWarn = render();
+        delete c.baseline_accepted; delete c.baseline_report;
         c.waves = [{}, {}];
         const stages = ["plan", "prepare", "implement", "integrate", "validate", "publish", "complete"]
           .map((stage, i) => { c.stage = stage; c.wave = i < 3 ? 0 : i === 3 ? 1 : 2; return render(); });
         s.cleanup.now = null;
-        return {start, useful, testsDone, idle, busy, pause, question, review, disk, blocked, inspect, stages, after: headerState()[0]};
+        return {start, useful, testsDone, idle, busy, pause, question, review, disk, blocked, inspect, knownWarn, stages, after: headerState()[0]};
       } finally { ST = before; }
     }""")
     start = result["start"]
@@ -1897,8 +1911,11 @@ def refactor_wait_checks(pg):
           and all(not result[k]["active"] for k in ("blocked", "pause", "question", "review"))
           and result["inspect"]["active"] and result["inspect"]["pulse"]
           and "2 of 3 teams done" in result["inspect"]["text"] and "Team 1 working (16m)" in result["inspect"]["text"]
+          and result["knownWarn"]["active"] and not result["knownWarn"]["bad"]
+          and "Baseline recorded with pre-existing failures" in result["knownWarn"]["text"]
+          and result["knownWarn"]["report"] == "inspect-t1.md"
           and all("No action needed" not in result[k]["text"] for k in ("blocked", "pause", "disk", "question", "review")),
-          "actual pauses, questions and reviews give the right next action, and active stages show live team progress")
+          "actual pauses, questions and reviews give the right next action, active stages show live team progress, and known-failure baselines warn without pausing")
     stages = result["stages"]
     check([item["value"] for item in stages] == [1, 2, 2, 2.5, 3, 4, 5]
           and stages[2]["title"] == "Code refactoring" and "Wave 2 of 2" in stages[3]["text"]

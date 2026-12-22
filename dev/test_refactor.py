@@ -10,7 +10,7 @@ from unittest.mock import patch
 from test_record import Run, setup_code, jsonl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sloop.refactor import parse_waves, check_scope, checked_head, tests_passed, retire_worktree
+from sloop.refactor import parse_waves, check_scope, checked_head, tests_passed, tests_verdict, retire_worktree
 from sloop.refactor import BASELINE_ERROR, baseline_budget_guidance, enrich_refactor_progress, refactor_agent_name, test_progress as read_progress
 from sloop.cli import base_state
 from sloop.loop import Loop
@@ -362,6 +362,71 @@ class RefactorTests(unittest.TestCase):
             loop.refactor_validate(cl)
         self.assertIn("TESTS: NO_NEW_FAILURES", seen_validate["task"])
         self.assertEqual(cl["stage"], "publish")
+
+    def test_baseline_with_failures_auto_proceeds_with_warning_while_missing_marker_pauses(self):
+        self.assertEqual(tests_verdict(f"TESTS: PASS {self.base}", self.base), "PASS")
+        self.assertEqual(tests_verdict(f"TESTS: BASELINE_WITH_FAILURES {self.base}", self.base), "BASELINE_WITH_FAILURES")
+        self.assertEqual(tests_verdict(f"TESTS: NO_NEW_FAILURES {self.base}", self.base), "NO_NEW_FAILURES")
+        self.assertEqual(tests_verdict(f"TESTS: PASS {self.base}\nTESTS: FAIL", self.base), "")
+
+        # 1) BASELINE_WITH_FAILURES auto-advances to plan with baseline_accepted=True
+        loop = self.seed(False)
+        loop.prepare_files()
+        loop.st["checkpoint"] = {"id": 68, "stage": "refactor"}
+        cl = dict(mode="refactor", stage="inspect", base=self.base, tip=self.base, teams=["t1", "t2"])
+        loop.st["code_cleanup"] = cl
+        def fake_known(aid, name, task, key="STATUS"):
+            if aid == "t1.coder":
+                return "STEP_DONE", f"3 pre-existing failures documented.\nTESTS: BASELINE_WITH_FAILURES {self.base}\nSTATUS: STEP_DONE\n"
+            return "STEP_DONE", "Slice 2 done.\nSTATUS: STEP_DONE\n"
+        with patch.object(loop, "refactor_task", side_effect=fake_known), \
+             patch.object(loop, "parallel", side_effect=lambda jobs: [fn(*a) for fn, *a in jobs]), \
+             patch.object(loop, "team_dir", return_value=self.repo), \
+             patch.object(loop, "team", return_value={"branch": "main"}):
+            loop.refactor_inspect(cl)
+        self.assertEqual(cl["stage"], "plan")
+        self.assertTrue(cl["baseline_accepted"])
+        self.assertNotIn("error", cl)
+
+        # enrich_refactor_progress attaches baseline_report for auto-proceeded baseline_accepted too
+        rdir = loop.refactor_dir()
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "inspect-t1.md").write_text("known failures\n")
+        state = dict(cleanup={"now": dict(cl)}, checkpoint={"id": 68})
+        enrich_refactor_progress(self.repo, state)
+        self.assertEqual(state["cleanup"]["now"].get("baseline_report"), ".herdr-loop/checkpoints/c68/refactor/inspect-t1.md")
+
+        # 2) Omitting TESTS: (broken/unrunnable suite) still pauses with BASELINE_ERROR
+        cl2 = dict(mode="refactor", stage="inspect", base=self.base, tip=self.base, teams=["t1"])
+        loop.st["code_cleanup"] = cl2
+        with patch.object(loop, "refactor_task", return_value=("STEP_DONE", "pytest crashed on collection\nSTATUS: STEP_DONE\n")), \
+             patch.object(loop, "parallel", side_effect=lambda jobs: [fn(*a) for fn, *a in jobs]), \
+             patch.object(loop, "team_dir", return_value=self.repo), \
+             patch.object(loop, "team", return_value={"branch": "main"}):
+            with self.assertRaisesRegex(ValueError, "baseline tests are unverified"):
+                loop.refactor_inspect(cl2)
+        self.assertEqual(cl2["stage"], "inspect")
+        self.assertEqual(cl2["baseline_retry"], 1)
+
+    def test_refactor_plan_grounds_architecture_in_capabilities_and_milestones(self):
+        loop = self.seed(False)
+        loop.prepare_files()
+        cl = dict(mode="refactor", stage="plan", base=self.base, tip=self.base,
+                  teams=["t1", "t2"], limit=4, protected=["research"], inspections=["inspect 1", "inspect 2"])
+        loop.st["code_cleanup"] = cl
+        seen = {}
+        def fake_plan(aid, name, task, key="STATUS"):
+            seen["task"] = task
+            return "CONTINUE", '```json\n{"waves": []}\n```\nPLAN: CONTINUE\n'
+        with patch.object(loop, "refactor_task", side_effect=fake_plan), \
+             patch.object(loop, "team_dir", return_value=self.repo), \
+             patch.object(loop, "team", return_value={"branch": "main"}), \
+             patch.object(loop, "refactor_advance"):
+            loop.refactor_plan(cl)
+        self.assertIn("research/CAPABILITIES.md", seen["task"])
+        self.assertIn("research/MILESTONES.md", seen["task"])
+        self.assertIn("unify divergent copies", seen["task"])
+        self.assertIn("Avoid speculative over-abstraction", seen["task"])
 
 
 if __name__ == "__main__":

@@ -2964,12 +2964,23 @@ def cleanup_unit(H):
         g("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "one")
         first = g("rev-parse", "HEAD").strip()
         (repo / "src" / "c.py").write_text("y\n" * 30)
+        (repo / "scripts" / "run.py").parent.mkdir(parents=True, exist_ok=True)
+        (repo / "scripts" / "run.py").write_text("s\n" * 20)
+        (repo / "tests" / "test_a.py").parent.mkdir(parents=True, exist_ok=True)
+        (repo / "tests" / "test_a.py").write_text("t\n" * 10)
         g("add", "-A")
         g("-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "-m", "two")
         now, then = C.code_size(repo, top=2), C.code_size(repo, first)
-        check(now["lines"] == 180 and now["files"] == 3 and now["biggest"][0] == {"path": "src/a.py", "lines": 100}
-              and then == {"lines": 150, "files": 2},
-              f"code size counts tracked source files only, now and at an earlier commit ({now}, {then})")
+        check(now["lines"] == 210 and now["files"] == 5 and now["biggest"][0] == {"path": "src/a.py", "lines": 100}
+              and now["breakdown"] == {"core": {"lines": 180, "files": 3}, "experiments": {"lines": 20, "files": 1}, "tests": {"lines": 10, "files": 1}}
+              and then["lines"] == 150 and then["files"] == 2
+              and then["breakdown"]["core"] == {"lines": 150, "files": 2},
+              f"code size counts tracked source files with core/experiments/tests breakdown ({now}, {then})")
+        check(C.classify_code_path("src/mechdisc/studies/s1.py") == "experiments"
+              and C.classify_code_path("src/mechdisc/core/x.py") == "core"
+              and C.classify_code_path("tests/test_x.py") == "tests"
+              and C.classify_code_path("scripts/train.sh") == "experiments",
+              "classify_code_path separates core, experiments & scripts, and tests")
         check(C.code_size(Path(tmp) / "nope") == {}, "a folder that isn't a repository has no code size")
     saved = {k: getattr(cfg, k) for k in ("CLEANUP_SUGGEST", "CLEANUP_GROWTH", "CLEANUP_MIN_LINES")}
     try:

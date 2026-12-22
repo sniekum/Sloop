@@ -24,9 +24,38 @@ DEFAULT_BODY = ("### In plain words\nTidy up the code\nSo it's easier to read an
                 "### Done when\nThe steps are used, or nothing valuable is left within this cleanup's scope.")
 
 
+_TEST_DIRS = frozenset({"tests", "test", "__tests__", "spec", "specs"})
+_EXP_DIRS = frozenset({
+    "studies", "study", "experiments", "experiment", "exp", "exps", "benchmarks", "benchmark",
+    "eval", "evals", "analysis", "analyses", "scripts", "bin", "tools", "examples", "example",
+    "notebooks", "artifacts", "legacy", "archive", "archived", "slides",
+})
+_SCRIPT_EXTS = frozenset({".sh", ".bash", ".zsh"})
+
+
+def classify_code_path(path: str) -> str:
+    """Classify a repo-relative code file into 'core', 'experiments' (experiments & scripts), or 'tests'."""
+    parts = [p.lower() for p in Path(path).parts]
+    if not parts:
+        return "core"
+    dirs, name = parts[:-1], parts[-1]
+    stem = Path(name).stem
+    ext = Path(name).suffix
+    if (any(d in _TEST_DIRS for d in dirs)
+            or name == "conftest.py"
+            or name.startswith("test_")
+            or stem.endswith("_test")
+            or name.endswith((".test.js", ".test.ts", ".test.tsx", ".spec.js", ".spec.ts", ".spec.tsx"))
+            or ("dev" in dirs and (name.startswith("test_") or any(d.startswith("fake") for d in dirs)))):
+        return "tests"
+    if any(d in _EXP_DIRS for d in dirs) or ext in _SCRIPT_EXTS:
+        return "experiments"
+    return "core"
+
+
 def code_size(repo: Path, rev: str = None, top: int = 0) -> dict:
-    """{lines, files} of tracked code in the working tree, or at commit `rev`, plus the `top` biggest files. {} when
-    git can't say (not a repository)."""
+    """{lines, files, breakdown} of tracked code in the working tree, or at commit `rev`, plus the `top` biggest files.
+    {} when git can't say (not a repository)."""
     cmd = ["git", "-C", str(repo), "grep", "-I", "-c", "", *([rev] if rev else []), "--",
            *[f"*{e}" for e in CODE_EXTS], *_NOT_CODE]
     try:
@@ -36,13 +65,18 @@ def code_size(repo: Path, rev: str = None, top: int = 0) -> dict:
     if r.returncode not in (0, 1):  # 1: no code at all
         return {}
     per = []
+    breakdown = {k: {"lines": 0, "files": 0} for k in ("core", "experiments", "tests")}
     for line in r.stdout.splitlines():
         path, _, n = line.rpartition(":")
         if rev and path.startswith(rev + ":"):
             path = path[len(rev) + 1:]
         if n.isdigit() and path:
-            per.append((int(n), path))
-    out = {"lines": sum(n for n, _ in per), "files": len(per)}
+            cnt = int(n)
+            per.append((cnt, path))
+            cat = classify_code_path(path)
+            breakdown[cat]["lines"] += cnt
+            breakdown[cat]["files"] += 1
+    out = {"lines": sum(n for n, _ in per), "files": len(per), "breakdown": breakdown}
     if top:
         out["biggest"] = [{"path": p, "lines": n} for n, p in sorted(per, reverse=True)[:top]]
     return out
@@ -99,7 +133,11 @@ def _since(base: dict) -> str:
 
 def size_line(now: dict, base: dict) -> str:
     big = ", ".join(f"`{b['path']}` ({_n(b['lines'])})" for b in now.get("biggest") or [])
-    return (f"The code now: {_n(now.get('lines'))} lines in {_n(now.get('files'))} files ({_n(base.get('lines'))} "
+    bd = now.get("breakdown") or {}
+    cats = [f"{_n(bd[k]['lines'])} {lbl}" for k, lbl in (("core", "core"), ("experiments", "experiments/scripts"), ("tests", "tests"))
+            if bd.get(k, {}).get("lines")]
+    bd_txt = f" — {', '.join(cats)}" if len(cats) > 1 else ""
+    return (f"The code now: {_n(now.get('lines'))} lines in {_n(now.get('files'))} files{bd_txt} ({_n(base.get('lines'))} "
             f"{_since(base)})." + (f" Largest files: {big}." if big else ""))
 
 

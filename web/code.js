@@ -478,12 +478,39 @@ async function loadCodeStats(force = false) {
   } catch (e) { cdStatsAt = 0; }
 }
 const fmtNum = (n) => Number(n || 0).toLocaleString();
+function fmtCompact(n) {
+  n = Number(n || 0);
+  if (n < 1000) return String(n);
+  if (n < 10000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "k";
+  return Math.round(n / 1000) + "k";
+}
+function codeBreakdownParts(bd, exact = false) {
+  if (!bd) return [];
+  const rows = [
+    ["core", "core"],
+    ["experiments", "experiments & scripts"],
+    ["tests", "tests"],
+  ];
+  return rows.filter(([k]) => bd[k] && bd[k].lines > 0).map(([k, lbl]) => (
+    exact
+      ? `${lbl[0].toUpperCase() + lbl.slice(1)}: ${fmtNum(bd[k].lines)} lines (${fmtNum(bd[k].files)} ${bd[k].files === 1 ? "file" : "files"})`
+      : `${fmtCompact(bd[k].lines)} ${lbl}`
+  ));
+}
 function codeTopHtml() {
   const s = cdStatsRepo === SEL ? cdStats : null, parts = [];
-  if (s && s.lines != null) parts.push(`<strong>${fmtNum(s.lines)}</strong> ${s.lines === 1 ? "line" : "lines"} of code <span class="hint">in ${fmtNum(s.files)} ${s.files === 1 ? "file" : "files"}</span>`);
+  if (s && s.lines != null) {
+    const bdShort = codeBreakdownParts(s.breakdown, false);
+    const meta = bdShort.length > 1
+      ? `(${bdShort.join(" · ")} · ${fmtNum(s.files)} ${s.files === 1 ? "file" : "files"})`
+      : `in ${fmtNum(s.files)} ${s.files === 1 ? "file" : "files"}`;
+    parts.push(`<strong>${fmtNum(s.lines)}</strong> ${s.lines === 1 ? "line" : "lines"} of code <span class="hint">${esc(meta)}</span>`);
+  }
   if (s && s.bytes != null) parts.push(`<strong>${s.partial ? "over " : ""}${esc(fmtBytes(s.bytes))}</strong> on disk`);
-  const tip = "Lines of code: the project's source files in git, not its data, notes, vendored libraries or Sloop's files. " +
-    "On disk: everything in the project folder, including git's history and Sloop's files (Clean up storage breaks it down).";
+  const bdExact = s && codeBreakdownParts(s.breakdown, true);
+  const tip = (bdExact && bdExact.length ? bdExact.join(" · ") + ". " : "")
+    + "Lines of code: the project's source files in git, not its data, notes, vendored libraries or Sloop's files. "
+    + "On disk: everything in the project folder, including git's history and Sloop's files (Clean up storage breaks it down).";
   const stats = s ? `<span class="cd-stats" data-tip="${esc(tip)}">${parts.join(`<span class="br-sep">·</span>`)}</span>` : `<span class="hint">Measuring…</span>`;
   const storage = SNAP ? "" : `<button type="button" class="tool" data-open-storage="1">Clean up storage…</button>`;
   return `${stats}<span class="grow"></span>${storage}${cleanupCtlHtml()}`;
@@ -514,8 +541,10 @@ function openCleanupDlg() {
   if (!how) return;
   const st = ST.running ? ST.state : {}, c = st.cleanup || {}, base = c.base, last = c.last, bits = [];
   const lines = cdStatsRepo === SEL && cdStats && cdStats.lines != null ? cdStats.lines : c.size && c.size.lines;
+  const bd = cdStatsRepo === SEL && cdStats && cdStats.breakdown ? cdStats.breakdown : c.size && c.size.breakdown;
+  const bdShort = codeBreakdownParts(bd, false);
   const since = {cleanup: "after the last cleanup", dismissed: "when you last put a cleanup off"}[base && base.why] || "when this run started";
-  if (lines != null) bits.push(`The code has ${fmtNum(lines)} lines` + (base && base.lines != null ? ` (${fmtNum(base.lines)} ${since}).` : "."));
+  if (lines != null) bits.push(`The code has ${fmtNum(lines)} lines` + (bdShort.length > 1 ? ` (${bdShort.join(" · ")})` : "") + (base && base.lines != null ? ` (was ${fmtNum(base.lines)} ${since}).` : "."));
   if (last && last.lines_after != null) bits.push(`The last cleanup, on ${new Date(last.ended * 1000).toLocaleDateString()}, took it from ${fmtNum(last.lines_before)} to ${fmtNum(last.lines_after)} lines.`);
   $("#cl-size").textContent = bits.join(" ");
   $("#cl-size").hidden = !bits.length;

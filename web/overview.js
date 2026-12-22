@@ -262,13 +262,13 @@ function refactorNotice(s, wait) {
   if (s.starting || s.stopping || s.phase === "done") return "";
   if (c.error) {
     const reason = c.baseline_report
-      ? `Sloop could not verify the baseline. <button class="link" data-cp-report="${esc(c.baseline_report)}">View inspection report</button>`
+      ? `Sloop could not run a usable baseline. <button class="link" data-cp-report="${esc(c.baseline_report)}">View inspection report</button>`
       : esc(c.error);
     const acceptBtn = c.baseline_report
-      ? `<div class="row" style="margin-top:8px"><button type="button" class="primary" data-refactor-accept-baseline="1">Accept baseline with known failures &amp; continue</button></div>`
+      ? `<div class="row" style="margin-top:8px"><button type="button" class="quiet" data-refactor-accept-baseline="1">Continue with recorded baseline anyway</button></div>`
       : "";
     return `<div class="note bad"><strong>Refactor paused.</strong> ${reason}</div>
-      <div>${c.baseline_report ? "Check the missing or failing tests, then choose <strong>Resume</strong> to retry this stage—or accept these documented pre-existing failures to proceed (validation will still enforce zero new regressions)." : "Resolve the issue, then choose <strong>Resume</strong> to retry this stage."}</div>${acceptBtn}`;
+      <div>${c.baseline_report ? "Check the missing or failing tests, then choose <strong>Resume</strong> to retry this stage." : "Resolve the issue, then choose <strong>Resume</strong> to retry this stage."}</div>${acceptBtn}`;
   }
   if (s.review_errors?.length) return '<div class="note bad">A review needs attention. Check the output in <strong>Requests</strong> below and retry the review.</div>';
   if (s.teams?.some(t => t.error)) return '<div class="note bad">A team stopped. Follow the steps in <strong>Requests</strong> below before resuming.</div>';
@@ -276,7 +276,10 @@ function refactorNotice(s, wait) {
   if (s.health?.disk_alerts?.some(a => a.code === "low_disk_critical"))
     return `<div class="note bad">Disk space is critically low. Free up space${s.paused ? ", then choose <strong>Resume</strong>" : " to avoid a pause"}.</div>`;
   if (s.paused) return '<div class="note">Refactor paused. Choose <strong>Resume</strong> when you’re ready to continue.</div>';
-  return wait ? '<div class="job-status"><strong>No action needed now.</strong> Sloop is monitoring the job and will review the results when it finishes.</div>' : "";
+  const knownWarn = c.baseline_accepted && c.stage !== "complete"
+    ? `<div class="note">Baseline recorded with pre-existing failures${c.baseline_report ? ` · <button class="link" data-cp-report="${esc(c.baseline_report)}">View report</button>` : ""} — validation will enforce zero new failures.</div>`
+    : "";
+  return knownWarn + (wait ? '<div class="job-status"><strong>No action needed now.</strong> Sloop is monitoring the job and will review the results when it finishes.</div>' : "");
 }
 
 function refactorActiveWorkers(s) {
