@@ -125,7 +125,6 @@ function renderBriefing() {
   if (hasText) {
     const {lead, secs} = briefSections(b.text);
     const tiles = [];
-    if (lead) tiles.push(briefSecHtml("now", "Current status", `<div class="prose br-md br-lead">${md(lead)}</div>`));
     const big = secs.find(x => briefKind(x.title) === "big");
     const structured = big && /current milestone/i.test(big.body);
     const cols = structured && bigPicCols(big.body, ctx);
@@ -133,6 +132,7 @@ function renderBriefing() {
     else if (structured) tiles.push(briefSecHtml("big", "Big picture", `<div class="prose br-md">${md(big.body)}</div>`));
     else tiles.push(bigPicHtml(contextCols(ctx), SNAP ? ""   // an older brief's isn't structured yet: the record's, for now
       : `<p class="hint">Click <strong>Refresh</strong> to have these described in plain words.</p>`));
+    if (lead) tiles.push(briefSecHtml("now", "Current status", `<div class="prose br-md br-lead">${md(lead)}</div>`));
     const rest = secs.filter(x => x !== big);
     const pair = rest.some(x => briefKind(x.title) === "done") && rest.some(x => briefKind(x.title) === "stuck");
     for (const x of rest) {
@@ -144,7 +144,7 @@ function renderBriefing() {
   } else if (BR.busy) {
     bodyHtml = `<p class="hint">Synthesizing recent progress, sticking points, overruled reviewer concerns, and next steps with <strong>${esc(modelLbl)}</strong>…</p>`;
   } else {
-    bodyHtml = `<div class="br-grid">${BR.latest_digest ? briefSecHtml("now", "Current status", `<p class="br-dig">${esc(BR.latest_digest)}</p>`) : ""}${bigPicHtml(contextCols(ctx))}</div>
+    bodyHtml = `<div class="br-grid">${bigPicHtml(contextCols(ctx))}${BR.latest_digest ? briefSecHtml("now", "Current status", `<p class="br-dig">${esc(BR.latest_digest)}</p>`) : ""}</div>
       ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for a candid summary of recent progress, sticking points, overruled reviewer concerns, and what's coming next${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
   }
   const preview = (hasText && b.headline) ? `<div class="br-preview">${esc(b.headline)}</div>` : "";
@@ -322,14 +322,72 @@ function refactorBanner(s) {
   const statusRow = !wait?.baseline && !c.error && !s.paused
     ? `<div class="refactor-live"><span class="refactor-live-l">${active ? `<span class="dot working rf-pulse" aria-hidden="true"></span>` : ""}<span>${esc(detail)}${active ? "…" : ""}</span></span>${live ? `<span class="hint">${esc(live)}</span>` : ""}</div>`
     : "";
+  const canCancel = !SNAP && c.stage !== "publish" && c.stage !== "complete" && !c.cancel_requested;
+  const cancelAct = c.cancel_requested
+    ? `<span class="hint">Cancelling…</span>`
+    : canCancel ? `<button type="button" class="quiet" data-cleanup-cancel="refactor">Cancel refactor</button>` : "";
   return `<div class="banner refactor">
-    <div class="job-top"><strong>Refactor progress</strong><span class="hint">${stage}</span></div>
+    <div class="job-top"><strong>Refactor progress</strong><span class="row" style="margin:0;gap:10px"><span class="hint">${stage}</span>${cancelAct}</span></div>
     <div class="refactor-bar" role="progressbar" aria-label="Refactor progress" aria-valuemin="0"
       aria-valuemax="${n}" aria-valuenow="${index + fraction}" aria-valuetext="${esc(description)}"
       style="--merged:${fraction * 100}%">${bars}</div>
     ${statusRow}
     ${wait ? refactorJob(wait) : ""}
     ${refactorNotice(s, wait)}</div>`;
+}
+
+function cleanupBanner(s) {
+  const c = s.cleanup?.now;
+  if (!c) return "";
+  const tid = c.team || "t1";
+  const t = (s.teams || []).find(x => x.id === tid);
+  const tname = teamName(tid);
+  const sizeLbl = c.size === "thorough" ? "Thorough cleanup" : "Light cleanup";
+  const othersLbl = c.others === "keep" ? "other teams working" : "other teams paused";
+  const queued = c.status !== "running";
+  const cancelling = !!c.cancelled;
+  const total = Math.max(1, Number(c.steps || (c.size === "thorough" ? 4 : 2)));
+  const done = queued ? 0 : Math.min(total, Number(t?.steps_since_cp || 0));
+  const held = !!(s.paused || s.starting || s.stopping || s.phase === "done" || s.pending?.length || s.blocked?.length || s.review_errors?.length || t?.error);
+  const active = !held;
+  const segments = queued
+    ? ["Queued", `${total} cleanup steps`, "Wrap up"]
+    : [...Array.from({length: total}, (_, i) => `Step ${i + 1}`), "Wrap up"];
+  const curIdx = queued ? 0 : (cancelling || done >= total ? segments.length - 1 : done);
+  const bars = segments.map((name, i) => {
+    const cls = i < curIdx ? "done" : i === curIdx ? (active ? "current active" : "current") : "";
+    return `<span class="${cls}">${esc(name)}</span>`;
+  }).join("");
+  const rightLbl = queued
+    ? "Queued"
+    : cancelling ? "Cancelling" : done >= total ? "Wrapping up" : `Step ${Math.min(done + 1, total)} of ${total}`;
+  const cancelAct = cancelling
+    ? `<span class="hint">Cancelling…</span>`
+    : SNAP ? "" : `<button type="button" class="quiet" data-cleanup-cancel="${queued ? "queued" : "running"}">Cancel cleanup</button>`;
+  let liveTxt = "";
+  if (queued) {
+    liveTxt = "Starts at the next checkpoint after active steps finish";
+  } else if (cancelling) {
+    liveTxt = `${tname} is wrapping up its current step before ending the cleanup`;
+  } else if (t) {
+    const busy = Object.entries(t.agents || {}).filter(([, v]) => v && v[0] && v[0] !== "idle");
+    const mins = busy.length ? Math.max(...busy.map(([, v]) => Number(v[1]) || 0)) : 0;
+    const phase = phaseText[t.phase] || t.phase || "working";
+    liveTxt = `${tname} ${phase}${t.step ? ` (step ${t.step}${mins ? ` · ${mins}m` : ""})` : (mins ? ` (${mins}m)` : "")}`;
+  } else {
+    liveTxt = `${tname} cleaning up`;
+  }
+  const notice = s.paused
+    ? `<div class="note">Cleanup paused. Choose <strong>Resume</strong> when you’re ready to continue.</div>`
+    : (s.pending?.length || s.blocked?.length)
+    ? `<div class="note">An agent needs your input. Respond in <strong>Requests</strong> below.</div>`
+    : "";
+  return `<div class="banner refactor cleanup-banner">
+    <div class="job-top"><span><strong>${esc(sizeLbl)}</strong> <span class="hint">· ${esc(othersLbl)}</span></span><span class="row" style="margin:0;gap:10px"><span class="hint">${esc(rightLbl)}</span>${cancelAct}</span></div>
+    <div class="refactor-bar" role="progressbar" aria-label="Code cleanup progress" aria-valuemin="0"
+      aria-valuemax="${segments.length}" aria-valuenow="${curIdx}" style="--merged:0%">${bars}</div>
+    <div class="refactor-live"><span class="refactor-live-l">${active ? `<span class="dot working rf-pulse" aria-hidden="true"></span>` : ""}<span>${esc(liveTxt)}${active ? "…" : ""}</span></span></div>
+    ${notice}</div>`;
 }
 
 function renderDash(s) {

@@ -23,6 +23,10 @@ TITLES = {"planner": "Lead architect", "coder": "Refactoring engineer",
           "bugs": "Correctness reviewer", "science": "Architecture reviewer"}
 
 
+class RefactorCancelled(Exception):
+    """Raised when the human cancels an active parallel refactor."""
+
+
 def refactor_agent_name(prefix, token, aid):
     """Build a unique herdr-valid agent name (^[a-z][a-z0-9_-]{0,31}$)."""
     suffix = re.sub(r"[^a-z0-9_-]+", "-", str(aid or "agent").lower().replace(".", "-")).strip("-_")[:10] or "agent"
@@ -378,6 +382,8 @@ class RefactorMixin:
         folder.mkdir(parents=True, exist_ok=True)
         if self.stop_req.is_set():
             raise StopLoop("stop requested")
+        if cl.get("cancel_requested"):
+            raise RefactorCancelled("cancelled by human")
         if key == "VERDICT" and not cfg.HEADLESS_REVIEWERS:
             self.ensure_group([a], f"{cl['token']}:{aid}", a.cwd)
         if card.exists() and not (key == "VERDICT" and cfg.HEADLESS_REVIEWERS):
@@ -385,6 +391,8 @@ class RefactorMixin:
             self.wait_hold(a)
         if self.stop_req.is_set():
             raise StopLoop("stop requested")
+        if cl.get("cancel_requested"):
+            raise RefactorCancelled("cancelled by human")
 
         def make_card(fresh):
             return self.refactor_card(a, task, out, key)
@@ -408,6 +416,8 @@ class RefactorMixin:
                 while not (a.cwd / w["target"]).exists():
                     if self.stop_req.wait(1):
                         raise StopLoop("stop requested")
+                    if cl.get("cancel_requested"):
+                        raise RefactorCancelled("cancelled by human")
                     _require(time.time() < out.stat().st_mtime + cfg.WAIT_MAX_HOURS * 3600,
                              f"check the unfinished job for {out} before resuming")
             finally:
@@ -736,20 +746,73 @@ class RefactorMixin:
                     self.alert(note)
         self.ensure_all_agents()
 
+    def abort_refactor(self, cl):
+        """Cancel an in-progress parallel refactor cleanly: discard disposable worktrees, leave the research branch
+        untouched, and restore the parked research sessions."""
+        for a in list(self.agents.values()):
+            pane = self.st["agents"].get(a.id, {}).get("pane")
+            if a.role in TITLES and pane and self.agent_alive(a):
+                try:
+                    herdr("pane", "close", str(pane))
+                except HerdrError:
+                    pass
+        worktrees = [(self.team_dir(tid), self.team(tid)["branch"]) for tid in cl.get("teams") or []
+                     if tid in self.st.get("teams", {})]
+        with self.lock:
+            sessions = self.st.pop("research_sessions", None)
+            if sessions:
+                if "reporter" in self.st["agents"]:
+                    sessions["agents"]["reporter"] = self.st["agents"]["reporter"]
+                self.st.update(sessions)
+                self.swap_sessions()
+            rec = {k: v for k, v in cl.items()
+                   if k not in ("waves", "plan", "inspections", "pending_inspections", "feedback", "protected", "reviewed_heads")}
+            rec.update(status="cancelled", stage="cancelled", ended=time.time())
+            self.st.setdefault("cleanups", []).append(rec)
+            self.st["code_cleanup"] = None
+            if (self.st.get("checkpoint") or {}).get("stage") == "refactor":
+                self.st["checkpoint"] = None
+            self.st["paused"] = False
+            self.save()
+        for wd, branch in worktrees:
+            try:
+                if wd.exists():
+                    git(self.repo, "worktree", "remove", "--force", str(wd))
+                if branch and git_ok(self.repo, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"):
+                    git(self.repo, "branch", "-D", branch)
+                cfg.untrust_folder(wd)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+                self.ev(f"Could not remove cancelled refactor worktree {wd}: {e}")
+        self.ev("Refactor cancelled; research branch untouched. Resuming research sessions.")
+        self.recheck.set()
+        try:
+            self.ensure_all_agents()
+        except Exception as e:
+            self.ev(f"Couldn't immediately restart all research agents after cancel: {e}")
+
     def run_refactor(self):
         cl = self.st["code_cleanup"]
+        if cl.get("cancel_requested"):
+            self.abort_refactor(cl)
+            return
         if self.check_disk_guard():
             return
         if cl["stage"] != "publish":
             self.prepare_refactor_agents()
-        while not self.st.get("paused") and not self.stop_req.is_set():
-            if self.check_disk_guard():
-                return
-            _require(cl["stage"] in ("inspect", "plan", "prepare", "implement", "integrate", "validate", "publish"),
-                     "unknown refactoring stage")
-            getattr(self, "refactor_" + cl["stage"])(cl)
-            if cl["stage"] == "complete":
-                return
+        try:
+            while not self.st.get("paused") and not self.stop_req.is_set():
+                if cl.get("cancel_requested"):
+                    self.abort_refactor(cl)
+                    return
+                if self.check_disk_guard():
+                    return
+                _require(cl["stage"] in ("inspect", "plan", "prepare", "implement", "integrate", "validate", "publish"),
+                         "unknown refactoring stage")
+                getattr(self, "refactor_" + cl["stage"])(cl)
+                if cl["stage"] == "complete":
+                    return
+        except RefactorCancelled:
+            self.abort_refactor(cl)
 
 
 def retire_worktree(repo, wd, branch, tip, reports):

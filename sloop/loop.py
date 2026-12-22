@@ -2628,6 +2628,43 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         return ("A checkpoint after the teams' current steps plans the cleanup."
                 + (" The run pauses again when the cleanup is done." if repause else ""))
 
+    def cancel_cleanup(self) -> str:
+        """Cancel a queued or running code cleanup / parallel refactor so the human can resume research or restart
+        with different cleanup options."""
+        with self.lock:
+            cl = self.st.get("code_cleanup")
+            if not cl:
+                raise ValueError("no code cleanup or refactor is active")
+            if cl.get("status") == "queued" or (cl.get("mode") == "refactor" and cl.get("stage") == "drain"):
+                self.st["code_cleanup"] = None
+                cp = self.st.get("checkpoint")
+                if (cp and cp.get("stage", "merge") == "merge" and not cp.get("announced")
+                        and cp.get("reason") in ("you asked for a code cleanup", "finish the current step before refactoring")):
+                    self.st["checkpoint"] = None
+                self.save()
+                self.ev("Cancelled the queued code cleanup.")
+                return "Cancelled the queued code cleanup. You can start a new one any time."
+            if cl.get("mode") == "refactor":
+                if cl.get("stage") in ("publish", "complete"):
+                    raise ValueError("the refactor is already finishing")
+                cl["cancel_requested"] = True
+                paused_now = bool(self.st.get("paused") or cl.get("error"))
+                self.save()
+            else:
+                cl["cancelled"] = True
+                cl["steps"] = 0
+                self.save()
+                paused_now = None
+        if cl.get("mode") == "refactor":
+            if paused_now:
+                self.abort_refactor(cl)
+                return "Refactor cancelled; your branch is untouched and research sessions are restored."
+            self.ev("Cancel requested for refactor; aborting after active turns.")
+            return "Cancelling the refactor. Your branch stays untouched and research sessions resume once active turns stop."
+        self.request_checkpoint("code cleanup cancelled")
+        self.ev("Code cleanup cancelled; ending after the current step.")
+        return "Cancelling the code cleanup. Team 1 will wrap up its current step, then a checkpoint will end the cleanup so you can start a new one."
+
     def request_checkpoint(self, reason: str, **extra) -> None:
         with self.lock:
             cp = self.st.get("checkpoint")
@@ -3019,7 +3056,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 if cl.get("repause"):  # asked for while the run was paused or stopped
                     self.st["paused"] = True
                     self.ev(f"c{k:02d}: pausing the run again now that the code cleanup is done, as you asked")
-                self.st.setdefault("cleanups", []).append({**cl, "status": "done", "cp_end": k, "ended": time.time(),
+                self.st.setdefault("cleanups", []).append({**cl, "status": "cancelled" if cl.get("cancelled") else "done",
+                                                           "cp_end": k, "ended": time.time(),
                                                            "lines_after": now.get("lines"),
                                                            "files_after": now.get("files")})
                 self.st["code_cleanup"] = cl = None
@@ -3898,6 +3936,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 yield ok("A checkpoint will run after the teams' current steps.")
             elif cmd == "cleanup":  # cleanup <json {size, others, note, after}>: a code cleanup, planned at a checkpoint now
                 yield ok(self.ask_cleanup(json.loads(" ".join(args)) if args else {}))
+            elif cmd == "cleanup_cancel":
+                yield ok(self.cancel_cleanup())
             elif cmd == "refactor_accept_baseline":
                 yield ok(self.accept_refactor_baseline())
             elif cmd == "cleanup_dismiss":  # "Not now" on a suggested cleanup: ask again once the code grows from here

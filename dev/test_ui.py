@@ -1524,8 +1524,23 @@ def file_explorer_top_checks(pg, app: App, toy: Path, out: Path) -> None:
       cdStats = prev; cdStatsRepo = prevR;
       return h;
     }""")
-    check("40k core" in bd_html and "174k experiments &amp; scripts" in bd_html and "148k tests" in bd_html,
-          f"File Explorer top line renders compact core / experiments & scripts / tests breakdown ({bd_html[:220]!r})")
+    check("40k core" in bd_html and "174k exp/scripts" in bd_html and "148k tests" in bd_html,
+          f"File Explorer top line renders compact core / exp/scripts / tests breakdown ({bd_html[:220]!r})")
+    cancel_html = pg.evaluate("""() => {
+      const prev = ST;
+      ST = {running: true, state: {cleanup: {now: {status: "running", team: "t1"}}}};
+      const runH = cleanupCtlHtml();
+      ST = {running: true, state: {cleanup: {now: {status: "queued"}}}};
+      const qH = cleanupCtlHtml();
+      ST = {running: true, state: {cleanup: {now: {mode: "refactor", stage: "inspect"}}}};
+      const rfH = cleanupCtlHtml();
+      ST = prev;
+      return {runH, qH, rfH};
+    }""")
+    check('data-cleanup-cancel="running"' in cancel_html["runH"]
+          and 'data-cleanup-cancel="queued"' in cancel_html["qH"]
+          and 'data-cleanup-cancel="refactor"' in cancel_html["rfH"],
+          f"File Explorer top bar shows a Cancel button for running, queued, and refactor cleanups ({cancel_html})")
     pg.screenshot(path=str(out / "file-explorer-top.png"))
     # storage: one checkbox per kind of Sloop file, priced for the keep counts, deleted together after one more question
     # (a rotated log, so one kind always has something to delete, whatever the earlier checks left behind)
@@ -1848,6 +1863,7 @@ def refactor_wait_checks(pg):
           active: !!box.querySelector(".refactor-bar .current.active"),
           pulse: !!box.querySelector(".dot.rf-pulse"),
           acceptBtn: !!box.querySelector("[data-refactor-accept-baseline]"),
+          cancelBtn: !!box.querySelector('[data-cleanup-cancel="refactor"]'),
           viewLog: [...box.querySelectorAll("[data-cp-report]")].some(b => b.textContent === "View log"),
           bad: !!box.querySelector(".note.bad"), report: box.querySelector(".note [data-cp-report]")?.dataset.cpReport};
       };
@@ -1909,13 +1925,25 @@ def refactor_wait_checks(pg):
           and "Free up space" in result["disk"]["text"] and "Requests" in result["question"]["text"]
           and "retry the review" in result["review"]["text"]
           and all(not result[k]["active"] for k in ("blocked", "pause", "question", "review"))
-          and result["inspect"]["active"] and result["inspect"]["pulse"]
+          and result["inspect"]["active"] and result["inspect"]["pulse"] and result["inspect"]["cancelBtn"]
+          and not result["stages"][5]["cancelBtn"] and not result["stages"][6]["cancelBtn"]
           and "2 of 3 teams done" in result["inspect"]["text"] and "Team 1 working (16m)" in result["inspect"]["text"]
           and result["knownWarn"]["active"] and not result["knownWarn"]["bad"]
           and "Baseline recorded with pre-existing failures" in result["knownWarn"]["text"]
           and result["knownWarn"]["report"] == "inspect-t1.md"
           and all("No action needed" not in result[k]["text"] for k in ("blocked", "pause", "disk", "question", "review")),
           "actual pauses, questions and reviews give the right next action, active stages show live team progress, and known-failure baselines warn without pausing")
+    cl_ban = pg.evaluate("""() => {
+      const box = document.createElement("div");
+      const s = {pending: [], teams: [{id: "t1", phase: "coder", step: 278, steps_since_cp: 0, agents: {coder: ["step 278", 5]}}],
+        cleanup: {now: {status: "running", size: "light", others: "pause", team: "t1", steps: 2}}};
+      box.innerHTML = cleanupBanner(s);
+      return {text: box.textContent, active: !!box.querySelector(".refactor-bar .current.active"),
+        cancel: !!box.querySelector('[data-cleanup-cancel="running"]')};
+    }""")
+    check("Light cleanup" in cl_ban["text"] and "Step 1 of 2" in cl_ban["text"] and "step 278" in cl_ban["text"]
+          and cl_ban["active"] and cl_ban["cancel"],
+          f"non-refactor code cleanup shows its own live progress banner with Cancel in Command Center ({cl_ban})")
     stages = result["stages"]
     check([item["value"] for item in stages] == [1, 2, 2, 2.5, 3, 4, 5]
           and stages[2]["title"] == "Code refactoring" and "Wave 2 of 2" in stages[3]["text"]
@@ -1974,12 +2002,12 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check("accuracy" in pg.locator("#term-pop").inner_text().lower(),
           "clicking floating Explain explains the selected phrase in project context and caches it")
     pg.keyboard.press("Escape")
-    # Each part is its own panel: the lead under a title, then Big picture (always shown), Recent progress beside
+    # Each part is its own panel: Big picture (always shown) first, then Current status, Recent progress beside
     # Sticking points, and Coming next across the width
     tiles = pg.evaluate("""() => [...document.querySelectorAll('#briefing-slot .br-sec')].map(t => {
       const r = t.getBoundingClientRect();
       return {cls: t.className, title: t.querySelector('.br-h').textContent, x: r.x, y: r.y, w: r.width, bg: getComputedStyle(t).backgroundColor}; })""")
-    check([t["title"] for t in tiles] == ["Current status", "Big picture", "Recent progress", "Sticking points & tensions", "Coming next"],
+    check([t["title"] for t in tiles] == ["Big picture", "Current status", "Recent progress", "Sticking points & tensions", "Coming next"],
           f"the brief's parts come in order, each under its title ({[t['title'] for t in tiles]})")
     done, stuck = tiles[2], tiles[3]
     check(abs(done["y"] - stuck["y"]) < 1 and stuck["x"] > done["x"] + done["w"] - 1 and tiles[4]["w"] > done["w"] * 1.8,

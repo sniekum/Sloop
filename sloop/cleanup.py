@@ -170,6 +170,11 @@ def planner_end_lines(cl: dict, now: dict) -> list:
                 f"Commits {cl['base']}..{cl['tip']}. Note the outcome and remaining work in the notebook. "
                 "Restore research assignments and account for moved files. Do not repeat completed work.",
                 cl.get("summary", ""), ""]
+    if cl.get("cancelled"):
+        return ["### The code cleanup was cancelled",
+                f"The human cancelled Team {cl.get('team') or 't1'}'s cleanup early. Keep any completed safe edits, "
+                "end the `cleanup` workstream, and restore normal research assignments"
+                + ("" if cl.get("others") == "keep" else " (give the paused teams their work back)") + ".", ""]
     return ["### The code cleanup has ended",
             f"Team {cl.get('team') or 't1'}'s cleanup ran since checkpoint c{int(cl.get('cp') or 0):02d} (the code had "
             f"{_n(cl.get('lines_before'))} lines then and has {_n(now.get('lines'))} now). Note in the notebook what it "

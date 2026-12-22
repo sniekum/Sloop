@@ -158,6 +158,21 @@ document.addEventListener("click", async (e) => {
     if (r.ok) toast(r.msg || "Done"); else { b.disabled = false; tell("Nothing was chosen", `<p>${esc(r.msg)}</p>`); }
     return; }
   if (d.revRetry) { const r = await runCmd("review_retry", [d.revRetry]); toast(r.ok ? "Retrying review" : "Couldn't retry"); return; }
+  if (d.cleanupCancel) {
+    const kind = d.cleanupCancel;
+    const title = kind === "refactor" ? "Cancel this refactor?" : kind === "queued" ? "Cancel the queued cleanup?" : "Cancel the running cleanup?";
+    const body = kind === "refactor"
+      ? "<p>Your branch stays untouched at the pre-refactor commit, disposable refactor worktrees are discarded, and your research sessions resume.</p>"
+      : kind === "queued"
+      ? "<p>The queued code cleanup will be removed immediately so you can continue research or start a new cleanup with different options.</p>"
+      : "<p>Team 1 will wrap up its current step, then a checkpoint will end the cleanup so you can resume research or start a new one.</p>";
+    if (await ask({title, body, ok: kind === "refactor" ? "Cancel refactor" : "Cancel cleanup", danger: kind === "refactor"})) {
+      const r = await runCmd("cleanup_cancel");
+      toast(r.ok ? (kind === "queued" ? "Cleanup cancelled" : "Cancelling…") : "Couldn't cancel");
+      if (!r.ok) tell("Couldn't cancel", `<p>${esc(r.msg)}</p>`);
+    }
+    return;
+  }
   if (d.refactorAcceptBaseline && await ask({
     title: "Accept baseline with known pre-existing failures?",
     body: "<p>Sloop will move straight to refactor planning using the recorded inspection reports without re-running the baseline. Post-refactor validation will still require <strong>zero new failures</strong> compared to this baseline.</p>",
@@ -769,7 +784,9 @@ function renderProject() {
   if (chOpen && CH) renderChat();
   const banners = [];
   if (ST.running && ST.state.starting) banners.push(`<div class="banner wait">Starting the agents in herdr. This takes a minute the first time.</div>`);
-  if (ST.running && ST.state.cleanup?.now?.mode === "refactor") banners.push(refactorBanner(ST.state));
+  if (ST.running && ST.state.cleanup?.now) {
+    banners.push(ST.state.cleanup.now.mode === "refactor" ? refactorBanner(ST.state) : cleanupBanner(ST.state));
+  }
   setHtml($("#banners"), banners.join(""));
   $("#dash").hidden = !ST.running; $("#start").hidden = ST.running || !!SNAP;   // a snapshot shows the brief and the feed
   if (ST.running) { startSig = ""; renderDash(ST.state); } else { $("#requests").hidden = true; $("#reqs").innerHTML = ""; if (!SNAP) renderStart(ST.setup); }

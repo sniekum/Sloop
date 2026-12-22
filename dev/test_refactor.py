@@ -428,6 +428,47 @@ class RefactorTests(unittest.TestCase):
         self.assertIn("unify divergent copies", seen["task"])
         self.assertIn("Avoid speculative over-abstraction", seen["task"])
 
+    def test_cancel_cleanup_queued_running_and_paused_refactor(self):
+        # 1) Queued cleanup cancels immediately and clears cleanup-only checkpoint
+        loop = self.seed(False)
+        loop.prepare_files()
+        loop.ask_cleanup({"size": "light", "others": "pause"})
+        self.assertIsNotNone(loop.st["code_cleanup"])
+        msg = loop.cancel_cleanup()
+        self.assertIn("Cancelled the queued code cleanup", msg)
+        self.assertIsNone(loop.st["code_cleanup"])
+        self.assertIsNone(loop.st.get("checkpoint"))
+
+        # 2) Running single-team cleanup marks cancelled=True, steps=0, and requests checkpoint
+        loop.st["code_cleanup"] = {"status": "running", "size": "light", "others": "pause", "cp": 1, "team": "t1", "steps": 2}
+        msg2 = loop.cancel_cleanup()
+        self.assertIn("Cancelling the code cleanup", msg2)
+        self.assertTrue(loop.st["code_cleanup"]["cancelled"])
+        self.assertEqual(loop.st["code_cleanup"]["steps"], 0)
+        self.assertIn("code cleanup cancelled", loop.st["checkpoint"]["reason"])
+
+        # 3) Paused parallel refactor aborts immediately, restoring research sessions and leaving branch untouched
+        loop.st["checkpoint"] = {"id": 68, "stage": "refactor"}
+        loop.st["paused"] = True
+        loop.st["research_sessions"] = {
+            "teams": {"t1": dict(loop.st["teams"]["t1"], workstream="research")},
+            "agents": dict(loop.st["agents"]),
+            "planner_health": loop.st["planner_health"],
+        }
+        loop.st["code_cleanup"] = {
+            "mode": "refactor", "stage": "inspect", "base": self.base, "tip": self.base,
+            "teams": ["t1"], "error": BASELINE_ERROR,
+        }
+        with patch.object(loop, "ensure_all_agents"):
+            msg3 = loop.cancel_cleanup()
+        self.assertIn("Refactor cancelled", msg3)
+        self.assertIsNone(loop.st["code_cleanup"])
+        self.assertIsNone(loop.st["checkpoint"])
+        self.assertFalse(loop.st["paused"])
+        self.assertEqual(loop.st["teams"]["t1"]["workstream"], "research")
+        self.assertEqual(loop.st["cleanups"][-1]["status"], "cancelled")
+        self.assertEqual(self.r.git("rev-parse", "HEAD"), self.base)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -487,14 +487,14 @@ function fmtCompact(n) {
 function codeBreakdownParts(bd, exact = false) {
   if (!bd) return [];
   const rows = [
-    ["core", "core"],
-    ["experiments", "experiments & scripts"],
-    ["tests", "tests"],
+    ["core", "core", "Core"],
+    ["experiments", "exp/scripts", "Experiments & scripts"],
+    ["tests", "tests", "Tests"],
   ];
-  return rows.filter(([k]) => bd[k] && bd[k].lines > 0).map(([k, lbl]) => (
+  return rows.filter(([k]) => bd[k] && bd[k].lines > 0).map(([k, shortLbl, fullLbl]) => (
     exact
-      ? `${lbl[0].toUpperCase() + lbl.slice(1)}: ${fmtNum(bd[k].lines)} lines (${fmtNum(bd[k].files)} ${bd[k].files === 1 ? "file" : "files"})`
-      : `${fmtCompact(bd[k].lines)} ${lbl}`
+      ? `${fullLbl}: ${fmtNum(bd[k].lines)} lines (${fmtNum(bd[k].files)} ${bd[k].files === 1 ? "file" : "files"})`
+      : `${fmtCompact(bd[k].lines)} ${shortLbl}`
   ));
 }
 function codeTopHtml() {
@@ -502,7 +502,7 @@ function codeTopHtml() {
   if (s && s.lines != null) {
     const bdShort = codeBreakdownParts(s.breakdown, false);
     const meta = bdShort.length > 1
-      ? `(${bdShort.join(" · ")} · ${fmtNum(s.files)} ${s.files === 1 ? "file" : "files"})`
+      ? `(${bdShort.join(" · ")})`
       : `in ${fmtNum(s.files)} ${s.files === 1 ? "file" : "files"}`;
     parts.push(`<strong>${fmtNum(s.lines)}</strong> ${s.lines === 1 ? "line" : "lines"} of code <span class="hint">${esc(meta)}</span>`);
   }
@@ -513,7 +513,7 @@ function codeTopHtml() {
     + "On disk: everything in the project folder, including git's history and Sloop's files (Clean up storage breaks it down).";
   const stats = s ? `<span class="cd-stats" data-tip="${esc(tip)}">${parts.join(`<span class="br-sep">·</span>`)}</span>` : `<span class="hint">Measuring…</span>`;
   const storage = SNAP ? "" : `<button type="button" class="tool" data-open-storage="1">Clean up storage…</button>`;
-  return `${stats}<span class="grow"></span>${storage}${cleanupCtlHtml()}`;
+  return `${stats}<span class="cd-top-r">${storage}${cleanupCtlHtml()}</span>`;
 }
 function cleanupRun() {   // how a code cleanup would run: "running", "paused" (it resumes the run), "stopped" (it starts it), or ""
   if (ST && ST.running) return ST.state.phase === "done" ? "" : ST.state.paused ? "paused" : "running";
@@ -522,12 +522,23 @@ function cleanupRun() {   // how a code cleanup would run: "running", "paused" (
 }
 function cleanupCtlHtml() {
   const st = ST && ST.running ? ST.state : null, now = st && st.cleanup && st.cleanup.now;
-  if (now?.mode === "refactor") return `<span class="hint">${esc(refactorProgress(now))}</span>`;
-  if (now && now.status === "running") return `<span class="hint">${esc(teamName(now.team || "t1"))} is cleaning up the code. The cleanup ends at the next checkpoint.</span>`;
-  if (now) return `<span class="hint">Code cleanup asked for: a checkpoint plans it after the teams' current steps.</span>`;
+  const cancelBtn = (kind) => SNAP ? "" : `<button type="button" class="quiet" data-cleanup-cancel="${esc(kind)}">Cancel</button>`;
+  if (now?.mode === "refactor") {
+    if (now.cancel_requested) return `<span class="hint cd-cl-stat">Cancelling refactor…</span>`;
+    const full = refactorProgress(now);
+    const short = now.error ? "Refactor paused" : `Refactoring · ${refactorStages[refactorStage(now).index] || "in progress"}`;
+    const canCancel = now.stage !== "publish" && now.stage !== "complete";
+    return `<span class="hint cd-cl-stat" title="${esc(full)}">${esc(short)}</span>${canCancel ? cancelBtn("refactor") : ""}`;
+  }
+  if (now && now.status === "running") {
+    if (now.cancelled) return `<span class="hint cd-cl-stat" title="Finishing the current step, then ending the cleanup at a checkpoint.">Cancelling cleanup…</span>`;
+    const tname = teamName(now.team || "t1");
+    return `<span class="hint cd-cl-stat" title="${esc(`${tname} is cleaning up the code. The cleanup ends at the next checkpoint.`)}">${esc(tname)} cleaning up</span>${cancelBtn("running")}`;
+  }
+  if (now) return `<span class="hint cd-cl-stat" title="Code cleanup asked for: a checkpoint plans it after the teams' current steps.">Cleanup queued</span>${cancelBtn("queued")}`;
   const held = !st && ST && ST.setup && ST.setup.run && ST.setup.run.code_cleanup;
-  if (held?.mode === "refactor") return `<span class="hint">${esc(refactorProgress(held))}. Resume the run to continue.</span>`;
-  if (held) return `<span class="hint">This run has a code cleanup ${held.status === "running" ? "under way" : "asked for"}. Resume the run to carry it on.</span>`;
+  if (held?.mode === "refactor") return `<span class="hint cd-cl-stat" title="${esc(refactorProgress(held) + ". Resume the run to continue.")}">Refactor paused</span>`;
+  if (held) return `<span class="hint cd-cl-stat" title="This run has a code cleanup ${held.status === "running" ? "under way" : "asked for"}. Resume the run to carry it on.">Cleanup ${held.status === "running" ? "paused" : "queued"}</span>`;
   if (SNAP) return "";
   if (!cleanupRun()) return `<span data-tip="A cleanup needs a run that can still resume."><button type="button" class="tool" disabled>Clean up the code…</button></span>`;
   return `<button type="button" class="tool" id="cd-clean-btn">Clean up the code…</button>`;
