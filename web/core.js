@@ -570,22 +570,27 @@ function agentActivity(activity, team) {
   return wait.baseline ? "held for baselines" : "waiting for " + wait.label;
 }
 // The saved stage and merged waves measure work completed. Test percentages belong to one suite.
-const refactorStages = ["Baselines", "Planning", "Code changes", "Verification", "Apply changes"];
-function refactorStage(c) {
+const refactorStages = ["Baselines", "Planning", "Code changes", "Verification", "Apply changes", "Wrap up"];
+function refactorStage(c, cpStage = "") {
+  const wrapDetail = ({
+    reviews: "Running post-refactor checkpoint reviews",
+    planner: "Planner restoring research assignments",
+    apply: "Applying restored research plan",
+  })[cpStage] || "Restoring research assignments";
   const [index, detail] = ({
     drain: [0, "Finishing earlier work"], inspect: [0, "Inspecting code and checking baselines"],
     plan: [1, "Planning changes and assigning files"], prepare: [2, "Preparing worktrees"],
     implement: [2, "Editing and reviewing"], integrate: [2, "Combining changes"],
     validate: [3, "Testing and reviewing the combined result"], publish: [4, "Applying the reviewed commit"],
-    complete: [5, "Restoring research assignments"]
+    complete: [5, wrapDetail]
   })[c.stage] || [0, "Preparing"];
   const total = index === 2 && c.waves?.length, merged = c.wave || 0;
   return {index, fraction: total ? merged / total : 0,
     detail: total ? `${detail} · Wave ${merged + 1} of ${total}` : detail};
 }
-function refactorProgress(c) {
+function refactorProgress(c, cpStage = "") {
   if (c.error) return "Refactor paused · " + c.error + ". Resolve the issue before resuming";
-  return "Refactoring · " + refactorStage(c).detail;
+  return "Refactoring · " + refactorStage(c, cpStage).detail;
 }
 const kindName = {agy: "Antigravity", codex: "Codex", claude: "Claude Code"};
 const phaseText = {coder: "coding", review: "reviewing", wait: "background job running", swarm: "swarm exploration"};

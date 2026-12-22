@@ -105,8 +105,22 @@ h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
 .job-status strong{color:var(--ink)}
 .job-details{font-size:13px;overflow-wrap:anywhere}
 .cols{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;padding:24px 28px;max-width:1440px}
+.lcol,.rcol{min-width:0}
+.col-kicker{font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--soft);margin:0 0 8px 2px}
 section{background:var(--sheet);border:1px solid var(--rule);border-radius:8px;padding:16px 18px;margin-bottom:20px}
 h2{margin:0 0 12px;font-size:16px;font-weight:600}
+.sec-title{display:inline-flex;align-items:center;gap:7px}
+.sec-ic{width:15px;height:15px;flex:none;color:var(--soft);vertical-align:-2px}
+.panel-live{box-shadow:0 1px 3px rgba(27,42,72,.06)}
+.panel-live > h2{padding-bottom:10px;border-bottom:1px solid var(--rule)}
+.panel-quiet{background:color-mix(in srgb,var(--paper) 65%,var(--sheet));border-color:color-mix(in srgb,var(--rule) 82%,transparent);padding:11px 16px;margin-top:-6px}
+.panel-quiet summary .sec-ic{margin-right:6px}
+.panel-quiet .cp-item[open]{background:var(--sheet);box-shadow:0 1px 2px rgba(27,42,72,.05)}
+.panel-steer{background:color-mix(in srgb,var(--work) 5.5%,var(--sheet));border-color:color-mix(in srgb,var(--work) 24%,var(--rule));box-shadow:0 1px 3px rgba(47,99,214,.06);margin-bottom:24px}
+.panel-steer .sec-ic{color:var(--work)}
+.panel-steer #composer textarea{background:var(--sheet);border-color:color-mix(in srgb,var(--work) 24%,var(--rule))}
+.panel-rules{box-shadow:none}
+.panel-rules .sec-head{padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--rule)}
 .prose{font-family:var(--prose);font-size:16px;line-height:1.55;max-width:72ch}
 .prose :is(h1,h2,h3,h4,h5,h6){font-family:var(--ui);font-size:14px;margin:12px 0 4px;color:var(--soft);font-weight:600}
 .prose p{margin:4px 0}.prose :is(ul,ol){margin:4px 0;padding-left:20px}.prose li{margin:2px 0}
@@ -322,8 +336,14 @@ button.link:hover{text-decoration:underline}
 .paused-rules{margin-top:10px}
 .paused-rules > summary{font-size:13px;color:var(--soft);margin-bottom:6px}
 .paused-rules #notes-paused{display:flex;flex-direction:column;gap:6px}
-.note-add{margin-top:12px;padding-top:10px;border-top:1px solid var(--rule)}
-.note-add textarea{width:100%}
+.note-add{margin-top:12px;padding-top:10px;border-top:1px solid var(--rule);display:flex;align-items:center;gap:8px}
+.note-add textarea{flex:1;min-width:0;min-height:34px;height:34px;padding:6px 10px;line-height:1.4;resize:none;overflow:hidden;white-space:nowrap;background:var(--paper);font-size:13.5px}
+.note-add .note-add-foot{margin-top:0;flex:none}
+.note-add .note-add-hint{display:none}
+.note-add:focus-within,.note-add.expanded{flex-direction:column;align-items:stretch}
+.note-add:focus-within textarea,.note-add.expanded textarea{height:auto;min-height:66px;resize:vertical;overflow:auto;white-space:normal;background:var(--sheet)}
+.note-add:focus-within .note-add-foot,.note-add.expanded .note-add-foot{margin-top:6px;width:100%}
+.note-add:focus-within .note-add-hint,.note-add.expanded .note-add-hint{display:inline}
 #watch-dlg{width:min(480px,94vw)}
 #cleanup-dlg{width:min(560px,94vw)}#cleanup-dlg textarea{width:100%;box-sizing:border-box}
 #cleanup-dlg .field > label.check{margin:6px 0}#cleanup-dlg #cl-size:empty{display:none}

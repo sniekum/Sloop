@@ -520,13 +520,19 @@ function cleanupRun() {   // how a code cleanup would run: "running", "paused" (
   const u = (ST && ST.setup) || {};
   return u.run && u.run.phase !== "done" && !u.starting && !u.old_loop ? "stopped" : "";
 }
+function invalidateCodeCache(reloadNow = false) {
+  cdStatsAt = 0; cdStatsRepo = null;
+  if (reloadNow) loadCodeTree(true);
+  else cdRepo = null;
+}
 function cleanupCtlHtml() {
   const st = ST && ST.running ? ST.state : null, now = st && st.cleanup && st.cleanup.now;
   const cancelBtn = (kind) => SNAP ? "" : `<button type="button" class="quiet" data-cleanup-cancel="${esc(kind)}">Cancel</button>`;
   if (now?.mode === "refactor") {
     if (now.cancel_requested) return `<span class="hint cd-cl-stat">Cancelling refactor…</span>`;
-    const full = refactorProgress(now);
-    const short = now.error ? "Refactor paused" : `Refactoring · ${refactorStages[refactorStage(now).index] || "in progress"}`;
+    const cpStage = st?.checkpoint?.stage || "";
+    const full = refactorProgress(now, cpStage);
+    const short = now.error ? "Refactor paused" : `Refactoring · ${refactorStages[refactorStage(now, cpStage).index] || "in progress"}`;
     const canCancel = now.stage !== "publish" && now.stage !== "complete";
     return `<span class="hint cd-cl-stat" title="${esc(full)}">${esc(short)}</span>${canCancel ? cancelBtn("refactor") : ""}`;
   }

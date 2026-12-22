@@ -1900,10 +1900,14 @@ def refactor_wait_checks(pg):
         const knownWarn = render();
         delete c.baseline_accepted; delete c.baseline_report;
         c.waves = [{}, {}];
+        s.checkpoint = {id: 68, stage: "planner"};
+        s.planner = ["checkpoint c68", 4];
         const stages = ["plan", "prepare", "implement", "integrate", "validate", "publish", "complete"]
           .map((stage, i) => { c.stage = stage; c.wave = i < 3 ? 0 : i === 3 ? 1 : 2; return render(); });
+        const wrapCodeCtl = cleanupCtlHtml();
         s.cleanup.now = null;
-        return {start, useful, testsDone, idle, busy, pause, question, review, disk, blocked, inspect, knownWarn, stages, after: headerState()[0]};
+        const doneCodeCtl = cleanupCtlHtml();
+        return {start, useful, testsDone, idle, busy, pause, question, review, disk, blocked, inspect, knownWarn, stages, wrapCodeCtl, doneCodeCtl, after: headerState()[0]};
       } finally { ST = before; }
     }""")
     start = result["start"]
@@ -1945,10 +1949,15 @@ def refactor_wait_checks(pg):
           and cl_ban["active"] and cl_ban["cancel"],
           f"non-refactor code cleanup shows its own live progress banner with Cancel in Command Center ({cl_ban})")
     stages = result["stages"]
+    wrap = stages[6]
     check([item["value"] for item in stages] == [1, 2, 2, 2.5, 3, 4, 5]
           and stages[2]["title"] == "Code refactoring" and "Wave 2 of 2" in stages[3]["text"]
-          and not any(x in stages[2]["text"] for x in ("Baseline suite", "Full suite")) and result["after"] == "Checkpoint c68",
-          "refactor progress follows merged waves through verification and publication")
+          and not any(x in stages[2]["text"] for x in ("Baseline suite", "Full suite")) and result["after"] == "Checkpoint c68"
+          and wrap["title"] == "Wrapping up refactor" and "Stage 6 of 6" in wrap["text"] and "Complete" not in wrap["text"]
+          and wrap["active"] and wrap["pulse"]
+          and "Planner restoring research assignments" in wrap["text"] and "Planner working (4m)" in wrap["text"]
+          and "Refactoring · Wrap up" in result["wrapCodeCtl"] and "Clean up the code" in result["doneCodeCtl"],
+          "refactor progress follows merged waves through verification, publication, and active wrap-up without claiming complete early")
 
 
 def overview_checks(pg, app: App, toy: Path, out: Path) -> None:

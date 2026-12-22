@@ -286,7 +286,10 @@ function refactorActiveWorkers(s) {
   const c = s.cleanup?.now || {};
   const parts = [];
   const [pa, pm] = s.planner || [];
-  if (pa && pa !== "idle") parts.push(`Lead architect working${pm ? ` (${pm}m)` : ""}`);
+  if (pa && pa !== "idle") {
+    const pRole = c.stage === "complete" ? "Planner" : "Lead architect";
+    parts.push(`${pRole} working${pm ? ` (${pm}m)` : ""}`);
+  }
   const teams = s.teams || [];
   const workingTeams = [];
   for (const t of teams) {
@@ -307,11 +310,11 @@ function refactorActiveWorkers(s) {
 
 function refactorBanner(s) {
   const c = s.cleanup.now, wait = refactorWait(s);
-  const {index, fraction, detail} = refactorStage(c);
+  const {index, fraction, detail} = refactorStage(c, s.checkpoint?.stage);
   const n = refactorStages.length;
-  const stage = index === n ? "Complete" : `Stage ${index + 1} of ${n}`;
+  const stage = `Stage ${Math.min(index + 1, n)} of ${n}`;
   const description = [stage, refactorStages[index], fraction ? detail : ""].filter(Boolean).join(" · ");
-  const held = !!(c.error || s.paused || s.starting || s.stopping || s.phase === "done" || c.stage === "complete"
+  const held = !!(c.error || s.paused || s.starting || s.stopping || s.phase === "done"
     || s.pending?.length || s.blocked?.length || s.review_errors?.length || s.teams?.some(t => t.error));
   const active = !held;
   const bars = refactorStages.map((name, i) => {
@@ -369,6 +372,13 @@ function cleanupBanner(s) {
     liveTxt = "Starts at the next checkpoint after active steps finish";
   } else if (cancelling) {
     liveTxt = `${tname} is wrapping up its current step before ending the cleanup`;
+  } else if (done >= total) {
+    const [pa, pm] = s.planner || [];
+    const cpStage = s.checkpoint?.stage || "";
+    if (pa && pa !== "idle") liveTxt = `Planner restoring research assignments${pm ? ` (${pm}m)` : ""}`;
+    else if (cpStage === "reviews") liveTxt = "Running post-cleanup checkpoint reviews";
+    else if (cpStage === "apply") liveTxt = "Applying restored research plan";
+    else liveTxt = "Wrapping up cleanup and restoring research assignments";
   } else if (t) {
     const busy = Object.entries(t.agents || {}).filter(([, v]) => v && v[0] && v[0] !== "idle");
     const mins = busy.length ? Math.max(...busy.map(([, v]) => Number(v[1]) || 0)) : 0;
@@ -916,9 +926,12 @@ $("#watch-form")?.addEventListener("submit", async (e) => {
 $("#note-form").onsubmit = async (e) => {
   e.preventDefault(); const t = $("#note-text").value.trim(); if (!t) return;
   const r = await runCmd("note", [t]);
-  if (r.ok) { $("#note-text").value = ""; toast(r.msg.split(";")[0]); }
+  if (r.ok) { $("#note-text").value = ""; $("#note-form").classList.remove("expanded"); toast(r.msg.split(";")[0]); }
   else tell("Couldn't add it", `<p>${esc(r.msg)}</p>`);
 };
+$("#note-text")?.addEventListener("input", () => {
+  $("#note-form")?.classList.toggle("expanded", !!$("#note-text").value.trim());
+});
 $("#note-text")?.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $("#note-form").requestSubmit(); }
 });

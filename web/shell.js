@@ -65,7 +65,7 @@ function headerState() {
     if (c?.mode === "refactor") {
       if (c.error || s.teams?.some(t => t.error)) return ["Refactor blocked", "failed"];
       if (s.blocked?.length) return ["Waiting for you", "you"];
-      if (c.stage === "complete") return ["Refactor complete", "running"];
+      if (c.stage === "complete") return ["Wrapping up refactor", "running"];
       if (c.stage === "inspect" || refactorWait(s)?.baseline) return ["Pre-refactor baselines running", "running"];
       return [c.stage === "drain" ? "Preparing to refactor" : "Code refactoring", "running"];
     }
@@ -706,16 +706,21 @@ async function addProject() {
 $("#addp").onclick = addProject; $("#addp2").onclick = addProject;
 
 // ── SSE live change stream (with graceful polling fallback) ──
-let sseSrc = null, sseRepo = null, ssePrev = {};
+let sseSrc = null, sseRepo = null, ssePrev = {}, sseOpened = false;
 window.SSE_OK = false;
 function connectEvents(repo) {
   if (SNAP) { window.SSE_OK = true; return; }   // nothing changes in a snapshot, so nothing polls either
   if (sseRepo === repo && sseSrc && sseSrc.readyState !== 2) return;
   if (sseSrc) { try { sseSrc.close(); } catch (e) {} sseSrc = null; }
-  window.SSE_OK = false; sseRepo = repo; ssePrev = {};
+  window.SSE_OK = false; sseRepo = repo; ssePrev = {}; sseOpened = false;
   if (!repo || typeof EventSource === "undefined") return;
   const es = new EventSource(withT("/api/events?repo=" + encodeURIComponent(repo)));
   sseSrc = es;
+  es.onopen = () => {
+    window.SSE_OK = true;
+    if (sseOpened && SEL === repo) refreshProject();
+    sseOpened = true;
+  };
   es.addEventListener("tick", (ev) => {
     window.SSE_OK = true;
     let fp; try { fp = JSON.parse(ev.data); } catch (e) { return; }
@@ -766,7 +771,7 @@ function selectProject(p) {
     if (typeof stashChatForProject === "function") stashChatForProject(SEL);
     const oldMsg = $("#msg"); if (oldMsg) msgDrafts.set(SEL, oldMsg.value || "");
   }
-  SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
+  SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); lastCleanupActive = false; lastCleanupEnded = 0; $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
   const newMsg = $("#msg"); if (newMsg) newMsg.value = msgDrafts.get(p) || "";
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; setHtml($("#banners"), "");
   const hb = $("#health-bar"); if (hb) { hb.hidden = true; hb.innerHTML = ""; delete hb.dataset.sig; }
@@ -778,14 +783,20 @@ function selectProject(p) {
   setView(savedView(p), {save: false});
   renderSidebar(); refreshProject();
 }
+let lastCleanupActive = false, lastCleanupEnded = 0;
 function renderProject() {
   if (!ST) return;
   renderHeader();
   if (chOpen && CH) renderChat();
+  const clNow = ST.running ? ST.state.cleanup?.now : null;
+  const clEnded = ST.running ? Number(ST.state.cleanup?.last?.ended || 0) : 0;
+  const clFinished = (lastCleanupActive && !clNow) || (lastCleanupEnded > 0 && clEnded > lastCleanupEnded);
+  lastCleanupActive = !!clNow;
+  if (clEnded > 0) lastCleanupEnded = clEnded;
   const banners = [];
   if (ST.running && ST.state.starting) banners.push(`<div class="banner wait">Starting the agents in herdr. This takes a minute the first time.</div>`);
-  if (ST.running && ST.state.cleanup?.now) {
-    banners.push(ST.state.cleanup.now.mode === "refactor" ? refactorBanner(ST.state) : cleanupBanner(ST.state));
+  if (clNow) {
+    banners.push(clNow.mode === "refactor" ? refactorBanner(ST.state) : cleanupBanner(ST.state));
   }
   setHtml($("#banners"), banners.join(""));
   $("#dash").hidden = !ST.running; $("#start").hidden = ST.running || !!SNAP;   // a snapshot shows the brief and the feed
@@ -794,15 +805,24 @@ function renderProject() {
   if (VIEW === "explorer" && xpRepo !== SEL) loadExplorer(true);
   if (VIEW === "slides") { if (slRepo !== SEL) loadSlides(true); else if (SL) renderSlides(); }
   if (VIEW === "viz" && typeof vzRepo !== "undefined" && vzRepo !== SEL) loadViz(true);
-  if (VIEW === "code" && typeof cdRepo !== "undefined" && cdRepo !== SEL) loadCodeTree(true);
+  if (clFinished && typeof invalidateCodeCache === "function") {
+    invalidateCodeCache(VIEW === "code");
+  } else if (VIEW === "code" && typeof cdRepo !== "undefined" && cdRepo !== SEL) loadCodeTree(true);
   else if (VIEW === "code" && typeof renderCodeTop === "function") renderCodeTop();
   if (VIEW === "overview" && fdRepo !== SEL) { loadFeed(true); loadBriefing(true); }
 }
-let refreshing = false;
+let refreshing = false, refreshAgain = false;
 async function refreshProject() {
-  if (!SEL || refreshing) return; refreshing = true;
-  try { const want = SEL, r = await get("/api/state?repo=" + encodeURIComponent(SEL)); if (want === SEL && r && (r.state || r.setup)) { ST = r; renderProject(); } }
-  catch (e) { } finally { refreshing = false; }
+  if (!SEL) return;
+  if (refreshing) { refreshAgain = true; return; }
+  refreshing = true;
+  try {
+    do {
+      refreshAgain = false;
+      const want = SEL, r = await get("/api/state?repo=" + encodeURIComponent(want));
+      if (want === SEL && r && (r.state || r.setup)) { ST = r; renderProject(); }
+    } while (refreshAgain && SEL);
+  } catch (e) { } finally { refreshing = false; }
 }
 async function refreshAll() {
   try { OV = await get("/api/overview"); } catch (e) { return; }
@@ -835,5 +855,16 @@ else {
   setView(VIEW, {save: false}); setChatOpen(chOpen, {save: false, focus: false}); refreshAll();
   setInterval(() => { if (!window.SSE_OK) refreshAll(); }, 3000);
   setInterval(() => { if (!window.SSE_OK) refreshProject(); }, 2000);
+  setInterval(() => { if (ST?.running && ST.state?.cleanup?.now) refreshProject(); }, 4000);   // keep active cleanup/refactor progress & completion live
   setInterval(refreshAll, 12000);   // light background heartbeat for sidebar multi-project badges
+  let lastWake = 0;
+  const onWake = () => {
+    const now = Date.now();
+    if (!SEL || now - lastWake < 1500) return;
+    lastWake = now;
+    if (!sseSrc || sseSrc.readyState === 2) connectEvents(SEL);
+    refreshProject();
+  };
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") onWake(); });
+  window.addEventListener("focus", onWake);
 }
