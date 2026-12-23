@@ -198,7 +198,14 @@
  <label id="memory-target">Team <select id="memory-team"></select></label>
  <button type="button" class="primary" id="memory-save">Apply</button></div>
  <p class="hint" id="memory-note" role="status"></p>
- <div id="memory-body"></div>
+ <div id="memory-body">
+  <section aria-label="Learn from history">
+   <div class="row"><span id="learn-model"></span><button class="tool" type="button" id="learn-run">Learn from history</button></div>
+   <p class="hint" id="learn-status" role="status"></p>
+   <div id="learn-drafts"></div>
+  </section>
+  <div id="memory-bank"></div>
+ </div>
  <div class="row"><span class="grow"></span><button value="close">Close</button></div>
 </form></dialog>
 <dialog id="settings-dlg" aria-labelledby="settings-title"><form method="dialog" id="settings-form">

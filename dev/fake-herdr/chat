@@ -53,6 +53,33 @@ elif kind == "codex":
     prompt, session = args[-1], (args[-2] if "resume" in args else "")   # ... [resume ... SESSION] PROMPT
 else:
     prompt, session = opt("-p"), opt("--conversation")
+if prompt.startswith("# Project memory history review (read-only)"):
+    payload = json.loads(prompt.splitlines()[-1])
+    first = payload["items"][0]
+    if "source" in first:
+        time.sleep(60 if (fd / "slow-history").exists() else 0.5)
+        lessons = []
+        for e in payload["items"]:
+            if e.get("objections") and e.get("workstream"):
+                lessons.append(dict(type="warning", scope=e["workstream"], trigger="Before a matched control",
+                                    action="Check the baseline", exception="No rival", reason="Reviewer objection",
+                                    sources=[e["source"]]))
+                break
+            if e.get("workstream") and e.get("commits") and set(e["verdicts"].values()) == {"OK"}:
+                lessons.append(dict(type="strategy", scope=e["workstream"], trigger="Before a large sweep",
+                                    action="Check variance first", exception="No variance", reason="Paired probes",
+                                    comparison=e["commits"][0].split()[0], sources=[e["source"]]))
+                break
+    else:
+        lessons = [first]
+    reply = json.dumps({"lessons": lessons})
+    if kind == "claude":
+        print(json.dumps({"result": reply}))
+    elif kind == "codex":
+        print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": reply}}))
+    else:
+        print(json.dumps({"response": reply}))
+    sys.exit(0)
 if "# Narrative critic (read-only)" in prompt:
     critic = {
         "decision": "pass",

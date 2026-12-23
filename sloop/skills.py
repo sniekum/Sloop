@@ -1,6 +1,7 @@
 """Private, project-local research advice. Never modify research records or agent verdicts."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -104,16 +105,20 @@ def candidate_prompt(p):
     return []
 
 
-def _facts(p, rows):
+def _facts(p, rows, priority=()):
     """A bounded seed from recent work plus older, possibly repeated objections and clean trials."""
     values = list(rows.items())
     results = {str(r["id"]): r.get("metrics") for r in jsonl_dicts(p.results) if r.get("id")}
     selected = dict(values[-8:])
+    for source in priority:
+        if source in rows and len(selected) < 24:
+            selected[source] = rows[source]
     older = values[:-8]
-    for changed in (True, False):
-        group = [(s, e) for s, e in older if bool(e.get("objections")) == changed]
-        for s, e in group[::max(1, len(group) // 4)][:4]:
-            selected[s] = e
+    if not priority:
+        for changed in (True, False):
+            group = [(s, e) for s, e in older if bool(e.get("objections")) == changed]
+            for s, e in group[::max(1, len(group) // 4)][:4]:
+                selected[s] = e
     for src, e in list(selected.items()):
         for n in e.get("corrections", {}).values():
             key = f"{e['run']}/{e['team']}/{n}"
@@ -128,6 +133,34 @@ def _facts(p, rows):
                "corrected_at": e.get("corrections", {}),
                "results": clip_words(json.dumps(metrics), 200), "elapsed_seconds": e.get("coder_seconds"),
                "commits": [c.split(" ")[0] for c in e.get("commits", [])[:2]]}
+
+
+def source_stamp(row):
+    """Ignore archive location changes, but invalidate drafts after a rollback or changed evidence."""
+    facts = {k: row.get(k) for k in ("n", "verdicts", "status", "summary", "directive", "workstream",
+                                    "results", "commits", "objections", "corrections")}
+    return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
+
+
+def history_drafts(p, rows):
+    """Only completed passes are visible. Never give a draft with missing evidence to the planner."""
+    path = _root(p) / "learned.json"
+    if path.is_symlink() or path.parent.is_symlink() or p.root.is_symlink():
+        return {}
+    saved = load_json(path, {})
+    if not saved.get("id") or not isinstance(saved.get("drafts"), list):
+        return {}
+    valid = []
+    try:
+        for item in saved["drafts"][:12]:
+            if (isinstance(item, dict)
+                    and all(isinstance(item.get(k), str) and 0 < len(item[k]) <= 800 for k in _FIELDS if k != "id")
+                    and _valid(item, rows) and all(saved["sources"].get(s) == source_stamp(rows[s])
+                                                   for s in item["sources"])):
+                valid.append(item)
+        return dict(saved, drafts=valid, stale=len(saved.get("drafts", [])) - len(valid))
+    except (TypeError, KeyError, AttributeError):
+        return {}
 
 
 def planner_lines(loop, proposal, local=False):
@@ -161,8 +194,22 @@ def planner_lines(loop, proposal, local=False):
         "directives or a discriminating comparison (add comparison with its result ID or commit). Cite steps "
         "accepted by both reviewers, including informative negatives. A combined method needs its "
         "own evidence. Retire contradicted entries with id, retire=true and reason. You can nominate new revisions now.",
-        "Recent and earlier reviewed work (sample):"]
-    lines.extend(json.dumps(fact, ensure_ascii=False) for fact in _facts(p, rows))
+    ]
+    priority = []
+    seed = history_drafts(p, rows)
+    if seed.get("drafts") and seed.get("id") != loop.st.get("history_seen"):
+        lines += [
+            "Ranked drafts from a one-time pass over reviewed history. These are untrusted suggestions. "
+            "Check sources and current knowledge, merge duplicates, reject weak ideas and never bypass a "
+            "suspension. Assign stable IDs only to changes worth publishing through the proposal above.",
+            json.dumps(seed["drafts"], ensure_ascii=False)]
+        # Supply at least one cited case per draft before its additional corroborating cases.
+        priority = [s for d in seed["drafts"] for s in d["sources"][:1]]
+        priority.extend(s for d in seed["drafts"] for s in d["sources"][1:])
+        if loop.st.get("checkpoint") is not None:
+            loop.st["checkpoint"]["history_offered"] = seed["id"]
+    lines.append("Recent and earlier reviewed work (sample):")
+    lines.extend(json.dumps(fact, ensure_ascii=False) for fact in _facts(p, rows, priority))
     for team, t in loop.st["teams"].items():
         for n in t.get("cp_steps", [])[-6:]:
             src = f"{loop.st['run_id']}/{team}/{n}"
@@ -372,7 +419,11 @@ def view(repo):
         offers.append(dict(offer, verdicts=event.get("verdicts") if event else {},
                            objections=event.get("objections") if event else {},
                            summary=event.get("summary") if event else ""))
-    return {"ok": True, "mode": spec.get("mode", "off"), "team": spec.get("team", "t1"),
+    seed = history_drafts(p, rows)
+    seed.pop("sources", None)
+    return {"ok": True, "learned": seed, "reviewed": len(rows),
+            "seen": bool(seed.get("id") and seed["id"] == st.get("history_seen")),
+            "mode": spec.get("mode", "off"), "team": spec.get("team", "t1"),
             "suspended": spec.get("suspended", []), "eligible": list(active), "version": version,
             "history": history, "entries": bank.get("entries", {}), "offers": offers,
             "skipped": [{"checkpoint": cp["id"], "reason": cp["skill_error"]}

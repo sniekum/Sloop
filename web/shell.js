@@ -233,9 +233,81 @@ function memoryMode() {
     : mode === "inspect" ? "Review a checkpoint or two before offering lessons to a coder."
       : "Learning and delivery stop. Existing lessons stay available here.";
 }
-async function showMemory() {
+let learnTimer = null, learnSerial = 0;
+function historyPanel(data) {
+  clearTimeout(learnTimer);
+  const serial = ++learnSerial, repo = memoryRepo;
+  const btn = $("#learn-run"), note = $("#learn-status");
+  const job = data.learning, seed = data.learned, active = data.mode !== "off";
+  const retry = ["stopped", "error"].includes(job.phase);
+  const enabled = active && data.reviewed > 0;
+  const current = () => serial === learnSerial && SEL === repo && $("#memory-dlg").open;
+  const hint = seed.id && seed.drafts.length
+    ? data.seen ? "Sent to the planner. Only accepted lessons appear below."
+      : active ? "Waiting for the next full research checkpoint." : "Apply Inspect to send drafts to the planner."
+    : "";
+  $("#learn-drafts").innerHTML = !seed.id ? "" : `<details>
+    <summary>History review · ${esc(plural(seed.reviewed, "step"))} · ${plural(seed.drafts.length, "draft")}</summary>
+    <p class="hint">${esc(seed.model)} · ${esc(new Date(seed.finished * 1000).toLocaleString())}</p>
+    ${seed.missing ? `<p>Missing objection text for ${esc(plural(seed.missing, "review"))}. Verdicts alone cannot support a warning.</p>` : ""}
+    ${seed.missing_results ? `<p>Missing or ambiguous records for ${esc(plural(seed.missing_results, "result ID"))}.</p>` : ""}
+    ${seed.rejected ? `<p>${esc(plural(seed.rejected, "suggestion"))} lacked sufficient evidence.</p>` : ""}
+    ${seed.stale ? `<p>${esc(plural(seed.stale, "draft"))} hidden because the evidence changed.</p>` : ""}
+    ${seed.drafts.map(d => `<details><summary>${esc(d.trigger)}</summary>
+      <p class="hint">${esc(d.type)} · ${esc(d.scope)}</p>
+      <p>${esc(d.action)}</p><p>Exception — ${esc(d.exception)}</p><p>${esc(d.reason)}</p>
+      <p class="hint">${esc(d.sources.join(", "))}${d.comparison ? " · " + esc(d.comparison) : ""}</p></details>`).join("")}
+    </details>`;
+  $("#learn-model").innerHTML = enabled && !job.busy ? modelSelectHtml("HISTORY_MODEL", job.spec || "", {
+    ariaLabel: "History review model", autoLabel: "Use Project Brief model", deferSave: true}) : "";
+  btn.disabled = job.busy ? job.stopping : !enabled;
+  btn.textContent = job.busy ? "Cancel review" : retry ? "Resume review" : seed.id ? "Review history again" : "Learn from history";
+  const progress = j => {
+    const stage = j.stopping ? "Stopping…" : j.phase === "archives" ? "Recovering archived reviews…"
+      : j.phase === "ranking" ? "Comparing lessons with earlier work…" : `Reviewed ${j.done} of ${plural(j.total, "step")}…`;
+    note.textContent = `${stage} · ${j.model || job.model}`;
+  };
+  async function poll() {
+    if (!current()) return;
+    try {
+      const state = await get("/api/skills/learn?repo=" + encodeURIComponent(repo));
+      if (!current()) return;
+      if (!state.busy) return showMemory(true);
+      progress(state);
+      btn.disabled = state.stopping;
+    } catch { note.textContent = "Reconnecting to history review…"; }
+    learnTimer = setTimeout(poll, 1200);
+  }
+  if (job.busy) {
+    progress(job);
+    learnTimer = setTimeout(poll, 800);
+  } else {
+    const info = !active ? "Apply Inspect to learn from past work without sending advice to coders."
+      : !data.reviewed ? "Available after the first reviewed step."
+      : retry ? (job.error || "Review stopped.") + " Matching batches will be reused."
+      : seed.id ? hint || "No new drafts to send to the planner."
+      : `Review ${plural(data.reviewed, "step")} and recover archived objections. This uses multiple model calls.`;
+    note.textContent = info;
+  }
+  btn.onclick = async () => {
+    if (!current()) return;
+    btn.disabled = true;
+    const model = $("#learn-model .mpick")?.dataset.mpickVal || "";
+    try {
+      const result = await post("/api/skills/learn", {repo, op: job.busy ? "stop" : "start", model});
+      if (!current()) return;
+      if (result?.ok) return showMemory(true);
+      note.textContent = result?.msg || "Could not update history review.";
+    } catch { note.textContent = "Could not connect. Reopen project memory to check progress."; }
+    btn.disabled = false;
+  };
+}
+$("#memory-dlg").onclose = () => { clearTimeout(learnTimer); learnSerial++; };
+async function showMemory(refresh = false) {
   const repo = SEL;
-  const data = await get("/api/skills?repo=" + encodeURIComponent(repo));
+  const serial = ++learnSerial;
+  const [data] = await Promise.all([get("/api/skills?repo=" + encodeURIComponent(repo)), ensureModels()]);
+  if (serial !== learnSerial || (refresh && !$("#memory-dlg").open)) return;
   if (SEL !== repo || !data?.ok) return toast("Could not load project memory.");
   memoryRepo = repo;
   $("#memory-mode").value = data.mode;
@@ -243,6 +315,7 @@ async function showMemory() {
     `<option value="${esc(t)}">${esc(teamName(t))}</option>`).join("");
   $("#memory-team").value = data.team;
   memoryMode();
+  historyPanel(data);
   const entries = Object.values(data.entries).map(e => {
     const suspended = data.suspended.includes(e.id);
     const label = suspended ? " · suspended" : data.eligible.includes(e.id) ? "" : " · missing evidence";
@@ -252,7 +325,7 @@ async function showMemory() {
       <p class="hint">${esc(e.sources.join(", "))}</p>
       <button class="quiet" type="button" data-skill="${esc(e.id)}" data-op="${suspended ? "restore" : "suspend"}">${suspended ? "Restore" : "Suspend"}</button></details>`;
   });
-  $("#memory-body").innerHTML = (entries.join("") || '<p class="hint">No published lessons yet.</p>') +
+  $("#memory-bank").innerHTML = "<h4>Published lessons</h4>" + (entries.join("") || '<p class="hint">No published lessons yet.</p>') +
     (data.skipped?.length ? '<details><summary>Skipped proposals</summary>' + data.skipped.map(s =>
       `<p>Checkpoint ${esc(s.checkpoint)} · ${esc(s.reason)}</p>`).join("") + "</details>" : "") +
     (data.history.length ? '<details><summary>Revision history</summary>' + data.history.map(h =>
@@ -268,10 +341,10 @@ async function updateMemory(fields) {
   if (!memoryRepo || memoryRepo !== SEL) return;
   const result = await post("/api/skills", {repo: SEL, ...fields});
   if (!result?.ok) return toast(result?.msg || "Could not update project memory.");
-  await showMemory();
+  await showMemory(true);
   $("#memory-note").textContent = "Saved for this project. Changes apply to future advice.";
 }
-$("#memory-open").onclick = showMemory;
+$("#memory-open").onclick = () => showMemory();
 $("#memory-mode").onchange = memoryMode;
 $("#memory-save").onclick = () => updateMemory({op: "mode", mode: $("#memory-mode").value, team: $("#memory-team").value});
 $("#memory-body").onclick = event => {

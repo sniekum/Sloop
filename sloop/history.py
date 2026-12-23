@@ -176,7 +176,8 @@ def import_reviews(repo: Path) -> dict:
     """Process a bounded batch per request. A changed or moved file gets a fresh pass."""
     p = Paths(repo)
     with _IMPORT_LOCK:
-        if _cache(p).parent.is_symlink() or p.root.is_symlink():
+        if any(path.is_symlink() for path in
+               (p.root, _cache(p).parent, _cache(p), _cache(p).with_suffix(".tmp"))):
             raise ValueError("Unexpected link in review storage")
         cache = load_json(_cache(p), {})
         updated, skipped, processed, more = {}, 0, 0, False

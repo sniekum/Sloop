@@ -523,6 +523,8 @@ class CheckpointsMixin:
                 cp_entry["skill_error"] = memory["error"]
             elif memory:
                 self.st["skill_version"] = memory["version"]
+            if cp.get("history_offered") and not memory.get("error"):
+                self.st["history_seen"] = cp["history_offered"]
             cp_entry["skill_version"] = self.st.get("skill_version", "")
             self.st["checkpoints"].append(cp_entry)
             self.st["plan_no"] = k + 1

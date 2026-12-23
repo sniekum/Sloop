@@ -2073,7 +2073,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_selector("#search-dlg[open]", timeout=5000)
     pg.click("#memory-open")
     pg.wait_for_selector("#memory-dlg[open]")
-    check(pg.input_value("#memory-mode") == "off", "Research memory defaults off")
+    check(pg.input_value("#memory-mode") == "off" and pg.is_disabled("#learn-run"),
+          "Research memory defaults off and cannot run a history review")
     pg.select_option("#memory-mode", "inspect")
     pg.click("#memory-save")
     pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")
@@ -2081,6 +2082,25 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#memory-open")
     pg.wait_for_selector("#memory-dlg[open]")
     check(pg.input_value("#memory-mode") == "inspect", "Inspection setting persists without enabling delivery")
+    slow = app.tmp / "f" / "slow-history"
+    slow.touch()
+    pg.click("#learn-run")
+    pg.wait_for_function("() => document.querySelector('#learn-run').textContent === 'Cancel review'")
+    pg.click("#learn-run")
+    pg.wait_for_function("() => document.querySelector('#learn-run').textContent === 'Resume review'", timeout=10000)
+    slow.unlink()
+    check(not (toy / ".herdr-loop" / "skills" / "learned.json").exists(),
+          "Cancelling history review leaves no partial drafts")
+    pg.click("#learn-run")
+    pg.wait_for_function("() => document.querySelector('#learn-run').textContent === 'Cancel review'")
+    pg.click("#memory-dlg button[value=close]")
+    pg.click("#memory-open")
+    pg.wait_for_selector("#learn-drafts > details > summary", timeout=15000)
+    pg.click("#learn-drafts > details > summary")
+    check("steps" in pg.inner_text("#learn-drafts") and pg.input_value("#memory-mode") == "inspect"
+          and pg.inner_text("#learn-run") == "Review history again",
+          "History review continues in the background and shows coverage without enabling delivery")
+    pg.screenshot(path=str(out / "project-memory.png"))
     pg.select_option("#memory-mode", "off")
     pg.click("#memory-save")
     pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")

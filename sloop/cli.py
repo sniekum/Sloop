@@ -145,7 +145,7 @@ def wizard(p: Paths, args) -> dict:
     repo = p.repo
     run_id = time.strftime("%Y%m%d-%H%M")
     print(f"\nherdr loop: new run in {repo}\n")
-    prior_version = load_json(p.state, {}).get("skill_version", "")
+    previous = load_json(p.state, {})
     prior = archive_previous(p)
     if prior:
         print("Earlier loop material (the planner will read it): " + ", ".join(prior))
@@ -190,7 +190,9 @@ def wizard(p: Paths, args) -> dict:
                 print(f"  couldn't create the branch ({e}); staying on '{cur}'")
     prefix = re.sub(r"[^a-z0-9]+", "-", (args.name or repo.name).lower()).strip("-")[:20] or "loop"
     st = base_state(run_id, repo, prefix, branch, goals, prior, args.checkpoint_every or cfg.CHECKPOINT_EVERY)
-    st["skill_version"] = prior_version
+    st["skill_version"] = previous.get("skill_version", "")
+    if previous.get("history_seen"):
+        st["history_seen"] = previous["history_seen"]
     st["checkpoint"] = {"id": 0, "reason": "start of the run", "stage": "reviews", "at": time.time(),
                         "stage_started": time.time()}
     return st

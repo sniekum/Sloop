@@ -801,6 +801,9 @@ dialog.wide{width:min(860px,95vw)}
 #memory-body summary{cursor:pointer;font-weight:600}
 #memory-body p{margin:6px 0;line-height:1.5}
 #memory-dlg .row{flex-wrap:wrap}
+#memory-body section{padding-bottom:10px}
+#memory-body h4{margin:12px 0 6px}
+#memory-body details details{margin-left:14px;font-size:inherit}
 .search-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
 #search-q{width:100%;padding:8px 10px;border:1px solid var(--rule);border-radius:7px;font-size:15px;background:var(--sheet);color:var(--ink)}
 .search-res{max-height:52vh;overflow-y:auto;margin:10px 0;display:flex;flex-direction:column;gap:4px}

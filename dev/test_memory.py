@@ -4,12 +4,14 @@ import json
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sloop import config as cfg, history, skills, storage
+from sloop import config as cfg, history, learning, skills, storage
 from sloop.cards import review_objection_keys
 from sloop.record import search_project
 from sloop.util import Paths, jsonl_dicts, save_json
@@ -213,6 +215,176 @@ class SkillTests(unittest.TestCase):
                   {"base_version": loop.st.get("skill_version", "") if base is None else base,
                    "changes": changes, "nominations": {"ws1": ids or ["W1", "S1"]}})
         loop.cp_apply(k)
+
+    def learn(self, callback):
+        chosen = dict(name="Fake", kind="codex", spec="codex", args=[])
+        job = learning.HistoryPass(self.p.repo, chosen, {})
+        with patch.object(learning.briefing, "run_readonly", side_effect=callback):
+            job.run()
+        return learning.status(self.p.repo)
+
+    def test_history_review_archive_to_planner(self):
+        self.mode("inspect")
+        loop = self.loop
+        rows = [event(1, summary="Initial test", record=["private pending edit"]),
+                event(2, verdict="OK", results=["r2"], summary="Successful control"),
+                event(3, verdict="OK", summary="Informative negative"),
+                dict(kind="checkpoint", run="r", id=1),
+                event(4, verdict="OK", summary="rolled back case", finalized=True),
+                dict(kind="rollback", run="r", to=1),
+                event(5, verdict="OK", summary="still in flight")]
+        self.p.feed.write_text("".join(json.dumps(e) + "\n" for e in rows))
+        self.p.results.write_text('{"id":"r2","metrics":{"win":2}}\n{"id":"unreviewed","notes":"hidden"}')
+        self.p.notebook.write_text("Existing tactic")
+        pack(self.p.archive / "steps-0001-0003.tar.gz", {
+            "steps/0001/review-science.md": "MUST FIX: leaked label\nVERDICT: CHANGES",
+            "steps/0002/review-science.md": "Step 1 MUST FIX: fixed\nVERDICT: OK",
+            "steps/0003/inbox.md": "private message"})
+        before = self.p.feed.read_bytes()
+        prompts = []
+
+        def model(chosen, cmd, cwd, **kw):
+            self.assertNotEqual(cwd, self.p.repo)
+            prompts.append(cmd[-1])
+            return json.dumps({"lessons": [self.warning, self.strategy]}), ""
+
+        self.assertEqual(self.learn(model)["phase"], "complete")
+        self.assertEqual(len(prompts), 2)
+        cases = json.loads(prompts[0].splitlines()[-1])["items"]
+        self.assertEqual([c["source"] for c in cases], ["r/t1/1", "r/t1/2", "r/t1/3"])
+        self.assertEqual(cases[0]["corrections"]["science"]["source"], "r/t1/2")
+        self.assertIn("leaked label", prompts[0])
+        self.assertIn("Informative negative", prompts[0])
+        self.assertIn("win", prompts[0])
+        self.assertIn("Existing tactic", prompts[1])
+        self.assertNotRegex(" ".join(prompts), "private pending|private message|in flight|rolled back|hidden")
+        self.assertEqual(self.p.feed.read_bytes(), before)
+        view = skills.view(self.p.repo)
+        self.assertFalse(view["entries"])
+        self.assertEqual(len(view["learned"]["drafts"]), 2)
+        self.assertFalse(view["seen"])
+        loop.st["checkpoint"] = {"id": 1, "reason": "scheduled"}
+        self.assertNotIn("Verify nuisance", "\n".join(skills.planner_lines(loop, self.p.plan, local=True)))
+        self.assertIn("Verify nuisance", loop.planner_card(1, False))
+        self.assertNotIn("Verify nuisance", loop.review_card("t1", "science", 2, True))
+        self.assertNotIn("Verify nuisance", loop.coder_card("t1", 3, False))
+        self.p.cp(1).mkdir(exist_ok=True, parents=True)
+        self.p.plan.write_text("## Workstream: ws1\n### Milestone\nM1\n### Objective\nTest.\n")
+        save_json(self.p.cp(1) / "skills-proposal.json", dict(base_version="", changes=[self.warning]))
+        loop.cp_apply(1)
+        self.assertIn("W1", skills.view(self.p.repo)["entries"])
+        self.assertTrue(skills.view(self.p.repo)["seen"])
+        loop.st["checkpoint"] = {"id": 2, "reason": "scheduled"}
+        self.assertNotIn("Ranked drafts", loop.planner_card(2, False))
+        self.assertNotIn("Probe paired controls", loop.planner_card(2, False))
+
+    def test_history_review_resumes_only_matching_batches(self):
+        self.mode("inspect")
+        calls = []
+
+        def review(chosen, cmd, cwd, **kw):
+            calls.append(cmd[-1])
+            if len(calls) == 2:
+                return "invalid reply", ""
+            return json.dumps({"lessons": [self.warning]}), ""
+
+        self.assertEqual(self.learn(review)["phase"], "error")
+        self.assertFalse(skills.view(self.p.repo)["learned"])
+        self.assertEqual(self.learn(review)["phase"], "complete")
+        self.assertEqual(len(calls), 3)
+        first = skills.view(self.p.repo)["learned"]
+        self.assertEqual(len(first["drafts"]), 1)
+        with patch.object(learning, "_BATCH_BYTES", 1):
+            failed = self.learn(lambda *a, **kw: (json.dumps({"lessons": [self.warning]}), ""))
+            self.assertEqual(failed["phase"], "error")  # source from a different batch
+        self.assertEqual(first, skills.view(self.p.repo)["learned"])
+        self.p.feed.write_text(self.p.feed.read_text().replace("trigger leak", "different evidence"))
+        stale = skills.view(self.p.repo)["learned"]
+        self.assertEqual((stale["drafts"], stale["stale"]), ([], 1))
+        self.loop.st["checkpoint"] = {"id": 1, "reason": "scheduled"}
+        self.assertNotIn("Verify nuisance", self.loop.planner_card(1, False))
+
+    def test_history_review_rejects_corrected_comparisons_and_splits_trials(self):
+        self.mode("inspect")
+        keys = ["r2"] + [f"other-{i}" for i in range(24)] + ["missing", "replacement"]
+        self.p.feed.write_text(json.dumps(event(2, verdict="OK", finalized=True, results=keys)) + "\n")
+        self.p.results.write_text("".join(json.dumps(dict(id=k, metrics={"sample": 3})) + "\n" for k in keys[:-2])
+                                  + '{"id":"replacement","corrects_id":"r2"}\n')
+        actual = []
+
+        def model(chosen, cmd, cwd, **kw):
+            items = json.loads(cmd[-1].splitlines()[-1])["items"]
+            if "source" in items[0]:
+                trials = [t for i in items for t in i["results"]]
+                actual.extend(trials)
+                if not any(t["id"] == "r2" for t in trials):
+                    return '{"lessons":[]}', ""
+            return json.dumps({"lessons": [self.strategy]}), ""
+
+        with patch.object(learning, "_BATCH_BYTES", 700):
+            info = self.learn(model)
+        self.assertEqual(info["phase"], "complete")
+        self.assertGreater(info["batches"], 1)
+        self.assertEqual(info["done"], 1)
+        self.assertEqual([t["id"] for t in actual], keys)
+        self.assertEqual(actual[0]["superseded_by"], "replacement")
+        saved = skills.view(self.p.repo)["learned"]
+        self.assertEqual((saved["missing_results"], saved["rejected"], saved["drafts"]), (1, 1, []))
+
+    def test_history_review_full_coverage_and_invalid_evidence(self):
+        self.mode("inspect")
+        self.p.feed.write_text("".join(json.dumps(event(i, verdict="OK", finalized=True, summary="test " * 200))
+                                       + "\n" for i in range(1, 163)))
+        seen = []
+
+        def model(chosen, cmd, cwd, **kw):
+            items = json.loads(cmd[-1].splitlines()[-1])["items"]
+            if "source" in items[0]:
+                seen.extend(d["source"] for d in items)
+                return json.dumps({"lessons": [dict(self.strategy, sources=[items[0]["source"]])]}), ""
+            return json.dumps({"lessons": [items[0]]}), ""
+
+        info = self.learn(model)
+        self.assertEqual(seen, [f"r/t1/{i}" for i in range(1, 163)])
+        self.assertEqual(info["done"], 162)
+        self.assertGreater(info["batches"], 1)
+        seed = skills.view(self.p.repo)["learned"]
+        self.assertEqual((seed["drafts"], seed["rejected"]), ([], 1))
+
+    def test_history_review_off_concurrency_stop_and_changed_history(self):
+        repo = self.p.repo
+        chosen = dict(name="Fake", kind="codex", spec="codex", args=[], ok=True)
+        began = threading.Event()
+
+        def blocked(chosen, cmd, cwd, **kw):
+            began.set()
+            for i in range(100):
+                if kw["is_stopped"]():
+                    break
+                time.sleep(.01)
+            return "", "stopped"
+
+        with patch.object(cfg, "resolve_model_setting", return_value=(chosen, "", "", [])), \
+                patch.object(learning.briefing, "run_readonly", side_effect=blocked):
+            with self.assertRaises(ValueError):
+                learning.start(repo, "", {})
+            self.mode("inspect")
+            learning.start(repo, "", {})
+            self.assertTrue(began.wait(3))
+            self.assertTrue(learning.status(repo)["busy"])
+            with self.assertRaises(ValueError):
+                learning.start(repo, "", {})
+            for th in learning.stop(repo):
+                th.join(3)
+        self.assertEqual(learning.status(repo)["phase"], "stopped")
+        self.assertFalse(skills.view(repo)["learned"])
+
+        def changed(*args, **kwargs):
+            self.p.feed.write_text("")
+            return '{"lessons":[]}', ""
+
+        self.assertIn("changed", self.learn(changed)["error"])
+        self.assertFalse(skills.view(repo)["learned"])
 
     def test_off_inspect_and_immediate_delivery(self):
         loop = self.loop

@@ -250,8 +250,12 @@ A read-only chat, opened with **Advisor** at the right of the tabs, for understa
 Open **Search → Project memory** to manage reusable methods and warnings for the selected project. Search works independently of this feature.
 
 - **Off** is the default. Sloop keeps existing lessons and stops offering or learning new ones.
-- **Inspect** lets the planner propose up to 12 entries from reviewed experience at full research checkpoints. Recover older objections first if needed. Check the evidence, assumptions and exceptions after a checkpoint or two. Try several historical questions, including one where a familiar method would be misleading.
+- **Inspect** lets the planner propose up to 12 entries from reviewed experience at full research checkpoints. Check the evidence, assumptions and exceptions after a checkpoint or two. Try several historical questions, including one where a familiar method would be misleading.
 - **Pilot** also offers selected advice on the chosen team’s first coder card for a new directive. The planner can publish and nominate a lesson in the same checkpoint. The limit is two strategies and one warning within 250 words. The coder can ignore them. Independent reviewers and swarm explorers receive no automatic recommendations.
+
+**Learn from history** runs once when you click it. Apply **Inspect**, choose a model or keep the Project Brief model, then start the review. Sloop automatically looks in the archives for missing objections. It sends bounded excerpts from every eligible reviewed step and linked experiment to the selected model in batches, followed by additional calls to consolidate the lessons. Large projects can use many calls. Raw terminal sessions, chat and `loop.log` are excluded.
+
+You can close the dialog or keep researching. **Cancel review** or quitting the app interrupts the pass. **Resume review** reuses completed batches when the inputs and model still match. **History review** shows coverage, missing evidence and up to 12 ranked drafts. At the next full research checkpoint the planner can check, merge, publish or discard them. A stopped loop can run the history review now and consider drafts after it resumes. Completing a review never switches on Pilot.
 
 Use **Suspend** to prevent future use of an individual lesson. **Recent assignments** shows what was offered, the reviewed summary and any objections. An offer does not prove a method was used or that it helped. **Revision history** explains changes. Disabling delivery cannot retract context an agent has already seen.
 

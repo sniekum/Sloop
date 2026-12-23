@@ -50,6 +50,7 @@ else:
 
 from sloop.render_assets import IMAGE_TYPES, project_image, inline_katex_css  # noqa: E402
 from sloop.refactor import enrich_refactor_progress  # noqa: E402
+from sloop import learning  # noqa: E402
 
 STATIC_TYPES = {".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2",
                 ".png": "image/png", ".svg": "image/svg+xml"}  # what /web/ and /vendor/ serve
@@ -1086,7 +1087,7 @@ def shutdown_background_jobs() -> None:
     if APP_SHUTTING_DOWN.is_set():
         return
     APP_SHUTTING_DOWN.set()
-    procs, threads = [], []
+    procs, threads = [], learning.stop()
     with PLAIN_LOCK:
         for run in PLAIN_RUNS.values():
             procs.extend(p for p in (run.get("procs") or ()) if p)
@@ -1382,7 +1383,10 @@ def make_handler(conf: dict):
                     return self._json(res)
                 if u.path == "/api/skills":
                     from sloop.skills import view
-                    return self._json(view(known_project(q.get("repo", ""))))
+                    repo = known_project(q.get("repo", ""))
+                    return self._json(dict(view(repo), learning=learning.status(repo)))
+                if u.path == "/api/skills/learn":
+                    return self._json(learning.status(known_project(q.get("repo", ""))))
                 if u.path == "/api/search":  # search within the selected project (Cmd-K)
                     return self._json(H.search_project(known_project(q.get("repo", "")), q.get("q", ""),
                                                        int(q.get("limit") or 40)))
@@ -1521,7 +1525,17 @@ def make_handler(conf: dict):
                 repo = known_project(str(body.get("repo", "")))
                 if path == "/api/skills":
                     from sloop.skills import configure
-                    return self._json(configure(repo, body))
+                    result = configure(repo, body)
+                    if body.get("op") == "mode" and body.get("mode") == "off":
+                        learning.stop(repo)
+                    return self._json(result)
+                if path == "/api/skills/learn":
+                    if body.get("op") == "stop":
+                        learning.stop(repo)
+                        return self._json({"ok": True})
+                    if body.get("op") != "start" or APP_SHUTTING_DOWN.is_set():
+                        raise ValueError("Cannot start history review.")
+                    return self._json(learning.start(repo, str(body.get("model") or ""), child_env()))
                 if path == "/api/history/import":
                     from sloop.history import import_reviews
                     return self._json(import_reviews(repo))
