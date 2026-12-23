@@ -70,6 +70,10 @@ FAST_CRASH_SEC = 15                # turn finishing faster than this without out
 HEADLESS_REVIEWERS = False         # run step/checkpoint reviews headless (codex exec / claude -p) instead of in panes
 ISOLATE_LEAD_TEAM = False          # run team t1 in its own git worktree instead of the main checkout
 TEAM_LOCAL_REPLAN = True           # replan a finished team locally when another team is mid-long-turn
+DEFER_ROUTINE_CHECKPOINT = False   # opt-in: allow bounded continuation when a peer stalls a routine checkpoint
+MAX_LOCAL_REPLANS_PER_TEAM = 2     # max local replans per team between full checkpoints
+PEER_STALL_MIN = 5                 # minutes a peer turn runs before counting as stalled for checkpoint deferral
+WAKE_ON_WAIT_OBJECTION = False     # opt-in: wake coder once when a reviewer objects on a WAITING step
 CLEANUP_SUGGEST = True             # suggest a code cleanup in Requests when a milestone is done or the code grew
 CLEANUP_GROWTH = 0.5               # ... by this fraction since the last cleanup (or the run's start)
 CLEANUP_MIN_LINES = 2000           # never suggest one for less code than this
@@ -77,11 +81,11 @@ CLEANUP_STEPS = {"light": 2, "thorough": 4}  # single-team steps, or maximum wav
 CLEANUP_BASELINE_MAX_MIN = 20      # target max minutes for pre/post-refactor verification suites (0 = unlimited)
 RESET_AT_CHECKPOINT = False        # legacy: force hard context clear on all team roles at every checkpoint
 PLANNER_COMPACT_CHECKPOINTS = 8    # soft-compact planner every N checkpoints where supported (0 = off)
-PLANNER_RESET_CHECKPOINTS = 16     # hard-reset planner every N checkpoints (0 = off)
+PLANNER_RESET_CHECKPOINTS = 16     # after N full checkpoints, reset at a project milestone change or at 2N (0 = off)
 PLANNER_RESET_EVERY = 8            # legacy alias (maps to compact=N, reset=2*N if set in older herdr_loop_config.py)
 CODER_COMPACT_TURNS = 8            # soft-compact coder after N turns since last compact/reset (0 = off)
-CODER_RESET_TURNS = 18             # hard-reset coder after N turns since last reset (0 = off)
-REVIEWER_RESET_TURNS = 6           # hard-reset reviewers after N turns since last reset (0 = off)
+CODER_RESET_TURNS = 18             # after N turns, reset at assignment change or 2N if compaction works (0 = off)
+REVIEWER_RESET_TURNS = 6           # after N turns, reset at assignment change or at 2N (0 = off)
 CLEAR_COMMAND = {"agy": "/clear", "codex": "/clear", "claude": "/clear"}
 CLEAR_WAIT_SEC = 4
 COMPACT_COMMAND = {
@@ -318,6 +322,8 @@ EDITABLE_KEYS = (
     "HEADLESS_REVIEWERS",
     "ISOLATE_LEAD_TEAM",
     "TEAM_LOCAL_REPLAN",
+    "DEFER_ROUTINE_CHECKPOINT",
+    "WAKE_ON_WAIT_OBJECTION",
     "CLEANUP_SUGGEST",
     "CLEANUP_BASELINE_MAX_MIN",
     "SHARE_INTO_TEAMS",

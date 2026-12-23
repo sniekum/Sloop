@@ -84,10 +84,10 @@ CHECKPOINT_EVERY = 5     # steps per team between scheduled checkpoints
 # keeps coders warm across continuing directives, soft-compacts where the harness supports /compact (Claude Code,
 # Codex; Antigravity uses native auto-compaction), and hard-resets on workstream switches, thrashing, or turn caps.
 # PLANNER_COMPACT_CHECKPOINTS = 8  # soft-compact planner every N checkpoints where supported (0 = off; Antigravity auto-compacts natively)
-# PLANNER_RESET_CHECKPOINTS = 16   # hard-reset planner every N checkpoints (0 = off)
+# PLANNER_RESET_CHECKPOINTS = 16   # after N full checkpoints, reset at a project milestone change or at 2N (0 = off)
 # CODER_COMPACT_TURNS = 8          # soft-compact coder after N turns since last compact/reset (0 = off)
-# CODER_RESET_TURNS = 18           # hard-reset coder after N turns since last reset (0 = off)
-# REVIEWER_RESET_TURNS = 6         # hard-reset reviewers after N turns since last reset (0 = off)
+# CODER_RESET_TURNS = 18           # after N turns, reset at assignment change or 2N if compaction works (0 = off)
+# REVIEWER_RESET_TURNS = 6         # after N turns, reset at assignment change or at 2N (0 = off)
 # RESET_AT_CHECKPOINT = False      # set True to restore legacy hard-clear of all team roles at every checkpoint
 
 # Parallel teams use git worktrees under .herdr-loop/teams/tN/ (falling back to clones). Top-level untracked folders

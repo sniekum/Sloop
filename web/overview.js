@@ -184,8 +184,15 @@ function renderHealth(s, extraDiskAlerts = null) {
     if (h.single_reviewed > 0) {
       items.push(`<span class="hpill bad" title="Steps that proceeded without both bug and science reviewers signing off">${h.single_reviewed} single-reviewed step${h.single_reviewed === 1 ? "" : "s"} (${h.dual_reviewed}/${h.steps_total} dual-reviewed)</span>`);
     }
+    if (h.deferred_checkpoint && !s.checkpoint) {
+      const dc = h.deferred_checkpoint;
+      items.push(`<span class="hpill warn" title="${esc(dc.reason || "Routine checkpoint waiting on peer work")}">Routine checkpoint deferred (${dc.due_min}m${dc.stalled ? " · independent teams continuing" : ""})</span>`);
+    }
     for (const w of h.checkpoint_waiters || []) {
-      items.push(`<span class="hpill warn">Checkpoint waiting on <strong>${esc(teamName(w.team))}</strong> (${esc(w.phase)}${w.step ? ` step ${w.step}` : ""}, ${w.min}m)</span>`);
+      const kindLbl = w.kind === "error" ? "error" : w.kind === "question" ? "needs answer" : w.kind === "terminal" ? "terminal prompt" : w.phase;
+      const act = w.action ? ` — ${w.action}` : "";
+      const cls = w.kind === "error" ? "bad" : "warn";
+      items.push(`<span class="hpill ${cls}"${w.action ? ` title="${esc(w.action)}"` : ""}>Checkpoint waiting on <strong>${esc(teamName(w.team))}</strong> (${esc(kindLbl)}${w.step ? ` step ${w.step}` : ""}, ${w.min}m${esc(act)})</span>`);
     }
     for (const lt of h.long_turns || []) {
       items.push(`<span class="hpill warn">Long turn: <strong>${esc(whoIs(lt.agent))}</strong> (${esc(lt.activity)}, ${lt.min}m)</span>`);

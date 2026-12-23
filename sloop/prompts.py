@@ -147,10 +147,10 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 {r['writing']}
 
 ## CODER
-- **One step per turn**: a coherent, reviewable piece of progress toward your directive. Then stop; the reviewers look at every step.
+- **Coherent step per turn**: one decisive test, or 2–4 cheap, related trials/controls investigating your directive's question within authorized scope. Then stop; both reviewers examine every step's cumulative diff, evidence, and report.
 {r['coder']}
 - Commit your work with clear messages.
-- **Experiments.** After one finishes, append one line to `{res}`:
+- **Experiments.** Before each trial, record its ID, hypothesis, and expected result (in the project's registration or a dated note in your step directory). After each trial finishes, append one completed line per trial to `{res}` linking the prediction and outcome by ID:
   `{{"id": "...", "team": "...", "step": N, "commit": "...", "command": "...", "config": {{...}}, "hypothesis": "...", "expected": "...", "metrics": {{...}}, "artifacts": ["..."], "notes": "..."{res_extra}}}`{res_note}
 - **Long jobs** (more than a few minutes): start them in the background with output logged to a file, make them create a done-marker file when they finish (for example `... > runs/exp7/train.log 2>&1 && touch runs/exp7/DONE`), and end the step with `STATUS: WAITING` plus a `WAIT_FOR: file <path>` line{wait_cmd} (and optionally `WAIT_LOG: <log-path>` so the dashboard can show live progress). Don't sit in a turn waiting; the loop wakes you when the job finishes.
 - Report: `## For the human` (see Writing for the human: Headline, then incremental bullets) · `## For the team` (Did · Commits · Ran · Pre-registration / Results · Decisions · Next) · and only if needed `## Question for the human`.
@@ -185,11 +185,11 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 ```
 # Plan P###
 ## Workstream: <short-name>
-{milestone_fmt}{plain_fmt}### Objective
+{milestone_fmt}{plain_fmt}### Objective (the scientific question, plausible competing explanations, and what distinguishes them)
 ### Why (the milestone or scientific goal it serves)
 ### Done when (concrete evidence: metrics, tests, figures)
-### Out of scope
-### Guidance (approach, pitfalls, reviewer concerns worth addressing)
+### Out of scope (disallowed data, compute, scoring changes, or other teams' files)
+### Guidance (permitted data/compute, frozen protocols, pitfalls, reviewer concerns worth addressing)
 ## Workstream: <another-short-name>
 ...
 ```

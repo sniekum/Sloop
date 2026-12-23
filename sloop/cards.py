@@ -15,7 +15,7 @@ from .slides_feed import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
 from .slides_story import format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
 from .storage import disk_notice_for_agent, repo_prior_work
-from .util import Agent, clip_words, jsonl_dicts, mtime, objective_file, read_marker, read_text
+from .util import Agent, clip_words, jsonl_dicts, mtime, objective_file, read_marker, read_text, section, strip_markers
 
 
 _INLINE_NOTES_MAX = 1600
@@ -53,18 +53,65 @@ def _extract_must_fix(review_md: str, limit: int = 2) -> list:
     return items[:limit]
 
 
+def _recent_valid_team_steps(loop, tid: str) -> tuple:
+    """Return (steps, rolled_back) for `tid` in the current run after any rollback and above `handoff_floor`."""
+    t = loop.team(tid)
+    run_id = loop.st.get("run_id")
+    floor = int(t.get("handoff_floor") or 0)
+    entries = jsonl_dicts(loop.p.feed, 200)
+    start = 0
+    for i, e in enumerate(entries):
+        if e.get("kind") == "rollback" and e.get("run") in (None, run_id):
+            start = i + 1
+    out = []
+    for e in entries[start:]:
+        if e.get("kind") != "step" or e.get("team") != tid:
+            continue
+        if run_id and e.get("run") not in (None, run_id):
+            continue
+        st_n = int(e.get("step") or 0)
+        if st_n <= floor:
+            continue
+        out.append(e)
+    return out, start > 0
+
+
+def _latest_coder_handoff(loop, tid: str) -> tuple:
+    """Return (step_num, handoff_text) from the newest matching coder report for the current run & workstream."""
+    t = loop.team(tid)
+    cur_ws = t.get("workstream")
+    steps, _ = _recent_valid_team_steps(loop, tid)
+    for e in reversed(steps[-8:]):
+        if cur_ws and e.get("workstream") and e.get("workstream") != cur_ws:
+            continue
+        st_n = int(e.get("step") or 0)
+        if not st_n:
+            continue
+        txt = read_text(loop.step_dir(tid, st_n) / "coder.md")
+        note = strip_markers(section(txt, "Handoff")).strip() if txt else ""
+        if note:
+            if len(note) > 2200:
+                note = note[:2200].rstrip() + "\n…(truncated)"
+            return st_n, note
+    return 0, ""
+
+
 def _team_handoff_lines(loop, a: Agent) -> list:
-    """Deterministic 5-8 line orientation snapshot for a fresh team agent with prior steps (zero LLM calls)."""
+    """Deterministic orientation snapshot for a fresh team agent with prior steps (zero LLM calls),
+    enriched for fresh coders with the latest matching free-form ## Handoff note from step reports."""
     tid = a.team
     if not tid or tid not in loop.st.get("teams", {}):
         return []
     t = loop.team(tid)
     last_step = t.get("last_step")
-    if not last_step:
+    floor = int(t.get("handoff_floor") or 0)
+    if not last_step or int(last_step) <= floor:
+        return []
+    all_steps, rolled_back = _recent_valid_team_steps(loop, tid)
+    if rolled_back and not all_steps:
         return []
     bullets = []
-    steps = [e for e in jsonl_dicts(loop.p.feed, 120)
-             if e.get("kind") == "step" and e.get("team") == tid][-3:]
+    steps = all_steps[-3:]
     for e in steps:
         st_n = e.get("step")
         st_code = e.get("status") or ""
@@ -106,9 +153,15 @@ def _team_handoff_lines(loop, a: Agent) -> list:
                 mf = _extract_must_fix(read_text(rf), limit=2)
                 if mf:
                     bullets.append(f"- Open MUST FIX (step {last_step}, {role}): " + "; ".join(mf))
-    if not bullets:
+    note_step, note_text = _latest_coder_handoff(loop, tid) if a.role == "coder" else (0, "")
+    if not bullets and not note_text:
         return []
-    return ["### Handoff from recent steps", *bullets, ""]
+    out = ["### Handoff from recent steps", *bullets]
+    if note_text:
+        out += ["", f"#### Latest coder handoff note (from step {note_step}; project record and current directive remain authoritative)",
+                note_text]
+    out.append("")
+    return out
 
 
 class CardsMixin:
@@ -310,7 +363,33 @@ class CardsMixin:
                     "timeout": f"has NOT finished after {cfg.WAIT_MAX_HOURS} h; investigate (logs, process) and decide",
                     "woken": "may not be finished: the human ended the wait early; check its status"}[wr["result"]]
             L += [f"**Your background job** (`WAIT_FOR: {wr['kind']} {wr['target']}`) {what}.", ""]
+            if wr.get("review_objections"):
+                roles_txt = ", ".join(wr["review_objections"])
+                L += [f"**Review objections on launch step {wr.get('objection_step', wr.get('step', '?'))}** ({roles_txt}): "
+                      "the job finished while reviews were running. Read the reviews below and address every MUST FIX "
+                      "alongside the finished results.", ""]
             t["wait_result"] = None
+        wrw = t.get("wait_review_wake")
+        if wrw:
+            jw = wrw.get("wait") or t.get("wait") or {}
+            roles_txt = ", ".join(wrw.get("roles") or []) or "reviewer"
+            since_ts = jw.get("since")
+            started_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(since_ts)) if since_ts else "unknown"
+            log_note = f"; log `{jw['log']}`" if jw.get("log") else ""
+            L += [
+                f"### Review feedback on your running background job (early wake from step {wrw.get('step', '?')})",
+                f"Reviewer(s) ({roles_txt}) returned `VERDICT: CHANGES` while your background job "
+                f"(`WAIT_FOR: {jw.get('kind', 'file')} {jw.get('target', '?')}`, started {started_str}{log_note}) was running.",
+                "- First check whether the job has already completed or is still running.",
+                "- Inspect the MUST FIX objections below. You may justify continuing, fix a safe non-disruptive issue, "
+                "or cancel an invalid job within your existing authority.",
+                "- Before cancelling, verify ownership, scope, and actual job state (ask the human via `NEEDS_HUMAN` if "
+                "uncertain — a wait monitor alone conveys no cancellation rights). Confirm termination and preserve "
+                "logs/evidence before clearing the wait; any replacement requires its own authorization.",
+                "- If the existing job stays valid and running, end with `STATUS: WAITING` and the **same** `WAIT_FOR:` "
+                "line (Sloop preserves the original timeout and will not re-wake for these handled objections).",
+                "",
+            ]
         if t.get("directive_held_back"):
             L += ["**Your previous `STATUS: DIRECTIVE_DONE` was held back** because a reviewer returned "
                   "`VERDICT: CHANGES`. Handle every MUST FIX item and any unmet \"Done when\" criterion before "
@@ -326,10 +405,33 @@ class CardsMixin:
                 L += [f"  - `{self.R(a, r)}`" for r in reviews]
             if (prev / "coder.md").exists():
                 L.append(f"- Your previous report: `{self.R(a, prev / 'coder.md')}`")
+        ast = self.st["agents"].get(a.id) or {}
+        tsr = int(ast.get("turns_since_reset", ast.get("turns", 0)) or 0)
+        healthy_compact = (
+            hasattr(self, "_coder_compaction_healthy") and self._coder_compaction_healthy(a, ast)
+        )
+        eff_reset = (2 * cfg.CODER_RESET_TURNS if healthy_compact else cfg.CODER_RESET_TURNS) if cfg.CODER_RESET_TURNS else 0
+        h = t.get("health") or {}
+        reset_soon = bool(
+            (eff_reset and tsr + 2 >= eff_reset)
+            or (cfg.CODER_RESET_TURNS and tsr + 2 >= cfg.CODER_RESET_TURNS)
+            or (cfg.RESET_AT_CHECKPOINT and t.get("steps_since_cp", 0) + 1 >= getattr(self, "N", cfg.CHECKPOINT_EVERY))
+        )
+        dead_end = bool(
+            h.get("both_changes_streak", 0) >= 1
+            or any(c >= 2 for c in (h.get("changes_streak") or {}).values())
+        )
+        handoff_nudge = (
+            "Context reset is approaching or a dead end occurred: include a concise `## Handoff` section in your "
+            "report (open question, decisive evidence & paths, failed approaches, next test, live job IDs)."
+            if (reset_soon or dead_end) else ""
+        )
         L += ["", "## Do",
-              f"Step {n}: do ONE step toward your directive, following the CODER rules in "
-              f"`{self.R(a, ld / 'PROTOCOL.md')}`: commit your work, pre-register experiments, log results to "
-              f"`{cfg.RESULTS_FILE}`, and don't block on long jobs.", ""]
+              f"Step {n}: advance your directive's question (one decisive test, or 2–4 cheap, related trials/controls "
+              f"within authorized scope), following the CODER rules in `{self.R(a, ld / 'PROTOCOL.md')}`: commit your "
+              f"work, record each trial's pre-trial prediction, log one completed row per trial to `{cfg.RESULTS_FILE}`, "
+              "report unsuccessful trials honestly, and don't block on long jobs.",
+              *([handoff_nudge] if handoff_nudge else []), ""]
         dn = disk_notice_for_agent(self.repo)
         if dn:
             L += [dn, ""]
@@ -337,6 +439,8 @@ class CardsMixin:
         L += self.write_block(a, self.step_dir(tid, n) / "coder.md", "STATUS", [
             f"`## For the human`: a short incremental summary (headline + 3-5 bullets, <=120 words). {self.reminder}",
             "`## For the team`: Did · Commits · Ran · Pre-registration / Results · Decisions · Next",
+            "when closing a directive, approaching a context reset, or hitting a significant dead end: a brief "
+            "free-form `## Handoff` (open question, decisive evidence & paths, failed approaches, next test, live job IDs)",
             *self.record_part(),
             "only if you critically need the human: `## Question for the human` (What happened, The Crux, numbered Options with "
             "Upside / Pre-mortem Risk / Cost / Reversibility, Where the team stands, Recommendation + 'Choose another "
@@ -358,8 +462,13 @@ class CardsMixin:
                  "is unmet or unverified, list it under **MUST FIX** and return `VERDICT: CHANGES` (this holds back "
                  "the directive handoff so the coder finishes it)."]
                 if t.get("coder_status") == "DIRECTIVE_DONE" else []),
+              *(["- **The coder launched a background job (`STATUS: WAITING`).** Check whether the launch or setup "
+                 "has a flaw that compromises the running job right now (use **MUST FIX** + `VERDICT: CHANGES` if the "
+                 "coder should investigate promptly; use **SHOULD FIX** for issues that can wait until results return). "
+                 "An objection triggers coder investigation — cancellation requires separate ownership/state verification."]
+                if t.get("coder_status") == "WAITING" else []),
               *self.record_lines(a), *self.rule_lines(role)]
-        if t.get("last_step"):
+        if int(t.get("last_step") or 0) > int(t.get("handoff_floor") or 0):
             prev = self.step_dir(tid, t["last_step"]) / f"review-{role}.md"
             if prev.exists():
                 L.append(f"- Your previous review: `{self.R(a, prev)}`. Check that its MUST FIX items were handled.")
@@ -487,6 +596,9 @@ class CardsMixin:
               "- You own direction (see PLANNER in PROTOCOL.md). Weigh the reviewers' assessments as evidence; take "
               "correctness and validity problems seriously, but don't adopt their caution on direction by default. "
               "Be ambitious, and steer the teams away from minutiae.",
+              "- **Delegate questions, not checklists:** frame each workstream around a scientific question, competing "
+              "explanations, permitted data/compute, and what observation distinguishes them — giving the coder "
+              "discretion over the route while keeping frozen protocols, acceptance criteria, and boundaries explicit.",
               f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
               "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.",
               *(["- **Swarm exploration (opt-in only):** Never start a swarm unprompted. If a team is stuck or at a "
@@ -526,7 +638,9 @@ class CardsMixin:
                     "Objective, Milestone status, Progress with evidence, Findings, Decisions, Open questions")
         L += ["## Do, in order",
               f"1. {'Create' if not self.p.notebook.exists() else 'Update'} `{self.R(a, self.p.notebook)}` (sections: "
-              f"{notebook}; under ~200 lines, condensing older history).",
+              f"{notebook}; under ~200 lines, condensing older history). Preserve the reasons for the current "
+              "strategy, failed alternatives, unresolved objections and evidence that would change the plan. "
+              "Keep this useful to a fresh planner.",
               f"2. Write plan **{nxt}** to `{self.R(a, self.p.plan)}` in the format in PROTOCOL.md: one "
               "`## Workstream: <short-name>` section per team" + (", each with the `### Milestone` it advances."
                                                                     if rec else "."),

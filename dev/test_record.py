@@ -2667,7 +2667,7 @@ def unit(code: Path) -> None:
             "agent_of", "active_teams", "R", "header", "directive_label", "record_lines", "record_part",
             "rule_lines", "orders_block", "write_block", "coder_card", "turn", "cp_apply", "cp_planner",
             "local_replan_team", "local_replan_card", "new_team_state", "add_team", "role_spec",
-            "reminder", "last_tag", "code_base", "request_about",
+            "reminder", "last_tag", "code_base", "request_about", "compact_supported", "_coder_compaction_healthy",
         ):
             setattr(FakeCtxLoop, mname, getattr(H.Loop, mname))
 
@@ -2743,7 +2743,7 @@ def unit(code: Path) -> None:
               and not cl.st["agents"]["t1.bugs"]["fresh"] and cl.st["agents"]["t1.science"]["fresh"] is True,
               "local_replan_team on same milestone keeps coder and under-budget reviewer warm while resetting reviewer at cap")
 
-        # 7) cp_planner independent compact & hard-reset checkpoint intervals (plus legacy PLANNER_RESET_EVERY compat)
+        # 7) Planner age starts at a real clear, with a safety ceiling even without a milestone switch.
         orig_pc, orig_pr = cfg_mod.PLANNER_COMPACT_CHECKPOINTS, cfg_mod.PLANNER_RESET_CHECKPOINTS
         try:
             cfg_mod.PLANNER_COMPACT_CHECKPOINTS = 3
@@ -2753,21 +2753,22 @@ def unit(code: Path) -> None:
                 out.write_text("## For the human\nOK.\nPLAN: CONTINUE\n")
                 return "CONTINUE", "", False
             cl.marker_turn = fake_cp_marker
-            cl.st["agents"]["planner"].update(fresh=False, compact=False)
+            cl.st["agents"]["planner"].update(fresh=False, compact=False, reset_checkpoint=0)
             cl.st["checkpoint"] = {"id": 3, "reason": "c3", "stage": "planner", "stage_started": 0.0}
             cl.cp_planner(3)
             soft_ok = cl.st["agents"]["planner"]["compact"] is True and cl.st["agents"]["planner"]["fresh"] is False
             cl.st["agents"]["planner"].update(fresh=False, compact=False)
             cl.st["checkpoint"] = {"id": 5, "reason": "c5", "stage": "planner", "stage_started": 0.0}
             cl.cp_planner(5)
-            hard_ok = cl.st["agents"]["planner"]["fresh"] is True and cl.st["agents"]["planner"]["compact"] is False
-            # Hard-reset overrides soft-compact when both divide k (e.g. k=15)
-            cl.st["agents"]["planner"].update(fresh=False, compact=False)
+            deferred = not cl.st["agents"]["planner"]["fresh"]
+            # At age 10, the hard ceiling wins. An earlier manual reset moved the origin to c05.
+            cl.st["agents"]["planner"].update(fresh=False, compact=False, reset_checkpoint=5)
+            cfg_mod.PLANNER_COMPACT_CHECKPOINTS = 2
             cl.st["checkpoint"] = {"id": 15, "reason": "c15", "stage": "planner", "stage_started": 0.0}
             cl.cp_planner(15)
             both_ok = cl.st["agents"]["planner"]["fresh"] is True and cl.st["agents"]["planner"]["compact"] is False
-            check(soft_ok and hard_ok and both_ok,
-                  "cp_planner enforces independent PLANNER_COMPACT_CHECKPOINTS and PLANNER_RESET_CHECKPOINTS")
+            check(soft_ok and deferred and both_ok,
+                  "cp_planner compacts, stays warm through the threshold, then clears at the safety ceiling")
         finally:
             cfg_mod.PLANNER_COMPACT_CHECKPOINTS, cfg_mod.PLANNER_RESET_CHECKPOINTS = orig_pc, orig_pr
 
@@ -2795,29 +2796,36 @@ def unit(code: Path) -> None:
             run_coder_turn(2)  # turns 1->2, warm
             run_coder_turn(3)  # tsr=2, tsc=2 -> /compact (still warm!)
             run_coder_turn(4)  # tsr=3, tsc=1 -> warm
-            run_coder_turn(5)  # tsr=4 -> hard /clear (fresh=True), tsr->1, tsc->1
+            run_coder_turn(5)  # tsr=4, tsc=2 -> /compact again (mid-directive hard reset deferred up to 2x ceiling = 8)
             cast = cl.st["agents"]["t1.coder"]
-            check(fresh_flags == [True, False, False, False, True]
-                  and cl.cleared == ["t1.coder"] and len(cl.compacted) == 1 and cl.compacted[0][0] == "t1.coder"
-                  and cast["turns"] == 5 and cast["turns_since_reset"] == 1 and cast["turns_since_compact"] == 1,
-                  f"turn() runs /compact at CODER_COMPACT_TURNS and /clear at CODER_RESET_TURNS with accurate counters "
+            check(fresh_flags == [True, False, False, False, False]
+                  and not cl.cleared and len(cl.compacted) == 2 and cl.compacted[0][0] == "t1.coder"
+                  and cast["turns"] == 5 and cast["turns_since_reset"] == 5 and cast["turns_since_compact"] == 1,
+                  f"turn() compacts at CODER_COMPACT_TURNS and defers routine mid-directive reset while compaction is healthy "
                   f"(fresh={fresh_flags}, cleared={cl.cleared}, compacted={cl.compacted}, ast={cast})")
-            # keep=True follow-up must NOT clear or compact even when tsr >= CODER_RESET_TURNS
+            # At 2x CODER_RESET_TURNS (8), mid-directive hard ceiling forces /clear
+            cast["turns_since_reset"] = 8
+            run_coder_turn(55)
+            check(fresh_flags[-1] is True and cl.cleared == ["t1.coder"]
+                  and cast["turns_since_reset"] == 1 and cast["turns_since_compact"] == 1,
+                  f"turn() enforces 2x CODER_RESET_TURNS hard ceiling mid-directive (cleared={cl.cleared}, ast={cast})")
+            # keep=True follow-up must NOT clear or compact even when tsr >= 2*CODER_RESET_TURNS
             cast.update(turns_since_reset=10, turns_since_compact=10, fresh=True, compact=True)
             cl.cleared.clear()
             cl.compacted.clear()
             run_coder_turn(6, keep=True)
             check(not cl.cleared and not cl.compacted and cast["fresh"] is True,
                   "keep=True follow-up never clears or compacts context even above turn limits")
-            # agy coder skips /compact command (native auto-compaction) and resets turns_since_compact cleanly
+            # agy coder skips /compact command (unsupported), preserves turns_since_compact, and keeps normal hard reset
             coder.kind = "agy"
             cast.update(kind="agy", fresh=False, compact=False, turns=2, turns_since_reset=2, turns_since_compact=2)
             cl.cleared.clear()
             cl.compacted.clear()
             run_coder_turn(7)
-            check(not cl.cleared and not cl.compacted and cast["turns_since_compact"] == 1 and cast["turns_since_reset"] == 3,
-                  "Antigravity coder skips /compact slash command while maintaining turn counters")
-            # Reviewer hard-resets at REVIEWER_RESET_TURNS
+            check(not cl.cleared and not cl.compacted and cast["compact_status"] == "unsupported"
+                  and cast["turns_since_compact"] == 3 and cast["turns_since_reset"] == 3,
+                  f"Antigravity coder skips /compact without falsely resetting turns_since_compact (ast={cast})")
+            # The reviewer keeps context through the next fix, up to the safety ceiling.
             bugs = cl.agents["t1.bugs"]
             cl.st["agents"]["t1.bugs"].update(fresh=False, compact=False, turns=2, turns_since_reset=2, turns_since_compact=2)
             cl.cleared.clear()
@@ -2825,8 +2833,14 @@ def unit(code: Path) -> None:
             c_chk = [0]
             cl.turn(bugs, p.root / "r1.task.md", lambda f: (rev_fresh.append(f) or "# Rev\n"),
                     lambda: (c_chk.__setitem__(0, c_chk[0] + 1) or ("ok" if c_chk[0] > 2 else None)), "", "rev")
-            check(rev_fresh == [True] and cl.cleared == ["t1.bugs"] and cl.st["agents"]["t1.bugs"]["turns_since_reset"] == 1,
-                  "reviewer hard-resets automatically at REVIEWER_RESET_TURNS")
+            check(rev_fresh == [False] and not cl.cleared,
+                  "reviewer keeps context within an assignment at REVIEWER_RESET_TURNS")
+            cl.st["agents"]["t1.bugs"]["turns_since_reset"] = 4
+            c_chk[0] = 0
+            cl.turn(bugs, p.root / "r2.task.md", lambda f: (rev_fresh.append(f) or "# Rev\n"),
+                    lambda: (c_chk.__setitem__(0, c_chk[0] + 1) or ("ok" if c_chk[0] > 2 else None)), "", "rev")
+            check(rev_fresh[-1] and cl.cleared == ["t1.bugs"] and cl.st["agents"]["t1.bugs"]["turns_since_reset"] == 1,
+                  "reviewer resets at twice the turn threshold during a long assignment")
         finally:
             cfg_mod.CODER_COMPACT_TURNS, cfg_mod.CODER_RESET_TURNS, cfg_mod.REVIEWER_RESET_TURNS = orig_cc, orig_cr, orig_rr
 

@@ -121,6 +121,13 @@ from .util import (
 )
 
 
+def _reviewer_reset_due(ast: dict, boundary: bool) -> bool:
+    """Keep the same reviewer through corrections, with a ceiling for long directives."""
+    n = cfg.REVIEWER_RESET_TURNS
+    age = int(ast.get("turns_since_reset", ast.get("turns", 0)) or 0)
+    return bool(n and age >= (n if boundary else 2 * n))
+
+
 class _DeckCanceled(Exception):
     """Leave a canceled reporter turn without retrying a missing marker."""
 
@@ -412,7 +419,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 raise
         with self.lock:
             self.st["agents"][a.id].update(pane=pane, fresh=True, compact=False, turns=0,
-                                           turns_since_reset=0, turns_since_compact=0, started_args=list(args))
+                                           turns_since_reset=0, turns_since_compact=0,
+                                           compact_status=None, compact_cooldown=0, compact_kind=a.kind,
+                                           started_args=list(args))
+            self.st["agents"][a.id].pop("compact_explicit", None)
             self.save()
         self.ev(f"started {a.label} ({a.kind}) as '{a.name}'")
 
@@ -837,9 +847,21 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             self.ev(f"couldn't reset {a.label}'s context ({e.code or e})")
             return False
 
+    def compact_supported(self, kind: str) -> bool:
+        return bool((cfg.COMPACT_COMMAND.get(kind) or "").strip())
+
+    def _coder_compaction_healthy(self, a: Agent, ast: dict) -> bool:
+        """True when automatic coder compaction is enabled, supported by the provider, and not currently failing."""
+        return bool(
+            cfg.CODER_COMPACT_TURNS
+            and self.compact_supported(a.kind)
+            and ast.get("compact_status") != "failed"
+        )
+
     def compact_context(self, a: Agent) -> bool:
         cmd = (cfg.COMPACT_COMMAND.get(a.kind) or "").strip()
         if not cmd:
+            self.ev(f"compaction unsupported for {a.label} ({a.kind})")
             return False
         self.wait_hold(a)
         try:
@@ -886,6 +908,13 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 self.ev(f"{a.label}: {why}; restarting it before {label}")
                 self.respawn_agent(a)
             ast = self.st["agents"][a.id]
+            # Clear stale compaction failure state if the provider changed.
+            if ast.get("compact_kind") and ast.get("compact_kind") != a.kind:
+                with self.lock:
+                    ast["compact_status"] = None
+                    ast["compact_cooldown"] = 0
+                    ast["compact_kind"] = a.kind
+                    self.save()
             # The interrupted step already went through context rotation. Defer new resets to the next task.
             if resume_out is not None:
                 keep = True
@@ -893,26 +922,47 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             tsr = int(ast.get("turns_since_reset", prev_turns) or 0)
             tsc = int(ast.get("turns_since_compact", tsr) or 0)
             fresh = (ast.get("fresh", True) and not keep) or headless
+            one_shot_compact = bool(ast.get("compact"))
+            explicit_compact = bool(ast.get("compact_explicit"))
             do_compact = False
+            compact_unsupported_now = False
+            compact_cooled_now = False
             if not headless and not keep and prev_turns > 0:
                 if not fresh:
-                    if a.role == "coder" and cfg.CODER_RESET_TURNS and tsr >= cfg.CODER_RESET_TURNS:
-                        fresh = True
-                    elif a.role in cfg.REVIEW_ROLES and cfg.REVIEWER_RESET_TURNS and tsr >= cfg.REVIEWER_RESET_TURNS:
+                    if a.role == "coder" and cfg.CODER_RESET_TURNS:
+                        # Defer routine mid-directive hard resets when compaction is healthy, up to 2x ceiling.
+                        hard_limit = (2 * cfg.CODER_RESET_TURNS
+                                      if self._coder_compaction_healthy(a, ast)
+                                      else cfg.CODER_RESET_TURNS)
+                        if tsr >= hard_limit:
+                            fresh = True
+                    elif a.role in cfg.REVIEW_ROLES and _reviewer_reset_due(ast, boundary=False):
                         fresh = True
                 if not fresh:
-                    if ast.get("compact") or (
+                    threshold_compact = bool(
                         a.role == "coder" and cfg.CODER_COMPACT_TURNS and tsc >= cfg.CODER_COMPACT_TURNS
-                    ):
-                        do_compact = True
+                    )
+                    if one_shot_compact or explicit_compact or threshold_compact:
+                        if not self.compact_supported(a.kind):
+                            compact_unsupported_now = True
+                        elif int(ast.get("compact_cooldown", 0) or 0) > 0 and not explicit_compact:
+                            compact_cooled_now = True
+                        else:
+                            do_compact = True
             cleared = False
             compacted = False
+            compact_failed_now = False
             if not headless and prev_turns > 0:
                 if fresh:
                     cleared = self.clear_context(a)
+                elif compact_unsupported_now:
+                    if ast.get("compact_status") != "unsupported" or one_shot_compact or explicit_compact:
+                        self.ev(f"compaction unsupported for {a.label} ({a.kind}); keeping normal hard resets")
                 elif do_compact:
-                    self.compact_context(a)
-                    compacted = True
+                    compacted = self.compact_context(a)
+                    if not compacted:
+                        compact_failed_now = True
+                        self.ev(f"{a.label}: compaction failed; skipping automatic retries for 2 turns")
             self.refresh_rules()
             if a.team:
                 if a.role in ("explorer", "synthesizer"):
@@ -935,9 +985,39 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 with self.lock:
                     if cleared or (fresh and prev_turns == 0):
                         ast["turns_since_reset"] = 0
-                    if cleared or compacted or (fresh and prev_turns == 0):
+                        if a.role == "planner":
+                            # Only an actual reset starts a new interval. Local replans don't advance it.
+                            cp = self.st.get("checkpoint") or {}
+                            ast["reset_checkpoint"] = cp.get("id", max(0, len(self.st["checkpoints"]) - 1))
+                            self.st["planner_health"]["malformed_streak"].pop("planner", None)
                         ast["turns_since_compact"] = 0
                         ast["compact"] = False
+                        ast["compact_status"] = None
+                        ast["compact_cooldown"] = 0
+                        ast["compact_kind"] = a.kind
+                        ast.pop("compact_explicit", None)
+                    elif compacted:
+                        ast["turns_since_compact"] = 0
+                        ast["compact"] = False
+                        ast["compact_status"] = "ok"
+                        ast["compact_cooldown"] = 0
+                        ast["compact_kind"] = a.kind
+                        ast.pop("compact_explicit", None)
+                    elif compact_failed_now:
+                        ast["compact"] = False
+                        ast["compact_status"] = "failed"
+                        ast["compact_cooldown"] = 2
+                        ast["compact_kind"] = a.kind
+                        ast.pop("compact_explicit", None)
+                    elif compact_unsupported_now:
+                        ast["compact"] = False
+                        ast["compact_status"] = "unsupported"
+                        ast["compact_cooldown"] = 0
+                        ast["compact_kind"] = a.kind
+                        ast.pop("compact_explicit", None)
+                    elif compact_cooled_now:
+                        ast["compact"] = False
+                        ast.pop("compact_explicit", None)
                     card.write_text(make_card(fresh))
                     self.save()
                 prompt = f"New task: read `{self.R(a, card)}` and do exactly what it says."
@@ -978,6 +1058,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 ast["turns"] = p_turns + 1
                 ast["turns_since_reset"] = p_tsr + 1
                 ast["turns_since_compact"] = p_tsc + 1
+                if r is not None and not compact_failed_now:
+                    cd = int(ast.get("compact_cooldown", 0) or 0)
+                    if cd > 0:
+                        ast["compact_cooldown"] = cd - 1
                 self.save()
         if r is None:
             if not headless and not diag_tail:
@@ -1128,6 +1212,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 h["malformed_since_cp"][a.role] = h["malformed_since_cp"].get(a.role, 0) + 1
             else:
                 h["malformed_streak"][a.role] = 0
+            if (a.role == "planner" and bad and cfg.TRIGGER_MALFORMED_STREAK
+                    and h["malformed_streak"][a.role] >= cfg.TRIGGER_MALFORMED_STREAK):
+                self.st["agents"][a.id].update(fresh=True, compact=False)
+                self.ev("Planner produced repeated unusable reports. Starting fresh on its next task.")
+                self.save()
 
     # ── the human: questions ──
     def wait_for_human(self, a: Agent, reason: str, out: Path, key):
@@ -2300,6 +2389,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 self.st["next_step"] += 1
                 t["phase_head"] = git_head(self.team_dir(tid))
                 t["results_mark"] = len(read_text(self.team_dir(tid) / cfg.RESULTS_FILE).splitlines())
+                dc = self.st.get("deferred_checkpoint")
+                if isinstance(dc, dict) and dc.get("stalled"):
+                    ex = dc.setdefault("extra_steps", {})
+                    ex[tid] = int(ex.get(tid, 0) or 0) + 1
                 self.save()
         n = t["step"]
         d = self.step_dir(tid, n)
@@ -2313,6 +2406,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             raise RuntimeError(f"Step {n} still needs a valid coder report. Check the coder's terminal and resume.")
         v, det = self.resolve_human(a, card, out, "STATUS", v, det, "STEP_DONE")
         self.scan_record(a, out, {"team": tid, "step": n})
+        prev_wait = dict(t["wait"]) if isinstance(t.get("wait"), dict) else None
+        was_wait_wake = bool(t.get("wait_review_wake"))
         w = None
         if v == "WAITING":
             for attempt in range(2):
@@ -2325,7 +2420,20 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                                  "<path>` line just above it. Add one: the path (relative to your working directory) of "
                                  "a file your job creates when it finishes.")
             if w:
-                w.update(since=time.time(), step=n)
+                same_job = bool(prev_wait and prev_wait.get("kind") == w.get("kind")
+                                and prev_wait.get("target") == w.get("target"))
+                if same_job:
+                    # Re-entering WAITING for the same job retains original timeout and handled-objection state.
+                    w["since"] = prev_wait.get("since") or time.time()
+                    if not w.get("log") and prev_wait.get("log"):
+                        w["log"] = prev_wait["log"]
+                    w["step"] = prev_wait.get("step") or n
+                    if prev_wait.get("objection_woken") or was_wait_wake:
+                        w["objection_woken"] = True
+                    if prev_wait.get("handled_objection_steps"):
+                        w["handled_objection_steps"] = list(prev_wait["handled_objection_steps"])
+                else:
+                    w.update(since=time.time(), step=n)
             else:
                 if resume:
                     raise RuntimeError(f"Step {n} needs a valid WAIT_FOR before Sloop can resume the job wait.")
@@ -2340,28 +2448,163 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             new_head = git_head(wd) if is_git(wd) else None
             if is_git(wd):
                 same = new_head == prev_head
-                h["no_commit_streak"] = h["no_commit_streak"] + 1 if same else 0
-            self.set_team_phase(tid, "review", coder_status=v, wait=w)
+                if not (was_wait_wake and same):
+                    h["no_commit_streak"] = h["no_commit_streak"] + 1 if same else 0
+            self.set_team_phase(tid, "review", coder_status=v, wait=w, wait_review_wake=None)
         if prev_head and new_head and new_head != prev_head:
             big = large_commit_files(wd, prev_head, new_head)
             if big:
                 desc = ", ".join(f"{x['path']} ({fmt_bytes(x['bytes'])})" for x in big[:4])
                 self.ev(f">>> {tid} step {n}: committed large file(s): {desc}")
 
-    def _other_team_long_busy(self, tid: str) -> bool:
-        """True when another active team is waiting on a long background job, blocked, or mid-turn >= 5 min."""
+    def _team_block_reason(self, tid: str) -> dict | None:
+        """Describe why an active team is currently preventing a full checkpoint, or None if parked and clear."""
+        t = self.team(tid)
+        if not t.get("active"):
+            return None
         now = time.time()
+        step = t.get("step")
+        ph_min = int((now - float(t.get("phase_started") or now)) / 60)
+        if t.get("error") and step:
+            return {"team": tid, "workstream": t.get("workstream"), "kind": "error", "phase": t.get("phase"),
+                    "step": step, "min": ph_min, "action": "Resolve the team error in Requests and resume"}
+        for q in self.st.get("pending") or []:
+            if str(q.get("agent") or "").startswith(f"{tid}-"):
+                q_min = int((now - float(q.get("since") or t.get("phase_started") or now)) / 60)
+                return {"team": tid, "workstream": t.get("workstream"), "kind": "question", "phase": t.get("phase"),
+                        "step": step or t.get("last_step"), "min": q_min, "action": "Answer the question in Requests"}
+        for b in list(self.blocked):
+            if b.startswith(f"{tid}-"):
+                b_min = int((now - float((self.blocked_info.get(b) or {}).get("since") or t.get("phase_started") or now)) / 60)
+                return {"team": tid, "workstream": t.get("workstream"), "kind": "terminal", "phase": t.get("phase"),
+                        "step": step or t.get("last_step"), "min": b_min,
+                        "action": "Respond to the terminal prompt in Requests or Agents"}
+        th = self.threads.get(tid)
+        if (th and th.is_alive() and not self.parked.get(tid)) or step:
+            return {"team": tid, "workstream": t.get("workstream"), "kind": "turn", "phase": t.get("phase"),
+                    "step": step or t.get("last_step"), "min": ph_min, "action": ""}
+        return None
+
+    def _is_team_stalled(self, tid: str) -> bool:
+        """True when `tid` has an active stall condition (error with step, team question, terminal prompt, or long turn)."""
+        t = self.team(tid)
+        if not t.get("active"):
+            return False
+        if t.get("error") and t.get("step"):
+            return True
+        if any(str(q.get("agent") or "").startswith(f"{tid}-") for q in self.st.get("pending") or []):
+            return True
+        if any(b.startswith(f"{tid}-") for b in self.blocked):
+            return True
+        if t.get("step") and not self.parked.get(tid):
+            now = time.time()
+            if now - float(t.get("phase_started") or now) >= max(1, int(getattr(cfg, "PEER_STALL_MIN", 5))) * 60:
+                return True
+        return False
+
+    def _peer_stall_blockers(self, exclude_tid: str = "") -> list:
+        """Return stall blocker dicts for active teams other than `exclude_tid`."""
+        out = []
+        for other in self.active_teams():
+            if other == exclude_tid:
+                continue
+            if self._is_team_stalled(other):
+                b = self._team_block_reason(other)
+                if b:
+                    out.append(b)
+        return out
+
+    def _other_in_flight(self, exclude_tid: str = "") -> dict:
+        """Map active peer team -> assigned step ID for peers currently mid-step."""
+        return {o: int(self.team(o)["step"]) for o in self.active_teams()
+                if o != exclude_tid and self.team(o).get("step")}
+
+    def _other_team_long_busy(self, tid: str) -> bool:
+        """True when another active team is waiting on a long background job, blocked, errored, or mid-turn >= 5 min."""
+        if self._peer_stall_blockers(tid):
+            return True
         for other in self.active_teams():
             if other == tid:
                 continue
-            ot = self.team(other)
-            if ot.get("phase") == "wait":
-                return True
-            if any(b.startswith(f"{other}-") for b in self.blocked):
-                return True
-            if not self.parked.get(other) and now - float(ot.get("phase_started") or now) >= 300:
+            if self.team(other).get("phase") == "wait":
                 return True
         return False
+
+    def _global_deferral_blocked(self) -> bool:
+        """True when a global barrier prevents deferring a routine checkpoint."""
+        return bool(
+            self.st.get("checkpoint")
+            or self.st.get("paused")
+            or self.stop_req.is_set()
+            or self.st.get("code_cleanup")
+            or self.st.get("review_errors")
+            or len(self.active_teams()) <= 1
+        )
+
+    def _team_can_continue_deferred(self, tid: str) -> bool:
+        """True when `tid` may take another bounded step on its current directive during a stalled routine checkpoint."""
+        dc = self.st.get("deferred_checkpoint")
+        if not (getattr(cfg, "DEFER_ROUTINE_CHECKPOINT", False) and isinstance(dc, dict) and dc.get("stalled")):
+            return False
+        if self._global_deferral_blocked():
+            return False
+        t = self.team(tid)
+        if not t.get("active") or t.get("error") or t.get("integrate") or t.get("directive_completed"):
+            return False
+        if self._is_team_stalled(tid):
+            return False
+        extra = int((dc.get("extra_steps") or {}).get(tid, 0) or 0)
+        return extra < self.N
+
+    def _reconcile_deferred_checkpoint(self) -> None:
+        """Promote a deferred routine checkpoint once original blockers clear or caps are reached,
+        or release independent teams when a peer later stalls."""
+        promote_reason = ""
+        with self.lock:
+            dc = self.st.get("deferred_checkpoint")
+            if not isinstance(dc, dict):
+                return
+            if self.st.get("checkpoint"):
+                self.st["deferred_checkpoint"] = None
+                self.save()
+                return
+            if (self.st.get("code_cleanup") or self.st.get("review_errors")
+                    or len(self.active_teams()) <= 1 or not getattr(cfg, "DEFER_ROUTINE_CHECKPOINT", False)):
+                promote_reason = dc.get("reason") or f"scheduled (every {self.N} steps)"
+                self.st["deferred_checkpoint"] = None
+                self.save()
+            else:
+                active = self.active_teams()
+                orig = dc.get("in_flight") or {}
+                remaining_orig = {o: s for o, s in orig.items()
+                                  if o in active and self.team(o).get("step") == s}
+                stalls = self._peer_stall_blockers()
+                if not remaining_orig and not stalls:
+                    promote_reason = dc.get("reason") or f"scheduled (every {self.N} steps)"
+                    self.st["deferred_checkpoint"] = None
+                    self.save()
+                elif stalls:
+                    changed = False
+                    if not dc.get("stalled"):
+                        dc["stalled"] = True
+                        changed = True
+                    stalled_ids = {b["team"] for b in stalls}
+                    can_any_continue = False
+                    for o in active:
+                        if o in stalled_ids:
+                            continue
+                        ot = self.team(o)
+                        if ot.get("step") or self._team_can_continue_deferred(o):
+                            can_any_continue = True
+                            break
+                    if not can_any_continue:
+                        promote_reason = dc.get("reason") or f"scheduled (every {self.N} steps)"
+                        self.st["deferred_checkpoint"] = None
+                        changed = True
+                    if changed:
+                        self.save()
+        if promote_reason:
+            self.request_checkpoint(promote_reason)
 
     def local_replan_team(self, tid: str) -> bool:
         """Give a finished team its next directive locally while another team is on a long wait/turn.
@@ -2388,32 +2631,41 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         label = f"D{self.st.get('plan_no', 1):03d}L{seq}"
         text = (f"# Directive {label} · workstream `{slug}` (team {tid})\n"
                 f"_Local replan while other teams continue running._\n\n{body}\n")
-        if self.is_isolated(tid):
-            self.ensure_clone(tid)
-        self.loop_dir(tid).mkdir(parents=True, exist_ok=True)
-        (self.loop_dir(tid) / "DIRECTIVE.md").write_text(text)
-        (self.p.directives / f"{label}-{tid}.md").write_text(text)
         t = self.team(tid)
         old_ws, old_ms = t.get("workstream"), t.get("milestone")
         new_ms = plan_milestone(body) or old_ms
         slug_changed = slug != old_ws
         ms_changed = bool(old_ms and new_ms and new_ms != old_ms)
         no_ms_switch = slug_changed and not old_ms and not new_ms
+        max_local = int(getattr(cfg, "MAX_LOCAL_REPLANS_PER_TEAM", 2) or 0)
         with self.lock:
+            # Recheck eligibility under lock after the planner turn returns and before writing/assigning work.
+            stop_req = getattr(self, "stop_req", None)
+            if (self.st.get("checkpoint") or self.st.get("paused") or (stop_req and stop_req.is_set())
+                    or self.st.get("code_cleanup") or not t.get("active")
+                    or (max_local and int(t.get("local_replans_since_cp") or 0) >= max_local)):
+                return False
+            if ms_changed:
+                return False
+            if self.is_isolated(tid):
+                self.ensure_clone(tid)
+            self.loop_dir(tid).mkdir(parents=True, exist_ok=True)
+            (self.loop_dir(tid) / "DIRECTIVE.md").write_text(text)
+            (self.p.directives / f"{label}-{tid}.md").write_text(text)
             t.update(workstream=slug, title=name, directive=label, new_directive=True, directive_held_back=False,
                      rot_flag=False, directive_completed=False, milestone=new_ms,
-                     steps_since_cp=0, health=new_health(), error=None)
+                     steps_since_cp=0, health=new_health(), error=None, wait_review_wake=None,
+                     local_replans_since_cp=int(t.get("local_replans_since_cp") or 0) + 1)
             if cfg.RESET_AT_CHECKPOINT or ms_changed or no_ms_switch:
                 for role in cfg.TEAM_ROLES:
                     ast = self.st["agents"][f"{tid}.{role}"]
                     ast["fresh"] = True
                     ast["compact"] = False
             else:
-                # Same milestone: keep reviewers warm up to REVIEWER_RESET_TURNS; soft-compact coder on slug rename or budget
+                # A successful local replan follows an accepted directive.
                 for role in cfg.REVIEW_ROLES:
                     rast = self.st["agents"][f"{tid}.{role}"]
-                    r_tsr = int(rast.get("turns_since_reset", rast.get("turns", 0)) or 0)
-                    if cfg.REVIEWER_RESET_TURNS and r_tsr >= cfg.REVIEWER_RESET_TURNS:
+                    if _reviewer_reset_due(rast, boundary=True):
                         rast["fresh"] = True
                         rast["compact"] = False
                 coder_ast = self.st["agents"][f"{tid}.coder"]
@@ -2453,6 +2705,13 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         if directive_held_back:
             self.ev(f"{tid} step {n}: DIRECTIVE_DONE held back (reviewers requested CHANGES); coder continues")
         self.step_feed(tid, n, verdicts, directive_held_back=directive_held_back)
+        wait_obj = t.get("wait") if isinstance(t.get("wait"), dict) else None
+        obj_roles = [r for r, v in verdicts.items() if v == "CHANGES"]
+        wake_mode = ""  # "", "completed", or "early"
+        if (t.get("coder_status") == "WAITING" and wait_obj and obj_roles
+                and getattr(cfg, "WAKE_ON_WAIT_OBJECTION", False)
+                and not wait_obj.get("objection_woken")):
+            wake_mode = "completed" if self.wait_met(wait_obj, tid) else "early"
         local_only_done = False
         with self.lock:
             h = t["health"]
@@ -2489,23 +2748,83 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             cleaning = cl.get("status") == "running" and cl.get("team") == tid
             if cleaning and t["steps_since_cp"] >= cl.get("steps", 2) and t["steps_since_cp"] < self.N:
                 reasons.append(f"the code cleanup used its {cl.get('steps', 2)} steps")
+            max_local = int(getattr(cfg, "MAX_LOCAL_REPLANS_PER_TEAM", 2) or 0)
+            under_local_cap = (not max_local) or (int(t.get("local_replans_since_cp") or 0) < max_local)
             local_only_done = (
                 cfg.TEAM_LOCAL_REPLAN
+                and under_local_cap
                 and not cleaning  # a cleanup ends at a checkpoint, where the paused teams get their work back
                 and not self.st.get("checkpoint")
+                and not self.st.get("code_cleanup")
+                and not self.st.get("review_errors")
+                and not t.get("integrate")
                 and len(self.active_teams()) > 1
                 and reasons == ["the coder reports its directive is done"]
                 and self._other_team_long_busy(tid)
             )
-            self.set_team_phase(tid, "wait" if t.get("wait") else "coder", last_step=n, step=None,
-                                directive_held_back=directive_held_back)
+            if wake_mode == "completed":
+                wr_done = {"result": "finished", **wait_obj, "review_objections": obj_roles, "objection_step": n}
+                self.set_team_phase(tid, "coder", last_step=n, step=None, wait=None, wait_result=wr_done,
+                                    wait_review_wake=None, directive_held_back=directive_held_back)
+                self.ev(f"{tid} step {n}: background job finished during review; delivering results with "
+                        f"{', '.join(obj_roles)} objections")
+            elif wake_mode == "early":
+                w_keep = dict(wait_obj)
+                w_keep["objection_woken"] = True
+                w_keep["handled_objection_steps"] = list(w_keep.get("handled_objection_steps") or []) + [n]
+                wake_rec = {"step": n, "roles": obj_roles, "wait": dict(w_keep)}
+                self.set_team_phase(tid, "coder", last_step=n, step=None, wait=w_keep,
+                                    wait_review_wake=wake_rec, directive_held_back=directive_held_back)
+                self.ev(f"{tid} step {n}: queuing early coder wake for {', '.join(obj_roles)} objection(s) on WAITING job")
+            else:
+                self.set_team_phase(tid, "wait" if t.get("wait") else "coder", last_step=n, step=None,
+                                    directive_held_back=directive_held_back)
         if directive_accepted:
             self.fire_event("directive_done")
         if local_only_done and not self.stop_req.is_set() and not self.st.get("paused"):
             if self.local_replan_team(tid):
                 reasons = []
         if reasons:
-            self.request_checkpoint(f"team {tid}: " + "; ".join(reasons))
+            routine_only = (
+                reasons == [f"scheduled (every {self.N} steps)"]
+                or reasons == ["the coder reports its directive is done"]
+            )
+            deferred = False
+            if (getattr(cfg, "DEFER_ROUTINE_CHECKPOINT", False)
+                    and routine_only and not cleaning and not t.get("integrate")
+                    and not self._global_deferral_blocked()):
+                with self.lock:
+                    in_flight = self._other_in_flight(tid)
+                    stalls = self._peer_stall_blockers(tid)
+                    if in_flight or stalls:
+                        dc = self.st.get("deferred_checkpoint")
+                        if not isinstance(dc, dict):
+                            dc = {
+                                "due_at": time.time(),
+                                "reason": f"team {tid}: " + "; ".join(reasons),
+                                "in_flight": in_flight,
+                                "extra_steps": {},
+                                "stalled": bool(stalls),
+                            }
+                            self.st["deferred_checkpoint"] = dc
+                        else:
+                            if stalls:
+                                dc["stalled"] = True
+                            if f"team {tid}:" not in dc.get("reason", ""):
+                                dc["reason"] = dc.get("reason", "") + f"; team {tid}: " + "; ".join(reasons)
+                        if not stalls:
+                            deferred = True
+                        elif not directive_accepted and int((dc.get("extra_steps") or {}).get(tid, 0) or 0) < self.N:
+                            deferred = True
+                        if deferred:
+                            self.save()
+                        else:
+                            self.st["deferred_checkpoint"] = None
+                            self.save()
+            if deferred:
+                self.ev(f"team {tid}: routine checkpoint deferred while peer work is in flight")
+            else:
+                self.request_checkpoint(f"team {tid}: " + "; ".join(reasons))
         self.fire_event("step_done")
 
     def wait_met(self, w: dict, tid: str) -> bool:
@@ -2667,6 +2986,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
 
     def request_checkpoint(self, reason: str, **extra) -> None:
         with self.lock:
+            self.st["deferred_checkpoint"] = None
             cp = self.st.get("checkpoint")
             if cp:
                 if reason not in cp["reason"]:
@@ -2797,17 +3117,18 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         if k and not self.st["checkpoint"].get("planner_reset"):
             hard_n = int(cfg.PLANNER_RESET_CHECKPOINTS or 0)
             soft_n = int(cfg.PLANNER_COMPACT_CHECKPOINTS or 0)
-            do_hard = bool(hard_n and k % hard_n == 0)
-            do_soft = bool(not do_hard and soft_n and k % soft_n == 0)
-            if do_hard or do_soft:
-                with self.lock:
-                    past = self.st["agents"]["planner"]
-                    if do_hard:
-                        past["fresh"] = True
-                        past["compact"] = False
-                    else:
-                        past["compact"] = True
-                    self.st["checkpoint"]["planner_reset"] = True
+            with self.lock:
+                past = self.st["agents"]["planner"]
+                # Older runs only counted turns. Estimate once, then count full checkpoints only.
+                turns = int(past.get("turns_since_reset", past.get("turns", 0)) or 0)
+                start = past.setdefault("reset_checkpoint", max(0, k - turns))
+                age = k - start
+                if hard_n and age >= 2 * hard_n:
+                    past.update(fresh=True, compact=False)
+                elif soft_n and age > 0 and age % soft_n == 0 and not past.get("fresh"):
+                    past["compact"] = True
+                self.st["checkpoint"]["planner_reset"] = True
+                self.save()
         self.write_status_md()
         started = self.st["checkpoint"].get("stage_started") or time.time()
         card, out = self.p.cp(k) / "planner.task.md", self.p.cp(k) / "planner.md"
@@ -2959,6 +3280,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             elif self.team(cfg.LEAD).get("workstream"):
                 assigned = {tid: (self.team(tid)["workstream"], self.team(tid)["title"], None)
                             for tid in self.active_teams()}
+        old_milestones = {self.team(tid).get("milestone") for tid in self.active_teams()}
         label = f"D{k + 1:03d}"
         summary = {tid: (w[0], first_line_of(w[2] or "", "Objective")) for tid, w in assigned.items()}
         for tid, (slug, name, body) in sorted(assigned.items()):
@@ -2966,6 +3288,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 self.add_team(tid)
             t = self.team(tid)
             changed = t.get("workstream") != slug
+            was_completed = bool(t.get("directive_completed"))
+            assignment_boundary = changed or was_completed
             old_ms = t.get("milestone")
             new_ms = plan_milestone(body) if body is not None else old_ms
             ms_changed = bool(old_ms and new_ms and new_ms != old_ms)
@@ -2994,7 +3318,9 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             with self.lock:
                 t.update(active=True, workstream=slug, title=name, steps_since_cp=0, cp_steps=[],
                          directive_held_back=False, rot_flag=False, directive_completed=False,
-                         health=new_health(), error=None)
+                         local_replans_since_cp=0, health=new_health(), error=None)
+                if changed:
+                    t["wait_review_wake"] = None
                 if body is not None:
                     t.update(directive=label, new_directive=True, milestone=new_ms)
                     sw_spec = parse_swarm_spec(body)
@@ -3021,17 +3347,25 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                         ast["compact"] = False
                 elif k > 0:
                     coder_ast = self.st["agents"][f"{tid}.coder"]
+                    coder_a = self.agent_of(tid, "coder")
                     c_tsr = int(coder_ast.get("turns_since_reset", coder_ast.get("turns", 0)) or 0)
                     c_tsc = int(coder_ast.get("turns_since_compact", c_tsr) or 0)
-                    if rot or (cfg.CODER_RESET_TURNS and c_tsr >= cfg.CODER_RESET_TURNS):
+                    healthy_compact = self._coder_compaction_healthy(coder_a, coder_ast)
+                    coder_reset_due = bool(
+                        cfg.CODER_RESET_TURNS and (
+                            (c_tsr >= cfg.CODER_RESET_TURNS)
+                            if (assignment_boundary or not healthy_compact)
+                            else (c_tsr >= 2 * cfg.CODER_RESET_TURNS)
+                        )
+                    )
+                    if rot or coder_reset_due:
                         coder_ast["fresh"] = True
                         coder_ast["compact"] = False
                     elif changed or (cfg.CODER_COMPACT_TURNS and c_tsc >= cfg.CODER_COMPACT_TURNS):
                         coder_ast["compact"] = True
                     for role in cfg.REVIEW_ROLES:
                         rast = self.st["agents"][f"{tid}.{role}"]
-                        r_tsr = int(rast.get("turns_since_reset", rast.get("turns", 0)) or 0)
-                        if rot or (cfg.REVIEWER_RESET_TURNS and r_tsr >= cfg.REVIEWER_RESET_TURNS):
+                        if rot or _reviewer_reset_due(rast, boundary=assignment_boundary):
                             rast["fresh"] = True
                             rast["compact"] = False
         retired_swarms = []
@@ -3050,8 +3384,22 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 cp_entry["commit"] = commit
             self.st["checkpoints"].append(cp_entry)
             self.st["plan_no"] = k + 1
-            self.st["planner_health"] = new_health()
+            # The planner has just updated the notebook. Rotate only when the whole
+            # research agenda moves on, never for a team rename, split or cleanup.
+            new_milestones = {self.team(tid).get("milestone") for tid in assigned}
+            planner = self.st["agents"]["planner"]
+            n = cfg.PLANNER_RESET_CHECKPOINTS
+            if (n and k - planner.get("reset_checkpoint", 0) >= n and not cl
+                    and old_milestones and new_milestones and all(old_milestones | new_milestones)
+                    and old_milestones.isdisjoint(new_milestones)):
+                planner.update(fresh=True, compact=False)
+            # A valid planner report clears its own streak. A checkpoint alone doesn't.
+            health = self.st.get("planner_health", {})
+            self.st["planner_health"] = dict(new_health(), malformed_streak=health.get("malformed_streak", {}))
             self.st["checkpoint"] = None
+            self.st["deferred_checkpoint"] = None
+            for ot in self.st["teams"].values():
+                ot["local_replans_since_cp"] = 0
             if ending:
                 if cl.get("repause"):  # asked for while the run was paused or stopped
                     self.st["paused"] = True
@@ -3157,8 +3505,13 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             for a in self.st["agents"].values():
                 a["fresh"] = True
                 a["compact"] = False
+                a["compact_status"] = None
+                a["compact_cooldown"] = 0
+                a.pop("compact_explicit", None)
+            self.st["deferred_checkpoint"] = None
             for t in self.st["teams"].values():
-                t.update(wait=None, integrate=[])
+                t.update(wait=None, wait_review_wake=None, integrate=[], local_replans_since_cp=0,
+                         handoff_floor=max(int(t.get("handoff_floor") or 0), int(t.get("last_step") or 0)))
             save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("by") == "human"]})
         self.feed_add({"kind": "rollback", "to": k, "kept_under": stamp})
         self.alert(f"rolled back to c{k:02d}; the abandoned work is kept under tags {stamp}*. Re-planning.", False)
@@ -3248,8 +3601,12 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
     def hold_needed(self, tid: str) -> bool:
         t = self.team(tid)
         # A requested checkpoint waits for assigned steps, including across a coordinator restart.
-        return bool(self.st.get("paused") or self.stop_req.is_set() or (self.st.get("checkpoint") and not t.get("step"))
-                    or t.get("error") or not t.get("active") or self.st.get("phase") == "done")
+        if (self.st.get("paused") or self.stop_req.is_set() or (self.st.get("checkpoint") and not t.get("step"))
+                or t.get("error") or not t.get("active") or self.st.get("phase") == "done"):
+            return True
+        if self.st.get("deferred_checkpoint") and not t.get("step"):
+            return not self._team_can_continue_deferred(tid)
+        return False
 
     def team_loop(self, tid: str) -> None:
         while not self.exiting.is_set():
@@ -3313,22 +3670,14 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         return True
 
     def checkpoint_waiters(self) -> list:
-        """Teams still finishing a turn before a pending checkpoint can start."""
-        if not self.st.get("checkpoint"):
+        """Teams still blocking a pending or deferred checkpoint, with distinct cause and action."""
+        if not self.st.get("checkpoint") and not self.st.get("deferred_checkpoint"):
             return []
         out = []
-        now = time.time()
         for tid in self.active_teams():
-            th = self.threads.get(tid)
-            if th and th.is_alive() and not self.parked.get(tid):
-                t = self.team(tid)
-                out.append({
-                    "team": tid,
-                    "workstream": t.get("workstream"),
-                    "phase": t.get("phase"),
-                    "step": t.get("step") or t.get("last_step"),
-                    "min": int((now - float(t.get("phase_started") or now)) / 60),
-                })
+            b = self._team_block_reason(tid)
+            if b:
+                out.append(b)
         return out
 
     def main_loop(self) -> None:
@@ -3350,6 +3699,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             if (self.stop_req.is_set() and self.all_parked() and not self.st["pending"]
                     and not self.st.get("review_errors") and not self.deck_busy):
                 raise StopLoop("stop requested")
+            self._reconcile_deferred_checkpoint()
             if (self.st.get("checkpoint") and not self.st.get("paused") and self.all_parked()
                     and not any(self.team(tid).get("step") for tid in self.active_teams())):
                 try:
@@ -3737,6 +4087,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             mins = int((now - a.since) / 60)
             if a.activity not in ("idle", "background job running") and mins >= 60:
                 long_turns.append({"agent": a.label, "activity": a.activity, "min": mins})
+        dc = self.st.get("deferred_checkpoint")
+        dc_view = ({"due_min": int((now - float(dc.get("due_at") or now)) / 60),
+                    "reason": dc.get("reason") or "", "stalled": bool(dc.get("stalled")),
+                    "extra_steps": dict(dc.get("extra_steps") or {})}
+                   if isinstance(dc, dict) else None)
         return {
             "steps_total": total,
             "dual_reviewed": dual,
@@ -3745,6 +4100,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             "ok_rate": round(100 * pass_ok / total) if total else None,
             "long_turns": long_turns,
             "checkpoint_waiters": self.checkpoint_waiters(),
+            "deferred_checkpoint": dc_view,
             "headless_reviewers": bool(cfg.HEADLESS_REVIEWERS),
             "disk_alerts": storage_alerts_fast(self.repo),
         }

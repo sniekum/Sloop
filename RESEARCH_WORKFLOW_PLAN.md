@@ -17,7 +17,7 @@ Separate two decisions in the existing loop. When is the next routine checkpoint
 | Start a refactor baseline | Full checkpoint plus the existing [refactor checks](sloop/refactor.py#L240), including outstanding jobs and live writers |
 | Redirect a running coder | When it yields a usable report or supports a safe interruption and resume. A queued instruction alone gives no timing guarantee. |
 
-The [lead team can write directly to the main checkout](README.md#parallel-teams-and-git). Even isolated teams can share linked data and compute. [Merging](sloop/loop.py#L2720) can update a participant's checkout, and [applying a plan](sloop/loop.py#L2918) can replace or retire its assignment. Keep the existing safety checks for those operations. A future design could integrate only finished teams using isolated snapshots and revalidation of late results. Take on that complexity only if required global operations remain a measured bottleneck.
+The [lead team can write directly to the main checkout](README.md#parallel-teams-and-git). Even isolated teams can share linked data and compute. [Merging](sloop/loop.py#L3040) can update a participant's checkout, and [applying a plan](sloop/loop.py#L3239) can replace or retire its assignment. Keep the existing safety checks for those operations. A future design could integrate only finished teams using isolated snapshots and revalidation of late results. Take on that complexity only if required global operations remain a measured bottleneck.
 
 ## 2. Implementation order
 
@@ -35,25 +35,27 @@ The [lead team can write directly to the main checkout](README.md#parallel-teams
 
 ### 2.2 Correct compaction accounting
 
-In [`turn()`](sloop/loop.py#L893), use `compacted = self.compact_context(a)`. Reset `turns_since_compact` only on success or a fresh context. Clear the one-shot request after handling it and distinguish success, failure and unsupported providers in the log.
+In [`turn()`](sloop/loop.py#L880), use `compacted = self.compact_context(a)`. Reset `turns_since_compact` only on success or a fresh context. Clear the one-shot request after handling it and distinguish success, failure and unsupported providers in the log.
 
 - An empty `COMPACT_COMMAND` disables automatic attempts for that provider. Keep normal hard resets available.
 - On failure, keep the count and skip automatic retries for the next two completed turns. Apply the cooldown to both threshold and checkpoint-triggered requests. Permit explicit retry. Clear stale failure state after success, reset or provider change. Never retry on every turn or let failures postpone the hard limit.
 
 ### 2.3 Preserve useful context through resets
 
-Extend [`_team_handoff_lines()`](sloop/cards.py#L56). It already summarizes up to three team steps, recent files and open fixes. Use the existing step reports as the source of durable context.
+Extend [`_team_handoff_lines()`](sloop/cards.py#L99). It already summarizes up to three team steps, recent files and open fixes. Use the existing step reports as the source of durable context.
 
 - Ask the coder for a short handoff in its report when a reset is approaching, a directive closes or a significant dead end changes the next move. Capture the open question, decisive evidence and paths, failed approaches, next test and live job IDs. Keep it free-form. Avoid another registry or a mandatory marker.
 - On fresh context, add the latest applicable note to the existing summary. Match run and workstream, identify the source step and discard rolled-back or superseded advice. Keep the deterministic summary when a reset is unexpected or the note is absent. The project record and current instructions remain authoritative. Reconnect interrupted steps using the original card and report.
 - `turns_since_reset` spans directives. Prefer compaction within a directive and defer routine coder resets to an actual assignment boundary in `cp_apply()` or `local_replan_team()`. Reaching the step interval or holding back `DIRECTIVE_DONE` keeps the directive open.
-- Honor manual resets, `RESET_AT_CHECKPOINT`, `rot_flag` and milestone changes. Keep the usual reset threshold if compaction is disabled, unsupported or failing. With successful compaction, use twice the configured nonzero reset interval as an initial hard ceiling. Leave reviewer and planner rotation unchanged.
+- Honor manual resets, `RESET_AT_CHECKPOINT`, `rot_flag` and team milestone changes. Keep the usual coder reset threshold if compaction is disabled, unsupported or failing. With successful compaction, use twice the configured nonzero reset interval as a hard ceiling.
+- For each reviewer, treat `REVIEWER_RESET_TURNS` as a threshold. Keep reviewing fixes on the same assignment until acceptance, a workstream change or twice the threshold. A fresh reviewer must be able to check the prior objections. Headless reviews remain independent new sessions.
+- Keep strategic rationale, dead ends, outstanding objections and conditions for changing course in `NOTEBOOK.md`. After `PLANNER_RESET_CHECKPOINTS` full checkpoints, rotate the planner when all active milestones change. A local replan, a change to one parallel team or a cleanup does not constitute a project transition. Keep regular compaction where supported and reset by twice the threshold. Repeated malformed planner reports trigger recovery independently of team results. Zero disables scheduled rotation for that role.
 
 ### 2.4 Let independent teams continue when a routine checkpoint is delayed
 
-**Files** — [`phase_review()`](sloop/loop.py#L2431), [local replanning](sloop/loop.py#L2351), [team and main loops](sloop/loop.py#L3248), [planner card](sloop/cards.py#L556) and [settings](sloop/config.py).
+**Files** — [`phase_review()`](sloop/loop.py#L2683), [local replanning](sloop/loop.py#L2609), [team and main loops](sloop/loop.py#L3601), [planner card](sloop/cards.py#L670) and [settings](sloop/config.py).
 
-[`main_loop()`](sloop/loop.py#L3353) requires both parked teams and no outstanding assigned steps. A normal [background wait](sloop/loop.py#L2544) parks after review with its step cleared. A team that errors mid-step can park **and still block**. An unanswered team question, a terminal prompt or a long coder or reviewer turn can leave a step outstanding. Show these cases separately in `checkpoint_waiters()` and Command Center, including the team, step, elapsed time and any action needed.
+[`main_loop()`](sloop/loop.py#L3683) requires both parked teams and no outstanding assigned steps. A normal [background wait](sloop/loop.py#L2863) parks after review with its step cleared. A team that errors mid-step can park **and still block**. An unanswered team question, a terminal prompt or a long coder or reviewer turn can leave a step outstanding. Show these cases separately in `checkpoint_waiters()` and Command Center, including the team, step, elapsed time and any action needed.
 
 1. **Distinguish the trigger.** Consider local work when the automatic `CHECKPOINT_EVERY` interval of `N` steps expires or a directive is accepted. Preserve `TEAM_LOCAL_REPLAN` for eligible completed directives. Use the trigger conditions directly. Human requests and standing orders take precedence when they fire.
 2. **Remember when a routine sync is due.** Persist its due time and the IDs of steps already in flight. Hold new assignments while short steps finish. Recheck for late stalls, including a question, terminal prompt, error with an assigned step or a long turn (initially five minutes). If no steps remain, request the full checkpoint immediately. Make these decisions before setting the global `st["checkpoint"]` hold. Never cancel an active checkpoint to release a team.
@@ -67,7 +69,7 @@ Local progress never satisfies a due checkpoint. Held record edits, the checkpoi
 
 ### 2.5 Get launch objections to the coder promptly
 
-**Files** — [step review](sloop/loop.py#L2431), [job monitoring](sloop/loop.py#L2511), [coder and reviewer cards](sloop/cards.py#L307), [bug](rules/bug-reviewer.md) and [science](rules/science-reviewer.md) reviewer instructions.
+**Files** — [step review](sloop/loop.py#L2683), [job monitoring](sloop/loop.py#L2830), [coder and reviewer cards](sloop/cards.py#L327), [bug](rules/bug-reviewer.md) and [science](rules/science-reviewer.md) reviewer instructions.
 
 - Keep both reviews concurrent with the job. Ask reviewers to distinguish issues that compromise this run from later corrections. Use the existing `CHANGES` verdict. A reviewer's objection triggers investigation. Cancellation requires separate authority.
 - If either reviewer requests changes on a `WAITING` step, check the existing completion target once both reviews return. If complete, deliver the results and objections together. Otherwise queue one early coder turn for the unresolved objections at the next safe opportunity. Respect pause, stop and required checkpoints. Identify the wake as review feedback and preserve the original target, start time, logs and job identity through restart.
