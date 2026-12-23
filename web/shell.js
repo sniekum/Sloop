@@ -224,6 +224,61 @@ $("#msg").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)
 
 // ── Global Search (Cmd-K / Ctrl-K) ──
 let searchTimer = null;
+let memoryRepo = null;
+function memoryMode() {
+  const mode = $("#memory-mode").value;
+  $("#memory-target").hidden = mode !== "pilot";
+  $("#memory-note").textContent = mode === "pilot"
+    ? "Check the lessons and try historical cases before enabling delivery. Changes affect new assignments."
+    : mode === "inspect" ? "Review a checkpoint or two before offering lessons to a coder."
+      : "Learning and delivery stop. Existing lessons stay available here.";
+}
+async function showMemory() {
+  const repo = SEL;
+  const data = await get("/api/skills?repo=" + encodeURIComponent(repo));
+  if (SEL !== repo || !data?.ok) return toast("Could not load project memory.");
+  memoryRepo = repo;
+  $("#memory-mode").value = data.mode;
+  $("#memory-team").innerHTML = [...new Set([...data.teams, data.team])].map(t =>
+    `<option value="${esc(t)}">${esc(teamName(t))}</option>`).join("");
+  $("#memory-team").value = data.team;
+  memoryMode();
+  const entries = Object.values(data.entries).map(e => {
+    const suspended = data.suspended.includes(e.id);
+    const label = suspended ? " · suspended" : data.eligible.includes(e.id) ? "" : " · missing evidence";
+    return `<details><summary>${esc(e.trigger)}${label}</summary>
+      <p class="hint">${esc(e.id)} · ${esc(e.type)} · ${esc(e.scope)}</p>
+      <p>${esc(e.action)}</p><p>Exception — ${esc(e.exception)}</p><p>${esc(e.reason)}</p>
+      <p class="hint">${esc(e.sources.join(", "))}</p>
+      <button class="quiet" type="button" data-skill="${esc(e.id)}" data-op="${suspended ? "restore" : "suspend"}">${suspended ? "Restore" : "Suspend"}</button></details>`;
+  });
+  $("#memory-body").innerHTML = (entries.join("") || '<p class="hint">No published lessons yet.</p>') +
+    (data.skipped?.length ? '<details><summary>Skipped proposals</summary>' + data.skipped.map(s =>
+      `<p>Checkpoint ${esc(s.checkpoint)} · ${esc(s.reason)}</p>`).join("") + "</details>" : "") +
+    (data.history.length ? '<details><summary>Revision history</summary>' + data.history.map(h =>
+      `<p><strong>${esc(h.version)}</strong></p>` + Object.entries(h.changes).map(([id, why]) =>
+        `<p>${esc(id)} · ${esc(why)}</p>`).join("")).join("") + "</details>" : "") +
+    (data.offers.length ? '<details><summary>Recent assignments</summary><p class="hint">An offer records what the coder saw. The report and reviews describe what followed.</p>' +
+      data.offers.map(o => `<p><strong>${esc(teamName(o.team))} · Step ${esc(o.step)}</strong> · ${esc(o.offered.join(", ") || "No advice")} <span class="hint">${esc(o.version)}</span></p>
+        <p>${esc(o.summary || "No reviewed summary available.")}</p><p class="hint">${esc(Object.entries(o.verdicts || {}).map(([r, v]) => r + " " + v).join(" · "))}</p>
+        ${Object.values(o.objections || {}).flat().map(text => "<p>" + esc(text) + "</p>").join("")}`).join("") + "</details>" : "");
+  if (!$("#memory-dlg").open) $("#memory-dlg").showModal();
+}
+async function updateMemory(fields) {
+  if (!memoryRepo || memoryRepo !== SEL) return;
+  const result = await post("/api/skills", {repo: SEL, ...fields});
+  if (!result?.ok) return toast(result?.msg || "Could not update project memory.");
+  await showMemory();
+  $("#memory-note").textContent = "Saved for this project. Changes apply to future advice.";
+}
+$("#memory-open").onclick = showMemory;
+$("#memory-mode").onchange = memoryMode;
+$("#memory-save").onclick = () => updateMemory({op: "mode", mode: $("#memory-mode").value, team: $("#memory-team").value});
+$("#memory-body").onclick = event => {
+  const btn = event.target.closest("[data-skill]");
+  if (btn) updateMemory({op: btn.dataset.op, id: btn.dataset.skill});
+};
+
 function openSearch() {
   if (!SEL || SNAP) return;
   const dlg = $("#search-dlg"), inp = $("#search-q"), res = $("#search-res");
@@ -232,16 +287,21 @@ function openSearch() {
   dlg.showModal();
   inp.focus();
 }
+let currentSearch = [];
 async function runSearch(q) {
+  const repo = SEL;
   const res = $("#search-res");
   if (!q.trim()) { res.innerHTML = `<div class="hint">Type to search across the whole project…</div>`; return; }
   const r = await get(`/api/search?repo=${encodeURIComponent(SEL)}&q=${encodeURIComponent(q.trim())}`);
-  if ($("#search-q").value.trim() !== q.trim()) return;
-  const hits = (r && r.hits) || [];
-  if (!hits.length) { res.innerHTML = `<div class="hint">No matches for “${esc(q)}”.</div>`; return; }
-  res.innerHTML = hits.map(h => `<button type="button" class="s-hit" data-stab="${esc(h.tab)}" data-starget="${esc(h.target)}">
+  if (repo !== SEL || $("#search-q").value.trim() !== q.trim()) return;
+  currentSearch = (r && r.hits) || [];
+  const gaps = Object.entries(r?.missing_reviews || {}).map(([team, n]) => teamName(team) + " (" + n + ")");
+  const notice = gaps.length ? '<p class="hint">Some review text is unavailable for ' + esc(gaps.join(", ")) +
+    '. <button type="button" class="link" id="search-import">Look in archives</button></p>' : "";
+  res.innerHTML = notice + (currentSearch.length ? "" : `<div class="hint">No matches for “${esc(q)}”.</div>`) +
+    currentSearch.map((h, i) => `<button type="button" class="s-hit" data-index="${i}" data-stab="${esc(h.tab)}" data-starget="${esc(h.target)}">
     <span class="s-kind">${esc(h.kind)}</span>
-    <span class="s-main"><strong>${esc(h.title)}</strong>${h.status ? ` <span class="hint">(${esc(h.status)})</span>` : ""}<span class="s-snip">${esc(h.snippet || "")}</span></span>
+    <span class="s-main"><strong>${esc(h.title)}</strong>${h.time ? " · " + esc(fdWhen(h.time)) : ""}${h.status ? ` <span class="hint">(${esc(h.status)})</span>` : ""}<span class="s-snip">${esc(h.snippet || "")}</span></span>
   </button>`).join("");
 }
 $("#search-btn")?.addEventListener("click", openSearch);
@@ -250,10 +310,35 @@ $("#search-q")?.addEventListener("input", (e) => {
   const v = e.target.value;
   searchTimer = setTimeout(() => runSearch(v), 150);
 });
-$("#search-res")?.addEventListener("click", (e) => {
+$("#search-res")?.addEventListener("click", async (e) => {
+  if (e.target.id === "search-import") {
+    const repo = SEL, btn = e.target;
+    btn.disabled = true;
+    btn.textContent = "Checking archives…";
+    let missed = 0;
+    try {
+      while (repo === SEL && btn.isConnected && $("#search-dlg").open) {
+        const r = await post("/api/history/import", {repo});
+        if (!r.ok) return toast(r.msg || "Could not read historical reviews.");
+        missed += r.skipped;
+        if (!r.more) {
+          if (repo === SEL) await runSearch($("#search-q").value);
+          toast(missed ? "Some archives could not be read." : "Checked all available review archives.");
+          break;
+        }
+      }
+    } finally { btn.disabled = false; btn.textContent = "Look in archives"; }
+    return;
+  }
   const b = e.target.closest(".s-hit"); if (!b) return;
   $("#search-dlg").close();
   const tab = b.dataset.stab, target = b.dataset.starget || "";
+  const hit = currentSearch[+b.dataset.index];
+  const excerpt = () => tell(hit.title, '<p class="hint">' +
+    esc([hit.run, fdWhen(hit.time), hit.status].filter(Boolean).join(" · ")) +
+    '</p><div style="white-space:pre-wrap;overflow-wrap:anywhere">' + esc(hit.detail || hit.snippet) +
+    '</div><p class="hint">' + esc((hit.sources || []).join(" · ")) + '</p>', true);
+  if (hit?.kind === "decision") return excerpt();
   if (tab === "explorer") {
     if (target.startsWith("claim:")) return openClaim(target.slice(6));
     if (target.startsWith("exp:")) return openExperiment(target.slice(4));
@@ -274,14 +359,12 @@ $("#search-res")?.addEventListener("click", (e) => {
     if (target.startsWith("file:") && typeof openCode === "function") return openCode({file: target.slice(5)});
     return setView("code");
   }
-  if (tab === "feed") {
+  if (tab === "feed" && hit) {
+    const el = $("#feed")?.querySelector(`[data-event="${CSS.escape(target)}"][data-run="${CSS.escape(hit.run || "")}"]`);
+    if (!el || hit.review) return excerpt();
     setView("overview");
-    setTimeout(() => {
-      const sel = target.startsWith("step:") ? `[data-step-key="${CSS.escape(target.slice(5))}"]`
-        : target.startsWith("cp:") ? `[data-cp-key="${CSS.escape(target.slice(3))}"]` : null;
-      const el = sel && $("#feed")?.querySelector(sel);
-      if (el) { el.classList.add("flash"); el.scrollIntoView({block: "center", behavior: "smooth"}); }
-    }, 250);
+    el.classList.add("flash");
+    el.scrollIntoView({block: "center", behavior: "smooth"});
   }
 });
 document.addEventListener("keydown", (e) => {

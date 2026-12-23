@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 from . import config as cfg
@@ -930,6 +931,7 @@ def search_project(repo: Path, query: str, limit: int = 40) -> dict:
 
     p = Paths(repo)
     hits = []
+    visible_results = set()
     if p.milestones.exists():
         for cap in parse_capabilities(read_text(p.capabilities)):
             blob = " ".join([cap["id"], cap["name"], cap["idea"], cap["approach"], cap["success_bar"],
@@ -956,6 +958,7 @@ def search_project(repo: Path, query: str, limit: int = 40) -> dict:
                              "milestone": f.get("milestone"), "snippet": clip_words(f.get("statement", ""), 160),
                              "tab": "explorer", "target": f.get("milestone") or "", "score": sc + 2})
         for c in jsonl_dicts(p.claims):
+            visible_results.update(str(ev.get("ref")) for ev in c.get("evidence", []) if ev.get("kind") == "result")
             ev_txt = " ".join(f"{e.get('ref', '')} {e.get('shows', '')}" for e in c.get("evidence", []))
             blob = " ".join([c.get("id", ""), c.get("statement", ""), c.get("status", ""), ev_txt])
             sc = score(blob, c.get("id", ""))
@@ -963,19 +966,27 @@ def search_project(repo: Path, query: str, limit: int = 40) -> dict:
                 hits.append({"kind": "claim", "id": c["id"], "title": c["id"], "status": c.get("status"),
                              "milestone": c.get("milestone"), "snippet": clip_words(c.get("statement", ""), 160),
                              "tab": "explorer", "target": f"claim:{c['id']}", "score": sc + 2})
-        for d in jsonl_dicts(p.decisions, 200):
-            blob = " ".join([str(d.get("qid") or ""), str(d.get("question") or ""), str(d.get("answer") or ""),
-                             str(d.get("why") or "")])
-            sc = score(blob, str(d.get("qid") or d.get("kind") or "decision"))
-            if sc:
-                hits.append({"kind": "decision", "id": d.get("qid") or d.get("proposal") or d.get("kind"),
-                             "title": f"Decision {d.get('qid') or d.get('kind', '')}".strip(),
-                             "milestone": d.get("milestone"),
-                             "snippet": clip_words(d.get("answer") or d.get("why") or d.get("question") or "", 160),
-                             "tab": "explorer", "target": "decisions", "score": sc})
+    for d in jsonl_dicts(p.decisions):
+        blob = " ".join([str(d.get("qid") or ""), str(d.get("question") or ""), str(d.get("answer") or ""),
+                         str(d.get("why") or "")])
+        sc = score(blob, str(d.get("qid") or d.get("kind") or "decision"))
+        if sc:
+            hits.append({"kind": "decision", "id": d.get("qid") or d.get("proposal") or d.get("kind"),
+                         "title": f"Decision {d.get('qid') or d.get('kind', '')}".strip(),
+                         "milestone": d.get("milestone"),
+                         "snippet": clip_words(d.get("answer") or d.get("why") or d.get("question") or "", 160),
+                         "tab": "explorer", "target": "decisions", "detail": blob, "score": sc})
 
-    for r in jsonl_dicts(p.results):
+    from .history import reviewed_history
+    rows, missing = reviewed_history(p)
+    visible_results.update(str(rid) for e in rows for rid in e.get("results") or [])
+    steps = {(e.get("run"), e.get("team"), e["step"]): e for e in rows if e["kind"] == "step"}
+    experiments = jsonl_dicts(p.results)
+    occurrences = Counter(str(r.get("id")) for r in experiments)
+    for r in experiments:
         rid = str(r.get("id") or "")
+        if rid not in visible_results or occurrences[rid] != 1:
+            continue
         blob = " ".join([rid, str(r.get("hypothesis") or ""), str(r.get("expected") or ""),
                          str(r.get("notes") or ""), str(r.get("command") or ""),
                          json.dumps(r.get("metrics") or "")])
@@ -986,24 +997,39 @@ def search_project(repo: Path, query: str, limit: int = 40) -> dict:
                          "snippet": clip_words(r.get("hypothesis") or r.get("notes") or r.get("command") or "", 160),
                          "tab": "explorer", "target": f"exp:{rid}", "score": sc + 1})
 
-    for idx, e in enumerate(reversed(jsonl_dicts(p.feed, 300))):
-        k = e.get("kind")
-        if k == "step":
-            title = f"Step {e.get('step')} ({e.get('team')}: {e.get('plain') or e.get('workstream') or ''})"
-            blob = " ".join([title, str(e.get("summary") or ""), " ".join(e.get("commits") or [])])
-            sc = score(blob, title)
-            if sc:
-                hits.append({"kind": "step", "id": f"{e.get('team')}-{e.get('step')}", "title": title,
-                             "milestone": e.get("milestone"), "snippet": clip_words(step_gist(e.get("summary")), 160),
-                             "tab": "feed", "target": f"step:{e.get('team')}:{e.get('step')}", "score": sc})
-        elif k == "checkpoint":
-            title = f"Checkpoint c{int(e.get('id') or 0):02d}"
-            blob = " ".join([title, str(e.get("reason") or ""), str(e.get("digest") or "")])
-            sc = score(blob, title)
-            if sc:
-                hits.append({"kind": "checkpoint", "id": f"c{int(e.get('id') or 0):02d}", "title": title,
-                             "snippet": clip_words(e.get("digest") or e.get("reason") or "", 160),
-                             "tab": "feed", "target": f"cp:{e.get('id')}", "score": sc})
+    for e in reversed(rows):
+        step = e["kind"] == "step"
+        team, run = e.get("team"), e.get("run")
+        number = e.get("step" if step else "id")
+        title = (f"Step {number} ({team})" if step else f"Checkpoint c{str(number).zfill(2)}")
+        content = [e.get("summary") or e.get("digest") or "", e.get("reason") or "",
+                   " ".join(e.get("commits") or [])]
+        status = " · ".join(f"{r} {v}" for r, v in (e.get("verdicts") or {}).items())
+        context = " ".join(str(e.get(k) or "") for k in ("run", "workstream", "milestone", "status"))
+        matches = []
+        for role, excerpts in (e.get("objections") or {}).items():
+            if e.get("verdicts", {}).get(role) != "CHANGES":
+                continue
+            for excerpt in excerpts:
+                matches.append(f"{role} review · {excerpt}")
+        has_review = bool(matches)
+        matches.extend(line for line in content if line)
+        detail = "\n\n".join(matches)
+        sc = score(" ".join([detail, context, status]), title)
+        if sc and q in (str(e.get("milestone", "")).lower(), str(e.get("workstream", "")).lower()):
+            sc += 1
+        if sc:
+            best = max(matches, key=lambda line: sum(tok in line.lower() for tok in tokens), default="")
+            pos = max(0, max((best.lower().find(tok) for tok in tokens), default=0) - 70)
+            sources = list(e.get("review_sources", {}).values())
+            for role, corrected in e.get("corrections", {}).items():
+                later = steps[(run, team, corrected)]
+                detail += f"\n\n{role} reviewer marked this handled at step {corrected}.\n{later.get('summary', '')}"
+            hits.append({"kind": e["kind"], "id": f"{run}:{team}:{number}", "title": title,
+                         "status": status, "milestone": e.get("milestone"), "run": run, "time": e.get("t"),
+                         "detail": detail, "sources": sources, "review": has_review,
+                         "snippet": ("…" if pos else "") + clip_words(best[pos:], 220),
+                         "tab": "feed", "target": f"event:{e['n']}", "score": sc})
 
     sv = slides_view(repo)
     if sv.get("deck"):
@@ -1026,7 +1052,8 @@ def search_project(repo: Path, query: str, limit: int = 40) -> dict:
     except Exception:
         pass
 
-    hits.sort(key=lambda h: (-h["score"], h["kind"], h["title"]))
+    hits.sort(key=lambda h: (str(h.get("id")).lower() != q and h["title"].lower().split(" (")[0] != q,
+                             -h["score"], h["kind"], h["title"]))
     for h in hits:
         h.pop("score", None)
-    return {"query": query, "hits": hits[:max(1, min(int(limit or 40), 100))]}
+    return {"query": query, "hits": hits[:max(1, min(int(limit or 40), 100))], "missing_reviews": missing}

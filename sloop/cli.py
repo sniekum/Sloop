@@ -19,7 +19,7 @@ from . import config as cfg
 from .gitops import discover_goal_files, find_repo, git, is_git
 from .loop import Loop
 from .storage import cleanup_retired_teams, compress_uncompressed_runs
-from .util import Paths, new_health, notify_os, read_text, rel, save_json, sock_path, state_dir
+from .util import Paths, load_json, new_health, notify_os, read_text, rel, save_json, sock_path, state_dir
 
 CLI_DOC = """\
 herdr_loop.py (v4): an automated research loop on Herdr.
@@ -109,7 +109,7 @@ def archive_previous(p: Paths) -> list:
             pass
         dest = p.archive / f"run-{old}"
         dest.mkdir(exist_ok=True)
-        keep = {"NOTES.md", "archive", "teams", "refactors", "feed.jsonl", "slides", "storage.json", "storage-config.json",
+        keep = {"NOTES.md", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "slides", "storage.json", "storage-config.json",
                 "glossary.json", p.results.name if p.results.parent == p.root else ""}
         for f in list(p.root.iterdir()):
             if f.name not in keep:
@@ -145,6 +145,7 @@ def wizard(p: Paths, args) -> dict:
     repo = p.repo
     run_id = time.strftime("%Y%m%d-%H%M")
     print(f"\nherdr loop: new run in {repo}\n")
+    prior_version = load_json(p.state, {}).get("skill_version", "")
     prior = archive_previous(p)
     if prior:
         print("Earlier loop material (the planner will read it): " + ", ".join(prior))
@@ -189,6 +190,7 @@ def wizard(p: Paths, args) -> dict:
                 print(f"  couldn't create the branch ({e}); staying on '{cur}'")
     prefix = re.sub(r"[^a-z0-9]+", "-", (args.name or repo.name).lower()).strip("-")[:20] or "loop"
     st = base_state(run_id, repo, prefix, branch, goals, prior, args.checkpoint_every or cfg.CHECKPOINT_EVERY)
+    st["skill_version"] = prior_version
     st["checkpoint"] = {"id": 0, "reason": "start of the run", "stage": "reviews", "at": time.time(),
                         "stage_started": time.time()}
     return st

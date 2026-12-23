@@ -189,7 +189,17 @@
  <div class="search-head"><h3 id="search-title">Search project</h3><span class="hint">⌘K · Esc to close</span></div>
  <input type="search" id="search-q" placeholder="Milestones, findings, claims, experiments, feed, slides, DataViz, code…" autocomplete="off">
  <div id="search-res" class="search-res"></div>
- <div class="row"><button value="close">Close</button></div>
+ <div class="row"><button type="button" class="quiet" id="memory-open">Project memory…</button><span class="grow"></span><button value="close">Close</button></div>
+</form></dialog>
+<dialog id="memory-dlg" aria-labelledby="memory-title"><form method="dialog">
+ <h3 id="memory-title">Project memory</h3>
+ <p class="hint">Search works in every mode. Inspect lets the planner curate lessons at checkpoints. Pilot also offers selected advice to one coder. Reviewers receive no suggestions.</p>
+ <div class="row"><label>Mode <select id="memory-mode"><option value="off">Off</option><option value="inspect">Inspect</option><option value="pilot">Pilot</option></select></label>
+ <label id="memory-target">Team <select id="memory-team"></select></label>
+ <button type="button" class="primary" id="memory-save">Apply</button></div>
+ <p class="hint" id="memory-note" role="status"></p>
+ <div id="memory-body"></div>
+ <div class="row"><span class="grow"></span><button value="close">Close</button></div>
 </form></dialog>
 <dialog id="settings-dlg" aria-labelledby="settings-title"><form method="dialog" id="settings-form">
  <h3 id="settings-title">Sloop Settings</h3>

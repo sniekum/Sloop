@@ -21,9 +21,11 @@ from collections import deque
 from pathlib import Path
 
 from . import config as cfg
+from . import skills
 from .briefing import generate_briefing, is_briefing_busy, read_live_briefing_settings
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings, rewrite_request_plain
 from .cards import CardsMixin, review_objection_keys
+from .history import corrected_steps, review_excerpts
 from .refactor import RefactorMixin
 from .phone import agent_name
 from .swarm import SwarmMixin, parse_swarm_spec
@@ -1029,6 +1031,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                         ast["compact"] = False
                         ast.pop("compact_explicit", None)
                     card.write_text(make_card(fresh))
+                    skills.card_written(self, a)
                     self.save()
                 prompt = f"New task: read `{self.R(a, card)}` and do exactly what it says."
             a.set(label + (" (headless)" if headless else ""))
@@ -2050,7 +2053,33 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 out.append(str(r["id"]))
         return out
 
-    def step_feed(self, tid: str, n: int, verdicts: dict, directive_held_back: bool = False) -> None:
+    def flush_steps(self, recover=False) -> None:
+        """The phase save is the commit point. A restart can replay an interrupted append."""
+        with self.lock:
+            pending = self.st.get("unpublished_steps", [])
+            if not pending:
+                return
+            seen = set()
+            if recover:
+                seen = {(e.get("run"), e.get("team"), e.get("step")) for e in jsonl_dicts(self.p.feed)
+                        if e.get("kind") == "step" and e.get("finalized")}
+            try:
+                with self.p.feed.open("a+b") as f:
+                    if f.tell():
+                        f.seek(-1, os.SEEK_END)
+                        if f.read(1) != b"\n":
+                            f.write(b"\n")
+                    for row in pending:
+                        if (row["run"], row["team"], row["step"]) not in seen:
+                            f.write((json.dumps(row) + "\n").encode())
+                    f.flush()
+            except OSError as exc:
+                cfg.log.warning("Keeping step for feed retry: %s", exc)
+                return
+            self.st.pop("unpublished_steps", None)
+            self.save()
+
+    def step_feed(self, tid: str, n: int, verdicts: dict, directive_held_back: bool = False) -> dict:
         t, wd, d = self.team(tid), self.team_dir(tid), self.step_dir(tid, n)
         commits = []
         if t.get("phase_head") and is_git(wd):
@@ -2060,14 +2089,20 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 pass
         src = rel(d, self.repo) + os.sep
         single_rev = any(v in ("SKIPPED", "MISSING", "UNAVAILABLE") for v in verdicts.values())
-        self.feed_add({"kind": "step", "team": tid, "step": n, "workstream": t.get("workstream"),
-                       "milestone": t.get("milestone"), "directive": t.get("directive"),
-                       "status": t.get("coder_status"), "verdicts": verdicts,
-                       "single_reviewed": single_rev,
-                       **({"directive_held_back": True} if directive_held_back else {}),
-                       "summary": strip_markers(section(read_text(d / "coder.md"), "For the human")),
-                       "commits": commits, "results": self.results_since(tid, t.get("results_mark") or 0),
-                       "record": [c["line"] for c in self.pending_record() if str(c.get("src", "")).startswith(src)]})
+        objections = {r: review_excerpts(read_text(d / f"review-{r}.md"))
+                      for r, v in verdicts.items() if v == "CHANGES"}
+        fixed = {r: corrected_steps(read_text(d / f"review-{r}.md"))
+                 for r, v in verdicts.items() if v == "OK"}
+        return {"kind": "step", "team": tid, "step": n, "workstream": t.get("workstream"),
+                "finalized": True, "run": self.st.get("run_id"), "t": time.time(),
+                "objections": objections, "corrected": fixed, "coder_seconds": t.get("coder_seconds"),
+                "milestone": t.get("milestone"), "directive": t.get("directive"),
+                "status": t.get("coder_status"), "verdicts": verdicts,
+                "single_reviewed": single_rev,
+                **({"directive_held_back": True} if directive_held_back else {}),
+                "summary": strip_markers(section(read_text(d / "coder.md"), "For the human")),
+                "commits": commits, "results": self.results_since(tid, t.get("results_mark") or 0),
+                "record": [c["line"] for c in self.pending_record() if str(c.get("src", "")).startswith(src)]}
 
     # ── slides ──
     def ensure_reporter(self) -> Agent:
@@ -2418,8 +2453,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         resume = assigned and card.is_file()
         prev_wait = t.get("wait") or (t.get("wait_review_wake") or {}).get("wait")
         was_wait_wake = bool(prev_wait)
+        began = time.monotonic()
         v, det, bad = self.marker_turn(a, card, lambda f: self.coder_card(tid, n, f), out, "STATUS", "STEP_DONE",
                                        f"step {n}", resume=resume, fail_closed=resume or was_wait_wake)
+        t["coder_seconds"] = None if resume else round(time.monotonic() - began, 1)
         if bad and self.stop_req.is_set():
             raise StopLoop("stopped before the coder finished its report")
         if (resume or was_wait_wake) and bad:
@@ -2655,6 +2692,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
         if bad or v != "CONTINUE" or not dir_out.exists():
             return False
+        plan = skills.prepare(self, out.with_suffix(".skills-proposal.json"))
         ws = parse_plan(read_text(dir_out))
         if not ws:
             return False
@@ -2692,6 +2730,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                      steps_since_cp=0, health=new_health(), error=None, wait_review_wake=None,
                      independent_continuation=_independent_continuation(body),
                      local_replans_since_cp=int(t.get("local_replans_since_cp") or 0) + 1)
+            skills.assign(t, plan)
             if cfg.RESET_AT_CHECKPOINT or ms_changed or no_ms_switch:
                 for role in cfg.TEAM_ROLES:
                     ast = self.st["agents"][f"{tid}.{role}"]
@@ -2719,13 +2758,13 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
     def _new_wait_objections(self, tid: str, wait: dict, current: dict) -> tuple:
         """Older waits only recorded which steps woke the coder. Recover their issues if available."""
         seen = set(wait.get("handled_objections", []))
-        if not seen:
-            for step in wait.get("handled_objection_steps", []):
-                for role in cfg.REVIEW_ROLES:
-                    path = self.step_dir(tid, step) / f"review-{role}.md"
-                    marker = read_marker(path, "VERDICT")
-                    if marker and marker[0] == "CHANGES":
-                        seen.update(review_objection_keys(role, read_text(path), marker[1]))
+        # Reconstruct wrapped bullets from old, line-based keys when upgrading mid-wait.
+        for step in wait.get("handled_objection_steps", []):
+            for role in cfg.REVIEW_ROLES:
+                path = self.step_dir(tid, step) / f"review-{role}.md"
+                marker = read_marker(path, "VERDICT")
+                if marker and marker[0] == "CHANGES":
+                    seen.update(review_objection_keys(role, read_text(path), marker[1]))
         new_roles = [role for role, keys in current.items() if keys - seen]
         return new_roles, sorted(seen.union(*current.values()))
 
@@ -2756,7 +2795,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         self.ev(f"{tid} step {n}: " + ", ".join(f"{r} {v}" for r, v in verdicts.items()))
         if directive_held_back:
             self.ev(f"{tid} step {n}: DIRECTIVE_DONE held back (reviewers requested CHANGES); coder continues")
-        self.step_feed(tid, n, verdicts, directive_held_back=directive_held_back)
+        row = self.step_feed(tid, n, verdicts, directive_held_back=directive_held_back)
         wait_obj = t.get("wait") if isinstance(t.get("wait"), dict) else None
         wake_mode = ""  # "", "completed", or "early"
         if t.get("coder_status") == "WAITING" and wait_obj and objections:
@@ -2807,6 +2846,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 reasons.insert(0, "the coder reports its directive is done")
             if scheduled:
                 reasons.append(f"scheduled (every {self.N} steps)")
+            if isinstance(row, dict):
+                self.st.setdefault("unpublished_steps", []).append(row)
             if wake_mode == "completed":
                 wr_done = {"result": "finished", **wait_obj, "review_objections": obj_roles, "objection_step": n}
                 self.set_team_phase(tid, "coder", last_step=n, step=None, wait=None, wait_result=wr_done,
@@ -2825,6 +2866,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             else:
                 self.set_team_phase(tid, "wait" if t.get("wait") else "coder", last_step=n, step=None,
                                     wait_dropped=None, directive_held_back=directive_held_back)
+            self.flush_steps(recover=len(self.st.get("unpublished_steps", [])) > 1)
         if directive_accepted:
             self.fire_event("directive_done")
         self.fire_event("step_done")
@@ -3269,6 +3311,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         v = cp.get("plan_value", "CONTINUE")
         self.done_now = []
         applied = self.apply_record(k)
+        memory = skills.prepare(self, self.p.cp(k) / "skills-proposal.json", k)
         tag = None
         commit = None
         if is_git(self.repo) and git_head(self.repo):
@@ -3369,6 +3412,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                             self.ev(f"{tid}: authorized swarm queued from checkpoint c{k:02d}")
                         else:
                             self.ev(f"{tid}: ignored unprompted ### Swarm block in PLAN.md (swarms require human request or approval)")
+                    skills.assign(t, memory)
                 if ms_changed or no_ms_switch or (cfg.RESET_AT_CHECKPOINT and k > 0):
                     for role in cfg.TEAM_ROLES:
                         ast = self.st["agents"][f"{tid}.{role}"]
@@ -3411,6 +3455,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                         "teams": {tid: w[0] for tid, w in assigned.items()}}
             if commit:
                 cp_entry["commit"] = commit
+            if memory.get("error"):
+                cp_entry["skill_error"] = memory["error"]
+            elif memory:
+                self.st["skill_version"] = memory["version"]
+            cp_entry["skill_version"] = self.st.get("skill_version", "")
             self.st["checkpoints"].append(cp_entry)
             self.st["plan_no"] = k + 1
             # The planner has just updated the notebook. Rotate only when the whole
@@ -3538,7 +3587,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 a["compact_cooldown"] = 0
                 a.pop("compact_explicit", None)
             self.st["deferred_checkpoint"] = None
+            self.st["skill_version"] = next((c.get("skill_version", "") for c in self.st["checkpoints"]
+                                              if c["id"] == k), "")
             for t in self.st["teams"].values():
+                t.pop("skill_selection", None)
                 t.update(wait=None, wait_review_wake=None, integrate=[], local_replans_since_cp=0,
                          handoff_floor=max(int(t.get("handoff_floor") or 0), int(t.get("last_step") or 0)))
             save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("by") == "human"]})
@@ -3778,6 +3830,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         signal.signal(signal.SIGINT, signal.default_int_handler)
         signal.signal(signal.SIGTERM, lambda *_: self.hard_exit(143))
         self.prepare_files()
+        self.flush_steps(recover=True)
         self.start_server()  # before the agents, so the app can show "starting"
         hard, code = False, 0
         try:

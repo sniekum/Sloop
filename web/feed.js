@@ -109,9 +109,11 @@ function entryHtml(e) {
       const single = e.single_reviewed || Object.values(e.verdicts || {}).some(x => ["SKIPPED", "MISSING", "UNAVAILABLE"].includes(x));
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
-      return `<article class="fe step${isNew}" data-step-key="${esc(e.team)}:${esc(e.step)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Step ${esc(e.step)}</strong>
+      return `<article class="fe step${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-step-key="${esc(e.team)}:${esc(e.step)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Step ${esc(e.step)}</strong>
           <span class="ws" title="${esc(e.workstream || "")}">${esc(e.plain || e.workstream || "")}</span>${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${single ? `<span class="spill bad">Single-reviewed</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
         ${longProse(key, e.summary)}
+        ${Object.entries(e.objections || {}).filter(([, items]) => items.length).map(([role, items]) =>
+            det(key + role, (nice[role] || role) + " review", '<ul class="flist">' + items.map(s => '<li>' + esc(s) + '</li>').join("") + '</ul>')).join("")}
         ${poeMiniHtml(e.poe)}
         ${bits.length ? det(key + "d", bits.join(" · "), `
           ${com.length ? `<ul class="flist">${com.map(c => { const sha = c.slice(0, 7); return `<li><button class="link" data-preview-commit="${esc(sha)}"><code>${esc(sha)}</code></button> ${esc(c.slice(8))}</li>`; }).join("")}</ul>` : ""}
@@ -122,7 +124,7 @@ function entryHtml(e) {
     }
     case "checkpoint": {
       const teams = Object.entries(e.teams || {});
-      return `<article class="fe cp${isNew}" data-cp-key="${esc(e.id)}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
+      return `<article class="fe cp${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-cp-key="${esc(e.id)}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
           <span class="hint">${esc(e.reason || "")}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}${time}${askBtn("checkpoint", e.id)}</div>
         ${longProse(key, e.digest)}
         ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(teamName(t))}</span> <span title="${esc(w.workstream || "")}">${esc(w.plain || w.workstream || "")}</span> ${msChip(w.milestone)}</li>`).join("")}</ul>` : ""}

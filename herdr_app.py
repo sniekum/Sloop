@@ -1236,6 +1236,9 @@ def snapshot_data(repo: Path) -> tuple:
     home = str(Path.home())
     subs += [(home + "/", "~/"), (home, "~")]
     feed = H.feed_view(repo, limit=500)
+    # The live timeline can show pending edits. Published snapshots cannot.
+    feed["entries"] = [{k: v for k, v in e.items() if k not in ("record", "objections")}
+                       if e.get("kind") == "step" else e for e in feed["entries"]]
     s0 = H.slides_view(repo, 0)
     slides = {str(s0["v"]): s0}
     for x in s0.get("versions") or []:
@@ -2169,7 +2172,10 @@ def make_handler(conf: dict):
                         res["busy"] = True
                         res["busy_model"] = run.get("model") or res.get("busy_model") or ""
                     return self._json(res)
-                if u.path == "/api/search":  # global cross-project search (Cmd-K)
+                if u.path == "/api/skills":
+                    from sloop.skills import view
+                    return self._json(view(known_project(q.get("repo", ""))))
+                if u.path == "/api/search":  # search within the selected project (Cmd-K)
                     return self._json(H.search_project(known_project(q.get("repo", "")), q.get("q", ""),
                                                        int(q.get("limit") or 40)))
                 if u.path == "/api/preview":  # read-only artifact file or git commit diff preview
@@ -2305,6 +2311,12 @@ def make_handler(conf: dict):
                         return self._json(phone.stop_remote())
                     return self._json({"ok": False, "msg": "unknown op"}, 400)
                 repo = known_project(str(body.get("repo", "")))
+                if path == "/api/skills":
+                    from sloop.skills import configure
+                    return self._json(configure(repo, body))
+                if path == "/api/history/import":
+                    from sloop.history import import_reviews
+                    return self._json(import_reviews(repo))
                 if path == "/api/start":
                     return self._json(start_run(repo, body))
                 if path == "/api/reveal":

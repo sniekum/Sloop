@@ -241,8 +241,21 @@ A read-only chat, opened with **Advisor** at the right of the tabs, for understa
 
 ### Search and terms
 
-- **Search** (⌘K) looks through milestones, findings, claims, experiments, the feed, slides, decisions and file names.
+- **Search** (⌘K) looks through milestones, findings, claims, reviewed experiments, the feed, slides, decisions and file names. Search includes all retained feed and decision rows. A reviewer’s objection becomes searchable as soon as the step finishes review.
+- **Look in archives** appears in search when older objections are missing. It reads retained reports in batches and saves a local copy of eligible excerpts. You can close search and continue later. Gaps can remain if a report is missing, ambiguous or unreadable. An explicit reviewer follow-up can link an objection to a later correction.
 - **Terms explain themselves.** Terms from the objective's `## Terms` list, from the brief, and common research terms are underlined throughout the app. Hover or click one for a short definition, with *Ask Advisor* for more. Select (or Option-click) any other word or short phrase for an **Explain** button; its explanation is saved for the next hover.
+
+### Project memory
+
+Open **Search → Project memory** to manage reusable methods and warnings for the selected project. Search works independently of this feature.
+
+- **Off** is the default. Sloop keeps existing lessons and stops offering or learning new ones.
+- **Inspect** lets the planner propose up to 12 entries from reviewed experience at full research checkpoints. Recover older objections first if needed. Check the evidence, assumptions and exceptions after a checkpoint or two. Try several historical questions, including one where a familiar method would be misleading.
+- **Pilot** also offers selected advice on the chosen team’s first coder card for a new directive. The planner can publish and nominate a lesson in the same checkpoint. The limit is two strategies and one warning within 250 words. The coder can ignore them. Independent reviewers and swarm explorers receive no automatic recommendations.
+
+Use **Suspend** to prevent future use of an individual lesson. **Recent assignments** shows what was offered, the reviewed summary and any objections. An offer does not prove a method was used or that it helped. **Revision history** explains changes. Disabling delivery cannot retract context an agent has already seen.
+
+The bank and delivery history live under `.herdr-loop/skills/`. The archive excerpts live under `.herdr-loop/recall/`. Neither is part of the project record or exported snapshot. Agents running as the same user may be able to read these files. Use separate environments where genuine blindness is required. See the [research memory plan](RESEARCH_MEMORY_PLAN.md) for eligibility, rollback and pilot evaluation.
 
 ### Sharing a snapshot
 

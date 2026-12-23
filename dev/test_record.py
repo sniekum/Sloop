@@ -1571,7 +1571,7 @@ def unit(code: Path) -> None:
             "evidence_kind", "record_problem", "projected_record_state", "milestone_done_problem",
             "unfinished_milestones", "check_record", "team", "team_dir", "is_isolated", "loop_dir", "step_dir",
             "agent_of",
-            "active_teams", "set_team_phase", "step_feed", "results_since", "R", "header", "directive_label",
+            "active_teams", "set_team_phase", "step_feed", "flush_steps", "results_since", "R", "header", "directive_label",
             "record_lines", "record_part", "rule_lines", "orders_block", "write_block", "coder_card",
             "review_card", "phase_review", "cp_planner", "plan_milestones_problem", "check_plan_milestones",
         ):
@@ -1657,7 +1657,7 @@ def unit(code: Path) -> None:
         g.phase_review("t1")
         t1 = g.st["teams"]["t1"]
         check(not g.cp_reqs and "directive_done" not in g.fired_events and "step_done" in g.fired_events
-              and t1.get("directive_held_back") is True and g.feed[-1].get("directive_held_back") is True,
+              and t1.get("directive_held_back") is True and json.loads(g.p.feed.read_text().splitlines()[-1]).get("directive_held_back") is True,
               "DIRECTIVE_DONE with CHANGES holds back checkpoint & directive_done order and flags directive_held_back")
         rv_held = H.record_view(repo)
         check(rv_held["subgoals"].get("D001-t1", {}).get("status") != "done",

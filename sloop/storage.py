@@ -1,12 +1,14 @@
 """Disk space monitoring, adaptive spike detection, automatic Sloop hygiene, and safe cleanup actions."""
 from __future__ import annotations
 
+import filecmp
 import json
 import os
 import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -293,22 +295,46 @@ def inspect_retired_teams(repo: Path, active_teams: set = None, main_branch: str
 
 
 def _archive_team_metadata(repo: Path, tid: str, wd: Path) -> None:
-    """Before removing a retired team checkout, pack any leftover step/checkpoint reports into the main archive."""
-    tld = wd / cfg.LOOP
-    if not tld.is_dir():
+    """Keep prior archives alongside the live bundle. Any failure vetoes removal."""
+    p, root = Paths(repo), wd / cfg.LOOP
+    if wd.is_symlink() or root.is_symlink() or (root / "archive").is_symlink():
+        raise OSError("unexpected link in team archive path")
+    if not root.exists():
         return
-    items = [tld / name for name in ("steps", "checkpoints", "inbox", "DIRECTIVE.md") if (tld / name).exists()]
-    if not items:
+    items = [root / n for n in ("steps", "checkpoints", "inbox", "DIRECTIVE.md") if (root / n).exists()]
+    prior = root / "archive"
+    if not items and not prior.exists():
         return
-    dest_dir = Paths(repo).archive
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = dest_dir / f"team-{tid}-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"
-    try:
-        with tarfile.open(dest, "w:gz") as tf:
-            for it in items:
-                tf.add(it, arcname=f"{tid}/{it.name}")
-    except OSError:
-        dest.unlink(missing_ok=True)
+    run = str(load_json(p.state, {}).get("run_id") or "unknown")
+    if not re.fullmatch(r"[\w.-]+", run):
+        raise OSError("invalid run ID")
+    p.archive.mkdir(parents=True, exist_ok=True)
+    stem = f"team-{tid}-{time.time_ns()}--{run}"
+    with tempfile.TemporaryDirectory(dir=p.archive, prefix=".preserve-") as tmp:
+        stage = Path(tmp)
+        if prior.exists():
+            copied = stage / stem
+            copied.mkdir()
+            for old in prior.iterdir():
+                if not old.is_file() or old.is_symlink():
+                    raise OSError(f"unexpected archive member {old.name}")
+                new = copied / old.name
+                shutil.copyfile(old, new)
+                if not filecmp.cmp(old, new, shallow=False):
+                    raise OSError(f"could not verify {old.name}")
+        if items:
+            bundle = stage / (stem + ".tar.gz")
+            with tarfile.open(bundle, "w:gz") as tf:
+                for item in items:
+                    tf.add(item, arcname=f"{tid}/{item.name}")
+            with tarfile.open(bundle, "r:gz") as tf:
+                for member in tf:
+                    if member.isfile():
+                        with tf.extractfile(member) as src:
+                            while src.read(1024 * 1024):
+                                pass  # force decompression and detect truncated data
+        for saved in list(stage.iterdir()):
+            saved.replace(p.archive / saved.name)
 
 
 def _remove_checkout(repo: Path, wd: Path) -> None:
@@ -336,7 +362,13 @@ def cleanup_retired_teams(repo: Path, active_teams: set = None, main_branch: str
             skipped.append(item)
             continue
         wd = repo / item["path"]
-        _archive_team_metadata(repo, item["team"], wd)
+        try:
+            _archive_team_metadata(repo, item["team"], wd)
+        except (OSError, tarfile.TarError, EOFError) as exc:
+            reason = f"could not preserve team history: {exc}"
+            cfg.log.warning("Keeping %s: %s", wd, reason)
+            skipped.append(dict(item, reason=reason))
+            continue
         _remove_checkout(repo, wd)
         if not wd.exists():
             removed.append(item["team"])
@@ -919,9 +951,10 @@ def _clean_action(repo: Path, action: str, active_teams, main_branch, pending_in
         freed = res["freed_bytes"]
         if res["removed"]:
             msg = f"Removed retired checkout(s): {', '.join(res['removed'])} ({fmt_bytes(freed)} freed)."
-        elif res["skipped"]:
-            msg = "Skipped retired checkouts that still have unmerged commits or large untracked files."
-        else:
+        if res["skipped"]:
+            msg = (msg + " Kept " + ", ".join(f"{i['team']} ({i.get('reason') or 'pending work'})"
+                                              for i in res["skipped"]) + ".").strip()
+        elif not res["removed"]:
             msg = "No retired team checkouts to remove."
     elif action == "old_archives":
         c = compress_uncompressed_runs(repo)

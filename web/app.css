@@ -795,6 +795,12 @@ dialog.wide{width:min(860px,95vw)}
 .da{color:var(--good)}.dd{color:var(--bad)}.du{color:var(--work)}.dh{font-weight:700}
 
 #search-dlg{width:min(640px,94vw)}
+#memory-dlg{width:min(680px,94vw)}
+#memory-body{max-height:48vh;overflow:auto;overflow-wrap:anywhere;margin:12px 0}
+#memory-body details{padding:8px 0;border-top:1px solid var(--line)}
+#memory-body summary{cursor:pointer;font-weight:600}
+#memory-body p{margin:6px 0;line-height:1.5}
+#memory-dlg .row{flex-wrap:wrap}
 .search-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px}
 #search-q{width:100%;padding:8px 10px;border:1px solid var(--rule);border-radius:7px;font-size:15px;background:var(--sheet);color:var(--ink)}
 .search-res{max-height:52vh;overflow-y:auto;margin:10px 0;display:flex;flex-direction:column;gap:4px}

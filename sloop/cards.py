@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 
 from . import config as cfg
+from . import skills
+from .history import must_fix_items as _must_fix_items
 from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
 from .heavy_lock import machine_specs_summary
@@ -33,32 +35,6 @@ _CONTINUATION_RULE = (
 def _quote_block(text: str) -> list:
     """Quote inlined markdown so nested headings/bullets cannot collide with task-card structure."""
     return ["> " + line if line else ">" for line in text.strip().splitlines()]
-
-
-def _must_fix_items(review_md: str) -> list:
-    """Keep complete items for comparison. Only the short handoff clips them."""
-    items, in_mf = [], False
-    for raw in review_md.splitlines():
-        s = raw.strip()
-        if not in_mf:
-            header = re.match(r"^(?:#{1,4}\s*)?(?:\*\*)?MUST\s+FIX\b(?:\*\*)?\s*:?\s*(?:\*\*)?", s, re.I)
-            if header:
-                in_mf = True
-                tail = s[header.end():].strip()
-                if tail and tail.lower() not in ("none", "none.", "n/a", "-"):
-                    items.append(tail)
-            continue
-        if re.match(r"^(?:#{1,4}\s+|VERDICT:)", s, re.I):
-            break
-        if re.match(r"^(?:SHOULD\s+FIX|NOTES?|SUGGESTED\s+NEXT|FOR\s+THE\s+HUMAN)\s*(?::|$)",
-                    s.replace("**", ""), re.I):
-            break
-        if not s:
-            continue
-        cleaned = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", s).strip()
-        if cleaned and cleaned.lower() not in ("none", "none.", "n/a", "-"):
-            items.append(cleaned)
-    return items
 
 
 def _extract_must_fix(review_md: str, limit: int = 2) -> list:
@@ -321,6 +297,7 @@ class CardsMixin:
         if out.exists():
             parts.append(f"Read your partial report `{self.R(a, out)}` and preserve its useful content.")
         if a.role == "coder":
+            skills.check_resume(self, a.team, t["step"], card)
             base = t.get("phase_head")
             if is_git(a.cwd):
                 if base:
@@ -362,6 +339,7 @@ class CardsMixin:
             else:
                 L += [f"**New directive {t['directive']}** for your team (workstream `{t['workstream']}`): read "
                       f"`{self.R(a, dir_path)}` before you start.", ""]
+            L += skills.advice(self, tid, n)
             t["new_directive"] = False
         for other in t.get("integrate") or []:
             other_branch = self.team(other).get("branch") if other in self.st["teams"] else None
@@ -456,6 +434,7 @@ class CardsMixin:
         if dn:
             L += [dn, ""]
         L += self.orders_block()
+        L += skills.candidate_prompt(self.p)
         L += self.write_block(a, self.step_dir(tid, n) / "coder.md", "STATUS", [
             f"`## For the human`: a short incremental summary (headline + 3-5 bullets, <=120 words). {self.reminder}",
             "`## For the team`: Did · Commits · Ran · Pre-registration / Results · Decisions · Next",
@@ -506,6 +485,7 @@ class CardsMixin:
         L += ["- Review independently (don't read the other reviewer's review of this step). Don't edit code or commit.",
               ""]
         L += self.orders_block()
+        L += skills.candidate_prompt(self.p)
         L += self.write_block(a, d / f"review-{role}.md", "VERDICT", [
             "MUST FIX (blocking correctness and validity only) · SHOULD FIX (non-blocking polish) · Notes · optionally Suggested next",
             f"`## For the human` only if something here changes the big picture for the human. {self.reminder}",
@@ -690,6 +670,7 @@ class CardsMixin:
                   f"`{self.R(a, self.p.cp(k) / 'milestones-proposed.md')}` and explain the change and your reasons in a "
                   "`## Milestone proposal` section of your report. The human approves or rejects it; until then, plan "
                   "within the current milestones.", ""]
+        L += skills.planner_lines(self, self.p.cp(k) / "skills-proposal.json")
         L += self.write_block(a, self.p.cp(k) / "planner.md", "PLAN", [
             f"`## For the human`: concise checkpoint digest (headline, what we learned, what changed in the plan, "
             f"**Key tension / Overruled concern** whenever you overruled a reviewer, and **### Looming decisions** "
@@ -712,6 +693,7 @@ class CardsMixin:
         others = [o for o in self.active_teams() if o != tid]
         other_desc = ", ".join(f"{o} (`{self.team(o).get('workstream')}`, {self.team(o).get('phase')})" for o in others)
         rec = self.record_on()
+        L += skills.planner_lines(self, out.with_suffix(".skills-proposal.json"), local=True)
         L += [
             f"Team **{tid}** just finished its directive (`{self.directive_label(tid)}`, step {t.get('last_step')}), "
             f"while {other_desc} is still running a long job or long turn. To keep team {tid} productive without "
