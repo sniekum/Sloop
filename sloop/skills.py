@@ -5,11 +5,13 @@ import hashlib
 import json
 import re
 import threading
+from collections import Counter
 
 from . import research_sources
 from .history import reviewed_history
 from .util import Paths, clip_words, jsonl_dicts, load_json, read_text, save_json
 
+LEARNING_MODES = ("auto", "inspect", "pilot")
 _WRITE_LOCK = threading.Lock()
 _ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}")
 _VERSION = re.compile(r"[\w-]+/c\d+")
@@ -33,14 +35,15 @@ def configure(repo, body):
     p = Paths(repo)
     with _WRITE_LOCK:
         spec = settings(p)
-        if body.get("op") == "inspect":
-            if spec.get("mode") not in (None, "inspect"):
+        if body.get("op") in ("auto", "inspect"):
+            # First-run opt-ins cannot override a newer choice from Project memory.
+            if spec.get("mode") not in (None, body["op"]):
                 raise ValueError("Memory settings changed. Open Project memory to check the current mode.")
-            spec["mode"] = "inspect"
+            spec["mode"] = body["op"]
             spec.setdefault("team", "t1")
         elif body.get("op") == "mode":
             mode, team = body.get("mode"), str(body.get("team", "t1"))
-            if mode not in ("off", "inspect", "pilot") or not re.fullmatch(r"t[1-9]\d?", team):
+            if mode not in ("off", *LEARNING_MODES) or not re.fullmatch(r"t[1-9]\d?", team):
                 raise ValueError("Unknown memory mode or team")
             spec.update(mode=mode, team=team)
         elif body.get("op") in ("suspend", "restore") and _ID.fullmatch(str(body.get("id", ""))):
@@ -106,7 +109,7 @@ def _eligible(bank, rows, spec):
 
 
 def candidate_prompt(p):
-    if settings(p).get("mode") in ("inspect", "pilot"):
+    if settings(p).get("mode") in LEARNING_MODES:
         return ["Optional: outside the human summary and Record, add one LESSON_CANDIDATE: line if a "
                 "particular check or method could help another team. Cite the evidence."]
     return []
@@ -177,7 +180,7 @@ def history_drafts(p, rows, seen=None):
 def planner_lines(loop, proposal, local=False):
     p = loop.p
     spec = settings(p)
-    if (spec.get("mode") not in ("inspect", "pilot") or loop.st.get("code_cleanup")
+    if (spec.get("mode") not in LEARNING_MODES or loop.st.get("code_cleanup")
             or loop.st.get("research_sessions") or any(t.get("swarm") for t in loop.st["teams"].values())):
         return []
     version = loop.st.get("skill_version", "")
@@ -189,10 +192,15 @@ def planner_lines(loop, proposal, local=False):
              "Optional: write one JSON file at " + loop.R(loop.agents["planner"], proposal) +
              " before finishing this turn. Omit it to suggest nothing.",
              json.dumps({"base_version": version, "changes": [], "nominations": {"workstream-slug": ["SK-01"]}}),
-             "Nominate ordered IDs by exact workstream only for a clear match, up to two strategies and one warning. "
+             "Consider every new workstream. For each clear match, nominate ordered IDs under its exact slug, "
+             "up to two strategies and one warning. Scope must match its slug or milestone. "
              "Check assumptions. Abstain on misleading matches. Eligible bank: " + json.dumps(entries, ensure_ascii=False)]
     if local:
         return lines + ["Local replan: use existing entries only. Leave changes empty.", ""]
+    previous = loop.st.get("checkpoints") or []
+    if previous and previous[-1].get("skill_skipped"):
+        lines.append("Skipped last time. Correct only with evidence or omit: " +
+                     json.dumps(previous[-1]["skill_skipped"]))
     lines += [
         "Seed or revise up to 12 project entries, including strategies from successful tests and warnings from "
         "verified flaws. Check sources and later corrections. Count distinct recurrences in your reason, "
@@ -201,7 +209,8 @@ def planner_lines(loop, proposal, local=False):
         "can be valuable. Pending launches give no outcome. No scores or rubric are needed.",
         "For each change supply id, type (warning or strategy), scope (exact workstream slug or milestone), "
         "trigger, action, exception, reason and sources (array of run/team/step values). Use concise plain text. "
-        "Warnings need a confirmed reviewer objection. For strategies cite two completed cases in distinct "
+        "A warning must cite a step with an explicit reviewer objection (issues in the sample). "
+        "Two OK verdicts alone cannot support a warning. For strategies cite two completed cases in distinct "
         "directives or a discriminating comparison (add comparison with its result ID or commit). Cite steps "
         "accepted by both reviewers, including informative negatives. A combined method needs its "
         "own evidence. Retire contradicted entries with id, retire=true and reason. You can nominate new revisions now.",
@@ -241,41 +250,55 @@ def planner_lines(loop, proposal, local=False):
     return lines + [""]
 
 
+def _edit_problem(edit, rows, entries):
+    reason = edit.get("reason")
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 800:
+        return "missing or oversized revision reason"
+    if edit.get("retire") is True:
+        return "" if edit["id"] in entries else "unknown lesson to retire"
+    if not all(isinstance(edit.get(f), str) and 0 < len(edit[f].strip()) <= 800 for f in _FIELDS):
+        return "missing or oversized lesson field"
+    if "comparison" in edit and not isinstance(edit["comparison"], str):
+        return "invalid comparison reference"
+    if edit["type"] not in ("warning", "strategy"):
+        return "unknown lesson type"
+    if not _valid(edit, rows):
+        if edit["type"] == "warning":
+            return "warning needs a reviewed source with an explicit objection"
+        return "strategy needs two reviewed cases in distinct directives or a verified comparison"
+    return ""
+
+
 def _revise(bank, changes, rows):
-    entries = dict(bank["entries"])
-    changed = {}
+    """Validate independent edits separately. Ambiguous IDs cannot select either revision."""
     if not isinstance(changes, list) or len(changes) > 24:
         raise ValueError("invalid change list")
-    for edit in changes:
-        if not isinstance(edit, dict):
-            raise ValueError("invalid change")
-        key = edit.get("id")
-        if not isinstance(key, str) or not _ID.fullmatch(key) or key in changed:
-            raise ValueError("invalid or repeated skill ID")
-        reason = edit.get("reason")
-        if not isinstance(reason, str) or not reason.strip() or len(reason) > 800:
-            raise ValueError("missing revision reason")
-        changed[key] = reason
+    entries, changed, skipped = dict(bank["entries"]), {}, {}
+    keys = [e.get("id") if isinstance(e, dict) else None for e in changes]
+    counts = Counter(key for key in keys if isinstance(key, str))
+    for i, (key, edit) in enumerate(zip(keys, changes), 1):
+        if not isinstance(key, str) or not _ID.fullmatch(key):
+            skipped[f"#{i}"] = "invalid or missing lesson ID"
+            continue
+        problem = "repeated lesson ID" if counts[key] > 1 else _edit_problem(edit, rows, entries)
+        if problem:
+            skipped[key] = problem
+            continue
+        changed[key] = edit["reason"]
         if edit.get("retire") is True:
             entries.pop(key)
-            continue
-        if not all(isinstance(edit.get(f), str) and 0 < len(edit[f].strip()) <= 800 for f in _FIELDS):
-            raise ValueError("missing or oversized skill field")
-        if "comparison" in edit and not isinstance(edit["comparison"], str):
-            raise ValueError("invalid comparison reference")
-        if not _valid(edit, rows):
-            raise ValueError("unsupported skill")
-        entries[key] = {f: edit[f] for f in (*_FIELDS, "sources", "comparison") if f in edit}
+        else:
+            entries[key] = {f: edit[f] for f in (*_FIELDS, "sources", "comparison") if f in edit}
     if len(entries) > 12:
         raise ValueError("skill bank full")
-    return entries, changed
+    return entries, changed, skipped
 
 
 def prepare(loop, path, k=None):
     """Stage one optional proposal. Only the checkpoint's final state save publishes it."""
     p, st = loop.p, loop.st
     spec = settings(p)
-    if (spec.get("mode") not in ("inspect", "pilot") or not path.is_file() or path.is_symlink()
+    if (spec.get("mode") not in LEARNING_MODES or not path.is_file() or path.is_symlink()
             or st.get("code_cleanup") or st.get("research_sessions") or any(t.get("swarm") for t in st["teams"].values())):
         return {}
     try:
@@ -292,13 +315,14 @@ def prepare(loop, path, k=None):
         bank, rows = _snapshot(p, version), evidence(p)
         if not bank:
             raise ValueError("missing base snapshot")
-        entries, changes = _revise(bank, proposal.get("changes", []), rows)
+        edits = proposal.get("changes", [])
+        if k is None and edits:
+            raise ValueError("local bank edit")
+        entries, changes, skipped = _revise(bank, edits, rows)
         noms = proposal.get("nominations", {})
         if not isinstance(noms, dict):
             raise ValueError("invalid nominations")
         if changes:
-            if k is None:
-                raise ValueError("local bank edit")
             old, version = version, f"{st['run_id']}/c{k:02d}"
             if not _VERSION.fullmatch(version):
                 raise ValueError("invalid checkpoint identity")
@@ -312,7 +336,16 @@ def prepare(loop, path, k=None):
                     raise ValueError("conflicting snapshot")
             else:
                 save_json(dest, bank)
-        return {"version": version, "eligible": _eligible(bank, rows, spec), "nominations": noms}
+        eligible = _eligible(bank, rows, spec)
+        if skipped and not changes:
+            # A wholly invalid edit list cannot authorize delivery of an older version.
+            noms = {}
+        for key, reason in skipped.items():
+            # A failed revision must never silently nominate the old text.
+            eligible.pop(key, None)
+            loop.ev(f"Skipped project lesson {key} ({reason})")
+        return {"version": version, "eligible": eligible, "nominations": noms,
+                "skipped": skipped, "published": bool(changes)}
     except (OSError, ValueError, KeyError, TypeError) as exc:
         loop.ev(f"Skipped research memory proposal ({exc})")
         if k is not None:
@@ -339,7 +372,8 @@ def assign(t, plan):
 def _selected(loop, tid, n):
     t, spec = loop.team(tid), settings(loop.p)
     selection = t.get("skill_selection") or {}
-    if (spec.get("mode") != "pilot" or spec.get("team") != tid or t.get("swarm") or t.get("pending_swarm")
+    deliver = spec.get("mode") == "auto" or (spec.get("mode") == "pilot" and spec.get("team") == tid)
+    if (not deliver or t.get("swarm") or t.get("pending_swarm")
             or loop.st.get("code_cleanup") or loop.st.get("research_sessions")
             or selection.get("version") != loop.st.get("skill_version") or not selection
             or selection.get("directive") != t.get("directive") or selection.get("step", n) != n):
@@ -442,6 +476,6 @@ def view(repo):
             "mode": spec.get("mode", "off"), "team": spec.get("team", "t1"),
             "suspended": spec.get("suspended", []), "eligible": list(active), "version": version,
             "history": history, "entries": bank.get("entries", {}), "offers": offers,
-            "skipped": [{"checkpoint": cp["id"], "reason": cp["skill_error"]}
-                        for cp in st.get("checkpoints", []) if cp.get("skill_error")][-6:],
+            "skipped": [{"checkpoint": cp["id"], "reason": cp.get("skill_error"), "lessons": cp.get("skill_skipped", {})}
+                        for cp in st.get("checkpoints", []) if cp.get("skill_error") or cp.get("skill_skipped")][-6:],
             "teams": sorted(st.get("teams", {})) or ["t1"]}

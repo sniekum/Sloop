@@ -228,12 +228,14 @@ let memoryRepo = null;
 function memoryMode() {
   const mode = $("#memory-mode").value;
   $("#memory-target").hidden = mode !== "pilot";
-  $("#memory-note").textContent = mode === "pilot"
-    ? "Check the lessons and try historical cases before enabling delivery. Changes affect new assignments."
-    : mode === "inspect" ? "Review a checkpoint or two before offering lessons to a coder."
-      : "Learning and delivery stop. Existing lessons stay available here.";
+  $("#memory-note").textContent = {
+    auto: "Each team’s coder gets relevant, approved lessons at the start of a new assignment. No manual approval needed.",
+    pilot: "Only the selected team’s coder gets relevant lessons on new assignments.",
+    inspect: "The planner can save lessons. Switch to Automatic to share them with all matching teams.",
+    off: "Learning and delivery stop. Existing lessons and search stay available."
+  }[mode];
 }
-let inviteRepo = null, firstRunInspect = false;
+let inviteRepo = null, firstRunMemory = false;
 function historyFiles(sources) {
   if (!sources?.digest) return "";
   const parts = [];
@@ -247,24 +249,27 @@ function historyInvitation() {
   if (SNAP) return;
   const box = $("#learn-invite"), repo = SEL;
   const updateFresh = () => {
-    const field = $("#new-inspect-field");
-    if (field) field.hidden = !firstRunInspect;
+    const field = $("#new-memory-field");
+    if (field) field.hidden = !firstRunMemory;
   };
   if (inviteRepo === repo) return updateFresh();
   inviteRepo = repo;
-  firstRunInspect = false;
+  firstRunMemory = false;
   box.hidden = true;
   box.replaceChildren();
   post("/api/skills/invite", {repo, op: "check"}).then(data => {
     if (SEL !== repo || repo !== inviteRepo || !data?.ok) return;
-    firstRunInspect = !!data.fresh;
+    firstRunMemory = !!data.fresh;
     updateFresh();
     if (!data.offer) return;
     const intro = data.reviewed ? `Sloop found ${plural(data.reviewed, "reviewed step")}. It can recover archived objections and look for reusable methods and mistakes.`
       : "Sloop can look for reusable methods and mistakes in earlier project work. These suggestions start out unverified.";
+    const delivery = data.opt_in === "auto"
+      ? "The planner will automatically offer approved lessons to all matching teams on new assignments."
+      : "Your Inspect setting keeps suggestions with the planner.";
     box.innerHTML = `<h2 id="learn-invite-title">Learn from previous research?</h2>
       <p>${esc(intro)}</p>${historyFiles(data.sources)}
-      <p class="hint">Uses multiple calls to ${esc(data.model)} in the background. Inspect mode lets the planner review suggestions without sending advice to coders.</p>
+      <p class="hint">Uses multiple calls to ${esc(data.model)} in the background. ${delivery}</p>
       <div class="row"><button type="button" class="primary" data-history="start">Learn from history</button>
       <button type="button" class="quiet" data-history="later">Remind me later</button>
       <button type="button" class="quiet" data-history="skip">Skip</button></div>
@@ -277,7 +282,7 @@ function historyInvitation() {
       box.querySelectorAll("button").forEach(b => b.disabled = true);
       try {
         const result = await post(start ? "/api/skills/learn" : "/api/skills/invite",
-          {repo, op, inspect: start, digest: data.sources.digest});
+          {repo, op, memory: data.opt_in, digest: data.sources.digest});
         if (repo !== SEL) return;
         if (!result?.ok) throw Error(result?.msg || "Could not save the choice.");
         box.hidden = true;
@@ -318,8 +323,9 @@ function historyPanel(data) {
   if (job.phase || seed.id) $("#learn-invite").hidden = true;
   const current = () => serial === learnSerial && SEL === repo && $("#memory-dlg").open;
   const hint = seed.id && seed.drafts.length
-    ? data.seen ? "Sent to the planner. Only accepted lessons appear below."
-      : active ? "Waiting for the next full research checkpoint." : "Apply Inspect to send drafts to the planner."
+    ? data.seen ? "The planner reviewed these suggestions. Accepted lessons appear below."
+      : active ? "Drafts will go to the planner automatically at the next full research checkpoint."
+        : "Enable learning to send drafts to the planner."
     : "";
   $("#learn-drafts").innerHTML = !seed.id ? "" : `<details>
     <summary>History review · ${esc(plural(seed.reviewed, seed.repository ? "source" : "step"))} · ${plural(seed.drafts.length, "draft")}</summary>
@@ -354,7 +360,7 @@ function historyPanel(data) {
     learnTimer = setTimeout(poll, 800);
   } else {
     const saved = job.total ? ` ${job.done} of ${plural(job.total, job.repository ? "source" : "step")} complete.` : "";
-    const info = !active ? "Apply Inspect to learn from past work without sending advice to coders."
+    const info = !active ? "Choose Automatic and click Apply to learn and share lessons, or Inspect for the planner alone."
       : !enabled ? "Available after the first reviewed step."
       : retry ? (job.error || "Review stopped.") + saved + " Resume with the same model and effort to reuse matching batches."
       : seed.id ? hint || "No new drafts to send to the planner."
@@ -399,8 +405,10 @@ async function showMemory(refresh = false) {
       <button class="quiet" type="button" data-skill="${esc(e.id)}" data-op="${suspended ? "restore" : "suspend"}">${suspended ? "Restore" : "Suspend"}</button></details>`;
   });
   $("#memory-bank").innerHTML = "<h4>Published lessons</h4>" + (entries.join("") || '<p class="hint">No published lessons yet.</p>') +
-    (data.skipped?.length ? '<details><summary>Skipped proposals</summary>' + data.skipped.map(s =>
-      `<p>Checkpoint ${esc(s.checkpoint)} · ${esc(s.reason)}</p>`).join("") + "</details>" : "") +
+    (data.skipped?.length ? '<details><summary>Skipped lessons and proposals</summary>' + data.skipped.map(s =>
+      `<p>Checkpoint ${esc(s.checkpoint)}${s.reason ? " · Whole proposal skipped · " + esc(s.reason) : ""}</p>` +
+      Object.entries(s.lessons || {}).map(([id, why]) =>
+        `<p>${esc(id)} · ${esc(why)}</p>`).join("")).join("") + "</details>" : "") +
     (data.history.length ? '<details><summary>Revision history</summary>' + data.history.map(h =>
       `<p><strong>${esc(h.version)}</strong></p>` + Object.entries(h.changes).map(([id, why]) =>
         `<p>${esc(id)} · ${esc(why)}</p>`).join("")).join("") + "</details>" : "") +
@@ -415,12 +423,12 @@ async function updateMemory(fields) {
   const result = await post("/api/skills", {repo: SEL, ...fields});
   if (!result?.ok) return toast(result?.msg || "Could not update project memory.");
   if (fields.op === "mode") {
-    firstRunInspect = false;
-    if ($("#new-inspect-field")) $("#new-inspect-field").hidden = true;
+    firstRunMemory = false;
+    if ($("#new-memory-field")) $("#new-memory-field").hidden = true;
     if (fields.mode !== "inspect") $("#learn-invite").hidden = true;
   }
   await showMemory(true);
-  $("#memory-note").textContent = "Saved for this project. Changes apply to future advice.";
+  $("#memory-note").textContent = "Saved for this project. " + $("#memory-note").textContent;
 }
 $("#memory-open").onclick = () => showMemory();
 $("#memory-mode").onchange = memoryMode;

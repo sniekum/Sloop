@@ -252,14 +252,18 @@ class SkillTests(unittest.TestCase):
         repo = self.p.repo
         with patch.object(cfg, "resolve_model_setting", return_value=(None, "", "absent", [])):
             with self.assertRaises(ValueError):
-                learning.start(repo, "", {}, inspect=True)
+                learning.start(repo, "", {}, opt_in="auto")
         self.assertFalse(skills.settings(self.p))
-        for mode in ("off", "pilot"):
+        for mode in ("off", "pilot", "auto"):
             self.mode(mode)
             self.assertNotIn("offer", learning.invitation(repo))
             with self.assertRaises(ValueError):
                 skills.configure(repo, {"op": "inspect"})
             self.assertEqual(skills.settings(self.p)["mode"], mode)
+        self.mode("inspect")
+        with self.assertRaises(ValueError):
+            skills.configure(repo, {"op": "auto"})
+        self.assertEqual(learning.invitation(repo)["opt_in"], "inspect")
 
     def test_import_without_sloop_candidate_only(self):
         repo = self.p.repo
@@ -290,10 +294,12 @@ class SkillTests(unittest.TestCase):
             self.assertEqual(set(source["files"]), {"docs/report.md", "experiments/metrics.jsonl"})
             (docs / "review.md").write_text("late source")
             with self.assertRaises(ValueError):
-                learning.start(repo, "", {}, inspect=True, digest=source["digest"])
+                learning.start(repo, "", {}, opt_in="auto", digest=source["digest"])
             self.assertFalse(skills.settings(self.p))
             source = learning.invitation(repo)["sources"]
-            learning.start(repo, "", {}, inspect=True, digest=source["digest"])
+            option = learning.invitation(repo)["opt_in"]
+            self.assertEqual(option, "auto")
+            learning.start(repo, "", {}, opt_in=option, digest=source["digest"])
             end = time.monotonic() + 3
             while learning.status(repo)["busy"] and time.monotonic() < end:
                 time.sleep(.01)
@@ -304,7 +310,7 @@ class SkillTests(unittest.TestCase):
         self.assertNotIn("never send", " ".join(calls))
         view = skills.view(repo)
         self.assertTrue(view["learned"]["repository"])
-        self.assertEqual(view["mode"], "inspect")
+        self.assertEqual(view["mode"], "auto")
         self.assertFalse(view["entries"])
         self.loop.st["checkpoint"] = {"id": 1, "reason": "scheduled"}
         card = self.loop.planner_card(1, False)
@@ -571,6 +577,69 @@ class SkillTests(unittest.TestCase):
         skills.check_resume(loop, "t1", 6, path)
         self.assertNotIn("Updated warning", path.read_text())
         self.assertIn("Task card", path.read_text())
+
+    def test_mixed_proposal_skips_only_invalid_ids(self):
+        self.mode("auto")
+        loop = self.loop
+        self.apply(1, [self.warning])
+        self.apply(2, [dict(self.warning, sources=["r/t1/2"]), self.strategy,
+                       {"id": "missing"}, {"id": []}, dict(self.warning, id="dup"),
+                       dict(self.warning, id="dup", action="conflict")], ["W1", "S1", "dup"])
+        data = skills.view(self.p.repo)
+        self.assertEqual(set(data["entries"]), {"W1", "S1"})
+        self.assertEqual(set(data["history"][0]["changes"]), {"S1"})
+        issues = data["skipped"][-1]["lessons"]
+        self.assertEqual(set(issues), {"W1", "missing", "#4", "dup"})
+        self.assertIn("objection", issues["W1"])
+        card = loop.coder_card("t1", 5, False)
+        self.assertIn("Probe paired controls", card)
+        self.assertNotIn("Verify nuisance", card)  # no fallback to the old W1
+        loop.st["checkpoint"] = {"id": 3, "reason": "scheduled"}
+        self.assertIn("warning needs a reviewed source", loop.planner_card(3, False))
+
+    def test_auto_delivery_targets_matching_teams_only(self):
+        skills.configure(self.p.repo, {"op": "auto"})
+        loop = self.loop
+        for n in (2, 3):
+            loop.add_team(f"t{n}")
+            loop.team(f"t{n}").update(active=True, workstream=f"ws{n}", directive="D001", milestone="M1")
+        loop.st["checkpoint"] = {"id": 1, "reason": "scheduled", "plan_value": "CONTINUE"}
+        self.p.cp(1).mkdir(exist_ok=True, parents=True)
+        self.p.plan.write_text("".join(f"## Workstream: ws{n}\n### Milestone\nM1\n### Objective\nTest.\n"
+                                       for n in (1, 2, 3)))
+        save_json(self.p.cp(1) / "skills-proposal.json",
+                  dict(base_version="", changes=[self.warning, dict(self.strategy, scope="M1")],
+                       nominations={"ws1": ["W1", "S1"], "ws2": ["W1", "S1"], "ws3": ["S1"]}))
+        with patch.object(loop, "ensure_clone"), patch.object(cfg, "MAX_TEAMS", 3):
+            loop.cp_apply(1)
+        cards = [loop.coder_card(f"t{n}", 3+n, False) for n in (1, 2, 3)]
+        for card in cards:
+            self.assertIn("Probe paired controls", card)
+        self.assertEqual(["Verify nuisance" in s for s in cards], [True, False, False])
+        self.assertNotIn("Probe paired controls", loop.review_card("t2", "bugs", 5, False))
+        self.assertNotIn("Probe paired controls", loop.coder_card("t2", 8, False))
+        skills.configure(self.p.repo, dict(op="mode", mode="pilot", team="t2"))
+        self.assertFalse(skills.advice(loop, "t1", 4))
+        self.assertTrue(skills.advice(loop, "t2", 5))
+        self.assertFalse(skills.advice(loop, "t3", 6))
+        self.mode("auto")
+        skills.configure(self.p.repo, {"op": "suspend", "id": "S1"})
+        self.assertFalse(skills.advice(loop, "t3", 6))
+
+    def test_history_reoffered_if_all_proposals_fail(self):
+        self.mode("auto")
+        self.learn(lambda *a, **kw: (json.dumps({"lessons": [self.warning]}), ""))
+        loop = self.loop
+        for k in (1, 2):
+            loop.st["checkpoint"] = {"id": k, "reason": "scheduled", "plan_value": "CONTINUE"}
+            self.assertIn("Ranked drafts", loop.planner_card(k, False))
+            self.p.cp(k).mkdir(exist_ok=True, parents=True)
+            edits = [dict(self.warning, sources=["r/t1/2"])] + ([self.strategy] if k == 2 else [])
+            save_json(self.p.cp(k) / "skills-proposal.json", dict(base_version="", changes=edits,
+                                                                  nominations={"ws1": ["W1", "S1"]}))
+            loop.cp_apply(k)
+            self.assertEqual(skills.view(self.p.repo)["seen"], k == 2)
+        self.assertIn("Probe paired controls", loop.coder_card("t1", 6, False))
 
     def test_failed_revision_stale_base_and_malformed(self):
         self.mode("pilot")

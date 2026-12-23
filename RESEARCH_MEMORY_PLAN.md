@@ -1,12 +1,12 @@
 # Research memory and skill acquisition for Sloop
 
-**Implementation plan · v5 · baseline `930a043`**
+**Implementation plan · v6 · baseline `8d9505c`**
 
 A fresh coder asks why a team abandoned a control. Search should find the original objection and the attempted fix. A week later another team designs a different control with the same flaw. **Can Sloop help them catch it before launch, even if nobody thinks to search?**
 
-**Recommendation.** Protect retired archives, ship full-history search with new reviewer objections, then recover older objections. Seed an opt-in project bank with both strategies and warnings from reviewed work. Inspect it over **one or two full checkpoints**, test three to five past decisions, then offer selected guidance to one team. Track decisions in existing reviews. Reserve paired comparisons for ambiguous results. Defer the agent CLI, a general archive index and Moraine.
+**Recommendation.** Protect retired archives, ship full-history search with new reviewer objections, then recover older objections. Seed an opt-in project bank with both strategies and warnings from reviewed work. Offer selected guidance automatically to each matching team. Keep inspection and a one-team trial available as optional controls. Track decisions in existing reviews. Reserve paired comparisons for ambiguous results. Defer the agent CLI, a general archive index and Moraine.
 
-**Operator controls.** Open **Search → Project memory** in Sloop. Existing settings persist on upgrade. New projects can start in Inspect through the first launch form. Inspect permits the planner to curate without coder delivery. Pilot offers advice to one selected team. Switching modes is a human decision. No checkpoint automatically enables delivery. The [project view](sloop/skills.py) shows the current bank, changes, skipped proposals and recent offers.
+**Operator controls.** Open **Search → Project memory** in Sloop. Existing settings persist on upgrade. Opting into learning defaults to Automatic for all matching teams. One team limits delivery to a selected team. Inspect permits the planner to curate without coder delivery. Off preserves the bank and stops learning and delivery. The [project view](sloop/skills.py) shows the current bank, changes, skipped proposals and recent offers.
 
 ## 1. What should persist?
 
@@ -43,7 +43,7 @@ In the supplied *Hierarchical Experimentalist Agents* manuscript (HExA, §2 and 
 | On Catapult, starting with prior trajectories and evolving the bank reached 84% versus 44% from an empty start (Table 13, p. 66, single runs on training seeds). | Seed from reviewed experience where available. New projects can start empty. |
 | Removing outcome and efficiency labels reduced training success from 78% to 51% on Catapult and 42% to 20% on Two Body Problem (Table 14, p. 67). | Give the planner explicit feedback about what ran, what was valid and what the team learned. |
 | On held-out Two Body Problem seeds, mistakes alone scored 17.3%, strategies alone 46% and both 50%. On Down to Earth the figures were 74.8%, 71.4% and 82.7%. Wrong-level strategies fell below the empty baseline on both (Table 15, p. 68). | Include both types immediately. Test misleading matches and let the planner abstain. |
-| On Catapult, the evolving bank scored 82.7% versus 63.3% when hidden during collection, 56.7% with earliest versions, 48% with append-only updates and 62.7% with a summary (Table 17, pp. 71–72). | Keep revisions traceable. Use a short inspection period, then let advice shape new attempts. |
+| On Catapult, the evolving bank scored 82.7% versus 63.3% when hidden during collection, 56.7% with earliest versions, 48% with append-only updates and 62.7% with a summary (Table 17, pp. 71–72). | Keep revisions traceable. Let advice shape new attempts and retain an inspection option. |
 | Combining source banks helped transfer on Catapult (Table 18). On DiscoverPhysics, strict success improved on Circle while methods were closer on Oscillator (Table 22). | Test combined procedures and transfer separately. Check explanations against controls even when the fit looks good. |
 
 The manuscript is under review. Tables 13–14 concern learning during training. Tables 15 and 17 use held-out seeds. The summary comparison changes representation and instructions together. Sloop has incomplete reports, varied tasks and delayed scientific outcomes. A checkpoint can cover unrelated problems. Counting checkpoints cannot establish an equivalent amount of relevant experience.
@@ -87,22 +87,22 @@ For the historical acceptance test, search for `reproduction forecast`. The resu
 
 ### B. Seed both strategies and warnings from reviewed work
 
-Curation and delivery are separately opt-in. Start with **at most 12 active entries per project**. Allow either type to remain empty when evidence is thin. A new project can learn from its first reviewed steps.
+Learning includes curation and targeted delivery by default. Start with **at most 12 active entries per project**. Allow either type to remain empty when evidence is thin. A new project can learn from its first reviewed steps.
 
 1. **Collect cases.** Use the source references from §4A1–A2 to pair objections with later corrections, verification and remaining limits. Include successful comparisons, informative failures and efficient diagnostics from steps without objections. Read only the relevant eligible passages. Reserve later cases for §4E before curating a historical test bank.
 2. **Count recurrences while seeding.** Group by the underlying failure and the check that would have caught it. Collapse duplicate verdicts and successive repairs. Count fresh opportunities across directives and teams separately. Note which cases already had relevant handoff, notebook or project guidance, and which are uncertain. Report coverage and examples. Use frequency to prioritize lessons, with no minimum repeat count for starting the pilot.
 3. **Curate a small initial bank.** Give the planner a bounded batch of cases at a full checkpoint. Prefer lessons with a clear decision they could change. Apply the same evidence thresholds to old and new cases. Keep unverified ideas in their source reports. A later `OK` alone cannot validate the proposed remedy.
 
-**First open and upgrades.** Command Center offers to learn from reviewed steps, or from [bounded project sources](sloop/research_sources.py) if no Sloop reviews exist. Explain model usage before consent. Acceptance enables Inspect. Remember Skip and a one-day deferral in app state, preserve explicit Off and Pilot choices and suppress prompts for previously run passes. Empty projects can start in Inspect on the first launch form and use normal checkpoints.
+**First open and upgrades.** Command Center offers to learn from reviewed steps, or from [bounded project sources](sloop/research_sources.py) if no Sloop reviews exist. Explain model usage before consent. Acceptance enables Automatic for an unconfigured project. Remember Skip and a one-day deferral in app state, preserve saved modes and suppress prompts for previously run passes. Empty projects can opt into Automatic on the first launch form and use normal checkpoints.
 
 Repository suggestions are unverified. Show the file list and Git subject count before use. Keep file and commit references separate from reviewed source keys. Send suggestions privately for the planner to consider testing. Never synthesize reviewer verdicts or count repository materials alone toward publication.
 
-**Optional history review.** In Inspect or Pilot, **Learn from history** starts a [background pass](sloop/learning.py) in the app. It runs only on request. Routine checkpoints continue to sample earlier cases without launching additional model calls.
+**Optional history review.** With learning enabled, **Learn from history** starts a [background pass](sloop/learning.py) in the app. It runs only on request. Routine checkpoints continue to sample earlier cases without launching additional model calls.
 
 - Recover available objections automatically through §4A2. Freeze the eligible step set after import. Include bounded summaries, both verdicts, objection and correction evidence, linked trial data, commit references and pending status. Split large trials across batches if necessary. Count each step once. Report missing objections and ambiguous or absent results. Exclude raw transcripts, arbitrary logs, pending record changes and abandoned work.
 - Ask the selected model for up to six leads per batch, keeping single-case strategies available for corroboration across batches. Consolidate across teams, separate independent opportunities from repeated repairs and compare with bounded excerpts of the notebook, standing rules, prior lessons, claims, findings and existing bank. Text overlap only helps locate possible duplication. The model ranks the candidates. Recheck the evidence gates below and stage at most twelve drafts.
 - Show the active batch, its size, elapsed call time and the per-call limit alongside the count of completed work. Show a quiet notice at 15 minutes and allow two hours per call by default. On a model failure, retry once in two smaller batches, keeping individual cases and joint rankings intact. Keep intermediate results private and reuse matching batches and completed halves after cancellation, failure or app exit. A failed or interrupted pass leaves the last completed drafts intact. New steps can arrive while a review runs. Changed input evidence requires a fresh check. Revalidate cited steps before showing drafts or passing them to the planner.
-- Offer completed drafts once at a full research checkpoint with sample evidence, skipping local replans, cleanups and swarms. Record delivery in saved checkpoint state. Let the planner reject, merge or propose entries through §4C. An invalid proposal can be retried. Delivery to coders still requires Pilot and a valid nomination.
+- Offer completed drafts once at a full research checkpoint with sample evidence, skipping local replans, cleanups and swarms. Record delivery in saved checkpoint state. Let the planner reject, merge or propose entries through §4C. An invalid proposal can be retried. Delivery requires a valid nomination and a team enabled by Automatic or One team.
 
 Each entry has a stable ID, type, trigger, action, scope, exception and sources. Cite the run, reviewed step or checkpoint, and relevant experiment, decision or commit. Name assumptions about data, methods and tools. Link existing project guidance where possible. Keep findings and claim status in the project record.
 
@@ -137,7 +137,7 @@ A coder or reviewer may include one optional `LESSON_CANDIDATE:` line with an ob
 - **Publish** a proposed change through [`cp_apply()`](sloop/loop.py#L3309) after applying the record. Check the base version, source eligibility, scope and review status. Record the effective version in checkpoint state. Show changes and skipped proposals in Project memory. Invalid proposals leave the prior eligible version intact and research continues.
 - **Store** immutable snapshots on change under `.herdr-loop/skills/<run>/cNN.json` with parent and revision reasons. Retain them across fresh runs and recheck scope on reuse. Keep them out of [mirrored files](sloop/loop.py#L369), Git record commits and exports.
 
-The [proposal validator](sloop/skills.py#L212) accepts full replacement entries, each with `id`, `type`, `scope` (workstream slug or milestone), `trigger`, `action`, `exception`, `reason` and `sources` (run/team/step references). Use `comparison` for a single discriminating comparison. For retirement, provide the ID, `retire: true` and the reason. The planner judges scientific validity. The coordinator checks references, review state, scope and limits. An invalid change rejects the batch, including its nominations.
+The [proposal validator](sloop/skills.py#L212) accepts full replacement entries, each with `id`, `type`, `scope` (workstream slug or milestone), `trigger`, `action`, `exception`, `reason` and `sources` (run/team/step references). Use `comparison` for a single discriminating comparison. For retirement, provide the ID, `retire: true` and the reason. The planner judges scientific validity. The coordinator checks references, review state, scope and limits. Skip invalid edits individually and report their IDs and reasons. Reject both edits for a repeated ID. If no edits pass, ignore the proposal’s nominations and offer the historical drafts again. Stale, malformed or over-capacity proposals cannot publish a new version.
 
 ### D. Let the planner select advice for coders
 
@@ -155,9 +155,9 @@ Established project requirements still apply to everyone. A repeatedly validated
 
 A reviewer can challenge a method without knowing its skill ID. When a specific counterexample is linked to an entry’s assumption and version, withhold that entry pending reassessment. Preserve human suspensions across restarts and revisions. Suspensions prevent future offers. They cannot retract advice already seen.
 
-### E. Inspect the seed and test selection briefly
+### E. Optional inspection and selection tests
 
-**Observe one or two full checkpoints** with the seeded bank visible to the planner and delivery off. Check evidence, specificity, duplication, exceptions, planner time and retries. The planner may change its decisions simply by seeing the bank. This period checks curation and safety only.
+For a cautious rollout, choose Inspect for one or two full checkpoints with delivery off. Check evidence, specificity, duplication, exceptions, planner time and retries. The planner may change its decisions simply by seeing the bank. This period checks curation and safety only.
 
 Choose three to five past decisions and judging criteria in advance. Include a relevant match, a justified retry and a misleading near-match, such as applying a shuffle learned on independent synthetic features to correlated real features.
 
@@ -165,9 +165,9 @@ Choose three to five past decisions and judging criteria in advance. Include a r
 - Run selection against the original question. Check whether the right advice appeared, whether the exception was visible and whether the planner abstained when assumptions failed. Launch nothing. Record missed opportunities and misleading offers.
 - Proceed to a limited pilot when useful advice reaches an applicable case, known mismatches are handled safely and reviewer isolation holds. Fix unsafe cases first. Too little evidence leaves effectiveness open. These checks cannot establish that a coder would have made a better decision.
 
-### F. Learn during a one-team pilot
+### F. Observe delivery and adjust scope
 
-Enable the planner and one coder on a single opt-in project. Keep revising the bank at full checkpoints. Give the human a history view, per-entry suspension and an off switch for learning and delivery that leaves search intact. The [Research Advisor](herdr_app.py#L884) may explain published advice with its sources and limits.
+Automatic includes all matching teams. To pilot with a single coder instead, select One team. Keep revising the bank at full checkpoints. Give the human a history view, per-entry suspension and an off switch for learning and delivery that leaves search intact. The [Research Advisor](herdr_app.py#L884) may explain published advice with its sources and limits.
 
 **Use the existing turns.** Privately log offered IDs and versions, any evidence of use or rejection, and independent verdicts and objections. The coder need not cite the bank in the report. Leave application unknown if it cannot be established. Log abstentions and review possible missed alternatives. Never equate an `OK` with an improvement.
 
@@ -207,7 +207,7 @@ The baseline wrote the step event before saving the transition. [Stage the final
 
 - **A0–A2.** Test both old windows, repeated step numbers, objection-only hits, multiline objections, “None. Resolved.” under `OK`, malformed reports, review skips, duplicate imports, archived and retired teams, refused members, missing sources, interrupted preservation and crashes on either side of the phase save. Confirm a reviewed launch is searchable before its checkpoint.
 - **B–D.** Test history coverage across batches, manual cancellation and resume, stale sources, malformed output, draft privacy and checkpoint handoff. Test empty and seeded banks, duplicate repairs, both evidence thresholds, late results, valid negative findings, unknown feedback, optional notes, a full bank, revision, retirement, interrupted publication, repeated rollback and fresh runs. Check single-file proposals, same-checkpoint delivery, failed revisions without fallback, local selections, stale versions, whole-entry limits, suspensions, resumed cards and the off switch.
-- **E–G.** Seed unique text in private, restricted, future and unrelated material. Verify it cannot surface in counts, snippets, direct opens, exports or unauthorized cards. Verify zero coder delivery during inspection and no extra agent turns during the pilot. If built, test the CLI across worktrees and the cache under concurrent reads, archive rotation and failed rebuilds.
+- **E–G.** Seed unique text in private, restricted, future and unrelated material. Verify it cannot surface in counts, snippets, direct opens, exports or unauthorized cards. Verify zero coder delivery during inspection, isolated one-team delivery, and independent selection across all matching teams in Automatic. Verify that mixed proposals preserve valid siblings and never deliver failed revisions. If built, test the CLI across worktrees and the cache under concurrent reads, archive rotation and failed rebuilds.
 
 ## 6. Questions for reviewers
 

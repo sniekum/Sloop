@@ -199,7 +199,7 @@ class HistoryPass:
         save_json(self.work, dict(self.info, cache=self.cache, divided=sorted(self.divided)))
 
     def check(self):
-        if self.stop.is_set() or skills.settings(self.p).get("mode") not in ("inspect", "pilot"):
+        if self.stop.is_set() or skills.settings(self.p).get("mode") not in skills.LEARNING_MODES:
             raise InterruptedError()
 
     def ask(self, group, merging=False, prior=None, *, retry=True):
@@ -383,7 +383,7 @@ def invitation(repo, op="check"):
         choice = load_json(path, {})
         mode = skills.settings(p).get("mode")
         if (not repo.is_dir() or choice.get("skip") or choice.get("remind", 0) > time.time()
-                or mode in ("off", "pilot") or repo in _RUNS or p.root.is_symlink()
+                or mode not in (None, "inspect") or repo in _RUNS or p.root.is_symlink()
                 or skills._root(p).is_symlink() or any((skills._root(p) / f).exists()
                                                         for f in ("learning.json", "learned.json"))
                 or load_json(p.state, {}).get("history_seen")):
@@ -399,10 +399,12 @@ def invitation(repo, op="check"):
                 save_json(path, {"fresh": True})
         return dict(ok=True, fresh=not mode and not p.state.exists())
     _, _, model, _ = cfg.resolve_model_setting("BRIEFING_MODEL")
-    return dict(ok=True, reviewed=count, sources=sources, offer=True, model=model)
+    return dict(ok=True, reviewed=count, sources=sources, offer=True, model=model, opt_in=mode or "auto")
 
 
-def start(repo, model, env, *, digest="", inspect=False):
+def start(repo, model, env, *, digest="", opt_in=""):
+    if opt_in not in ("", "auto", "inspect"):
+        raise ValueError("Invalid project memory setting.")
     chosen, _, label, _ = cfg.resolve_model_setting("BRIEFING_MODEL", model)
     if not chosen or not chosen.get("ok"):
         raise ValueError(f"History review model '{label}' is unavailable.")
@@ -411,18 +413,18 @@ def start(repo, model, env, *, digest="", inspect=False):
     if digest and sources.get("digest") != digest:
         raise ValueError("The project sources changed. Reopen Project memory to review the new list.")
     with _LOCK:
-        if not inspect and skills.settings(p).get("mode") not in ("inspect", "pilot"):
-            raise ValueError("Apply Inspect or Pilot before learning from history.")
+        if not opt_in and skills.settings(p).get("mode") not in skills.LEARNING_MODES:
+            raise ValueError("Enable learning in Project memory before reviewing history.")
         if repo in _RUNS:
             raise ValueError("A history review is already running for this project.")
         root = skills._root(p)
         if any((root / name).is_symlink() for name in
                ("learning.json", "learning.tmp", "learned.json", "learned.tmp")):
             raise ValueError("Unexpected link in memory storage")
-        if inspect:
+        if opt_in:
             if (root / "learned.json").exists() or (root / "learning.json").exists():
                 raise ValueError("This project already has a history review. Open Project memory for details.")
-            skills.configure(repo, {"op": "inspect"})
+            skills.configure(repo, {"op": opt_in})
         job = HistoryPass(repo, chosen, env, sources)
         job.thread.start()
         _RUNS[repo] = job

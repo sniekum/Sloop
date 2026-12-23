@@ -504,6 +504,13 @@ def setup_info(repo: Path) -> dict:
     return d
 
 
+def memory_opt_in(body: dict) -> str:
+    # An older app tab may still explicitly request inspection only.
+    if body.get("inspect") is True:
+        return "inspect"
+    return body.get("memory") if body.get("memory") in ("inspect", "auto") else ""
+
+
 def start_run(repo: Path, body: dict) -> dict:
     with LOCK:
         if live_info(repo) or starting_proc(repo):
@@ -559,9 +566,9 @@ def start_run(repo: Path, body: dict) -> dict:
             every = 0
         if every > 0:
             cmd += ["--checkpoint-every", str(every)]
-        if mode == "new" and body.get("inspect") is True and not (repo / H.LOOP / "state.json").exists():
+        if mode == "new" and memory_opt_in(body) and not (repo / H.LOOP / "state.json").exists():
             from sloop.skills import configure
-            configure(repo, {"op": "inspect"})
+            configure(repo, {"op": memory_opt_in(body)})
         out = run_out(repo)
         if out.exists() and out.stat().st_size > 2_000_000:
             out.replace(out.with_suffix(".out.1"))
@@ -1542,7 +1549,7 @@ def make_handler(conf: dict):
                         raise ValueError("Cannot start history review.")
                     return self._json(learning.start(repo, str(body.get("model") or ""), child_env(),
                                                      digest=body.get("digest") or "",
-                                                     inspect=body.get("inspect") is True))
+                                                     opt_in=memory_opt_in(body)))
                 if path == "/api/history/import":
                     from sloop.history import import_reviews
                     return self._json(import_reviews(repo))

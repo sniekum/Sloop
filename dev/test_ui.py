@@ -371,13 +371,15 @@ def history_invitation_checks(pg, app, out):
     text = pg.inner_text("#learn-invite")
     check("trial.md" in text and "metrics.json" in text and "sealed" not in text and
           not (prior / ".herdr-loop" / "skills").exists(), "Import previews eligible project sources before consent")
+    check("all matching teams" in text, "The invitation discloses automatic delivery before opt-in")
     pg.screenshot(path=str(out / "history-invitation.png"))
     pg.click("#learn-invite [data-history=start]")
     pg.wait_for_selector("#learn-drafts > details > summary", timeout=15000)
     pg.click("#learn-drafts > details > summary")
-    check(pg.input_value("#memory-mode") == "inspect" and "Unverified" in pg.inner_text("#learn-drafts")
+    check(pg.input_value("#memory-mode") == "auto" and pg.is_hidden("#memory-target")
+          and "Unverified" in pg.inner_text("#learn-drafts")
           and "Check control matching" in pg.inner_text("#learn-drafts")
-          and "No published" in pg.inner_text("#memory-bank"), "Import starts Inspect with unverified drafts only")
+          and "No published" in pg.inner_text("#memory-bank"), "Import opts into automatic delivery but unverified drafts remain unpublished")
     pg.click("#memory-dlg button[value=close]")
     check(pg.is_hidden("#learn-invite") and not app.post("/api/skills/invite",
           {"repo": str(prior), "op": "check"}).get("offer"), "Processed projects keep their choices")
@@ -2145,6 +2147,14 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and pg.inner_text("#learn-run") == "Review history again",
           "History review continues in the background and shows coverage without enabling delivery")
     pg.screenshot(path=str(out / "project-memory.png"))
+    pg.select_option("#memory-mode", "pilot")
+    check(pg.is_visible("#memory-target"), "One team mode offers a target selector")
+    pg.select_option("#memory-mode", "auto")
+    pg.click("#memory-save")
+    pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")
+    check(pg.is_hidden("#memory-target") and pg.input_value("#memory-mode") == "auto"
+          and "Each team" in pg.inner_text("#memory-note") and "automatically" in pg.inner_text("#learn-status"),
+          "Automatic mode applies to all teams and explains when history reaches the planner")
     pg.select_option("#memory-mode", "off")
     pg.click("#memory-save")
     pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")

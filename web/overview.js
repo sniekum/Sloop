@@ -1066,7 +1066,7 @@ function launchFormHtml(u, {exploratory = false} = {}) {
     + (exploratory ? extraDocs : "")
     + (u.git ? `<div class="field"><label class="check"><input type="checkbox" id="branch" checked><span><strong>Work on a new branch</strong><br><span class="hint">A new <code>loop/…</code> branch from <code>${esc(u.branch || "HEAD")}</code>. Parallel teams need a branch to merge into.</span></span></label></div>`
             : `<div class="field hint">This folder isn't a git repo, so the run uses a single team and can't roll back to checkpoints.</div>`)
-    + (!u.run ? `<div class="field" id="new-inspect-field" hidden><label class="check"><input type="checkbox" id="new-inspect" checked><span><strong>Learn from completed reviews</strong><br><span class="hint">The planner can save lessons at regular checkpoints in Inspect mode. Coders receive no advice.</span></span></label></div>` : "")
+    + (!u.run ? `<div class="field" id="new-memory-field" hidden><label class="check"><input type="checkbox" id="new-memory" checked><span><strong>Learn from completed reviews</strong><br><span class="hint">The planner saves lessons at research checkpoints and automatically shares approved advice with all matching teams on new assignments.</span></span></label></div>` : "")
     + (u.dirty ? `<div class="field note">You have uncommitted changes; the agents will see and may commit them.</div>` : "")
     + `<details class="field"><summary>More options</summary>
       <div class="field"><label for="every">Checkpoint every</label><input type="number" id="every" min="1" max="50" value="${u.defaults.checkpoint_every}" style="width:80px"> steps per team</div>
@@ -1153,7 +1153,7 @@ async function startRun(mode) {
   if (mode === "new") {
     if (ST.setup.run && ST.setup.run.phase !== "done" &&
         !await ask({title: "Start a new run?", body: "<p>The current run is archived inside the project, and a new planner and teams start from your objective and milestones. The planner can still read the old run.</p>", ok: "Start new run"})) return;
-    if ($("#new-inspect-field") && !$("#new-inspect-field").hidden) body.inspect = $("#new-inspect").checked;
+    if ($("#new-memory-field") && !$("#new-memory-field").hidden && $("#new-memory").checked) body.memory = "auto";
     Object.assign(body, {prompt: $("#kick").value, goal_files: [...document.querySelectorAll(".goal:checked")].map(x => x.value),
       branch: $("#branch") ? $("#branch").checked : false, checkpoint_every: +$("#every").value || 0, name: $("#aname").value});
   }
