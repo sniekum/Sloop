@@ -45,6 +45,7 @@ AGENT_ARGS = {
 # to an installed CLI if their default CLI isn't installed):
 # BRIEFING_AFTER_CHECKPOINT = True
 # BRIEFING_MODEL = ""              # Project Brief on Command Center (empty = first installed)
+# HISTORY_REVIEW_TIMEOUT_SEC = 7200  # per call for Learn from history
 # ADVISOR_MODEL = ""               # Research Advisor & objective/milestone drafting (empty = first installed)
 # DATAVIZ_MODEL = "claude:opus@high"               # DataViz charts and visual explainers
 # DATAVIZ_REVIEW_MODEL = "codex:gpt-6.3-astra@high"  # reviews DataViz figures for clarity & comparability

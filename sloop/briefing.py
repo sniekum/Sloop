@@ -223,8 +223,11 @@ def run_readonly_session(
     on_proc=None,
     is_stopped=None,
     what: str = "The model",
+    *,
+    timeout: int = None,
 ) -> tuple:
     """Run a headless model command in the project, read-only: (reply_text, session_id, error)."""
+    limit = cfg.CHAT_TIMEOUT_SEC if timeout is None else timeout
     if is_stopped and is_stopped():
         return "", "", "Stopped."
     text, sid, err = "", "", ""
@@ -235,11 +238,12 @@ def run_readonly_session(
     if on_proc:
         on_proc(proc)
     try:
-        out, err_out = communicate_generation(proc, cfg.CHAT_TIMEOUT_SEC, is_stopped)
+        out, err_out = communicate_generation(proc, limit, is_stopped)
     except subprocess.TimeoutExpired:
         _kill_group(proc, signal.SIGKILL)
         proc.communicate()
-        err = f"{what} timed out after {cfg.CHAT_TIMEOUT_SEC // 60} minutes."
+        duration = f"{limit // 3600} hours" if limit >= 7200 and not limit % 3600 else f"{limit // 60} minutes"
+        err = f"{what} timed out after {duration}."
     else:
         if is_stopped and is_stopped():
             err = "Stopped."
@@ -252,9 +256,9 @@ def run_readonly_session(
 
 
 def run_readonly(chosen: dict, cmd: list, repo: Path, env: dict = None, on_proc=None, is_stopped=None,
-                 what: str = "The model") -> tuple:
+                 what: str = "The model", *, timeout: int = None) -> tuple:
     """Run a headless model command in the project, read-only: (reply_text, error)."""
-    text, _, err = run_readonly_session(chosen, cmd, repo, env, on_proc, is_stopped, what)
+    text, _, err = run_readonly_session(chosen, cmd, repo, env, on_proc, is_stopped, what, timeout=timeout)
     return text, err
 
 

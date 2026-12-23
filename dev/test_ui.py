@@ -2122,9 +2122,17 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_function("() => document.querySelector('#learn-status').textContent.includes('Batch 1 of')")
     check("Reviewing" in pg.inner_text("#learn-status") and "0 of" in pg.inner_text("#learn-status"),
           "The active batch is visible even before the first step count changes")
+    early, late, stopping = pg.evaluate("""() => [899, 900, 901].map(seconds => historyProgress({
+        phase: "reading", model: "Fake", batch: 2, batches: 3, batch_size: 4, timeout: 7200,
+        call_started: Date.now() / 1000 - seconds, retry_part: 2, retry_parts: 2, stopping: seconds > 900
+    }))""")
+    check("Taking longer" not in early and "Taking longer than usual" in late and "2h per call" in late
+          and "Retry part 2 of 2" in late and "Taking longer" not in stopping,
+          "Slow history calls show a quiet notice at 15 minutes and identify the retry part")
     pg.click("#learn-run")
     pg.wait_for_function("() => document.querySelector('#learn-run').textContent === 'Resume review'", timeout=10000)
     slow.unlink()
+    check("same model and effort" in pg.inner_text("#learn-status"), "Resume explains how to reuse matching batches")
     check(not (toy / ".herdr-loop" / "skills" / "learned.json").exists(),
           "Cancelling history review leaves no partial drafts")
     pg.click("#learn-run")

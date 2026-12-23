@@ -292,6 +292,21 @@ function historyInvitation() {
   }).catch(() => { if (inviteRepo === repo) inviteRepo = null; });
 }
 let learnTimer = null, learnSerial = 0;
+function historyProgress(j) {
+  const elapsed = !j.stopping && fmtProgElapsed(j.call_started);
+  const unit = j.repository ? "source" : "step";
+  const stage = j.stopping ? "Stopping…" : j.phase === "archives"
+    ? j.repository ? "Reading project sources…" : "Recovering archived reviews…"
+    : j.phase === "ranking" ? "Comparing and ranking lessons…"
+    : j.batch ? `Batch ${j.batch} of ${j.batches} · Reviewing ${plural(j.batch_size, unit)}` : "Preparing batches…";
+  const retry = j.stopping || !j.retry_part ? "" : j.retry_parts === 1 ? " · Retrying once"
+    : ` · Retry part ${j.retry_part} of ${j.retry_parts}`;
+  const slow = elapsed && Date.now() / 1000 - j.call_started >= 15 * 60 ? " · Taking longer than usual" : "";
+  const limit = j.timeout % 3600 === 0 ? `${j.timeout / 3600}h` : `${Math.ceil(j.timeout / 60)} min`;
+  const timing = elapsed ? ` · ${elapsed} elapsed (limit ${limit} per call)` : "";
+  const total = j.total ? ` · ${j.done} of ${plural(j.total, unit)} complete` : "";
+  return `${stage}${retry}${slow}${timing}${total} · ${j.model}`;
+}
 function historyPanel(data) {
   clearTimeout(learnTimer);
   const serial = ++learnSerial, repo = memoryRepo;
@@ -323,35 +338,25 @@ function historyPanel(data) {
     ariaLabel: "History review model", autoLabel: "Use Project Brief model", deferSave: true}) : "";
   btn.disabled = job.busy ? job.stopping : !enabled;
   btn.textContent = job.busy ? "Cancel review" : retry ? "Resume review" : seed.id ? "Review history again" : "Learn from history";
-  const progress = j => {
-    const elapsed = fmtProgElapsed(j.call_started);
-    const unit = j.repository ? "source" : "step";
-    const stage = j.stopping ? "Stopping…" : j.phase === "archives"
-      ? j.repository ? "Reading project sources…" : "Recovering archived reviews…"
-      : j.phase === "ranking" ? "Comparing and ranking lessons…"
-      : j.batch ? `Batch ${j.batch} of ${j.batches} · Reviewing ${plural(j.batch_size, unit)}` : "Preparing batches…";
-    const timing = !j.stopping && elapsed ? ` · ${elapsed} elapsed (limit ${Math.ceil(j.timeout / 60)} min per call)` : "";
-    const total = j.total ? ` · ${j.done} of ${plural(j.total, unit)} complete` : "";
-    note.textContent = `${stage}${timing}${total} · ${j.model || job.model}`;
-  };
   async function poll() {
     if (!current()) return;
     try {
       const state = await get("/api/skills/learn?repo=" + encodeURIComponent(repo));
       if (!current()) return;
       if (!state.busy) return showMemory(true);
-      progress(state);
+      note.textContent = historyProgress(state);
       btn.disabled = state.stopping;
     } catch { note.textContent = "Reconnecting to history review…"; }
     learnTimer = setTimeout(poll, 1200);
   }
   if (job.busy) {
-    progress(job);
+    note.textContent = historyProgress(job);
     learnTimer = setTimeout(poll, 800);
   } else {
+    const saved = job.total ? ` ${job.done} of ${plural(job.total, job.repository ? "source" : "step")} complete.` : "";
     const info = !active ? "Apply Inspect to learn from past work without sending advice to coders."
       : !enabled ? "Available after the first reviewed step."
-      : retry ? (job.error || "Review stopped.") + " Matching batches will be reused."
+      : retry ? (job.error || "Review stopped.") + saved + " Resume with the same model and effort to reuse matching batches."
       : seed.id ? hint || "No new drafts to send to the planner."
       : data.sources?.digest ? "Review project sources for unverified ideas. This uses multiple model calls."
       : `Review ${plural(data.reviewed, "step")} and recover archived objections. This uses multiple model calls.`;

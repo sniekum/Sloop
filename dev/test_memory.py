@@ -1,6 +1,7 @@
 """Research memory integration checks. All projects are disposable and offline."""
 import io
 import json
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -369,20 +370,77 @@ class SkillTests(unittest.TestCase):
         self.assertNotIn("Ranked drafts", loop.planner_card(2, False))
         self.assertNotIn("Probe paired controls", loop.planner_card(2, False))
 
+    def test_history_review_has_separate_call_limit(self):
+        brief = learning.briefing
+        self.assertEqual(cfg.HISTORY_REVIEW_TIMEOUT_SEC, 7200)
+        with patch.object(cfg, "CHAT_TIMEOUT_SEC", 900), patch.object(brief.subprocess, "Popen") as popen, \
+                patch.object(brief, "_kill_group") as kill, patch.object(brief, "communicate_generation",
+                    side_effect=subprocess.TimeoutExpired("model", 1)) as wait:
+            for options, seconds, duration in [({}, 900, "15 minutes"),
+                                               ({"timeout": cfg.HISTORY_REVIEW_TIMEOUT_SEC}, 7200, "2 hours")]:
+                reply, error = brief.run_readonly({}, ["model"], self.p.repo, **options)
+                self.assertFalse(reply)
+                self.assertIn(duration, error)
+                wait.assert_called_with(popen.return_value, seconds, None)
+        self.assertEqual(kill.call_count, 2)
+        self.assertEqual(popen.return_value.communicate.call_count, 2)
+
+    def test_history_review_retries_in_halves_and_ranks_together(self):
+        self.mode("inspect")
+        calls = []
+
+        def review(chosen, cmd, cwd, **kw):
+            self.assertEqual(kw["timeout"], 7200)
+            items = json.loads(cmd[-1].splitlines()[-1])["items"]
+            if "sources" in items[0]:
+                self.assertEqual([d["sources"] for d in items], [["r/t1/1"], ["r/t1/3"]])
+                calls.append("rank")
+                return json.dumps({"lessons": items}), ""
+            calls.append([d["source"] for d in items])
+            if len(calls) == 1:
+                return "", "History review timed out after 2 hours."
+            draft = self.warning if len(items) == 2 else dict(self.strategy, sources=[items[0]["source"]])
+            return json.dumps({"lessons": [draft]}), ""
+
+        result = self.learn(review)
+        self.assertEqual((result["phase"], result["done"]), ("complete", 3), result)
+        self.assertEqual(calls, [["r/t1/1", "r/t1/2", "r/t1/3"], ["r/t1/1", "r/t1/2"], ["r/t1/3"], "rank"])
+        self.assertFalse(result["retry_part"])
+
+    def test_history_review_failed_retry_resumes_at_missing_half(self):
+        self.mode("inspect")
+        calls = []
+
+        def review(chosen, cmd, cwd, **kw):
+            calls.append(len(json.loads(cmd[-1].splitlines()[-1])["items"]))
+            if len(calls) in (1, 3):
+                return "", "Connection lost."
+            return '{"lessons":[]}', ""
+
+        failed = self.learn(review)
+        self.assertEqual(calls, [3, 2, 1])
+        self.assertEqual((failed["phase"], failed["done"], failed["retry_part"]), ("error", 2, 2))
+        self.assertNotIn("divided", failed)
+        self.assertFalse(skills.view(self.p.repo)["learned"])
+        resumed = self.learn(review)
+        self.assertEqual((resumed["phase"], resumed["done"]), ("complete", 3))
+        self.assertEqual(calls, [3, 2, 1, 1])
+
     def test_history_review_resumes_only_matching_batches(self):
         self.mode("inspect")
         calls = []
 
         def review(chosen, cmd, cwd, **kw):
             calls.append(cmd[-1])
-            if len(calls) == 2:
+            if len(calls) in (2, 3):  # both attempts at the joint ranking fail
                 return "invalid reply", ""
             return json.dumps({"lessons": [self.warning]}), ""
 
         self.assertEqual(self.learn(review)["phase"], "error")
         self.assertFalse(skills.view(self.p.repo)["learned"])
         self.assertEqual(self.learn(review)["phase"], "complete")
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(calls[1], calls[2])
         first = skills.view(self.p.repo)["learned"]
         self.assertEqual(len(first["drafts"]), 1)
         with patch.object(learning, "_BATCH_BYTES", 1):
@@ -456,7 +514,7 @@ class SkillTests(unittest.TestCase):
             return "", "stopped"
 
         with patch.object(cfg, "resolve_model_setting", return_value=(chosen, "", "", [])), \
-                patch.object(learning.briefing, "run_readonly", side_effect=blocked):
+                patch.object(learning.briefing, "run_readonly", side_effect=blocked) as model:
             with self.assertRaises(ValueError):
                 learning.start(repo, "", {})
             self.mode("inspect")
@@ -470,6 +528,7 @@ class SkillTests(unittest.TestCase):
                 learning.start(repo, "", {})
             for th in learning.stop(repo):
                 th.join(3)
+        model.assert_called_once()
         self.assertEqual(learning.status(repo)["phase"], "stopped")
         self.assertFalse(skills.view(repo)["learned"])
 

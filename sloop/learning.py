@@ -186,20 +186,23 @@ class HistoryPass:
         self.chosen, self.env = chosen, env
         self.stop = threading.Event()
         self.work = skills._root(self.p) / "learning.json"
-        self.cache = load_json(self.work, {}).get("cache") or {}
+        saved = load_json(self.work, {})
+        self.cache = saved.get("cache") or {}
+        self.divided = set(saved.get("divided") or [])
+        self.seen = set()
         self.info = dict(model=chosen["name"], spec=chosen["spec"], phase="archives", done=0, total=0,
                          repository=bool(sources))
         self.thread = threading.Thread(target=self.run, daemon=True, name="learn-history")
 
     def save(self, **updates):
         self.info.update(updates)
-        save_json(self.work, dict(self.info, cache=self.cache))
+        save_json(self.work, dict(self.info, cache=self.cache, divided=sorted(self.divided)))
 
     def check(self):
         if self.stop.is_set() or skills.settings(self.p).get("mode") not in ("inspect", "pilot"):
             raise InterruptedError()
 
-    def ask(self, group, merging=False, prior=None):
+    def ask(self, group, merging=False, prior=None, *, retry=True):
         self.check()
         allowed = ({s for d in group for s in d["sources"]} if merging else {d["source"] for d in group})
         task = _MERGE if merging else _MAP
@@ -216,20 +219,54 @@ class HistoryPass:
         key = hashlib.sha256((_json(self.chosen) + prompt).encode()).hexdigest()
         if key in self.cache:
             return _parse(_json({"lessons": self.cache[key]}), allowed, self.rows, merging, bool(self.sources))
-        self.info.update(call_started=time.time(), timeout=cfg.CHAT_TIMEOUT_SEC)
-        # A fresh empty working directory keeps project instructions and unrelated files out of context.
-        with tempfile.TemporaryDirectory() as tmp:
-            cmd = briefing._cli_command(self.chosen["kind"], self.chosen["args"], prompt, Path(tmp), no_tools=True)
-            reply, error = briefing.run_readonly(
-                self.chosen, sandbox_readonly_cmd(cmd, self.p.repo), Path(tmp), env=self.env,
-                is_stopped=self.stop.is_set, what="History review")
+        if retry and key in self.divided:
+            return self._retry(group, merging, prior)
+        reply, error = self._call(prompt)
         self.check()
-        if error:
-            raise ValueError(clip_words(error, 300))
-        proposals = _parse(reply, allowed, self.rows, merging, bool(self.sources))
+        try:
+            if error:
+                raise ValueError(clip_words(error, 300))
+            proposals = _parse(reply, allowed, self.rows, merging, bool(self.sources))
+        except ValueError:
+            if not retry:
+                raise
+            if not merging and len(group) > 1:
+                # Remember the split so Resume skips the failed parent and reuses either half.
+                self.divided.add(key)
+                self.save()
+            return self._retry(group, merging, prior)
         if prior is None:
             self.cache[key] = proposals
         return proposals
+
+    def _call(self, prompt):
+        limit = cfg.HISTORY_REVIEW_TIMEOUT_SEC
+        self.info.update(call_started=time.time(), timeout=limit)
+        # A fresh empty working directory keeps project instructions and unrelated files out of context.
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = briefing._cli_command(self.chosen["kind"], self.chosen["args"], prompt, Path(tmp), no_tools=True)
+            return briefing.run_readonly(
+                self.chosen, sandbox_readonly_cmd(cmd, self.p.repo), Path(tmp), env=self.env,
+                is_stopped=self.stop.is_set, what="History review", timeout=limit)
+
+    def _retry(self, group, merging, prior):
+        # A single case and a joint ranking need all their evidence in the same call.
+        mid = (len(group) + 1) // 2
+        parts = [group] if merging or len(group) == 1 else [group[:mid], group[mid:]]
+        drafts = []
+        for i, part in enumerate(parts, 1):
+            self.info.update(retry_part=i, retry_parts=len(parts), call_started=None)
+            if not merging:
+                self.info.update(batch_size=len({d["source"] for d in part}))
+            drafts.extend(self.ask(part, merging, prior, retry=False))
+            if len(parts) > 1:
+                self._record(part)
+        self.info.update(retry_part=None, retry_parts=None)
+        return drafts
+
+    def _record(self, group):
+        self.seen.update(item["source"] for item in group)
+        self.save(done=len(self.seen))
 
     def cases(self):
         if self.sources:
@@ -250,12 +287,11 @@ class HistoryPass:
     def collect(self):
         groups = list(_groups(self.cases()))
         self.save(phase="reading", total=len(self.rows), batches=len(groups))
-        drafts, seen = [], set()
+        drafts = []
         for i, group in enumerate(groups, 1):
             self.info.update(batch=i, batch_size=len({item["source"] for item in group}), call_started=None)
             drafts.extend(self.ask(group))
-            seen.update(item["source"] for item in group)
-            self.save(done=len(seen))
+            self._record(group)
         self.save(phase="ranking", call_started=None)
         while drafts:
             groups = list(_groups(drafts))
@@ -298,6 +334,7 @@ class HistoryPass:
             self.check()
             save_json(self.work.with_name("learned.json"), saved)
             self.cache.clear()
+            self.divided.clear()
             self.save(phase="complete")
 
     def run(self):
@@ -324,6 +361,7 @@ def status(repo):
     if work.get("phase") in ("archives", "reading", "ranking"):
         work["phase"] = "stopped"
     work.pop("cache", None)
+    work.pop("divided", None)
     return dict(work, busy=False)
 
 

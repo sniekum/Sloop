@@ -48,6 +48,7 @@ CHAT_MODELS = [                    # the app's chat about a project: command-lin
     {"name": "Antigravity", "kind": "agy", "args": []},
 ]
 CHAT_TIMEOUT_SEC = 900             # longest a chat reply may take
+HISTORY_REVIEW_TIMEOUT_SEC = 7200  # limit for one Project memory model call
 MAX_TEAMS = 3                      # most workstreams the planner may run in parallel
 AUTONOMY_MODE = "high"             # "high" (act on best judgment; strategic check-ins only) or "standard"
 AUTONOMY_MODES = ("high", "standard")
