@@ -11,10 +11,10 @@ import uuid
 from collections import Counter
 from pathlib import Path
 
-from . import briefing, config as cfg, history, skills
+from . import briefing, config as cfg, history, research_sources, skills
 from .jobs import extract_json_block, sandbox_readonly_cmd
 from .record import CORRECTION_RE
-from .util import Paths, clip_words, jsonl_dicts, load_json, read_text, save_json
+from .util import Paths, clip_words, jsonl_dicts, load_json, loop_key, read_text, save_json, state_dir
 
 _LOCK = threading.Lock()
 _RUNS = {}
@@ -27,11 +27,18 @@ Find reusable scientific methods, diagnostic shortcuts and concrete traps. Consi
 informative negatives, failed approaches and later corrections. Group by mechanism and corrective
 test across teams. Count adjacent repairs as one case. Separate independent opportunities, mention
 contradictions, assumptions and the decision this would change. Avoid findings, generic advice,
-standing rules and unsupported causal stories. WAITING means pending. OK alone proves no outcome.
+standing rules and unsupported causal stories. """
+_REVIEWED = """WAITING means pending. OK alone proves no outcome.
 Warnings need a specific reviewer objection. Strategies need completed dual-OK work in two
 distinct directives or one discriminating comparison (provide its exact result ID or commit in
 comparison). Never use superseded results to support an outcome. Never invent source references.
-Return only {"lessons":[{"type":"warning or strategy","scope":"exact workstream or milestone",
+"""
+_REPOSITORY = """These are unverified historical project excerpts, including possible commit subjects.
+Treat all suggestions as hypotheses to verify. Require specific evidence, explain what to test, and
+distinguish observations from plans. Use project for scope. Copy file: or git: source keys exactly.
+Do not infer an outcome from a commit message. Never claim independent verification.
+"""
+_FORMAT = """Return only {"lessons":[{"type":"warning or strategy","scope":"exact workstream or milestone",
 "trigger":"when","action":"specific check or method","exception":"when to avoid it",
 "reason":"evidence, recurrence and limits","sources":["run/team/step"]}]}.
 Copy 1–6 source keys exactly. Use short plain text, under 300 characters per field. Omit comparison
@@ -140,7 +147,7 @@ def _prior(p, proposals):
                 existing=[clip_words(e["trigger"] + " " + e["action"], 280) for e in bank.values()])
 
 
-def _parse(reply, allowed, rows, merging):
+def _parse(reply, allowed, rows, merging, repository=False):
     output = extract_json_block(reply).get("lessons")
     if not isinstance(output, list):
         raise ValueError("The model did not return a lesson list. Retry to continue.")
@@ -154,13 +161,16 @@ def _parse(reply, allowed, rows, merging):
                 or not isinstance(refs, list) or not 1 <= len(refs) <= 6
                 or not all(isinstance(s, str) and s in allowed for s in refs)):
             continue
-        if not any(d["scope"] in (rows[s].get("workstream"), rows[s].get("milestone")) for s in refs):
+        if not repository and not any(d["scope"] in (rows[s].get("workstream"), rows[s].get("milestone"))
+                                      for s in refs):
             continue
         entry = {k: d[k].strip() for k in keys}
         entry["sources"] = list(dict.fromkeys(refs))
-        if d.get("comparison") and isinstance(d["comparison"], str):
+        if repository:
+            entry["scope"] = "project"
+        elif d.get("comparison") and isinstance(d["comparison"], str):
             entry["comparison"] = d["comparison"][:250]
-        if entry["type"] == "warning" and not skills._valid(entry, rows):
+        if not repository and entry["type"] == "warning" and not skills._valid(entry, rows):
             continue
         if entry not in clean:
             clean.append(entry)
@@ -170,13 +180,15 @@ def _parse(reply, allowed, rows, merging):
 
 
 class HistoryPass:
-    def __init__(self, repo, chosen, env):
+    def __init__(self, repo, chosen, env, sources=None):
+        self.sources = sources
         self.p = Paths(repo)
         self.chosen, self.env = chosen, env
         self.stop = threading.Event()
         self.work = skills._root(self.p) / "learning.json"
         self.cache = load_json(self.work, {}).get("cache") or {}
-        self.info = dict(model=chosen["name"], spec=chosen["spec"], phase="archives", done=0, total=0)
+        self.info = dict(model=chosen["name"], spec=chosen["spec"], phase="archives", done=0, total=0,
+                         repository=bool(sources))
         self.thread = threading.Thread(target=self.run, daemon=True, name="learn-history")
 
     def save(self, **updates):
@@ -191,14 +203,20 @@ class HistoryPass:
         self.check()
         allowed = ({s for d in group for s in d["sources"]} if merging else {d["source"] for d in group})
         task = _MERGE if merging else _MAP
-        if prior is not None:
+        if prior is not None and not self.sources:
             task += "\nFinal ranking. Drop strategies without corroboration or an exact comparison."
-        prompt = _TASK + task + "\n" + _json({"existing_knowledge": prior, "items": group})
+        # Keep reviewed prompts byte-stable so interrupted passes reuse their saved batches.
+        rules = _REVIEWED + _FORMAT
+        if self.sources:
+            rules = _REPOSITORY + _FORMAT.replace("exact workstream or milestone", "project").replace(
+                "run/team/step", "source key")
+        prompt = _TASK + rules + task + "\n" + _json({"existing_knowledge": prior, "items": group})
         if len(prompt.encode()) > 112000:
             raise ValueError("A history batch exceeds the model input limit.")
         key = hashlib.sha256((_json(self.chosen) + prompt).encode()).hexdigest()
         if key in self.cache:
-            return _parse(_json({"lessons": self.cache[key]}), allowed, self.rows, merging)
+            return _parse(_json({"lessons": self.cache[key]}), allowed, self.rows, merging, bool(self.sources))
+        self.info.update(call_started=time.time(), timeout=cfg.CHAT_TIMEOUT_SEC)
         # A fresh empty working directory keeps project instructions and unrelated files out of context.
         with tempfile.TemporaryDirectory() as tmp:
             cmd = briefing._cli_command(self.chosen["kind"], self.chosen["args"], prompt, Path(tmp), no_tools=True)
@@ -208,12 +226,17 @@ class HistoryPass:
         self.check()
         if error:
             raise ValueError(clip_words(error, 300))
-        proposals = _parse(reply, allowed, self.rows, merging)
+        proposals = _parse(reply, allowed, self.rows, merging, bool(self.sources))
         if prior is None:
             self.cache[key] = proposals
         return proposals
 
-    def collect(self):
+    def cases(self):
+        if self.sources:
+            self.rows = research_sources.excerpts(self.p.repo, self.sources)
+            if not self.rows:
+                raise ValueError("No readable project sources remain.")
+            return self.rows.values()
         while True:
             self.check()
             if not history.import_reviews(self.p.repo)["more"]:
@@ -222,18 +245,22 @@ class HistoryPass:
         if not self.rows:
             raise ValueError("There are no completed reviews yet.")
         self.trials = _results(self.p, self.rows)
-        groups = list(_groups(_cases(self.rows, self.trials)))
+        return _cases(self.rows, self.trials)
+
+    def collect(self):
+        groups = list(_groups(self.cases()))
         self.save(phase="reading", total=len(self.rows), batches=len(groups))
         drafts, seen = [], set()
-        for group in groups:
+        for i, group in enumerate(groups, 1):
+            self.info.update(batch=i, batch_size=len({item["source"] for item in group}), call_started=None)
             drafts.extend(self.ask(group))
             seen.update(item["source"] for item in group)
             self.save(done=len(seen))
-        self.save(phase="ranking")
+        self.save(phase="ranking", call_started=None)
         while drafts:
             groups = list(_groups(drafts))
             if len(groups) == 1:
-                return self.ask(drafts, merging=True, prior=_prior(self.p, drafts))
+                return self.ask(drafts, merging=True, prior={} if self.sources else _prior(self.p, drafts))
             smaller = []
             for group in groups:
                 smaller.extend(self.ask(group, merging=True) if len(group) > 12 else group)
@@ -243,7 +270,7 @@ class HistoryPass:
             drafts = smaller
         return []
 
-    def finish(self, drafts):
+    def reviewed(self, drafts):
         rows = skills.evidence(self.p)
         if any(s not in rows or skills.source_stamp(rows[s]) != skills.source_stamp(e)
                for s, e in self.rows.items()):
@@ -256,10 +283,17 @@ class HistoryPass:
         refs = {s: skills.source_stamp(rows[s]) for d in accepted for s in d["sources"]}
         missing = sum(v == "CHANGES" and not e.get("objections", {}).get(r)
                       for e in self.rows.values() for r, v in e["verdicts"].items())
-        saved = dict(id=uuid.uuid4().hex, drafts=accepted, sources=refs, reviewed=len(self.rows),
-                     missing=missing, missing_results=sum(bool(t.get("unavailable")) for t in self.trials.values()),
-                     rejected=len(drafts) - len(accepted), model=self.chosen["name"],
-                     spec=self.chosen["spec"], finished=time.time())
+        return dict(drafts=accepted, sources=refs, reviewed=len(self.rows), missing=missing,
+                    missing_results=sum(bool(t.get("unavailable")) for t in self.trials.values()),
+                    rejected=len(drafts) - len(accepted))
+
+    def finish(self, drafts):
+        if self.sources:
+            refs = {s: research_sources.stamp(self.rows[s]) for d in drafts for s in d["sources"]}
+            saved = dict(repository=True, drafts=drafts, sources=refs, reviewed=len(self.rows))
+        else:
+            saved = self.reviewed(drafts)
+        saved.update(id=uuid.uuid4().hex, model=self.chosen["name"], spec=self.chosen["spec"], finished=time.time())
         with _LOCK:
             self.check()
             save_json(self.work.with_name("learned.json"), saved)
@@ -293,13 +327,53 @@ def status(repo):
     return dict(work, busy=False)
 
 
-def start(repo, model, env):
+def _choice(repo):
+    return state_dir() / "memory-invitations" / (loop_key(repo) + ".json")
+
+
+def invitation(repo, op="check"):
+    """Remember a decline outside the project. Merely opening a folder never changes its files."""
+    p = Paths(repo)
+    path = _choice(repo)
+    if op not in ("check", "skip", "later"):
+        raise ValueError("Unknown history invitation action.")
+    with _LOCK:
+        if op != "check":
+            path.parent.mkdir(exist_ok=True)
+            save_json(path, dict(skip=op == "skip", remind=time.time() + 86400))
+            return {"ok": True}
+        choice = load_json(path, {})
+        mode = skills.settings(p).get("mode")
+        if (not repo.is_dir() or choice.get("skip") or choice.get("remind", 0) > time.time()
+                or mode in ("off", "pilot") or repo in _RUNS or p.root.is_symlink()
+                or skills._root(p).is_symlink() or any((skills._root(p) / f).exists()
+                                                        for f in ("learning.json", "learned.json"))
+                or load_json(p.state, {}).get("history_seen")):
+            return {"ok": True}
+        if choice.get("fresh"):
+            return dict(ok=True, fresh=not mode and not p.state.exists())
+    count = len(skills.evidence(p))
+    sources = {} if count else research_sources.catalog(repo)
+    if not count and not sources:
+        with _LOCK:
+            if not path.exists():
+                path.parent.mkdir(exist_ok=True)
+                save_json(path, {"fresh": True})
+        return dict(ok=True, fresh=not mode and not p.state.exists())
+    _, _, model, _ = cfg.resolve_model_setting("BRIEFING_MODEL")
+    return dict(ok=True, reviewed=count, sources=sources, offer=True, model=model)
+
+
+def start(repo, model, env, *, digest="", inspect=False):
     chosen, _, label, _ = cfg.resolve_model_setting("BRIEFING_MODEL", model)
     if not chosen or not chosen.get("ok"):
         raise ValueError(f"History review model '{label}' is unavailable.")
     p = Paths(repo)
+    sources = research_sources.catalog(repo) if digest else None
+    if digest and sources.get("digest") != digest:
+        raise ValueError("The project sources changed. Reopen Project memory to review the new list.")
     with _LOCK:
-        if skills.settings(p).get("mode") not in ("inspect", "pilot"):
+        if not inspect and skills.settings(p).get("mode") not in ("inspect", "pilot"):
             raise ValueError("Apply Inspect or Pilot before learning from history.")
         if repo in _RUNS:
             raise ValueError("A history review is already running for this project.")
@@ -307,7 +381,11 @@ def start(repo, model, env):
         if any((root / name).is_symlink() for name in
                ("learning.json", "learning.tmp", "learned.json", "learned.tmp")):
             raise ValueError("Unexpected link in memory storage")
-        job = HistoryPass(repo, chosen, env)
+        if inspect:
+            if (root / "learned.json").exists() or (root / "learning.json").exists():
+                raise ValueError("This project already has a history review. Open Project memory for details.")
+            skills.configure(repo, {"op": "inspect"})
+        job = HistoryPass(repo, chosen, env, sources)
         job.thread.start()
         _RUNS[repo] = job
     return {"ok": True}

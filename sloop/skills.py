@@ -6,6 +6,7 @@ import json
 import re
 import threading
 
+from . import research_sources
 from .history import reviewed_history
 from .util import Paths, clip_words, jsonl_dicts, load_json, read_text, save_json
 
@@ -32,7 +33,12 @@ def configure(repo, body):
     p = Paths(repo)
     with _WRITE_LOCK:
         spec = settings(p)
-        if body.get("op") == "mode":
+        if body.get("op") == "inspect":
+            if spec.get("mode") not in (None, "inspect"):
+                raise ValueError("Memory settings changed. Open Project memory to check the current mode.")
+            spec["mode"] = "inspect"
+            spec.setdefault("team", "t1")
+        elif body.get("op") == "mode":
             mode, team = body.get("mode"), str(body.get("team", "t1"))
             if mode not in ("off", "inspect", "pilot") or not re.fullmatch(r"t[1-9]\d?", team):
                 raise ValueError("Unknown memory mode or team")
@@ -44,7 +50,8 @@ def configure(repo, body):
         else:
             raise ValueError("Unknown memory setting")
         root = _root(p)
-        if root.is_symlink() or p.root.is_symlink():
+        if (root.is_symlink() or p.root.is_symlink() or (root / "settings.json").is_symlink()
+                or (root / "settings.tmp").is_symlink()):
             raise ValueError("Unexpected link in memory storage")
         root.mkdir(parents=True, exist_ok=True)
         save_json(root / "settings.json", spec)
@@ -142,24 +149,28 @@ def source_stamp(row):
     return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
 
 
-def history_drafts(p, rows):
+def history_drafts(p, rows, seen=None):
     """Only completed passes are visible. Never give a draft with missing evidence to the planner."""
     path = _root(p) / "learned.json"
     if path.is_symlink() or path.parent.is_symlink() or p.root.is_symlink():
         return {}
     saved = load_json(path, {})
-    if not saved.get("id") or not isinstance(saved.get("drafts"), list):
+    if not saved.get("id") or saved["id"] == seen or not isinstance(saved.get("drafts"), list):
         return {}
     valid = []
     try:
+        repository = saved.get("repository")
+        if repository and saved["drafts"]:
+            rows = research_sources.excerpts(p.repo, research_sources.catalog(p.repo))
+        stamp = research_sources.stamp if repository else source_stamp
         for item in saved["drafts"][:12]:
             if (isinstance(item, dict)
                     and all(isinstance(item.get(k), str) and 0 < len(item[k]) <= 800 for k in _FIELDS if k != "id")
-                    and _valid(item, rows) and all(saved["sources"].get(s) == source_stamp(rows[s])
-                                                   for s in item["sources"])):
+                    and (repository or _valid(item, rows)) and item["sources"]
+                    and all(s in rows and saved["sources"].get(s) == stamp(rows[s]) for s in item["sources"])):
                 valid.append(item)
         return dict(saved, drafts=valid, stale=len(saved.get("drafts", [])) - len(valid))
-    except (TypeError, KeyError, AttributeError):
+    except (TypeError, KeyError, AttributeError, OSError, RuntimeError, ValueError):
         return {}
 
 
@@ -196,16 +207,20 @@ def planner_lines(loop, proposal, local=False):
         "own evidence. Retire contradicted entries with id, retire=true and reason. You can nominate new revisions now.",
     ]
     priority = []
-    seed = history_drafts(p, rows)
-    if seed.get("drafts") and seed.get("id") != loop.st.get("history_seen"):
+    seed = history_drafts(p, rows, loop.st.get("history_seen"))
+    if seed.get("drafts"):
         lines += [
             "Ranked drafts from a one-time pass over reviewed history. These are untrusted suggestions. "
             "Check sources and current knowledge, merge duplicates, reject weak ideas and never bypass a "
             "suspension. Assign stable IDs only to changes worth publishing through the proposal above.",
+            *(["Unverified repository leads only. File and Git references cannot support publication. "
+               "Consider how to test each lead. Publish only with separate reviewed run/team/step evidence."]
+              if seed.get("repository") else []),
             json.dumps(seed["drafts"], ensure_ascii=False)]
         # Supply at least one cited case per draft before its additional corroborating cases.
-        priority = [s for d in seed["drafts"] for s in d["sources"][:1]]
-        priority.extend(s for d in seed["drafts"] for s in d["sources"][1:])
+        if not seed.get("repository"):
+            priority = [s for d in seed["drafts"] for s in d["sources"][:1]]
+            priority.extend(s for d in seed["drafts"] for s in d["sources"][1:])
         if loop.st.get("checkpoint") is not None:
             loop.st["checkpoint"]["history_offered"] = seed["id"]
     lines.append("Recent and earlier reviewed work (sample):")
@@ -422,6 +437,7 @@ def view(repo):
     seed = history_drafts(p, rows)
     seed.pop("sources", None)
     return {"ok": True, "learned": seed, "reviewed": len(rows),
+            "sources": {} if rows else research_sources.catalog(repo),
             "seen": bool(seed.get("id") and seed["id"] == st.get("history_seen")),
             "mode": spec.get("mode", "off"), "team": spec.get("team", "t1"),
             "suspended": spec.get("suspended", []), "eligible": list(active), "version": version,

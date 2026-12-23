@@ -86,6 +86,8 @@ herdr is young and changes often, so Sloop keeps track of which version it works
 
 **Add a project** in the sidebar and pick a folder, usually a git repo. The sidebar shows whether each project's loop is running, paused, stopped or waiting for you. The « button folds the sidebar into a narrow strip that still counts the requests waiting for you. The × beside a project closes it: nothing in its folder changes, and it moves to *Recently closed* at the bottom of the list, where one click opens it again. Closing a project whose run is going first stops the run after its agents' current turns, as *Stop* does.
 
+When you open an existing project, including after upgrading Sloop, look for **Learn from previous research?** in Command Center. Sloop checks for available history locally. Choosing **Learn from history** starts a background review in Inspect mode. **Remind me later** defers the invitation until you open the project again after 24 hours. **Skip** dismisses it for this project. You can still run a review from [Project memory](#project-memory).
+
 A project with no run yet shows two steps in **Command Center**:
 1. **Set up your scientific objective and milestones.** You can draft them with a model, import your own planning documents, or write them yourself. See [Setting up the record](#setting-up-the-record).
 2. **Start the run.** Everything here is optional: extra reference files, a starting note for the planner, whether to work on a new `loop/…` branch (on by default), how often to checkpoint, and a prefix for the agents' names in herdr.
@@ -249,11 +251,17 @@ A read-only chat, opened with **Advisor** at the right of the tabs, for understa
 
 Open **Search → Project memory** to manage reusable methods and warnings for the selected project. Search works independently of this feature.
 
-- **Off** is the default. Sloop keeps existing lessons and stops offering or learning new ones.
+- **Off** keeps existing lessons and stops offering or learning new ones. Existing projects keep their saved mode. Projects without a setting start Off.
+- For a **new project** with no earlier research, the first launch form preselects **Learn from completed reviews**. Leave it checked to start in Inspect mode and learn during ordinary checkpoints, or clear it to stay Off. No historical review runs.
 - **Inspect** lets the planner propose up to 12 entries from reviewed experience at full research checkpoints. Check the evidence, assumptions and exceptions after a checkpoint or two. Try several historical questions, including one where a familiar method would be misleading.
 - **Pilot** also offers selected advice on the chosen team’s first coder card for a new directive. The planner can publish and nominate a lesson in the same checkpoint. The limit is two strategies and one warning within 250 words. The coder can ignore them. Independent reviewers and swarm explorers receive no automatic recommendations.
 
-**Learn from history** runs once when you click it. Apply **Inspect**, choose a model or keep the Project Brief model, then start the review. Sloop automatically looks in the archives for missing objections. It sends bounded excerpts from every eligible reviewed step and linked experiment to the selected model in batches, followed by additional calls to consolidate the lessons. Large projects can use many calls. Raw terminal sessions, chat and `loop.log` are excluded.
+**Learn from history** runs once when you click it. The Command Center invitation uses the Project Brief model. To choose another model, open Project memory, apply **Inspect**, and select the model and effort before starting. The review uses multiple model calls.
+
+- **With Sloop history**, the review automatically looks in archives for missing objections. It sends bounded excerpts from every eligible reviewed step and linked experiment to the model in batches, then compares candidate lessons with existing project knowledge. Sloop excludes terminal sessions, chat and `loop.log`.
+- **Without reviewed steps**, expand **Sources** before accepting. Sloop selects up to 48 documents, reports and experiment logs and up to 40 recent Git commit subjects. It sends short excerpts to the model. Check the list for confidential material. These ideas are labeled **unverified**. The planner needs independent Sloop review evidence before it can publish one.
+
+The completed count updates at the end of each batch. While a call is running, the dialog shows the current batch, its size, elapsed time and timeout.
 
 You can close the dialog or keep researching. **Cancel review** or quitting the app interrupts the pass. **Resume review** reuses completed batches when the inputs and model still match. **History review** shows coverage, missing evidence and up to 12 ranked drafts. At the next full research checkpoint the planner can check, merge, publish or discard them. A stopped loop can run the history review now and consider drafts after it resumes. Completing a review never switches on Pilot.
 

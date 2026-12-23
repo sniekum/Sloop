@@ -233,6 +233,64 @@ function memoryMode() {
     : mode === "inspect" ? "Review a checkpoint or two before offering lessons to a coder."
       : "Learning and delivery stop. Existing lessons stay available here.";
 }
+let inviteRepo = null, firstRunInspect = false;
+function historyFiles(sources) {
+  if (!sources?.digest) return "";
+  const parts = [];
+  if (sources.files.length) parts.push(plural(sources.files.length, "file"));
+  if (sources.commits) parts.push(plural(sources.commits, "recent commit subject"));
+  return `<details><summary>Sources · ${esc(parts.join(" and "))}</summary>
+    <p class="hint">Sloop sends short excerpts from these files and recent Git commit subjects. Suggestions need independent evidence before publication.</p>
+    <ul class="history-files">${sources.files.map(f => `<li>${esc(f)}</li>`).join("")}</ul></details>`;
+}
+function historyInvitation() {
+  if (SNAP) return;
+  const box = $("#learn-invite"), repo = SEL;
+  const updateFresh = () => {
+    const field = $("#new-inspect-field");
+    if (field) field.hidden = !firstRunInspect;
+  };
+  if (inviteRepo === repo) return updateFresh();
+  inviteRepo = repo;
+  firstRunInspect = false;
+  box.hidden = true;
+  box.replaceChildren();
+  post("/api/skills/invite", {repo, op: "check"}).then(data => {
+    if (SEL !== repo || repo !== inviteRepo || !data?.ok) return;
+    firstRunInspect = !!data.fresh;
+    updateFresh();
+    if (!data.offer) return;
+    const intro = data.reviewed ? `Sloop found ${plural(data.reviewed, "reviewed step")}. It can recover archived objections and look for reusable methods and mistakes.`
+      : "Sloop can look for reusable methods and mistakes in earlier project work. These suggestions start out unverified.";
+    box.innerHTML = `<h2 id="learn-invite-title">Learn from previous research?</h2>
+      <p>${esc(intro)}</p>${historyFiles(data.sources)}
+      <p class="hint">Uses multiple calls to ${esc(data.model)} in the background. Inspect mode lets the planner review suggestions without sending advice to coders.</p>
+      <div class="row"><button type="button" class="primary" data-history="start">Learn from history</button>
+      <button type="button" class="quiet" data-history="later">Remind me later</button>
+      <button type="button" class="quiet" data-history="skip">Skip</button></div>
+      <div class="busy err" role="status"></div>`;
+    box.hidden = false;
+    box.onclick = async e => {
+      const op = e.target.closest("[data-history]")?.dataset.history;
+      if (!op || repo !== SEL) return;
+      const start = op === "start";
+      box.querySelectorAll("button").forEach(b => b.disabled = true);
+      try {
+        const result = await post(start ? "/api/skills/learn" : "/api/skills/invite",
+          {repo, op, inspect: start, digest: data.sources.digest});
+        if (repo !== SEL) return;
+        if (!result?.ok) throw Error(result?.msg || "Could not save the choice.");
+        box.hidden = true;
+        if (start) return showMemory();
+        toast(op === "later" ? "Sloop will ask again in a day." : "You can still start a review in Project memory.");
+      } catch (err) {
+        if (repo !== SEL) return;
+        box.querySelector(".err").textContent = err.message;
+        box.querySelectorAll("button").forEach(b => b.disabled = false);
+      }
+    };
+  }).catch(() => { if (inviteRepo === repo) inviteRepo = null; });
+}
 let learnTimer = null, learnSerial = 0;
 function historyPanel(data) {
   clearTimeout(learnTimer);
@@ -240,15 +298,18 @@ function historyPanel(data) {
   const btn = $("#learn-run"), note = $("#learn-status");
   const job = data.learning, seed = data.learned, active = data.mode !== "off";
   const retry = ["stopped", "error"].includes(job.phase);
-  const enabled = active && data.reviewed > 0;
+  const enabled = active && (data.reviewed > 0 || !!data.sources?.digest);
+  $("#learn-files").innerHTML = job.busy ? "" : historyFiles(data.sources);
+  if (job.phase || seed.id) $("#learn-invite").hidden = true;
   const current = () => serial === learnSerial && SEL === repo && $("#memory-dlg").open;
   const hint = seed.id && seed.drafts.length
     ? data.seen ? "Sent to the planner. Only accepted lessons appear below."
       : active ? "Waiting for the next full research checkpoint." : "Apply Inspect to send drafts to the planner."
     : "";
   $("#learn-drafts").innerHTML = !seed.id ? "" : `<details>
-    <summary>History review · ${esc(plural(seed.reviewed, "step"))} · ${plural(seed.drafts.length, "draft")}</summary>
+    <summary>History review · ${esc(plural(seed.reviewed, seed.repository ? "source" : "step"))} · ${plural(seed.drafts.length, "draft")}</summary>
     <p class="hint">${esc(seed.model)} · ${esc(new Date(seed.finished * 1000).toLocaleString())}</p>
+    ${seed.repository ? "<p>Unverified suggestions from project files and Git history. Publication requires evidence from reviewed steps.</p>" : ""}
     ${seed.missing ? `<p>Missing objection text for ${esc(plural(seed.missing, "review"))}. Verdicts alone cannot support a warning.</p>` : ""}
     ${seed.missing_results ? `<p>Missing or ambiguous records for ${esc(plural(seed.missing_results, "result ID"))}.</p>` : ""}
     ${seed.rejected ? `<p>${esc(plural(seed.rejected, "suggestion"))} lacked sufficient evidence.</p>` : ""}
@@ -263,9 +324,15 @@ function historyPanel(data) {
   btn.disabled = job.busy ? job.stopping : !enabled;
   btn.textContent = job.busy ? "Cancel review" : retry ? "Resume review" : seed.id ? "Review history again" : "Learn from history";
   const progress = j => {
-    const stage = j.stopping ? "Stopping…" : j.phase === "archives" ? "Recovering archived reviews…"
-      : j.phase === "ranking" ? "Comparing lessons with earlier work…" : `Reviewed ${j.done} of ${plural(j.total, "step")}…`;
-    note.textContent = `${stage} · ${j.model || job.model}`;
+    const elapsed = fmtProgElapsed(j.call_started);
+    const unit = j.repository ? "source" : "step";
+    const stage = j.stopping ? "Stopping…" : j.phase === "archives"
+      ? j.repository ? "Reading project sources…" : "Recovering archived reviews…"
+      : j.phase === "ranking" ? "Comparing and ranking lessons…"
+      : j.batch ? `Batch ${j.batch} of ${j.batches} · Reviewing ${plural(j.batch_size, unit)}` : "Preparing batches…";
+    const timing = !j.stopping && elapsed ? ` · ${elapsed} elapsed (limit ${Math.ceil(j.timeout / 60)} min per call)` : "";
+    const total = j.total ? ` · ${j.done} of ${plural(j.total, unit)} complete` : "";
+    note.textContent = `${stage}${timing}${total} · ${j.model || job.model}`;
   };
   async function poll() {
     if (!current()) return;
@@ -283,9 +350,10 @@ function historyPanel(data) {
     learnTimer = setTimeout(poll, 800);
   } else {
     const info = !active ? "Apply Inspect to learn from past work without sending advice to coders."
-      : !data.reviewed ? "Available after the first reviewed step."
+      : !enabled ? "Available after the first reviewed step."
       : retry ? (job.error || "Review stopped.") + " Matching batches will be reused."
       : seed.id ? hint || "No new drafts to send to the planner."
+      : data.sources?.digest ? "Review project sources for unverified ideas. This uses multiple model calls."
       : `Review ${plural(data.reviewed, "step")} and recover archived objections. This uses multiple model calls.`;
     note.textContent = info;
   }
@@ -294,7 +362,7 @@ function historyPanel(data) {
     btn.disabled = true;
     const model = $("#learn-model .mpick")?.dataset.mpickVal || "";
     try {
-      const result = await post("/api/skills/learn", {repo, op: job.busy ? "stop" : "start", model});
+      const result = await post("/api/skills/learn", {repo, op: job.busy ? "stop" : "start", model, digest: data.sources?.digest});
       if (!current()) return;
       if (result?.ok) return showMemory(true);
       note.textContent = result?.msg || "Could not update history review.";
@@ -341,6 +409,11 @@ async function updateMemory(fields) {
   if (!memoryRepo || memoryRepo !== SEL) return;
   const result = await post("/api/skills", {repo: SEL, ...fields});
   if (!result?.ok) return toast(result?.msg || "Could not update project memory.");
+  if (fields.op === "mode") {
+    firstRunInspect = false;
+    if ($("#new-inspect-field")) $("#new-inspect-field").hidden = true;
+    if (fields.mode !== "inspect") $("#learn-invite").hidden = true;
+  }
   await showMemory(true);
   $("#memory-note").textContent = "Saved for this project. Changes apply to future advice.";
 }
@@ -849,7 +922,7 @@ async function closeProject(path) {   // off the list and onto Recently closed; 
       body: "<p>The agents finish what they're doing, then the run stops. They stay up in herdr, and nothing in the folder changes. The project moves to <strong>Recently closed</strong> at the bottom of the list, where one click opens it again, ready to resume.</p>"})) return;
   const r = await post("/api/projects/remove", {path});
   if (!r.ok) return tell("Couldn't close it", `<p>${esc(r.msg)}</p>`);
-  if (SEL === path) SEL = null;
+  if (SEL === path) { SEL = null; inviteRepo = null; }
   refreshAll();
 }
 async function addProject() {
@@ -960,6 +1033,7 @@ function renderProject() {
   setHtml($("#banners"), banners.join(""));
   $("#dash").hidden = !ST.running; $("#start").hidden = ST.running || !!SNAP;   // a snapshot shows the brief and the feed
   if (ST.running) { startSig = ""; renderDash(ST.state); } else { $("#requests").hidden = true; $("#reqs").innerHTML = ""; if (!SNAP) renderStart(ST.setup); }
+  historyInvitation();
   if (VIEW === "agents") renderAgents();
   if (VIEW === "explorer" && xpRepo !== SEL) loadExplorer(true);
   if (VIEW === "slides") { if (slRepo !== SEL) loadSlides(true); else if (SL) renderSlides(); }

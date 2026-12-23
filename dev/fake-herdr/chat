@@ -60,6 +60,11 @@ if prompt.startswith("# Project memory history review (read-only)"):
         time.sleep(60 if (fd / "slow-history").exists() else 0.5)
         lessons = []
         for e in payload["items"]:
+            if e.get("excerpt"):
+                lessons.append(dict(type="warning", scope="project", trigger="Check control matching",
+                                    action="Compare doses", exception="No rival", reason="Report suggests a mismatch",
+                                    sources=[e["source"]]))
+                break
             if e.get("objections") and e.get("workstream"):
                 lessons.append(dict(type="warning", scope=e["workstream"], trigger="Before a matched control",
                                     action="Check the baseline", exception="No rival", reason="Reviewer objection",

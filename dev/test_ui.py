@@ -213,6 +213,13 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.click(f'button.proj[data-proj="{toy}"]')
         pg.wait_for_selector(QSEL, timeout=30000)
         pg.wait_for_timeout(800)
+        if pg.locator("#learn-invite").count():
+            pg.wait_for_selector("#learn-invite")
+            check("reviewed step" in pg.inner_text("#learn-invite") and
+                  not (toy / ".herdr-loop" / "skills" / "learning.json").exists(),
+                  "An existing Sloop project gets a history invitation without running a model")
+            pg.click("#learn-invite [data-history=later]")
+            pg.wait_for_selector("#learn-invite", state="hidden")
         pg.screenshot(path=str(out / "overview.png"))
         check(pg.locator("#tab-overview").inner_text() == "Command Center"
               and pg.locator("#tab-slides").inner_text() == "Overview Slides"
@@ -339,6 +346,8 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             render_checks(pg, out)
         else:
             print("  (this version has no content renderer; skipped its checks)")
+        if pg.locator("#learn-invite").count():
+            history_invitation_checks(pg, app, out)
         if pg.locator("#recent").count():
             close_checks(pg, app, toy, fresh, out)   # last: it stops the toy's run
         check(not errors, "no errors in the page" + (": " + " | ".join(errors[:5]) if errors else ""))
@@ -347,6 +356,31 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         check(not rest, "no failed requests" + (": " + " | ".join(rest[:6]) if rest else ""))
         check(not outside, "the page never contacts anything but the app" + (": " + " | ".join(outside[:4]) if outside else ""))
         b.close()
+
+
+def history_invitation_checks(pg, app, out):
+    prior = app.tmp / "p" / "prior"
+    make_repo(prior, {"reports/trial.md": "One dose was unmatched.", "results/metrics.json": '{"n":3}',
+                      "docs/sealed-results.md": "unavailable"})
+    prior = Path(app.post("/api/projects/add", {"path": str(prior)})["path"])
+    pg.evaluate("() => refreshAll()")
+    pg.click(f'button.proj[data-proj="{prior}"]')
+    pg.click("#tab-overview")
+    pg.wait_for_selector("#learn-invite")
+    pg.click("#learn-invite summary")
+    text = pg.inner_text("#learn-invite")
+    check("trial.md" in text and "metrics.json" in text and "sealed" not in text and
+          not (prior / ".herdr-loop" / "skills").exists(), "Import previews eligible project sources before consent")
+    pg.screenshot(path=str(out / "history-invitation.png"))
+    pg.click("#learn-invite [data-history=start]")
+    pg.wait_for_selector("#learn-drafts > details > summary", timeout=15000)
+    pg.click("#learn-drafts > details > summary")
+    check(pg.input_value("#memory-mode") == "inspect" and "Unverified" in pg.inner_text("#learn-drafts")
+          and "Check control matching" in pg.inner_text("#learn-drafts")
+          and "No published" in pg.inner_text("#memory-bank"), "Import starts Inspect with unverified drafts only")
+    pg.click("#memory-dlg button[value=close]")
+    check(pg.is_hidden("#learn-invite") and not app.post("/api/skills/invite",
+          {"repo": str(prior), "op": "check"}).get("offer"), "Processed projects keep their choices")
 
 
 def close_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
@@ -2085,7 +2119,9 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     slow = app.tmp / "f" / "slow-history"
     slow.touch()
     pg.click("#learn-run")
-    pg.wait_for_function("() => document.querySelector('#learn-run').textContent === 'Cancel review'")
+    pg.wait_for_function("() => document.querySelector('#learn-status').textContent.includes('Batch 1 of')")
+    check("Reviewing" in pg.inner_text("#learn-status") and "0 of" in pg.inner_text("#learn-status"),
+          "The active batch is visible even before the first step count changes")
     pg.click("#learn-run")
     pg.wait_for_function("() => document.querySelector('#learn-run').textContent === 'Resume review'", timeout=10000)
     slow.unlink()

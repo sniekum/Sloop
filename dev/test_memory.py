@@ -223,6 +223,97 @@ class SkillTests(unittest.TestCase):
             job.run()
         return learning.status(self.p.repo)
 
+    def test_first_open_and_upgrade(self):
+        repo = self.p.repo
+        state = repo.parent / "app-state"
+        state.mkdir()
+        with patch.object(learning, "state_dir", return_value=state), \
+                patch.object(cfg, "resolve_model_setting", return_value=(None, "", "Brief", [])), \
+                patch.object(learning.briefing, "run_readonly") as model:
+            self.mode("inspect")
+            offered = learning.invitation(repo)
+            self.assertEqual((offered["reviewed"], offered["model"]), (3, "Brief"))
+            learning.invitation(repo, "later")
+            self.assertNotIn("offer", learning.invitation(repo))
+            with patch.object(learning.time, "time", return_value=time.time() + 86401):
+                self.assertTrue(learning.invitation(repo)["offer"])
+            learning.invitation(repo, "skip")
+            self.assertNotIn("offer", learning.invitation(repo))
+            self.assertEqual(skills.settings(self.p)["mode"], "inspect")
+            self.assertFalse(model.called)
+            fresh = repo.parent / "fresh"
+            fresh.mkdir()
+            (fresh / "README.md").write_text("New project")
+            self.assertTrue(learning.invitation(fresh)["fresh"])
+            self.assertFalse((fresh / cfg.LOOP).exists())
+
+    def test_invitation_preserves_choices_and_handles_model_failure(self):
+        repo = self.p.repo
+        with patch.object(cfg, "resolve_model_setting", return_value=(None, "", "absent", [])):
+            with self.assertRaises(ValueError):
+                learning.start(repo, "", {}, inspect=True)
+        self.assertFalse(skills.settings(self.p))
+        for mode in ("off", "pilot"):
+            self.mode(mode)
+            self.assertNotIn("offer", learning.invitation(repo))
+            with self.assertRaises(ValueError):
+                skills.configure(repo, {"op": "inspect"})
+            self.assertEqual(skills.settings(self.p)["mode"], mode)
+
+    def test_import_without_sloop_candidate_only(self):
+        repo = self.p.repo
+        self.p.feed.unlink()
+        docs = repo / "docs"
+        docs.mkdir()
+        (docs / "report.md").write_text("test methods first")
+        (docs / "private-notes.md").write_text("never send")
+        (docs / "unrelated.md").symlink_to(docs / "private-notes.md")
+        (repo / "experiments").mkdir()
+        (repo / "experiments" / "metrics.jsonl").write_text('{"paired": 1}')
+        (repo / "experiments" / "terminal.log").write_text("never send")
+        state = repo.parent / "app-state"
+        state.mkdir()
+        chosen = dict(name="Fake", kind="codex", spec="codex", args=[], ok=True)
+        calls = []
+
+        def model(chosen, cmd, cwd, **kw):
+            calls.append(cmd[-1])
+            lesson = dict(self.warning, scope="project", sources=["file:docs/report.md"])
+            return json.dumps({"lessons": [lesson]}), ""
+
+        with patch.object(learning, "state_dir", return_value=state), \
+                patch.object(cfg, "resolve_model_setting", return_value=(chosen, "", "Fake", [])), \
+                patch.object(learning.briefing, "run_readonly", side_effect=model):
+            source = learning.invitation(repo)["sources"]
+            self.assertFalse(calls)
+            self.assertEqual(set(source["files"]), {"docs/report.md", "experiments/metrics.jsonl"})
+            (docs / "review.md").write_text("late source")
+            with self.assertRaises(ValueError):
+                learning.start(repo, "", {}, inspect=True, digest=source["digest"])
+            self.assertFalse(skills.settings(self.p))
+            source = learning.invitation(repo)["sources"]
+            learning.start(repo, "", {}, inspect=True, digest=source["digest"])
+            end = time.monotonic() + 3
+            while learning.status(repo)["busy"] and time.monotonic() < end:
+                time.sleep(.01)
+            self.assertEqual(learning.status(repo)["phase"], "complete")
+            self.assertNotIn("offer", learning.invitation(repo))
+        self.assertIn("paired", calls[0])
+        self.assertIn("git:", calls[0])
+        self.assertNotIn("never send", " ".join(calls))
+        view = skills.view(repo)
+        self.assertTrue(view["learned"]["repository"])
+        self.assertEqual(view["mode"], "inspect")
+        self.assertFalse(view["entries"])
+        self.loop.st["checkpoint"] = {"id": 1, "reason": "scheduled"}
+        card = self.loop.planner_card(1, False)
+        self.assertIn("Unverified repository leads", card)
+        self.assertIn("Verify nuisance", card)
+        self.apply(1, [dict(self.warning, sources=["file:docs/report.md"])])
+        self.assertFalse(skills.view(repo)["entries"])
+        (docs / "report.md").write_text("changed evidence")
+        self.assertEqual(skills.view(repo)["learned"]["stale"], 1)
+
     def test_history_review_archive_to_planner(self):
         self.mode("inspect")
         loop = self.loop
@@ -371,7 +462,10 @@ class SkillTests(unittest.TestCase):
             self.mode("inspect")
             learning.start(repo, "", {})
             self.assertTrue(began.wait(3))
-            self.assertTrue(learning.status(repo)["busy"])
+            info = learning.status(repo)
+            self.assertTrue(info["busy"])
+            self.assertEqual((info["batch"], info["batches"], info["batch_size"], info["done"]), (1, 1, 3, 0))
+            self.assertTrue(info["call_started"])
             with self.assertRaises(ValueError):
                 learning.start(repo, "", {})
             for th in learning.stop(repo):

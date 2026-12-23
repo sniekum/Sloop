@@ -559,6 +559,9 @@ def start_run(repo: Path, body: dict) -> dict:
             every = 0
         if every > 0:
             cmd += ["--checkpoint-every", str(every)]
+        if mode == "new" and body.get("inspect") is True and not (repo / H.LOOP / "state.json").exists():
+            from sloop.skills import configure
+            configure(repo, {"op": "inspect"})
         out = run_out(repo)
         if out.exists() and out.stat().st_size > 2_000_000:
             out.replace(out.with_suffix(".out.1"))
@@ -1529,13 +1532,17 @@ def make_handler(conf: dict):
                     if body.get("op") == "mode" and body.get("mode") == "off":
                         learning.stop(repo)
                     return self._json(result)
+                if path == "/api/skills/invite":
+                    return self._json(learning.invitation(repo, body.get("op")))
                 if path == "/api/skills/learn":
                     if body.get("op") == "stop":
                         learning.stop(repo)
                         return self._json({"ok": True})
                     if body.get("op") != "start" or APP_SHUTTING_DOWN.is_set():
                         raise ValueError("Cannot start history review.")
-                    return self._json(learning.start(repo, str(body.get("model") or ""), child_env()))
+                    return self._json(learning.start(repo, str(body.get("model") or ""), child_env(),
+                                                     digest=body.get("digest") or "",
+                                                     inspect=body.get("inspect") is True))
                 if path == "/api/history/import":
                     from sloop.history import import_reviews
                     return self._json(import_reviews(repo))
