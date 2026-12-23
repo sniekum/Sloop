@@ -63,6 +63,7 @@ AGENT_ARGS = {
 # ]
 
 MAX_TEAMS = 3            # most workstreams the planner may run in parallel (1 turns parallelism off)
+# AUTONOMY_MODE = "high" # "high" (use best judgment; check in only on major strategic turns/re-scoping or hard blockers) or "standard"
 CHECKPOINT_EVERY = 5     # steps per team between scheduled checkpoints
 
 # Optional Swarm Exploration (inside a team: K isolated explorer coders + shared comparative Bug & Science reviewers).

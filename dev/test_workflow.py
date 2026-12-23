@@ -71,6 +71,23 @@ class WorkflowProtocolTests(unittest.TestCase):
             card = loop.coder_card("t1", 1, fresh=False)
             self.assertIn("2–4 cheap, related trials/controls", card)
             self.assertIn("## Handoff", card)
+            self.assertEqual(cfg.AUTONOMY_MODE, "high")
+            self.assertEqual(cfg._coerce_setting("AUTONOMY_MODE", "standard"), "standard")
+            with self.assertRaises(ValueError):
+                cfg._coerce_setting("AUTONOMY_MODE", "bogus")
+            self.assertIn("Autonomy mode: high", proto)
+            self.assertIn("Default to autonomous judgment", proto)
+            self.assertIn("Act on your recommendation", proto)
+            self.assertIn("rare — only for hard external blockers", card)
+            loop.st["checkpoint"] = {"id": 1, "reason": "scheduled", "stage": "planner"}
+            pcard = loop.planner_card(1, fresh=False)
+            self.assertIn("High autonomy (act on your recommendation)", pcard)
+            from sloop.prompts import rules_signature
+            sig_hi = rules_signature()
+            with patch.object(cfg, "AUTONOMY_MODE", "standard"):
+                self.assertNotEqual(sig_hi, rules_signature())
+                self.assertIn("Autonomy mode: standard", protocol_text(loop))
+                self.assertNotIn("High autonomy (act on your recommendation)", loop.planner_card(1, fresh=False))
 
 
 class CompactionAccountingTests(unittest.TestCase):

@@ -310,6 +310,7 @@ const ROLE_MODEL_META = {
 };
 const SETTING_META = {
   MAX_TEAMS: ["Max parallel teams", "1–8 workstreams running in parallel worktrees"],
+  AUTONOMY_MODE: ["Autonomy & check-in frequency", "High autonomy acts on best judgment and checks in only on major strategic turns, re-scoping, or hard blockers"],
   SWARM_ALLOW_SUGGESTIONS: ["Planner may suggest swarms", "Let the planner propose a swarm via Requests when stuck or at a fork (never auto-launches without your approval)"],
   SWARM_MAX_EXPLORERS: ["Max explorers per swarm", "2–6 isolated parallel explorers exploring distinct approaches inside a team"],
   SWARM_MAX_ROUNDS: ["Max swarm rounds", "1–4 exploration rounds before forced convergence on a winner or clean stop"],
@@ -349,7 +350,7 @@ async function openSettings() {
   dlg.showModal();
   const [r, ph] = await Promise.all([
     get("/api/config").catch(() => null),
-    typeof ensureModels === "function" ? ensureModels().catch(() => null) : Promise.resolve(null),
+    typeof ensureModels === "function" ? ensureModels(true).catch(() => null) : Promise.resolve(null),
     get("/api/phone").catch(() => null),
   ]).then(([c, , p]) => [c, p]);
   if (!r || !r.values) { body.innerHTML = `<div class="hint">Couldn't load settings.</div>`; return; }

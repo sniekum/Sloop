@@ -462,7 +462,11 @@ class CardsMixin:
             "when closing a directive, approaching a context reset, or hitting a significant dead end: a brief "
             "free-form `## Handoff` (open question, decisive evidence & paths, failed approaches, next test, live job IDs)",
             *self.record_part(),
-            "only if you critically need the human: `## Question for the human` (What happened, The Crux, numbered Options with "
+            ("rare — only for hard external blockers (missing credentials/data/permissions) or truly destructive/irreversible "
+             "actions; otherwise make your best call (or escalate to the planner) and continue: `## Question for the human` "
+             if getattr(cfg, "AUTONOMY_MODE", "high") == "high" else
+             "only if you critically need the human: `## Question for the human` ")
+            + "(What happened, The Crux, numbered Options with "
             "Upside / Pre-mortem Risk / Cost / Reversibility, Where the team stands, Recommendation + 'Choose another "
             "option if…'), and end with NEEDS_HUMAN",
             "WAITING needs a `WAIT_FOR: file <path>` line just above the STATUS line (and optional `WAIT_LOG: <path>`)"
@@ -623,16 +627,22 @@ class CardsMixin:
               "- You own direction (see PLANNER in PROTOCOL.md). Weigh the reviewers' assessments as evidence; take "
               "correctness and validity problems seriously, but don't adopt their caution on direction by default. "
               "Be ambitious, and steer the teams away from minutiae.",
+              *(["- **High autonomy (act on your recommendation):** If you have a clear best-judgment next step within the "
+                 "current objective, milestones, and normal compute, execute it and report what you chose in `## For the human` "
+                 "instead of asking `PLAN: NEEDS_HUMAN`. Resolve coder–reviewer disagreements directly. Check in with the human "
+                 "only once a significant line of inquiry closes or deadlocks and broad strategic decisions or re-scoping are "
+                 "needed, or for truly costly/irreversible commitments or human-only blockers."]
+                if getattr(cfg, "AUTONOMY_MODE", "high") == "high" else []),
               "- **Delegate questions, not checklists:** frame each workstream around a scientific question, competing "
               "explanations, permitted data/compute, and what observation distinguishes them — giving the coder "
               "discretion over the route while keeping frozen protocols, acceptance criteria, and boundaries explicit.",
               f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
               "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.",
               *(["- " + _CONTINUATION_RULE] if cfg.DEFER_ROUTINE_CHECKPOINT else []),
-              *(["- **Swarm exploration (opt-in only):** Never start a swarm unprompted. If a team is stuck or at a "
-                 "genuine algorithmic fork where 2–" + str(cfg.SWARM_MAX_EXPLORERS) + " diverse parallel approaches to "
-                 "the *same* task would help, end with `PLAN: NEEDS_HUMAN` proposing a swarm (with concrete option cards "
-                 "describing the fork and shared evaluation vs. continuing single-path). If approved, add a "
+              *(["- **Swarm exploration (opt-in only):** Never start a swarm unprompted. Only if a major line of inquiry is "
+                 "genuinely deadlocked across serious attempts and 2–" + str(cfg.SWARM_MAX_EXPLORERS) + " diverse parallel "
+                 "approaches to the *same* task would break the impasse, end with `PLAN: NEEDS_HUMAN` proposing a swarm (with "
+                 "concrete option cards describing the fork and shared evaluation vs. continuing single-path). If approved, add a "
                  "`### Swarm` subsection with `Explorers:`, `Eval:`, `Held-out:`, and `Local heavy max:` (`1`..`K` or "
                  "`unlimited`, sized for the local machine specs above and the job's GPU/RAM footprint; defaults safely to `1`). "
                  "Leave approaches open for independent brainstorming. Only list methods explicitly required by the human (`- s1: <name> — <charter>`)."]
@@ -722,8 +732,8 @@ class CardsMixin:
               if self.st.get("deferred_checkpoint") else []),
             f"2. Write a short note in `{self.R(a, out)}` with `## For the human` explaining what team {tid} is "
             "taking on next (or why it should wait for the full checkpoint).",
-            "3. End the report with `PLAN: CONTINUE` (if you wrote a new directive) or `PLAN: NEEDS_HUMAN: <reason>` "
-            "or leave the directive file empty if it should wait for a global checkpoint.",
+            "3. End the report with `PLAN: CONTINUE` (if you wrote a new directive) or leave the directive file empty "
+            "if it should wait for a global checkpoint (only use `PLAN: NEEDS_HUMAN: <reason>` for a hard external blocker).",
             "",
             "Then stop and wait for your next task card.",
         ]

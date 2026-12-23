@@ -540,6 +540,52 @@ def unit(code: Path) -> None:
     check(m_con and m_con["kind"] == "claude" and m_con["spec"] == "claude:sonnet@xhigh"
           and m_con["args"][-4:] == ["--model", "sonnet", "--effort", "xhigh"] and eff_con == "Claude Sonnet (XHigh)",
           f"resolve_model_setting injects --model and --effort for Claude ({m_con})")
+    m_v55, _, eff_v55, _ = H._config.resolve_model_setting("ADVISOR_MODEL", "claude:claude-opus-5-5@xhigh")
+    check(m_v55 and m_v55["kind"] == "claude" and m_v55["spec"] == "claude:claude-opus-5-5@xhigh"
+          and m_v55["args"][-4:] == ["--model", "claude-opus-5-5", "--effort", "xhigh"]
+          and eff_v55 == "Claude Opus 5.5 (XHigh)",
+          f"resolve_model_setting resolves versioned Claude model IDs ({m_v55})")
+    with tempfile.TemporaryDirectory() as ctmp:
+        cdir = Path(ctmp) / ".claude" / "cache" / "model-catalog"
+        cdir.mkdir(parents=True)
+        (cdir / "old-cc.json").write_text(json.dumps({
+            "fetchedAt": 100, "catalog": {"config": {"models": [{"id": "claude-opus-5-4", "name": "Opus 5.4", "section": "main"}]}}
+        }))
+        (cdir / "new-cc.badges.json").write_text(json.dumps({
+            "fetchedAt": 999, "catalog": {"config": {"models": [{"id": "claude-opus-9-9", "section": "main"}]}}
+        }))
+        (cdir / "new-cc.json").write_text(json.dumps({
+            "fetchedAt": 200, "catalog": {"config": {"models": [
+                {"id": "claude-opus-5-5", "name": "Opus 5.5", "section": "main",
+                 "runtime": {"family": "opus", "effort_levels": ["low", "medium", "high", "xhigh", "max"]}},
+                {"id": "claude-opus-5-6", "name": "Opus 5.6", "section": "main",
+                 "runtime": {"family": "opus", "effort_levels": ["low", "medium", "high", "xhigh", "max"]}},
+                {"id": "claude-haiku-4-5-20251001", "name": "Haiku 4.5", "section": "overflow",
+                 "runtime": {"family": "haiku", "effort_levels": None}},
+                {"id": "claude-opus-4-6", "name": "Opus 4.6", "section": "overflow",
+                 "runtime": {"family": "opus", "effort_levels": ["low", "medium", "high", "max"]}},
+            ]}}
+        }))
+        old_home = os.environ.get("HOME")
+        os.environ["HOME"] = ctmp
+        try:
+            c_items, _, _ = H._config._discover_cli_models("claude")
+            c_vals = [x["value"] for x in c_items]
+            by_val = {x["value"]: x for x in c_items}
+            check(c_vals[:6] == ["claude:opus", "claude:sonnet", "claude:haiku", "claude:fable",
+                                 "claude:claude-opus-5-6", "claude:claude-opus-5-5"]
+                  and "claude:claude-opus-4-6" in c_vals and "claude:claude-opus-5-4" not in c_vals
+                  and "claude:claude-opus-9-9" not in c_vals
+                  and by_val["claude:claude-opus-5-5"]["label"] == "Claude Opus 5.5"
+                  and by_val["claude:claude-opus-5-6"]["label"] == "Claude Opus 5.6"
+                  and by_val["claude:claude-opus-4-6"]["efforts"] == ["max", "high", "medium", "low"]
+                  and by_val["claude:claude-haiku-4-5-20251001"]["efforts"] == [],
+                  f"_discover_cli_models reads newest Claude catalog sorted newest-first with per-model efforts ({c_vals})")
+        finally:
+            if old_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = old_home
     m_cx, _, eff_cx, _ = H._config.resolve_model_setting("ADVISOR_MODEL", "codex:gpt-6.3-astra@high")
     check(m_cx and m_cx["kind"] == "codex"
           and m_cx["args"][-4:] == ["--model", "gpt-6.3-astra", "-c", 'model_reasoning_effort="high"']

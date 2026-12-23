@@ -49,6 +49,8 @@ CHAT_MODELS = [                    # the app's chat about a project: command-lin
 ]
 CHAT_TIMEOUT_SEC = 900             # longest a chat reply may take
 MAX_TEAMS = 3                      # most workstreams the planner may run in parallel
+AUTONOMY_MODE = "high"             # "high" (act on best judgment; strategic check-ins only) or "standard"
+AUTONOMY_MODES = ("high", "standard")
 SWARM_ALLOW_SUGGESTIONS = True     # planner may suggest a swarm via Requests when stuck/at a fork (never auto-launches)
 SWARM_MAX_EXPLORERS = 3            # max isolated parallel explorers per swarm round (2-6)
 SWARM_MAX_ROUNDS = 2               # max exploration rounds before forced convergence (1-4)
@@ -294,6 +296,7 @@ EDITABLE_KEYS = (
     "SCIENCE_MODEL",
     "REPORTER_MODEL",
     "MAX_TEAMS",
+    "AUTONOMY_MODE",
     "SWARM_ALLOW_SUGGESTIONS",
     "SWARM_MAX_EXPLORERS",
     "SWARM_MAX_ROUNDS",
@@ -827,6 +830,91 @@ def _strip_model_and_effort_flags(args: list) -> list:
     return out
 
 
+_CLAUDE_FAMILY_ORDER = {"opus": 0, "sonnet": 1, "haiku": 2, "fable": 3}
+
+
+def _claude_catalog_models() -> list:
+    """Read versioned Claude models from the newest Claude Code local model-catalog cache, if present."""
+    cat_dir = Path.home() / ".claude" / "cache" / "model-catalog"
+    if not cat_dir.is_dir():
+        return []
+    best_data, best_key = None, (-1, -1.0)
+    try:
+        candidates = [f for f in cat_dir.glob("*-cc.json") if f.is_file() and not f.name.endswith(".badges.json")]
+    except OSError:
+        return []
+    for fp in candidates:
+        try:
+            mt = fp.stat().st_mtime
+            data = json.loads(fp.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        fetched = int(data.get("fetchedAt") or 0)
+        key = (fetched, mt)
+        if key > best_key:
+            best_key = key
+            best_data = data
+    if not best_data:
+        return []
+    raw = ((best_data.get("catalog") or {}).get("config") or {}).get("models") or []
+    return [m for m in raw if isinstance(m, dict) and isinstance(m.get("id"), str)]
+
+
+def _claude_model_sort_key(m: dict) -> tuple:
+    slug = str(m.get("id") or "").strip().lower()
+    sec_rank = 0 if str(m.get("section") or "").strip().lower() == "main" else 1
+    fam = str((m.get("runtime") or {}).get("family") or "").strip().lower()
+    if not fam:
+        fm = re.match(r"^claude-([a-z]+)-", slug)
+        fam = fm.group(1) if fm else ""
+    fam_rank = _CLAUDE_FAMILY_ORDER.get(fam, 9)
+    vm = re.match(r"^claude-[a-z]+-(\d+)(?:-(\d+))?(?:-\d{6,})?$", slug)
+    maj = int(vm.group(1)) if vm else 0
+    minor = int(vm.group(2)) if (vm and vm.group(2) is not None) else 0
+    return (sec_rank, fam_rank, -maj, -minor, slug)
+
+
+def _claude_model_efforts(m: dict) -> list:
+    rt = m.get("runtime") if isinstance(m.get("runtime"), dict) else {}
+    if "effort_levels" in rt:
+        lvls = rt.get("effort_levels")
+        if isinstance(lvls, list):
+            return _sort_efforts(lvls)
+        if lvls is None:
+            th = m.get("thinking") if isinstance(m.get("thinking"), dict) else {}
+            if th.get("type") == "effort" and isinstance(th.get("effort_options"), list):
+                return _sort_efforts([o.get("id") for o in th["effort_options"] if isinstance(o, dict)])
+            return []
+    th = m.get("thinking") if isinstance(m.get("thinking"), dict) else {}
+    if th.get("type") == "effort" and isinstance(th.get("effort_options"), list):
+        return _sort_efforts([o.get("id") for o in th["effort_options"] if isinstance(o, dict)])
+    return list(_CLAUDE_EFFORTS)
+
+
+def _model_cache_stamp() -> tuple:
+    """Cheap stat stamp of local CLI model-catalog caches so new model releases appear immediately."""
+    def _sig(p: Path) -> str:
+        try:
+            st = p.stat()
+            return f"{int(st.st_mtime_ns)}:{st.st_size}"
+        except OSError:
+            return ""
+    home = Path.home()
+    cat_dir = home / ".claude" / "cache" / "model-catalog"
+    cc_sig = ""
+    if cat_dir.is_dir():
+        try:
+            files = [f for f in cat_dir.glob("*-cc.json") if f.is_file() and not f.name.endswith(".badges.json")]
+            if files:
+                newest = max(files, key=lambda f: f.stat().st_mtime_ns)
+                cc_sig = f"{newest.name}:{_sig(newest)}"
+        except OSError:
+            pass
+    return (_sig(home / ".codex" / "models_cache.json"), _sig(home / ".claude" / "settings.json"), cc_sig)
+
+
 def _format_claude_model(mid: str) -> str:
     s = str(mid or "").strip()
     low = s.lower()
@@ -944,6 +1032,25 @@ def _discover_cli_models(kind: str) -> tuple:
                 "efforts": list(_CLAUDE_EFFORTS),
                 "default_effort": "",
             })
+        for m in sorted(_claude_catalog_models(), key=_claude_model_sort_key):
+            slug = str(m.get("id") or "").strip()
+            if not slug or slug in seen or not _MODEL_ID_RE.match(slug):
+                continue
+            seen.add(slug)
+            raw_name = str(m.get("name") or "").strip()
+            if raw_name:
+                label = raw_name if raw_name.lower().startswith("claude ") else f"Claude {raw_name}"
+            else:
+                label = _format_claude_model(slug)
+            extra_labels[slug] = label
+            items.append({
+                "value": f"claude:{slug}",
+                "label": label,
+                "model": slug,
+                "kind": "claude",
+                "efforts": _claude_model_efforts(m),
+                "default_effort": "",
+            })
         try:
             sf = Path.home() / ".claude" / "settings.json"
             if sf.is_file():
@@ -972,6 +1079,7 @@ def model_catalog(force: bool = False) -> dict:
         os.environ.get("PATH", ""),
         str(Path.home()),
         tuple((str(m.get("kind") or ""), str(m.get("name") or "")) for m in chat_models),
+        _model_cache_stamp(),
     )
     now = time.time()
     with _MODEL_CAT_LOCK:
@@ -1091,6 +1199,10 @@ def editable_config(path: str = None) -> dict:
         },
         "preflight": {k: pf[k] for k in ("ok", "installed_clis", "missing", "fallbacks", "message", "fallback_note")},
         "choices": {
+            "AUTONOMY_MODE": [
+                {"value": "high", "label": "High autonomy — strategic check-ins only (recommended)", "ok": True},
+                {"value": "standard", "label": "Standard — check in on ambiguities & moderate forks", "ok": True},
+            ],
             "SWARM_EXPLORER_MODELS": [
                 {"value": "diverse_frontier", "label": "Diverse frontier models (recommended)", "ok": True},
                 {"value": "same", "label": "Same model (Coder on all explorers)", "ok": True},
@@ -1434,6 +1546,11 @@ def _coerce_setting(key: str, val):
         return items
     if isinstance(default, str):
         s = str(val or "").strip()
+        if key == "AUTONOMY_MODE":
+            low = s.lower()
+            if low not in AUTONOMY_MODES:
+                raise ValueError(f"{key} must be one of: {', '.join(AUTONOMY_MODES)}")
+            return low
         if key == "SWARM_EXPLORER_MODELS":
             low = s.lower()
             if low not in SWARM_MODEL_STRATEGIES:
@@ -1525,7 +1642,7 @@ MARKER_HINTS = {
     "OK": "no MUST FIX", "CHANGES": "at least one MUST FIX",
     "OFF_TRACK": "drifting from the directive or the objective, or going in circles: calls an early checkpoint",
     "COMPLETE": "the scientific objective is met: ends the loop",
-    "NEEDS_HUMAN": "only if you critically need the human; write a 'Question for the human' section",
+    "NEEDS_HUMAN": "rare — only for hard access/credential blockers, destructive/irreversible actions, or (planner) broad strategic re-scoping after a major line of inquiry closes; otherwise decide and continue",
     "CANDIDATE_READY": "finished exploring your assigned approach and wrote CANDIDATE.md with honest dev metrics",
     "ABANDONED": "approach proved infeasible or a dead end; explain why clearly in CANDIDATE.md",
     "REVIEWED": "finished comparing all swarm candidates side-by-side",
