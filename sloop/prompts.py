@@ -140,6 +140,7 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 {r['everyone']}
 - The **last line** of the file you write must be exactly one of the marker lines your task card lists.
 - When you use **NEEDS_HUMAN**, write a `## Question for the human` section (see below).
+- For a question confined to one team, a coder or step reviewer may put `QUESTION_SCOPE: TEAM` immediately above the final `STATUS: NEEDS_HUMAN` or `VERDICT: NEEDS_HUMAN` line. This may let other teams keep working. Omit it for permissions, shared resources, budget, cross-team dependencies or any uncertainty.
 - **Standing orders.** Task cards may list standing orders from the human (e.g. "stop when ..."). If your evidence shows an order's condition is now met, add a line `ORDER_MET: O<n>: <one-line evidence>` just above your marker line. Only when you're confident.
 - The human may also message you directly. Handle it, and still finish your current task card.
 

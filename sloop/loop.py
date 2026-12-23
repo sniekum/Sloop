@@ -23,7 +23,7 @@ from pathlib import Path
 from . import config as cfg
 from .briefing import generate_briefing, is_briefing_busy, read_live_briefing_settings
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings, rewrite_request_plain
-from .cards import CardsMixin
+from .cards import CardsMixin, review_objection_keys
 from .refactor import RefactorMixin
 from .phone import agent_name
 from .swarm import SwarmMixin, parse_swarm_spec
@@ -126,6 +126,16 @@ def _reviewer_reset_due(ast: dict, boundary: bool) -> bool:
     n = cfg.REVIEWER_RESET_TURNS
     age = int(ast.get("turns_since_reset", ast.get("turns", 0)) or 0)
     return bool(n and age >= (n if boundary else 2 * n))
+
+
+def _under_replan_cap(team: dict) -> bool:
+    limit = cfg.MAX_LOCAL_REPLANS_PER_TEAM
+    return not limit or team.get("local_replans_since_cp", 0) < limit
+
+
+def _independent_continuation(body: str) -> bool:
+    return [line.strip() for line in body.splitlines()
+            if line.strip().startswith("CONTINUATION:")] == ["CONTINUATION: INDEPENDENT"]
 
 
 class _DeckCanceled(Exception):
@@ -1222,7 +1232,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
     def wait_for_human(self, a: Agent, reason: str, out: Path, key):
         """Show a question to the human and wait. Returns the reply text, or None if the agent's file was
         resolved directly (the human talked to the agent in its pane)."""
-        question = (strip_markers(section(read_text(out), "Question for the human")) or reason)[:8000]
+        report = read_text(out).strip()
+        question = (strip_markers(section(report, "Question for the human")) or reason)[:8000]
         rw = rewrite_request_plain(
             self.repo, question, kind="question", about=self.request_about(a, out),
             is_stopped=lambda: self.stop_req.is_set() or self.exiting.is_set(),
@@ -1233,6 +1244,9 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             qid = f"q{self.st['q_seq']}"
             entry = {"id": qid, "agent": a.label, "reason": reason, "question": question,
                      "file": rel(out, self.repo), "since": time.time(), "thread": []}
+            if a.team and key in ("STATUS", "VERDICT") and re.search(
+                    rf"(?m)^QUESTION_SCOPE: TEAM[ \t]*\n{key}: NEEDS_HUMAN(?::[^\n]*)?\Z", report):
+                entry["scope"] = "team"
             if plain_q:
                 entry["plain_question"] = plain_q
             self.st["pending"].append(entry)
@@ -2385,8 +2399,12 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         with self.lock:
             assigned = bool(t.get("step"))
             if not assigned:
+                # A peer can finish, or a global request arrive, after team_loop checked.
+                if self.hold_needed(tid) or t.get("directive_completed"):
+                    return
                 t["step"] = self.st["next_step"]
                 self.st["next_step"] += 1
+                t["phase_started"] = time.time()
                 t["phase_head"] = git_head(self.team_dir(tid))
                 t["results_mark"] = len(read_text(self.team_dir(tid) / cfg.RESULTS_FILE).splitlines())
                 dc = self.st.get("deferred_checkpoint")
@@ -2398,16 +2416,16 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         d = self.step_dir(tid, n)
         card, out = d / "coder.task.md", d / "coder.md"
         resume = assigned and card.is_file()
+        prev_wait = t.get("wait") or (t.get("wait_review_wake") or {}).get("wait")
+        was_wait_wake = bool(prev_wait)
         v, det, bad = self.marker_turn(a, card, lambda f: self.coder_card(tid, n, f), out, "STATUS", "STEP_DONE",
-                                       f"step {n}", resume=resume, fail_closed=resume)
+                                       f"step {n}", resume=resume, fail_closed=resume or was_wait_wake)
         if bad and self.stop_req.is_set():
             raise StopLoop("stopped before the coder finished its report")
-        if resume and bad:
+        if (resume or was_wait_wake) and bad:
             raise RuntimeError(f"Step {n} still needs a valid coder report. Check the coder's terminal and resume.")
-        v, det = self.resolve_human(a, card, out, "STATUS", v, det, "STEP_DONE")
+        v, det = self.resolve_human(a, card, out, "STATUS", v, det, "WAITING" if prev_wait else "STEP_DONE")
         self.scan_record(a, out, {"team": tid, "step": n})
-        prev_wait = dict(t["wait"]) if isinstance(t.get("wait"), dict) else None
-        was_wait_wake = bool(t.get("wait_review_wake"))
         w = None
         if v == "WAITING":
             for attempt in range(2):
@@ -2419,26 +2437,55 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 self.followup(a, f"You ended with STATUS: WAITING but `{self.R(a, out)}` has no valid `WAIT_FOR: file "
                                  "<path>` line just above it. Add one: the path (relative to your working directory) of "
                                  "a file your job creates when it finishes.")
-            if w:
-                same_job = bool(prev_wait and prev_wait.get("kind") == w.get("kind")
-                                and prev_wait.get("target") == w.get("target"))
-                if same_job:
-                    # Re-entering WAITING for the same job retains original timeout and handled-objection state.
-                    w["since"] = prev_wait.get("since") or time.time()
-                    if not w.get("log") and prev_wait.get("log"):
-                        w["log"] = prev_wait["log"]
-                    w["step"] = prev_wait.get("step") or n
-                    if prev_wait.get("objection_woken") or was_wait_wake:
-                        w["objection_woken"] = True
-                    if prev_wait.get("handled_objection_steps"):
-                        w["handled_objection_steps"] = list(prev_wait["handled_objection_steps"])
-                else:
-                    w.update(since=time.time(), step=n)
+            if not w and prev_wait:
+                if prev_wait["kind"] == "cmd" and not cfg.ALLOW_WAIT_COMMANDS:
+                    raise RuntimeError(f"Step {n} needs a file monitor. The original command wait is disabled.")
+                self.ev(f"{tid}: invalid WAIT_FOR after review feedback. Keeping the original job monitor.")
+                w = dict(prev_wait)
+            elif w and prev_wait and (w["kind"], w["target"]) == (prev_wait["kind"], prev_wait["target"]):
+                # Only update fields supplied by the coder. Keep launch identity, clock and objections.
+                w = {**prev_wait, **w}
+            elif w:
+                w.update(since=time.time(), step=n)
             else:
                 if resume:
                     raise RuntimeError(f"Step {n} needs a valid WAIT_FOR before Sloop can resume the job wait.")
                 self.ev(f"{tid}: WAITING without a usable WAIT_FOR line; not waiting")
                 v = "STEP_DONE"
+        dropped_wait = None
+        if was_wait_wake and prev_wait and v != "WAITING":
+            try:
+                still_pending = not self.wait_met(prev_wait, tid)
+            except RuntimeError:
+                still_pending = True
+            if still_pending:
+                self.followup(
+                    a,
+                    f"Your previous background job (`WAIT_FOR: {prev_wait['kind']} {prev_wait['target']}`) has not "
+                    f"signaled completion yet, and `{self.R(a, out)}` ended with `STATUS: {v}` instead of `WAITING`. "
+                    f"If the job is still running, update `{self.R(a, out)}` with `STATUS: WAITING` and the same "
+                    f"`WAIT_FOR:` line. If you verified that the job was cancelled or terminated, confirm termination "
+                    f"and its final state explicitly in `{self.R(a, out)}` and keep `STATUS: {v}`.",
+                )
+                mk2 = read_marker(out, "STATUS")
+                if mk2:
+                    v, det = mk2
+                if v == "WAITING":
+                    w2 = parse_wait_for(read_text(out))
+                    if w2 and w2["kind"] == "cmd" and not cfg.ALLOW_WAIT_COMMANDS:
+                        w2 = None
+                    if w2 and (w2["kind"], w2["target"]) == (prev_wait["kind"], prev_wait["target"]):
+                        w = {**prev_wait, **w2}
+                    elif w2:
+                        w = dict(w2, since=time.time(), step=n)
+                    else:
+                        if prev_wait["kind"] == "cmd" and not cfg.ALLOW_WAIT_COMMANDS:
+                            raise RuntimeError(f"Step {n} needs a file monitor. The original command wait is disabled.")
+                        w = dict(prev_wait)
+                else:
+                    dropped_wait = dict(prev_wait)
+                    self.ev(f"{tid} step {n}: cleared unfinished background job monitor "
+                            f"({prev_wait['kind']} {prev_wait['target']}) after review wake; reviewers asked to verify termination")
         self.ev(f"{tid} step {n}: coder -> {v} {det}".rstrip())
         self.collect_results(tid)
         with self.lock:
@@ -2450,7 +2497,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 same = new_head == prev_head
                 if not (was_wait_wake and same):
                     h["no_commit_streak"] = h["no_commit_streak"] + 1 if same else 0
-            self.set_team_phase(tid, "review", coder_status=v, wait=w, wait_review_wake=None)
+            self.set_team_phase(tid, "review", coder_status=v, wait=w, wait_review_wake=None,
+                                wait_dropped=dropped_wait)
         if prev_head and new_head and new_head != prev_head:
             big = large_commit_files(wd, prev_head, new_head)
             if big:
@@ -2485,8 +2533,9 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                     "step": step or t.get("last_step"), "min": ph_min, "action": ""}
         return None
 
-    def _is_team_stalled(self, tid: str) -> bool:
-        """True when `tid` has an active stall condition (error with step, team question, terminal prompt, or long turn)."""
+    def _is_team_stalled(self, tid: str, include_long_turn: bool = False) -> bool:
+        """True when `tid` has an active stall condition (error with step, team question, or terminal prompt;
+        optionally including a long running turn >= PEER_STALL_MIN for local-replan busy checks)."""
         t = self.team(tid)
         if not t.get("active"):
             return False
@@ -2496,23 +2545,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             return True
         if any(b.startswith(f"{tid}-") for b in self.blocked):
             return True
-        if t.get("step") and not self.parked.get(tid):
+        if include_long_turn and t.get("step") and not self.parked.get(tid):
             now = time.time()
             if now - float(t.get("phase_started") or now) >= max(1, int(getattr(cfg, "PEER_STALL_MIN", 5))) * 60:
                 return True
         return False
-
-    def _peer_stall_blockers(self, exclude_tid: str = "") -> list:
-        """Return stall blocker dicts for active teams other than `exclude_tid`."""
-        out = []
-        for other in self.active_teams():
-            if other == exclude_tid:
-                continue
-            if self._is_team_stalled(other):
-                b = self._team_block_reason(other)
-                if b:
-                    out.append(b)
-        return out
 
     def _other_in_flight(self, exclude_tid: str = "") -> dict:
         """Map active peer team -> assigned step ID for peers currently mid-step."""
@@ -2520,91 +2557,85 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 if o != exclude_tid and self.team(o).get("step")}
 
     def _other_team_long_busy(self, tid: str) -> bool:
-        """True when another active team is waiting on a long background job, blocked, errored, or mid-turn >= 5 min."""
-        if self._peer_stall_blockers(tid):
-            return True
-        for other in self.active_teams():
-            if other == tid:
-                continue
-            if self.team(other).get("phase") == "wait":
-                return True
-        return False
+        return any(self.team(o).get("phase") == "wait" or self._is_team_stalled(o, include_long_turn=True)
+                   for o in self.active_teams() if o != tid)
 
     def _global_deferral_blocked(self) -> bool:
-        """True when a global barrier prevents deferring a routine checkpoint."""
-        return bool(
-            self.st.get("checkpoint")
-            or self.st.get("paused")
-            or self.stop_req.is_set()
-            or self.st.get("code_cleanup")
-            or self.st.get("review_errors")
-            or len(self.active_teams()) <= 1
-        )
+        """Only positively independent assignments may run past a checkpoint."""
+        active = self.active_teams()
+        teams = [self.team(tid) for tid in active]
+        dc = self.st.get("deferred_checkpoint")
+        if dc and (not cfg.DEFER_ROUTINE_CHECKPOINT or any(n >= self.N for n in dc["extra_steps"].values())):
+            return True
+        if (self.st.get("checkpoint") or self.st.get("code_cleanup") or self.st.get("review_errors")
+                or len(teams) < 2):
+            return True
+        if any(t.get("integrate") or t.get("rot_flag") or t.get("swarm") or t.get("pending_swarm")
+               or (t.get("error") and not t.get("local_error")) for t in teams):
+            return True
+        # A question addressed to one agent can still concern everyone's budget or permissions.
+        if any(q.get("scope") != "team" for q in self.st.get("pending", [])):
+            return True
+        for label in list(self.blocked):
+            if (label.split("-")[0] not in active
+                    or self.blocked_info.get(label, {}).get("kind") not in ("trust", "update")):
+                return True
+        streams = {t.get("workstream") for t in teams}
+        paths = {self.team_dir(tid).resolve() for tid in active}
+        return not all(streams) or len(streams) != len(teams) or len(paths) != len(teams)
+
+    def _original_steps(self, dc: dict) -> list:
+        """Never let a slow extra step become a new reason to delay the same checkpoint."""
+        return [tid for tid, step in dc["in_flight"].items()
+                if tid in self.active_teams() and step and self.team(tid).get("step") == step]
 
     def _team_can_continue_deferred(self, tid: str) -> bool:
-        """True when `tid` may take another bounded step on its current directive during a stalled routine checkpoint."""
         dc = self.st.get("deferred_checkpoint")
-        if not (getattr(cfg, "DEFER_ROUTINE_CHECKPOINT", False) and isinstance(dc, dict) and dc.get("stalled")):
+        if not dc or not dc.get("stalled") or self._global_deferral_blocked():
             return False
-        if self._global_deferral_blocked():
+        if (self.st.get("paused") or self.stop_req.is_set() or tid in dc["in_flight"]
+                or not any(self._is_team_stalled(o) for o in self._original_steps(dc))):
             return False
         t = self.team(tid)
-        if not t.get("active") or t.get("error") or t.get("integrate") or t.get("directive_completed"):
+        if not t.get("active") or t.get("error") or self._is_team_stalled(tid):
             return False
-        if self._is_team_stalled(tid):
-            return False
-        extra = int((dc.get("extra_steps") or {}).get(tid, 0) or 0)
-        return extra < self.N
+        if t.get("directive_completed"):
+            return cfg.TEAM_LOCAL_REPLAN and _under_replan_cap(t)
+        return bool(t.get("independent_continuation"))
 
     def _reconcile_deferred_checkpoint(self) -> None:
-        """Promote a deferred routine checkpoint once original blockers clear or caps are reached,
-        or release independent teams when a peer later stalls."""
-        promote_reason = ""
+        """Under the assignment lock, promote the original request or grant limited continuation."""
         with self.lock:
             dc = self.st.get("deferred_checkpoint")
-            if not isinstance(dc, dict):
+            if not dc or self.stop_req.is_set() or self.st.get("paused"):
                 return
-            if self.st.get("checkpoint"):
-                self.st["deferred_checkpoint"] = None
-                self.save()
-                return
-            if (self.st.get("code_cleanup") or self.st.get("review_errors")
-                    or len(self.active_teams()) <= 1 or not getattr(cfg, "DEFER_ROUTINE_CHECKPOINT", False)):
-                promote_reason = dc.get("reason") or f"scheduled (every {self.N} steps)"
-                self.st["deferred_checkpoint"] = None
-                self.save()
-            else:
-                active = self.active_teams()
-                orig = dc.get("in_flight") or {}
-                remaining_orig = {o: s for o, s in orig.items()
-                                  if o in active and self.team(o).get("step") == s}
-                stalls = self._peer_stall_blockers()
-                if not remaining_orig and not stalls:
-                    promote_reason = dc.get("reason") or f"scheduled (every {self.N} steps)"
-                    self.st["deferred_checkpoint"] = None
+            remaining = self._original_steps(dc)
+            if remaining and not self._global_deferral_blocked():
+                stalled = any(self._is_team_stalled(o) for o in remaining)
+                if dc.get("stalled") != stalled:
+                    dc["stalled"] = stalled
                     self.save()
-                elif stalls:
-                    changed = False
-                    if not dc.get("stalled"):
-                        dc["stalled"] = True
-                        changed = True
-                    stalled_ids = {b["team"] for b in stalls}
-                    can_any_continue = False
-                    for o in active:
-                        if o in stalled_ids:
-                            continue
-                        ot = self.team(o)
-                        if ot.get("step") or self._team_can_continue_deferred(o):
-                            can_any_continue = True
-                            break
-                    if not can_any_continue:
-                        promote_reason = dc.get("reason") or f"scheduled (every {self.N} steps)"
-                        self.st["deferred_checkpoint"] = None
-                        changed = True
-                    if changed:
-                        self.save()
-        if promote_reason:
-            self.request_checkpoint(promote_reason)
+                if not stalled or any(self._team_can_continue_deferred(o) for o in self.active_teams()):
+                    return
+            # request_checkpoint replaces deferred state in one save. No unguarded window.
+            self.request_checkpoint(dc["reason"])
+
+    def _defer_routine_checkpoint(self, tid: str, reason: str) -> bool:
+        """Snapshot the steps already running when the routine checkpoint first comes due."""
+        with self.lock:
+            if self._global_deferral_blocked() or self.st.get("paused") or self.stop_req.is_set():
+                return False
+            if not self.st.get("deferred_checkpoint"):
+                original = self._other_in_flight(tid)
+                if not original:
+                    return False
+                self.st["deferred_checkpoint"] = {
+                    "due_at": time.time(), "reason": reason, "in_flight": original,
+                    "extra_steps": {}, "stalled": False,
+                }
+                self.save()
+            self._reconcile_deferred_checkpoint()
+            return bool(self.st.get("deferred_checkpoint"))
 
     def local_replan_team(self, tid: str) -> bool:
         """Give a finished team its next directive locally while another team is on a long wait/turn.
@@ -2637,15 +2668,19 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         slug_changed = slug != old_ws
         ms_changed = bool(old_ms and new_ms and new_ms != old_ms)
         no_ms_switch = slug_changed and not old_ms and not new_ms
-        max_local = int(getattr(cfg, "MAX_LOCAL_REPLANS_PER_TEAM", 2) or 0)
         with self.lock:
             # Recheck eligibility under lock after the planner turn returns and before writing/assigning work.
             stop_req = getattr(self, "stop_req", None)
             if (self.st.get("checkpoint") or self.st.get("paused") or (stop_req and stop_req.is_set())
                     or self.st.get("code_cleanup") or not t.get("active")
-                    or (max_local and int(t.get("local_replans_since_cp") or 0) >= max_local)):
+                    or not _under_replan_cap(t) or ms_changed):
                 return False
-            if ms_changed:
+            if self.st.get("deferred_checkpoint") and (
+                    not self._team_can_continue_deferred(tid) or not _independent_continuation(body)):
+                return False
+            if len(self.active_teams()) > 1 and (
+                    self._global_deferral_blocked() or not self._other_team_long_busy(tid)
+                    or any(self.team(o).get("workstream") == slug for o in self.active_teams() if o != tid)):
                 return False
             if self.is_isolated(tid):
                 self.ensure_clone(tid)
@@ -2655,6 +2690,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             t.update(workstream=slug, title=name, directive=label, new_directive=True, directive_held_back=False,
                      rot_flag=False, directive_completed=False, milestone=new_ms,
                      steps_since_cp=0, health=new_health(), error=None, wait_review_wake=None,
+                     independent_continuation=_independent_continuation(body),
                      local_replans_since_cp=int(t.get("local_replans_since_cp") or 0) + 1)
             if cfg.RESET_AT_CHECKPOINT or ms_changed or no_ms_switch:
                 for role in cfg.TEAM_ROLES:
@@ -2680,6 +2716,19 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
         self.ev(f"team {tid}: local replan assigned {label} (`{slug}`) without stalling on busy peer teams")
         return True
 
+    def _new_wait_objections(self, tid: str, wait: dict, current: dict) -> tuple:
+        """Older waits only recorded which steps woke the coder. Recover their issues if available."""
+        seen = set(wait.get("handled_objections", []))
+        if not seen:
+            for step in wait.get("handled_objection_steps", []):
+                for role in cfg.REVIEW_ROLES:
+                    path = self.step_dir(tid, step) / f"review-{role}.md"
+                    marker = read_marker(path, "VERDICT")
+                    if marker and marker[0] == "CHANGES":
+                        seen.update(review_objection_keys(role, read_text(path), marker[1]))
+        new_roles = [role for role, keys in current.items() if keys - seen]
+        return new_roles, sorted(seen.union(*current.values()))
+
     def phase_review(self, tid: str) -> None:
         t = self.team(tid)
         n = t["step"]
@@ -2691,6 +2740,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                          (lambda f, role=role: self.review_card(tid, role, n, f)), d / f"review-{role}.md",
                          "VERDICT", f"review step {n}", "step", n, None))
         verdicts = {}
+        objections = {}
         for role, (v, det, skipped) in zip(cfg.REVIEW_ROLES, self.parallel(jobs)):
             a = self.agent_of(tid, role)
             if not skipped:
@@ -2698,6 +2748,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                                             "OK")
                 self.scan_record(a, d / f"review-{role}.md", {"team": tid, "step": n})
             verdicts[role] = v
+            if v == "CHANGES" and t.get("wait") and cfg.WAKE_ON_WAIT_OBJECTION:
+                objections[role] = review_objection_keys(role, read_text(d / f"review-{role}.md"), det)
         directive_done = t.get("coder_status") == "DIRECTIVE_DONE"
         directive_accepted = directive_done and all(v in ("OK", "SKIPPED") for v in verdicts.values())
         directive_held_back = directive_done and any(v == "CHANGES" for v in verdicts.values())
@@ -2706,13 +2758,14 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             self.ev(f"{tid} step {n}: DIRECTIVE_DONE held back (reviewers requested CHANGES); coder continues")
         self.step_feed(tid, n, verdicts, directive_held_back=directive_held_back)
         wait_obj = t.get("wait") if isinstance(t.get("wait"), dict) else None
-        obj_roles = [r for r, v in verdicts.items() if v == "CHANGES"]
         wake_mode = ""  # "", "completed", or "early"
-        if (t.get("coder_status") == "WAITING" and wait_obj and obj_roles
-                and getattr(cfg, "WAKE_ON_WAIT_OBJECTION", False)
-                and not wait_obj.get("objection_woken")):
-            wake_mode = "completed" if self.wait_met(wait_obj, tid) else "early"
-        local_only_done = False
+        if t.get("coder_status") == "WAITING" and wait_obj and objections:
+            obj_roles, handled = self._new_wait_objections(tid, wait_obj, objections)
+            if self.wait_met(wait_obj, tid):
+                obj_roles = list(objections)
+                wake_mode = "completed"
+            elif obj_roles:
+                wake_mode = "early"
         with self.lock:
             h = t["health"]
             h["both_changes_streak"] = h["both_changes_streak"] + 1 if all(
@@ -2724,7 +2777,6 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
             t.setdefault("cp_steps", []).append(n)
             reasons = []
             if directive_accepted:
-                reasons.append("the coder reports its directive is done")
                 t["directive_completed"] = True
             reasons += [f"the {r} reviewer flagged OFF_TRACK" for r, v in verdicts.items() if v == "OFF_TRACK"]
             if any(v == "OFF_TRACK" for v in verdicts.values()):
@@ -2742,94 +2794,70 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                     reasons.append(f"its {role} wrote unusable files {c} times in a row")
                     self.st["agents"][f"{tid}.{role}"]["fresh"] = True
                     h["malformed_streak"][role] = 0
-            if t["steps_since_cp"] >= self.N:
-                reasons.append(f"scheduled (every {self.N} steps)")
+            scheduled = t["steps_since_cp"] >= self.N
             cl = self.st.get("code_cleanup") or {}
             cleaning = cl.get("status") == "running" and cl.get("team") == tid
             if cleaning and t["steps_since_cp"] >= cl.get("steps", 2) and t["steps_since_cp"] < self.N:
                 reasons.append(f"the code cleanup used its {cl.get('steps', 2)} steps")
-            max_local = int(getattr(cfg, "MAX_LOCAL_REPLANS_PER_TEAM", 2) or 0)
-            under_local_cap = (not max_local) or (int(t.get("local_replans_since_cp") or 0) < max_local)
-            local_only_done = (
-                cfg.TEAM_LOCAL_REPLAN
-                and under_local_cap
-                and not cleaning  # a cleanup ends at a checkpoint, where the paused teams get their work back
-                and not self.st.get("checkpoint")
-                and not self.st.get("code_cleanup")
-                and not self.st.get("review_errors")
-                and not t.get("integrate")
-                and len(self.active_teams()) > 1
-                and reasons == ["the coder reports its directive is done"]
-                and self._other_team_long_busy(tid)
-            )
+            # Health and cleanup take precedence over both routine triggers, even when they coincide.
+            # Keep a pending merge visible to peers from card creation through both reviews.
+            routine = not reasons and not cl and not t.get("integrate")
+            t["integrate"] = []
+            if directive_accepted:
+                reasons.insert(0, "the coder reports its directive is done")
+            if scheduled:
+                reasons.append(f"scheduled (every {self.N} steps)")
             if wake_mode == "completed":
                 wr_done = {"result": "finished", **wait_obj, "review_objections": obj_roles, "objection_step": n}
                 self.set_team_phase(tid, "coder", last_step=n, step=None, wait=None, wait_result=wr_done,
-                                    wait_review_wake=None, directive_held_back=directive_held_back)
+                                    wait_review_wake=None, wait_dropped=None, directive_held_back=directive_held_back)
                 self.ev(f"{tid} step {n}: background job finished during review; delivering results with "
                         f"{', '.join(obj_roles)} objections")
             elif wake_mode == "early":
                 w_keep = dict(wait_obj)
+                w_keep["handled_objections"] = handled
                 w_keep["objection_woken"] = True
                 w_keep["handled_objection_steps"] = list(w_keep.get("handled_objection_steps") or []) + [n]
                 wake_rec = {"step": n, "roles": obj_roles, "wait": dict(w_keep)}
                 self.set_team_phase(tid, "coder", last_step=n, step=None, wait=w_keep,
-                                    wait_review_wake=wake_rec, directive_held_back=directive_held_back)
+                                    wait_review_wake=wake_rec, wait_dropped=None, directive_held_back=directive_held_back)
                 self.ev(f"{tid} step {n}: queuing early coder wake for {', '.join(obj_roles)} objection(s) on WAITING job")
             else:
                 self.set_team_phase(tid, "wait" if t.get("wait") else "coder", last_step=n, step=None,
-                                    directive_held_back=directive_held_back)
+                                    wait_dropped=None, directive_held_back=directive_held_back)
         if directive_accepted:
             self.fire_event("directive_done")
-        if local_only_done and not self.stop_req.is_set() and not self.st.get("paused"):
-            if self.local_replan_team(tid):
-                reasons = []
-        if reasons:
-            routine_only = (
-                reasons == [f"scheduled (every {self.N} steps)"]
-                or reasons == ["the coder reports its directive is done"]
-            )
-            deferred = False
-            if (getattr(cfg, "DEFER_ROUTINE_CHECKPOINT", False)
-                    and routine_only and not cleaning and not t.get("integrate")
-                    and not self._global_deferral_blocked()):
-                with self.lock:
-                    in_flight = self._other_in_flight(tid)
-                    stalls = self._peer_stall_blockers(tid)
-                    if in_flight or stalls:
-                        dc = self.st.get("deferred_checkpoint")
-                        if not isinstance(dc, dict):
-                            dc = {
-                                "due_at": time.time(),
-                                "reason": f"team {tid}: " + "; ".join(reasons),
-                                "in_flight": in_flight,
-                                "extra_steps": {},
-                                "stalled": bool(stalls),
-                            }
-                            self.st["deferred_checkpoint"] = dc
-                        else:
-                            if stalls:
-                                dc["stalled"] = True
-                            if f"team {tid}:" not in dc.get("reason", ""):
-                                dc["reason"] = dc.get("reason", "") + f"; team {tid}: " + "; ".join(reasons)
-                        if not stalls:
-                            deferred = True
-                        elif not directive_accepted and int((dc.get("extra_steps") or {}).get(tid, 0) or 0) < self.N:
-                            deferred = True
-                        if deferred:
-                            self.save()
-                        else:
-                            self.st["deferred_checkpoint"] = None
-                            self.save()
-            if deferred:
-                self.ev(f"team {tid}: routine checkpoint deferred while peer work is in flight")
-            else:
-                self.request_checkpoint(f"team {tid}: " + "; ".join(reasons))
         self.fire_event("step_done")
+        if reasons:
+            reason = f"team {tid}: " + "; ".join(reasons)
+            if routine and len(self.active_teams()) > 1:
+                self._routine_checkpoint(tid, reason, scheduled, directive_accepted)
+            else:
+                self.request_checkpoint(reason)
+
+    def _routine_checkpoint(self, tid: str, reason: str, scheduled: bool, accepted: bool) -> None:
+        # A scheduled checkpoint stays due even if the final step also closed the directive.
+        if cfg.DEFER_ROUTINE_CHECKPOINT and (scheduled or self.st.get("deferred_checkpoint")
+                                             or self._other_in_flight(tid)):
+            if not self._defer_routine_checkpoint(tid, reason):
+                if not self.st.get("checkpoint"):
+                    self.request_checkpoint(reason)
+                return
+            if not accepted or not self._team_can_continue_deferred(tid):
+                return
+        elif (scheduled or not accepted or not cfg.TEAM_LOCAL_REPLAN
+              or not _under_replan_cap(self.team(tid)) or self._global_deferral_blocked()
+              or self.st.get("paused") or self.stop_req.is_set() or not self._other_team_long_busy(tid)):
+            self.request_checkpoint(reason)
+            return
+        if not self.local_replan_team(tid):
+            self.request_checkpoint(reason)
 
     def wait_met(self, w: dict, tid: str) -> bool:
         if w["kind"] == "file":
             return (self.team_dir(tid) / w["target"]).exists()
+        if w["kind"] != "cmd" or not cfg.ALLOW_WAIT_COMMANDS:
+            raise RuntimeError("Command waits are disabled. Use a file monitor for this job.")
         try:
             return subprocess.run(w["target"], shell=True, cwd=self.team_dir(tid), capture_output=True,
                                   timeout=60).returncode == 0
@@ -3319,10 +3347,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 t.update(active=True, workstream=slug, title=name, steps_since_cp=0, cp_steps=[],
                          directive_held_back=False, rot_flag=False, directive_completed=False,
                          local_replans_since_cp=0, health=new_health(), error=None)
-                if changed:
+                if changed and not t.get("wait"):
                     t["wait_review_wake"] = None
                 if body is not None:
-                    t.update(directive=label, new_directive=True, milestone=new_ms)
+                    t.update(directive=label, new_directive=True, milestone=new_ms,
+                             independent_continuation=_independent_continuation(body))
                     sw_spec = parse_swarm_spec(body)
                     if sw_spec and not t.get("swarm"):
                         if cp.get("swarm_authorized"):
@@ -3622,6 +3651,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                         time.sleep(0.5)
                     self.parked[tid] = False
                     continue
+                if ph == "coder" and not t.get("step") and t.get("directive_completed"):
+                    # A peer may have stalled after this team finished its directive.
+                    if not self.st.get("deferred_checkpoint") or not self.local_replan_team(tid):
+                        self.request_checkpoint(f"team {tid}: completed directive requires a checkpoint")
+                    continue
                 if ph == "coder" and t.get("pending_swarm") and not t.get("step") and not t.get("swarm"):
                     with self.lock:
                         ps = t.pop("pending_swarm", None)
@@ -3643,12 +3677,14 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin):
                 self.alert(f"team {tid} lost contact with an agent: {e}. Check its terminal, then resume.")
                 with self.lock:
                     t["error"] = str(e)
+                    t["local_error"] = True
                     self.save()
             except Exception as e:
                 cfg.log.error("team %s crashed:\n%s", tid, traceback.format_exc())
                 self.alert(f"team {tid} hit an error ({e}); it's paused. Check the log, then /resume.")
                 with self.lock:
                     t["error"] = str(e)
+                    t["local_error"] = False
                     self.save()
 
     def sync_threads(self) -> None:

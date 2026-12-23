@@ -82,7 +82,7 @@ def read_marker(path: Path, key: str, since=None):
 
 def strip_markers(text: str) -> str:
     return "\n".join(l for l in text.splitlines() if not re.match(
-        r"^\W*(STATUS|VERDICT|ASSESSMENT|PLAN|EXPLORER|SWARM_REVIEW|SWARM_DECISION|ORDER_MET|WAIT_FOR|WAIT_LOG|"
+        r"^\W*(STATUS|VERDICT|ASSESSMENT|PLAN|EXPLORER|SWARM_REVIEW|SWARM_DECISION|ORDER_MET|WAIT_FOR|WAIT_LOG|QUESTION_SCOPE|"
         r"CLAIM_NEW|CLAIM_EVIDENCE|CLAIM_STATUS|"
         r"MILESTONE_STATUS|MILESTONE_NOTE|MILESTONE_CHECK|FINDING_SET|FINDING_WHY|FINDING_CLAIMS|FINDING_DROP|"
         r"CAPABILITY_STATUS|CAPABILITY_APPROACH)\s*:",
@@ -105,12 +105,21 @@ def section(text: str, title: str) -> str:
     return "\n".join(out).strip()
 
 
+def _wait_field(text: str, key: str) -> str:
+    # The final declaration wins, including an empty one. Never borrow the next line.
+    for line in reversed(text.replace("`", "").splitlines()):
+        match = re.match(rf"^\W*{key}\s*:\s*(.*)$", line, re.I)
+        if match:
+            return match[1].strip()
+    return ""
+
+
 def parse_wait_for(text: str):
-    found = re.findall(r"^\W*WAIT_FOR\s*:\s*(file|cmd)\s+(.+?)\s*$", text.replace("`", ""), re.M | re.I)
-    if not found:
+    found = _wait_field(text, "WAIT_FOR")
+    parts = found.split(maxsplit=1)
+    if len(parts) != 2 or parts[0].lower() not in ("file", "cmd"):
         return None
-    kind, target = found[-1]
-    res = {"kind": kind.lower(), "target": target.strip()}
+    res = {"kind": parts[0].lower(), "target": parts[1]}
     log_path = parse_wait_log(text)
     if log_path:
         res["log"] = log_path
@@ -119,8 +128,7 @@ def parse_wait_for(text: str):
 
 def parse_wait_log(text: str):
     """Optional `WAIT_LOG: <path>` line naming a background job's log file."""
-    found = re.findall(r"^\W*WAIT_LOG\s*:\s*(.+?)\s*$", text.replace("`", ""), re.M | re.I)
-    return found[-1].strip() if found else None
+    return _wait_field(text, "WAIT_LOG") or None
 
 
 def slugify(name: str) -> str:

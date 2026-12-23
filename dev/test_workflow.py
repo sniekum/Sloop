@@ -50,8 +50,7 @@ def _make_loop(repo: Path, teams: int = 1, every: int = 3) -> Loop:
         loop.st["agents"][f"t1.{role}"].update(fresh=False, turns=1, turns_since_reset=1, turns_since_compact=1)
     if teams >= 2:
         loop.add_team("t2")
-        loop.team("t2").update(active=True, workstream="ws2", title="Question 2", directive="D001", milestone="M1",
-                               workdir=".")
+        loop.team("t2").update(active=True, workstream="ws2", title="Question 2", directive="D001", milestone="M1")
         for role in cfg.TEAM_ROLES:
             loop.st["agents"][f"t2.{role}"].update(fresh=False, turns=1, turns_since_reset=1, turns_since_compact=1)
     loop.save()
@@ -262,7 +261,11 @@ class HandoffAndBoundaryResetTests(unittest.TestCase):
                  patch.object(loop, "storage_hygiene"):
                 # Open directive (directive_completed=False, same workstream): defer routine reset
                 loop.team("t1")["directive_completed"] = False
+                plan = loop.p.plan.read_text()
+                loop.p.plan.write_text(plan + "CONTINUATION: INDEPENDENT\n")
                 loop.cp_apply(1)
+                self.assertTrue(loop.team("t1")["independent_continuation"])
+                loop.p.plan.write_text(plan)
                 self.assertFalse(ast["fresh"])
                 self.assertFalse(reviewer["fresh"])
 
@@ -272,6 +275,7 @@ class HandoffAndBoundaryResetTests(unittest.TestCase):
                 (loop.p.cp(2) / "planner.md").write_text("## For the human\nNext.\n\nPLAN: CONTINUE\n")
                 loop.team("t1")["directive_completed"] = True
                 loop.cp_apply(2)
+                self.assertFalse(loop.team("t1")["independent_continuation"])
                 self.assertTrue(ast["fresh"])
                 self.assertTrue(reviewer["fresh"])
                 self.assertFalse(loop.st["agents"]["t1.bugs"]["fresh"])
@@ -386,7 +390,8 @@ class CheckpointDeferralTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             loop = _make_loop(Path(tmp) / "repo", teams=2, every=2)
             t1, t2 = loop.team("t1"), loop.team("t2")
-            t1.update(step=2, steps_since_cp=1, phase="review", coder_status="STEP_DONE")
+            t1.update(step=2, steps_since_cp=1, phase="review", coder_status="STEP_DONE",
+                      independent_continuation=True)
             t2.update(step=3, phase="coder", phase_started=time.time() - 30)  # short peer (30s)
             d = loop.step_dir("t1", 2)
             d.mkdir(parents=True, exist_ok=True)
@@ -410,6 +415,7 @@ class CheckpointDeferralTests(unittest.TestCase):
 
                 # Peer now hits a terminal prompt -> reconcile marks stalled=True, releasing t1
                 loop.blocked.add("t2-coder")
+                loop.blocked_info["t2-coder"] = {"kind": "trust"}
                 loop._reconcile_deferred_checkpoint()
                 self.assertTrue(loop.st["deferred_checkpoint"]["stalled"])
                 self.assertFalse(loop.hold_needed("t1"))
@@ -458,12 +464,179 @@ class CheckpointDeferralTests(unittest.TestCase):
                 self.assertEqual(loop.team("t1")["workstream"], "ws1")
 
 
+class DeferredAssignmentTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.loop = loop = _make_loop(Path(tmp.name) / "repo", teams=2, every=2)
+        self.lead, self.peer = loop.team("t1"), loop.team("t2")
+        self.lead.update(step=2, steps_since_cp=1, phase="review", coder_status="STEP_DONE",
+                         independent_continuation=True)
+        self.peer.update(step=3, phase="coder", phase_started=time.time() - 600)
+        loop.blocked.add("t2-coder")
+        loop.blocked_info["t2-coder"] = {"kind": "trust", "since": time.time() - 600}
+        loop.st["next_step"] = 4
+        for stub in (patch.multiple(cfg, DEFER_ROUTINE_CHECKPOINT=True, PEER_STALL_MIN=5,
+                                    TEAM_LOCAL_REPLAN=True, MAX_LOCAL_REPLANS_PER_TEAM=2),
+                     patch.object(loop, "parallel", return_value=[("OK", "", False)] * 2),
+                     patch.object(loop, "check_disk_guard", return_value=False),
+                     patch.object(loop, "scan_record"), patch.object(loop, "step_feed"),
+                     patch.object(loop, "fire_event")):
+            stub.start()
+            self.addCleanup(stub.stop)
+
+    def test_uncertain_independence_blocks_continuation(self):
+        loop = self.loop
+        loop.phase_review("t1")
+        self.assertFalse(loop.hold_needed("t1"))
+        for team, change in [(self.lead, {"independent_continuation": False}),
+                             (self.peer, {"workdir": "."}), (self.peer, {"workstream": "ws1"}),
+                             (self.peer, {"integrate": ["merge"]}), (self.peer, {"error": "disk full"})]:
+            with self.subTest(change=change), patch.dict(team, change):
+                self.assertTrue(loop.hold_needed("t1"))
+        loop.blocked.add("t2-coder")
+        loop.blocked_info["t2-coder"] = {"kind": "approval"}
+        loop._reconcile_deferred_checkpoint()
+        self.assertIsNotNone(loop.st["checkpoint"])
+
+    def test_merge_dependency_survives_task_card_until_review(self):
+        loop = self.loop
+        self.lead.update(integrate=["t2"], phase="coder")
+        self.assertIn("integrate team t2", loop.coder_card("t1", 2, fresh=False))
+        self.assertTrue(loop._global_deferral_blocked())
+        self.lead["phase"] = "review"
+        loop.phase_review("t1")
+        self.assertIsNotNone(loop.st["checkpoint"])
+        self.assertFalse(self.lead["integrate"])
+
+    def test_standing_order_preempts_local_planner_on_completed_step(self):
+        self.lead.update(coder_status="DIRECTIVE_DONE")
+
+        def on_event(event):
+            if event == "step_done":
+                self.loop.request_checkpoint("standing order")
+
+        self.loop.fire_event.side_effect = on_event
+        with patch.object(self.loop, "local_replan_team") as replan:
+            self.loop.phase_review("t1")
+            replan.assert_not_called()
+        self.assertEqual(self.loop.st["checkpoint"]["reason"], "standing order")
+
+    def test_only_explicit_team_question_allows_independent_work(self):
+        loop = self.loop
+        loop.blocked.clear()
+        loop.blocked_info.clear()
+        self.peer["phase_started"] = time.time()
+        loop.phase_review("t1")
+        agent = loop.agent_of("t2", "coder")
+        report = loop.p.root / "question.md"
+
+        def check_question(*args, **kwargs):
+            q = loop.st["pending"][0]
+            loop._reconcile_deferred_checkpoint()
+            self.assertEqual(loop.hold_needed("t1"), expect_hold)
+            self.assertNotIn("QUESTION_SCOPE", q["question"])
+            loop.replies[q["id"]].put("answer")
+
+        with patch("sloop.loop.rewrite_request_plain", return_value={}), patch.object(loop, "alert"), \
+             patch.object(loop, "say_convo", side_effect=check_question):
+            for scope, expect_hold in [("QUESTION_SCOPE: TEAM\n", False), ("", True)]:
+                report.write_text("## Question for the human\nMay I proceed?\n" + scope
+                                  + "STATUS: NEEDS_HUMAN: decision\n")
+                loop.wait_for_human(agent, "decision", report, "STATUS")
+        self.assertIsNotNone(loop.st.get("checkpoint"))
+
+    def test_original_steps_drain_even_when_extra_step_is_slow_after_restart(self):
+        loop = self.loop
+        loop.phase_review("t1")
+        self.lead.update(step=4, phase="coder", phase_started=time.time() - 600)
+        loop.st["deferred_checkpoint"]["extra_steps"]["t1"] = 1
+        self.peer.update(step=None, independent_continuation=True)
+        loop.save()
+        restored = Loop(loop.p, json.loads(loop.p.state.read_text()), loop.args)
+        self.assertTrue(restored.hold_needed("t2"))
+        with patch.object(restored, "check_disk_guard", return_value=False), \
+             patch.object(restored, "marker_turn") as turn:
+            restored.phase_coder("t2")
+            turn.assert_not_called()
+        restored._reconcile_deferred_checkpoint()
+        self.assertIsNone(restored.st["deferred_checkpoint"])
+        self.assertIn("scheduled", restored.st["checkpoint"]["reason"])
+        self.assertEqual(restored.team("t1")["step"], 4)
+        self.assertFalse(restored.hold_needed("t1"))
+
+    def _planner(self, agent, card, make_card, out, *args):
+        self.assertIn("CONTINUATION: INDEPENDENT", make_card(False))
+        directive = out.with_suffix(".directive.md")
+        directive.write_text("## Workstream: next\n### Milestone\nM1\n### Guidance\nCONTINUATION: INDEPENDENT\n")
+        return "CONTINUE", "", False
+
+    def test_finished_on_schedule_replans_and_keeps_original_checkpoint_due(self):
+        loop = self.loop
+        self.lead.update(coder_status="DIRECTIVE_DONE", independent_continuation=False)
+        with patch.object(loop, "marker_turn", side_effect=self._planner):
+            loop.phase_review("t1")
+        self.assertEqual(self.lead["workstream"], "next")
+        self.assertEqual(self.lead["local_replans_since_cp"], 1)
+        self.assertEqual(self.lead["cp_steps"], [2])
+        self.assertFalse(loop.hold_needed("t1"))
+        dc = loop.st["deferred_checkpoint"]
+        self.assertEqual(dc["in_flight"], {"t2": 3})
+        self.assertIn("scheduled", dc["reason"])
+        with patch.object(loop, "marker_turn", return_value=("STEP_DONE", "", False)):
+            loop.phase_coder("t1")
+            loop.phase_review("t1")
+            loop.phase_coder("t1")
+        self.assertEqual(dc["extra_steps"], {"t1": 2})
+        loop._reconcile_deferred_checkpoint()
+        self.assertIsNotNone(loop.st["checkpoint"])
+
+    def test_peer_finishing_during_planning_cancels_local_assignment(self):
+        self.lead.update(coder_status="DIRECTIVE_DONE")
+
+        def finish_peer(*args):
+            result = self._planner(*args)
+            self.peer.update(step=None)
+            return result
+
+        with patch.object(self.loop, "marker_turn", side_effect=finish_peer):
+            self.loop.phase_review("t1")
+        self.assertEqual(self.lead["workstream"], "ws1")
+        self.assertIsNotNone(self.loop.st["checkpoint"])
+
+    def test_merely_long_turn_does_not_trigger_deferral_continuation(self):
+        loop = self.loop
+        loop.blocked.clear()
+        loop.blocked_info.clear()
+        # Peer is 10 minutes into a normal coder turn (no error, question, or terminal prompt)
+        self.peer.update(step=3, phase="coder", phase_started=time.time() - 600)
+        loop.phase_review("t1")
+        dc = loop.st.get("deferred_checkpoint")
+        self.assertIsInstance(dc, dict)
+        self.assertFalse(dc["stalled"])
+        self.assertTrue(loop.hold_needed("t1"))
+        # Once the peer finishes step 3, checkpoint promotes immediately
+        self.peer["step"] = None
+        loop._reconcile_deferred_checkpoint()
+        self.assertIsNone(loop.st.get("deferred_checkpoint"))
+        self.assertIsNotNone(loop.st.get("checkpoint"))
+
+    def test_health_trigger_wins_even_when_both_routine_triggers_fire(self):
+        self.lead.update(coder_status="DIRECTIVE_DONE")
+        self.lead["health"]["no_commit_streak"] = cfg.TRIGGER_NO_COMMIT_STEPS
+        with patch.object(self.loop, "local_replan_team") as replan:
+            self.loop.phase_review("t1")
+            replan.assert_not_called()
+        self.assertIn("no new commits", self.loop.st["checkpoint"]["reason"])
+
+
 class WaitObjectionWakeTests(unittest.TestCase):
     def test_waiting_objection_wakes_once_preserves_timeout_and_avoids_loop(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
             loop = _make_loop(repo, teams=1, every=5)
             t = loop.team("t1")
+            loop.st["next_step"] = 2
             orig_since = time.time() - 120
             t.update(step=1, phase="review", coder_status="WAITING",
                      wait={"kind": "file", "target": "runs/exp1/DONE", "log": "runs/exp1/run.log",
@@ -511,6 +684,88 @@ class WaitObjectionWakeTests(unittest.TestCase):
                 self.assertEqual(t["phase"], "wait")
                 self.assertIsNone(t.get("wait_review_wake"))
 
+    def test_invalid_wait_after_wake_retains_monitor_even_on_resumed_turn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = _make_loop(Path(tmp) / "repo")
+            t = loop.team("t1")
+            monitor = {"kind": "file", "target": "DONE", "log": "job.log", "since": time.time() - 100,
+                       "step": 1, "handled_objections": ["bugs:abc"]}
+            loop.st["next_step"] = 2
+
+            def report(a, card, make_card, out, *args, **kw):
+                self.assertTrue(kw["fail_closed"])
+                self.assertEqual(kw["resume"], resume)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(line + "\nSTATUS: WAITING\n")
+                return "WAITING", "", False
+
+            with patch.object(loop, "check_disk_guard", return_value=False), patch.object(loop, "scan_record"), \
+                 patch.object(cfg, "ALLOW_WAIT_COMMANDS", False), patch.object(loop, "marker_turn", side_effect=report), \
+                 patch.object(loop, "followup") as retry:
+                for resume, line in [(False, ""), (True, "WAIT_FOR: file"), (True, "WAIT_FOR: cmd disabled"),
+                                     (True, "WAIT_FOR: file stale\nWAIT_FOR: invalid")]:
+                    with self.subTest(line=line):
+                        t.update(phase="coder", step=2 if resume else None, wait=monitor.copy(),
+                                 wait_review_wake={"step": 1, "wait": monitor.copy(), "roles": ["bugs"]})
+                        if resume:
+                            (loop.step_dir("t1", 2) / "coder.task.md").write_text("original")
+                        loop.phase_coder("t1")
+                        self.assertEqual(t["coder_status"], "WAITING")
+                        self.assertEqual(t["wait"], monitor)
+                        self.assertEqual(json.loads(loop.p.state.read_text())["teams"]["t1"]["wait"], monitor)
+                        retry.assert_called_once()
+                        retry.reset_mock()
+
+    def test_bad_status_cannot_drop_a_live_wait_or_execute_a_disabled_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = _make_loop(Path(tmp) / "repo")
+            t = loop.team("t1")
+            t["wait"] = {"kind": "cmd", "target": "disabled", "step": 1}
+            with patch.object(cfg, "ALLOW_WAIT_COMMANDS", False), \
+                 patch.object(loop, "check_disk_guard", return_value=False), \
+                 patch.object(loop, "marker_turn", return_value=("STEP_DONE", "", True)):
+                with self.assertRaisesRegex(RuntimeError, "valid coder report"):
+                    loop.phase_coder("t1")
+                with patch("sloop.loop.subprocess.run") as run:
+                    with self.assertRaisesRegex(RuntimeError, "disabled"):
+                        loop.wait_met(t["wait"], "t1")
+                    run.assert_not_called()
+                self.assertEqual(t["wait"]["target"], "disabled")
+
+    def test_distinct_issues_and_reviewers_wake_again_but_repeats_do_not(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cfg, "WAKE_ON_WAIT_OBJECTION", True), \
+             patch.object(cfg, "TRIGGER_SINGLE_REVIEWER_CHANGES", 10):
+            loop = _make_loop(Path(tmp) / "repo", every=10)
+            loop.team("t1")["wait"] = {"kind": "file", "target": "DONE", "step": 1, "since": time.time()}
+            prefix = "Long description of a control " * 6
+            cases = [
+                ([prefix + "A", "Check input"], [], ["bugs"]),
+                (["Check input", prefix + "A", prefix + "B"], [], ["bugs"]),
+                ([prefix + "A", prefix + "B"], ["Check input"], ["science"]),
+                (["check   INPUT", prefix + "B"], ["Check input"], []),
+            ]
+            for n, (bugs, science, expected) in enumerate(cases, 1):
+                t = loop.team("t1")
+                t.update(step=n, phase="review", coder_status="WAITING", wait_review_wake=None)
+                d = loop.step_dir("t1", n)
+                d.mkdir(parents=True, exist_ok=True)
+                verdicts = []
+                for role, items in [("bugs", bugs), ("science", science)]:
+                    verdict = "CHANGES" if items else "OK"
+                    verdicts.append((verdict, "", False))
+                    (d / f"review-{role}.md").write_text(
+                        "## MUST FIX\n- " + "\n- ".join(items) + f"\n## For the human\nStep {n}\nVERDICT: {verdict}\n")
+                with patch.object(loop, "parallel", return_value=verdicts), patch.object(loop, "step_feed"), \
+                     patch.object(loop, "scan_record"), patch.object(loop, "fire_event"):
+                    loop.phase_review("t1")
+                self.assertEqual((t.get("wait_review_wake") or {}).get("roles", []), expected)
+                if n == 1:  # Upgrade a monitor recorded by the previous coordinator.
+                    t["wait"].pop("handled_objections")
+                    loop.save()
+                loop = Loop(loop.p, json.loads(loop.p.state.read_text()), loop.args)
+            self.assertEqual(loop.team("t1")["phase"], "wait")
+            self.assertEqual(len(loop.team("t1")["wait"]["handled_objections"]), 4)
+
     def test_job_completed_during_review_delivers_results_and_objections_together(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
@@ -539,6 +794,72 @@ class WaitObjectionWakeTests(unittest.TestCase):
                 card = loop.coder_card("t1", 2, fresh=False)
                 self.assertIn("has finished", card)
                 self.assertIn("Review objections on launch step 1", card)
+
+    def test_woken_coder_dropping_unfinished_wait_gets_followup_and_review_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = _make_loop(Path(tmp) / "repo")
+            t = loop.team("t1")
+            orig_since = time.time() - 300
+            monitor = {"kind": "file", "target": "runs/exp1/DONE", "log": "runs/exp1/run.log",
+                       "since": orig_since, "step": 1, "objection_woken": True}
+
+            # Case A: coder accidentally outputs STEP_DONE while job still running -> followup restores WAITING + orig_since
+            loop.st["next_step"] = 2
+            t.update(phase="coder", step=None, wait=dict(monitor),
+                     wait_review_wake={"step": 1, "roles": ["bugs"], "wait": dict(monitor)})
+
+            def fake_turn_drop(a, card, make_card, out, *args, **kw):
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text("## For the human\nChecked.\n\nSTATUS: STEP_DONE\n")
+                return "STEP_DONE", "", False
+
+            def fake_followup_restore(a, msg):
+                out = loop.step_dir("t1", 2) / "coder.md"
+                out.write_text("## For the human\nStill running.\n\nWAIT_FOR: file runs/exp1/DONE\nSTATUS: WAITING\n")
+
+            with patch.object(loop, "check_disk_guard", return_value=False), patch.object(loop, "scan_record"), \
+                 patch.object(loop, "marker_turn", side_effect=fake_turn_drop), \
+                 patch.object(loop, "followup", side_effect=fake_followup_restore) as fu:
+                loop.phase_coder("t1")
+            fu.assert_called_once()
+            self.assertEqual(t["coder_status"], "WAITING")
+            self.assertEqual(t["wait"]["since"], orig_since)
+            self.assertIsNone(t.get("wait_dropped"))
+
+            # Case B: coder confirms cancellation and keeps STEP_DONE -> reviewers warned via review_card
+            loop.st["next_step"] = 3
+            t.update(phase="coder", step=None, wait=dict(monitor),
+                     wait_review_wake={"step": 1, "roles": ["science"], "wait": dict(monitor)})
+
+            with patch.object(loop, "check_disk_guard", return_value=False), patch.object(loop, "scan_record"), \
+                 patch.object(loop, "marker_turn", side_effect=fake_turn_drop), \
+                 patch.object(loop, "followup") as fu:
+                loop.phase_coder("t1")
+            fu.assert_called_once()
+            self.assertEqual(t["coder_status"], "STEP_DONE")
+            self.assertIsNone(t["wait"])
+            self.assertEqual(t["wait_dropped"]["target"], "runs/exp1/DONE")
+            rcard = loop.review_card("t1", "bugs", 3, fresh=False)
+            self.assertIn("Unfinished background job monitor dropped", rcard)
+            self.assertIn("runs/exp1/DONE", rcard)
+
+    def test_handoff_nudge_respects_deferred_ceiling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = _make_loop(Path(tmp) / "repo")
+            a = loop.agent_of("t1", "coder")
+            a.kind = "claude"
+            ast = loop.st["agents"][a.id]
+            with patch.object(cfg, "CODER_COMPACT_TURNS", 8), patch.object(cfg, "CODER_RESET_TURNS", 16), \
+                 patch.object(cfg, "RESET_AT_CHECKPOINT", False):
+                # Healthy compaction -> eff_reset is 32, so turn 15 must NOT fire the nudge
+                ast.update(turns=15, turns_since_reset=15, turns_since_compact=2, compact_status="ok")
+                self.assertNotIn("Context reset is approaching", loop.coder_card("t1", 2, fresh=False))
+                # Turn 30 (2 turns before 32 ceiling) DOES fire the nudge
+                ast["turns_since_reset"] = 30
+                self.assertIn("Context reset is approaching", loop.coder_card("t1", 2, fresh=False))
+                # Failed compaction -> eff_reset drops to 16, so turn 14 DOES fire the nudge
+                ast.update(turns_since_reset=14, compact_status="failed")
+                self.assertIn("Context reset is approaching", loop.coder_card("t1", 2, fresh=False))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Task card builders for Loop (coder, reviewers, checkpoint, planner, local replan, reporter, messages)."""
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from pathlib import Path
@@ -22,35 +23,53 @@ _INLINE_NOTES_MAX = 1600
 _INLINE_DIRECTIVE_MAX = 2600
 
 
+_CONTINUATION_RULE = (
+    "Add a line `CONTINUATION: INDEPENDENT` to a workstream only if it can continue during a delayed "
+    "checkpoint using its own checkout, stable inputs and already allocated compute. Omit it if the work "
+    "needs shared writes, a merge, another team's results, or a decision about permissions or budget."
+)
+
+
 def _quote_block(text: str) -> list:
     """Quote inlined markdown so nested headings/bullets cannot collide with task-card structure."""
     return ["> " + line if line else ">" for line in text.strip().splitlines()]
 
 
-def _extract_must_fix(review_md: str, limit: int = 2) -> list:
-    """Pull up to `limit` concise MUST FIX items from a review report."""
+def _must_fix_items(review_md: str) -> list:
+    """Keep complete items for comparison. Only the short handoff clips them."""
     items, in_mf = [], False
     for raw in review_md.splitlines():
         s = raw.strip()
         if not in_mf:
-            if re.match(r"^(?:#{1,4}\s*)?(?:\*\*)?MUST\s+FIX(?:\*\*)?\s*:?", s, re.I):
+            header = re.match(r"^(?:#{1,4}\s*)?(?:\*\*)?MUST\s+FIX\b(?:\*\*)?\s*:?\s*(?:\*\*)?", s, re.I)
+            if header:
                 in_mf = True
-                tail = re.sub(r"^(?:#{1,4}\s*)?(?:\*\*)?MUST\s+FIX(?:\*\*)?\s*:?\s*", "", s, flags=re.I).strip()
+                tail = s[header.end():].strip()
                 if tail and tail.lower() not in ("none", "none.", "n/a", "-"):
-                    items.append(clip_words(tail, 140))
+                    items.append(tail)
             continue
-        if re.match(r"^(?:#{1,4}\s+|\*\*(?:SHOULD\s+FIX|NOTES?|SUGGESTED|FOR\s+THE\s+HUMAN)\*\*|VERDICT:)", s, re.I):
+        if re.match(r"^(?:#{1,4}\s+|VERDICT:)", s, re.I):
             break
-        if re.match(r"^(?:SHOULD\s+FIX|NOTES?|SUGGESTED\s+NEXT)\s*:", s, re.I):
+        if re.match(r"^(?:SHOULD\s+FIX|NOTES?|SUGGESTED\s+NEXT|FOR\s+THE\s+HUMAN)\s*(?::|$)",
+                    s.replace("**", ""), re.I):
             break
         if not s:
             continue
         cleaned = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", s).strip()
         if cleaned and cleaned.lower() not in ("none", "none.", "n/a", "-"):
-            items.append(clip_words(cleaned, 140))
-        if len(items) >= limit:
-            break
-    return items[:limit]
+            items.append(cleaned)
+    return items
+
+
+def _extract_must_fix(review_md: str, limit: int = 2) -> list:
+    return [clip_words(item, 140) for item in _must_fix_items(review_md)[:limit]]
+
+
+def review_objection_keys(role: str, report: str, detail: str = "") -> set:
+    """Track individual objections across reordered lists and rewrites of the human summary."""
+    items = _must_fix_items(report) or [detail or section(report, "For the team") or strip_markers(report)]
+    return {role + ":" + hashlib.sha256(" ".join(item.split()).casefold().encode()).hexdigest()
+            for item in items}
 
 
 def _recent_valid_team_steps(loop, tid: str) -> tuple:
@@ -328,6 +347,9 @@ class CardsMixin:
         a, t = self.agent_of(tid, "coder"), self.team(tid)
         ld = self.loop_dir(tid)
         L = self.header(a, f"Task card: CODER (team {tid}), step {n}", fresh)
+        if self.st.get("deferred_checkpoint") and t.get("independent_continuation"):
+            L += ["A checkpoint is due. Continue only within the independent scope of this assignment. "
+                  "Stop and report any new dependency before using shared resources or making shared writes.", ""]
         if t.get("new_directive"):
             dir_path = ld / "DIRECTIVE.md"
             dir_txt = read_text(dir_path).strip() if dir_path.exists() else ""
@@ -352,7 +374,6 @@ class CardsMixin:
                 L += [f"**First, integrate team {other}'s work**, which conflicted with yours: run `git fetch "
                       f"{cfg.LOOP}/teams/{other} HEAD && git merge FETCH_HEAD`, resolve the conflicts so both teams' "
                       "changes keep working, run the tests, and commit the merge. Mention it in your report.", ""]
-        t["integrate"] = []
         sh = t.get("swarm_handoff")
         if sh:
             L += ["### Swarm convergence handoff", sh, ""]
@@ -414,7 +435,6 @@ class CardsMixin:
         h = t.get("health") or {}
         reset_soon = bool(
             (eff_reset and tsr + 2 >= eff_reset)
-            or (cfg.CODER_RESET_TURNS and tsr + 2 >= cfg.CODER_RESET_TURNS)
             or (cfg.RESET_AT_CHECKPOINT and t.get("steps_since_cp", 0) + 1 >= getattr(self, "N", cfg.CHECKPOINT_EVERY))
         )
         dead_end = bool(
@@ -465,8 +485,15 @@ class CardsMixin:
               *(["- **The coder launched a background job (`STATUS: WAITING`).** Check whether the launch or setup "
                  "has a flaw that compromises the running job right now (use **MUST FIX** + `VERDICT: CHANGES` if the "
                  "coder should investigate promptly; use **SHOULD FIX** for issues that can wait until results return). "
-                 "An objection triggers coder investigation — cancellation requires separate ownership/state verification."]
+                 "Write one blocking issue per bullet and keep its wording stable if unchanged. "
+                 "Cancellation requires separate ownership and state verification."]
                 if t.get("coder_status") == "WAITING" else []),
+              *(["- **Unfinished background job monitor dropped:** after the review wake, the coder ended with "
+                 f"`STATUS: {t.get('coder_status')}` while `WAIT_FOR: {t['wait_dropped'].get('kind', 'file')} "
+                 f"{t['wait_dropped'].get('target', '?')}` had not signaled completion. Verify from the report and "
+                 "evidence that the job was actually cancelled or terminated (not left running unmonitored); return "
+                 "`VERDICT: CHANGES` if termination is unconfirmed."]
+                if t.get("wait_dropped") else []),
               *self.record_lines(a), *self.rule_lines(role)]
         if int(t.get("last_step") or 0) > int(t.get("handoff_floor") or 0):
             prev = self.step_dir(tid, t["last_step"]) / f"review-{role}.md"
@@ -601,6 +628,7 @@ class CardsMixin:
               "discretion over the route while keeping frozen protocols, acceptance criteria, and boundaries explicit.",
               f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
               "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.",
+              *(["- " + _CONTINUATION_RULE] if cfg.DEFER_ROUTINE_CHECKPOINT else []),
               *(["- **Swarm exploration (opt-in only):** Never start a swarm unprompted. If a team is stuck or at a "
                  "genuine algorithmic fork where 2–" + str(cfg.SWARM_MAX_EXPLORERS) + " diverse parallel approaches to "
                  "the *same* task would help, end with `PLAN: NEEDS_HUMAN` proposing a swarm (with concrete option cards "
@@ -689,6 +717,9 @@ class CardsMixin:
             f"1. If team {tid} can do independent useful work right now (without conflicting with {other_desc}), write "
             f"a single `## Workstream: <short-name>` section (in PLAN.md format"
             + (", including `### Milestone`" if rec else "") + f") to `{self.R(a, directive_out)}`.",
+            *([_CONTINUATION_RULE] if cfg.DEFER_ROUTINE_CHECKPOINT else []),
+            *(["A checkpoint is due. If you cannot mark this directive independent, leave the directive file empty."]
+              if self.st.get("deferred_checkpoint") else []),
             f"2. Write a short note in `{self.R(a, out)}` with `## For the human` explaining what team {tid} is "
             "taking on next (or why it should wait for the full checkpoint).",
             "3. End the report with `PLAN: CONTINUE` (if you wrote a new directive) or `PLAN: NEEDS_HUMAN: <reason>` "
