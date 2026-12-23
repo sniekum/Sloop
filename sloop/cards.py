@@ -14,7 +14,7 @@ from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_
 from .heavy_lock import machine_specs_summary
 from .prompts import marker_lines, rules_dir
 from .record import placed_claims
-from .slides_feed import format_slides_review_feedback
+from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
 from .slides_story import format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
 from .storage import disk_notice_for_agent, repo_prior_work

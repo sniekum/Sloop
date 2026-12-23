@@ -11,13 +11,18 @@ import time
 from pathlib import Path
 
 from . import config as cfg
+from .feed import briefing_since
 from .glossary import extract_briefing_terms, merge_glossary_terms
+from .jobs import (
+    SANDBOX_EXEC,
+    active_busy_marker,
+    pid_alive as _pid_alive,
+    read_live_config_values,
+    sandbox_readonly_cmd as _guarded,
+)
 from .prompts import load_rules
 from .record import parse_milestones
-from .slides_feed import briefing_since
 from .util import Paths, clip_words, communicate_generation, jsonl_dicts, load_json, read_text, save_json, section
-
-SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
 BRIEFING_PROMPT = """# Project Brief (read-only synthesis)
 
@@ -77,47 +82,18 @@ def briefing_busy_file(repo: Path) -> Path:
     return Paths(repo).root / "briefing.busy"
 
 
-def _pid_alive(pid: int) -> bool:
-    if not pid or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
-
-
 def is_briefing_busy(repo: Path) -> dict:
     """Return busy metadata dict if a briefing generation is currently running, else {}."""
-    bf = briefing_busy_file(repo)
-    d = load_json(bf, None)
-    if not isinstance(d, dict):
-        return {}
-    age = time.time() - float(d.get("t") or 0)
-    if age > max(cfg.CHAT_TIMEOUT_SEC + 30, 960) or (d.get("pid") and not _pid_alive(int(d["pid"]))):
-        try:
-            bf.unlink()
-        except OSError:
-            pass
-        return {}
-    return d
+    return active_busy_marker(briefing_busy_file(repo), max(cfg.CHAT_TIMEOUT_SEC + 30, 960))
 
 
 def read_live_briefing_settings() -> tuple:
     """Read current (BRIEFING_AFTER_CHECKPOINT, BRIEFING_MODEL) from herdr_loop_config.py if present, else cfg."""
-    auto, model = bool(cfg.BRIEFING_AFTER_CHECKPOINT), str(cfg.BRIEFING_MODEL or "")
-    cf = cfg.config_file()
-    if cf.exists():
-        try:
-            ns: dict = {}
-            exec(compile(cf.read_text(), str(cf), "exec"), ns)
-            if "BRIEFING_AFTER_CHECKPOINT" in ns:
-                auto = bool(ns["BRIEFING_AFTER_CHECKPOINT"])
-            if "BRIEFING_MODEL" in ns:
-                model = str(ns["BRIEFING_MODEL"] or "")
-        except Exception:
-            pass
-    return auto, model
+    live = read_live_config_values({
+        "BRIEFING_AFTER_CHECKPOINT": cfg.BRIEFING_AFTER_CHECKPOINT,
+        "BRIEFING_MODEL": cfg.BRIEFING_MODEL,
+    })
+    return bool(live["BRIEFING_AFTER_CHECKPOINT"]), str(live["BRIEFING_MODEL"] or "")
 
 
 def available_models() -> list:
@@ -127,13 +103,6 @@ def available_models() -> list:
 def resolve_briefing_model(override: str = "") -> tuple:
     """Return (model_dict_or_None, configured_name, effective_name, models_list)."""
     return cfg.resolve_model_setting("BRIEFING_MODEL", override)
-
-
-def _guarded(cmd: list, repo: Path) -> list:
-    if sys.platform != "darwin" or not os.path.exists(SANDBOX_EXEC):
-        return cmd
-    real = os.path.realpath(str(repo)).replace("\\", "\\\\").replace('"', '\\"')
-    return [SANDBOX_EXEC, "-p", f'(version 1)(allow default)(deny file-write* (subpath "{real}"))'] + cmd
 
 
 def _cli_command(

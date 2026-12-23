@@ -1,0 +1,691 @@
+"""Project record (research/) scanning, proposals, approvals, and step feed writing for Loop."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import time
+from pathlib import Path
+
+from . import config as cfg
+from .gitops import commit_paths, git, git_ok, is_git
+from .history import corrected_steps, review_excerpts
+from .plain import rewrite_request_plain
+from .record import (
+    capabilities_diff,
+    capabilities_problem,
+    milestones_diff,
+    milestones_problem,
+    parse_capabilities,
+    parse_milestones,
+    parse_record_lines,
+    rename_objective,
+    render_claims_md,
+    set_capability_field,
+    set_capability_status,
+    set_milestone_field,
+    set_milestone_status,
+)
+from .slides_story import record_story_file, story_file
+from .util import Agent, jsonl_dicts, load_json, mtime, read_text, rel, save_json, section, strip_markers
+
+
+class RecordMixin:
+    # ── the project record (research/): only the loop writes it, at checkpoints, while every team is parked ──
+    def migrate_objective(self) -> None:
+        moved = rename_objective(self.p.record)
+        if not moved:
+            return
+        note = ""
+        if is_git(self.repo):
+            try:
+                commit_paths(self.repo, moved, "loop: rename research/GOALS.md to OBJECTIVE.md (the scientific objective)")
+                note = " and committed"
+            except RuntimeError as e:
+                note = ", not committed: " + " ".join(str(e).split())[:200]
+        self.ev(f">>> {cfg.RECORD_DIR}/{cfg.OLD_OBJECTIVE_FILE} renamed to {cfg.OBJECTIVE_FILE}{note}")
+
+    def record_on(self) -> bool:
+        return self.p.milestones.exists()
+
+    def milestones(self) -> list:
+        return parse_milestones(read_text(self.p.milestones))
+
+    def capabilities(self) -> list:
+        return parse_capabilities(read_text(self.p.capabilities)) if self.p.capabilities.exists() else []
+
+    def load_claims(self) -> dict:
+        out = {}
+        for line in read_text(self.p.claims).splitlines():
+            try:
+                c = json.loads(line)
+                out[c["id"]] = c
+            except (json.JSONDecodeError, KeyError, TypeError):
+                continue
+        return out
+
+    def load_findings(self) -> dict:
+        return {f["id"]: f for f in jsonl_dicts(self.p.findings) if f.get("id") and f.get("milestone")}
+
+    def pending_record(self) -> list:
+        try:
+            return json.loads(self.p.pending.read_text()).get("events", [])
+        except (OSError, json.JSONDecodeError, AttributeError):
+            return []
+
+    def hold_record(self, src: str, changes: list) -> None:
+        with self.lock:
+            kept = [e for e in self.pending_record() if not (src and e.get("src") == src)]
+            save_json(self.p.pending, {"events": kept + changes})
+
+    def evidence_kind(self, ref: str, cwd: Path):
+        for f in {self.p.results, cwd / cfg.RESULTS_FILE}:
+            for line in read_text(f).splitlines():
+                try:
+                    if str(json.loads(line).get("id")) == ref:
+                        return "result"
+                except (json.JSONDecodeError, AttributeError):
+                    continue
+        p = (cwd / ref).resolve()
+        if str(p).startswith(str(cwd.resolve()) + os.sep) and p.exists():
+            return "file"
+        if re.fullmatch(r"[0-9a-f]{7,40}", ref) and is_git(cwd) and git_ok(cwd, "cat-file", "-e", ref + "^{commit}"):
+            return "commit"
+        return None
+
+    def record_problem(self, a: Agent, c: dict, milestones: set, claims: set, findings: set = frozenset(),
+                       proposers: dict = None, capabilities: set = frozenset()):
+        key = c["key"]
+        if key == "CLAIM_STATUS":
+            who = cfg.CLAIM_STATUS_CAN.get(c["status"], ())
+            if a.role not in who:
+                return (f"only the {' or the '.join(cfg.ROLE_TITLE[x].lower() for x in who)} can mark a claim "
+                        f"{c['status']}")
+            # Guard against same-agent self-certification
+            if c["status"] == "supported" and proposers:
+                prop = str(proposers.get(c["claim"]) or "").strip().lower()
+                me = str(getattr(a, "label", "") or "").strip().lower()
+                if prop and me and prop == me:
+                    return ("you proposed this claim yourself; another agent must review and mark it supported "
+                            "(leave it proposed for an independent check)")
+        elif a.role not in cfg.RECORD_CAN[key]:
+            return f"the {cfg.ROLE_TITLE[a.role].lower()} can't write {key} lines"
+        if "milestone" in c and c["milestone"] not in milestones:
+            return f"there's no milestone {c['milestone']} in {cfg.RECORD_DIR}/MILESTONES.md"
+        if "capability" in c and c["capability"] not in capabilities:
+            return f"there's no capability {c['capability']} in {cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}"
+        if key == "MILESTONE_CHECK":
+            m = next((x for x in self.milestones() if x["id"] == c["milestone"]), {"done_when": []})
+            if not 1 <= int(c["n"]) <= len(m["done_when"]):
+                return f"{c['milestone']} has {len(m['done_when'])} \"Done when\" criteria, numbered from 1"
+        if key == "CLAIM_NEW" and c["claim"] in claims:
+            return (f"a claim {c['claim']} already exists: give the new one its own id, or use CLAIM_EVIDENCE or "
+                    "CLAIM_STATUS for the existing one")
+        if key in ("CLAIM_EVIDENCE", "CLAIM_STATUS") and c["claim"] not in claims:
+            return f"there's no claim {c['claim']} (a new claim needs a CLAIM_NEW line first)"
+        if key in ("FINDING_WHY", "FINDING_CLAIMS", "FINDING_DROP") and c["finding"] not in findings:
+            return f"there's no finding {c['finding']} (a new finding needs a FINDING_SET line first)"
+        if key == "FINDING_CLAIMS":
+            unknown = [x for x in c["claims"] if x not in claims]
+            if unknown:
+                return f"there's no claim {', '.join(unknown)}"
+        if key == "CLAIM_EVIDENCE":
+            c["kind"] = self.evidence_kind(c["ref"], a.cwd)
+            if not c["kind"]:
+                return "evidence must be a result id from the experiment registry, a file path, or a commit"
+        return None
+
+    def projected_record_state(self, held: list, extra: list = ()):
+        """Projected (milestones, checks_by_mid, claims_by_id) after applying `held` and `extra` record changes."""
+        ms_text = read_text(self.p.milestones)
+        progress = load_json(self.p.progress, {})
+        checks = {
+            mid: {k: v.get("state", "open") for k, v in (info.get("checks") or {}).items() if isinstance(v, dict)}
+            for mid, info in progress.items() if isinstance(info, dict)
+        }
+        claims = {
+            cid: {"milestone": cl.get("milestone", ""), "status": cl.get("status", "proposed")}
+            for cid, cl in self.load_claims().items()
+        }
+        for c in sorted(held, key=lambda x: x.get("t", 0)) + list(extra):
+            do = c.get("do")
+            if do == "milestones_replace":
+                txt = c.get("text", "")
+                if txt and not milestones_problem(txt):
+                    new_txt, prop = txt, {m["id"]: m for m in parse_milestones(txt)}
+                    base = {m["id"]: m for m in parse_milestones(c.get("base", ""))}
+                    for m in parse_milestones(ms_text):
+                        b, p = base.get(m["id"]), prop.get(m["id"])
+                        if b and p and m["status"] != b["status"] and p["status"] == b["status"]:
+                            new_txt = set_milestone_status(new_txt, m["id"], m["status"])
+                    ms_text = new_txt
+            elif do == "milestone_status":
+                try:
+                    ms_text = set_milestone_status(ms_text, c["milestone"], c["status"])
+                except ValueError:
+                    pass
+            elif do == "milestone_check":
+                m = next((x for x in parse_milestones(ms_text) if x["id"] == c["milestone"]), None)
+                try:
+                    n = int(c["n"])
+                except (TypeError, ValueError):
+                    n = 0
+                if m and 1 <= n <= len(m["done_when"]):
+                    checks.setdefault(c["milestone"], {})[m["done_when"][n - 1]] = c["state"]
+            elif do == "claim_new":
+                claims[c["claim"]] = {"milestone": c["milestone"], "status": "proposed"}
+            elif do == "claim_status":
+                if c["claim"] in claims:
+                    claims[c["claim"]]["status"] = c["status"]
+        return parse_milestones(ms_text), checks, claims
+
+    def milestone_done_problem(self, mid: str, ms_list: list, checks: dict, claims: dict):
+        """Deterministic readiness guard before an agent may mark milestone `mid` done."""
+        m = next((x for x in ms_list if x["id"] == mid), None)
+        if not m:
+            return None
+        blockers = []
+        m_checks = checks.get(mid) or {}
+        unmet = [
+            f"#{idx} ({m_checks.get(text, 'open')})"
+            for idx, text in enumerate(m.get("done_when") or [], 1)
+            if m_checks.get(text, "open") not in ("met", "moot")
+        ]
+        if unmet:
+            blockers.append(
+                f"Done when criteria not met/moot: {', '.join(unmet)} — mark them with MILESTONE_CHECK first"
+            )
+        m_claims = [(cid, cl) for cid, cl in claims.items() if cl.get("milestone") == mid]
+        contested = sorted(cid for cid, cl in m_claims if cl.get("status") == "contested")
+        if contested:
+            blockers.append(f"contested claim(s) on {mid}: {', '.join(contested)}")
+        if not any(cl.get("status") == "supported" for _, cl in m_claims):
+            blockers.append(
+                f"no supported claim on {mid} — the science reviewer must mark supporting claims supported first, "
+                f"or mark {mid} dropped if no longer pursued"
+            )
+        if not blockers:
+            return None
+        return f"cannot mark {mid} done yet: " + "; ".join(blockers)
+
+    def unfinished_milestones(self) -> list:
+        """Milestones whose projected status (including pending changes) is not done or dropped."""
+        if not self.record_on():
+            return []
+        proj_ms, _, _ = self.projected_record_state(self.pending_record())
+        return [m for m in proj_ms if (m.get("status") or "planned") not in ("done", "dropped")]
+
+    def check_record(self, a: Agent, text: str, src: str, where: dict):
+        """The record lines in a report -> (changes ready to hold, [(line, problem)])."""
+        changes, problems = parse_record_lines(text)
+        milestones = {m["id"] for m in self.milestones()}
+        held = [e for e in self.pending_record() if e.get("src") != src]
+        capabilities = {cap["id"] for cap in (self.capabilities() if hasattr(self, "capabilities") else [])}
+        for e in held:
+            if e.get("do") == "capabilities_replace":
+                capabilities = {cap["id"] for cap in parse_capabilities(e.get("text", ""))}
+        existing_claims = self.load_claims()
+        claims = set(existing_claims) | {e["claim"] for e in held if e.get("do") == "claim_new"}
+        proposers = {
+            cid: (cl.get("history") or [{}])[0].get("by", "")
+            for cid, cl in existing_claims.items()
+        }
+        for e in held:
+            if e.get("do") == "claim_new" and e.get("claim"):
+                proposers[e["claim"]] = e.get("by", "")
+        findings = set(self.load_findings()) | {e["finding"] for e in held if e.get("do") == "finding_set"}
+        ok = []
+        for c in changes:
+            why = self.record_problem(a, c, milestones, claims, findings, proposers, capabilities)
+            if why:
+                problems.append((c["line"], why))
+                continue
+            if c["do"] == "claim_new":
+                claims.add(c["claim"])
+                proposers[c["claim"]] = a.label
+            elif c["do"] == "finding_set":
+                findings.add(c["finding"])
+            ok.append(dict(c, by=a.label, role=a.role, src=src, t=time.time(), eid=secrets.token_hex(6), **where))
+        if any(c.get("key") == "MILESTONE_STATUS" and c.get("status") == "done" for c in ok):
+            proj_ms, proj_checks, proj_claims = self.projected_record_state(held, ok)
+            kept = []
+            for c in ok:
+                if c.get("key") == "MILESTONE_STATUS" and c.get("status") == "done":
+                    why = self.milestone_done_problem(c["milestone"], proj_ms, proj_checks, proj_claims)
+                    if why:
+                        problems.append((c["line"], why))
+                        continue
+                kept.append(c)
+            ok = kept
+        return ok, problems
+
+    def scan_record(self, a: Agent, out: Path, where: dict) -> None:
+        if not self.record_on():
+            return
+        src = rel(out, self.repo)
+        changes, problems = self.check_record(a, read_text(out), src, where)
+        if problems:
+            self.ev(f"{a.label}: {len(problems)} record line(s) with problems; asking it to fix them")
+            if not (cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES):
+                self.followup(a, f"Some record lines in `{self.R(a, out)}` have problems: "
+                              + "; ".join(f"`{line}` ({why})" for line, why in problems)
+                              + ". Fix or remove those lines (formats under \"The project record\" in PROTOCOL.md). Keep "
+                                "the rest of the file as it is, including its last line. Then stop.")
+                changes, problems = self.check_record(a, read_text(out), src, where)
+            for line, why in problems:
+                self.ev(f"{a.label}: dropped a record line ({why}): {line[:160]}")
+        self.hold_record(src, changes)
+        if changes:
+            self.ev(f"{a.label}: {len(changes)} record change(s) held for the next checkpoint")
+
+    def apply_change(self, c: dict, claims: dict, ms_text: str, decisions: list, progress: dict,
+                     findings: dict = None) -> str:
+        findings = {} if findings is None else findings
+        do = c["do"]
+        stamp = {"by": c.get("by", "human"), "t": c.get("t", time.time())}
+        stamp.update({k: c[k] for k in ("team", "step", "checkpoint") if c.get(k) is not None})
+        if do == "claim_new":
+            if c["claim"] in claims:
+                raise ValueError(f"claim {c['claim']} already exists")
+            claims[c["claim"]] = {"id": c["claim"], "milestone": c["milestone"], "statement": c["text"],
+                                  "status": "proposed", "evidence": [], "history": [dict(stamp, status="proposed",
+                                                                                         why="")]}
+        elif do in ("claim_evidence", "claim_status"):
+            cl = claims.get(c["claim"])
+            if not cl:
+                raise ValueError(f"there's no claim {c['claim']}")
+            if do == "claim_evidence":
+                old = next((e for e in cl["evidence"] if e["ref"] == c["ref"]), None)
+                if not old:
+                    cl["evidence"].append(dict(stamp, kind=c["kind"], ref=c["ref"],
+                                               **({"shows": c["shows"]} if c.get("shows") else {})))
+                elif c.get("shows"):
+                    old["shows"] = c["shows"]
+            else:
+                cl["status"] = c["status"]
+                cl["history"].append(dict(stamp, status=c["status"], why=c["why"]))
+        elif do == "finding_set":
+            f = findings.get(c["finding"])
+            if not f:
+                f = findings[c["finding"]] = {"id": c["finding"], "milestone": c["milestone"], "statement": "", "why": "",
+                                              "claims": [], "history": []}
+            f.update(milestone=c["milestone"], statement=c["text"], dropped=False)
+            f["history"].append(dict(stamp, what="set", text=c["text"]))
+        elif do in ("finding_why", "finding_claims", "finding_drop"):
+            f = findings.get(c["finding"])
+            if not f:
+                raise ValueError(f"there's no finding {c['finding']}")
+            if do == "finding_why":
+                f["why"] = c["text"]
+            elif do == "finding_claims":
+                unknown = [x for x in c["claims"] if x not in claims]
+                if unknown:
+                    raise ValueError(f"there's no claim {', '.join(unknown)}")
+                f["claims"] = list(c["claims"])
+                f["history"].append(dict(stamp, what="claims", claims=list(c["claims"])))
+            else:
+                f.update(dropped=True, drop_why=c["why"])
+                f["history"].append(dict(stamp, what="dropped", why=c["why"]))
+        elif do == "milestone_note":
+            ms_text = set_milestone_field(ms_text, c["milestone"], "Where it stands", c["text"])
+            progress.setdefault(c["milestone"], {})["stands"] = stamp
+        elif do == "milestone_check":
+            m = next((x for x in parse_milestones(ms_text) if x["id"] == c["milestone"]), None)
+            n = int(c["n"])
+            if not m or not 1 <= n <= len(m["done_when"]):
+                raise ValueError(f"{c['milestone']} has no \"Done when\" criterion {n}")
+            checks = progress.setdefault(c["milestone"], {}).setdefault("checks", {})
+            checks[m["done_when"][n - 1]] = dict(stamp, state=c["state"], why=c["why"])
+        elif do == "milestone_status":
+            ms_text = set_milestone_status(ms_text, c["milestone"], c["status"])
+            decisions.append(dict(stamp, kind="milestone_status", milestone=c["milestone"], status=c["status"],
+                                  why=c["why"]))
+        elif do == "milestones_replace":
+            prob = milestones_problem(c["text"])
+            if prob:
+                raise ValueError(f"the approved milestones can't be used: {prob}")
+            new, prop = c["text"], {m["id"]: m for m in parse_milestones(c["text"])}
+            base = {m["id"]: m for m in parse_milestones(c.get("base", ""))}
+            for m in parse_milestones(ms_text):
+                b, p = base.get(m["id"]), prop.get(m["id"])
+                if not (b and p):
+                    continue
+                if m["status"] != b["status"] and p["status"] == b["status"]:
+                    new = set_milestone_status(new, m["id"], m["status"])
+                if m["stands"] and m["stands"] != b["stands"] and p["stands"] == b["stands"]:
+                    new = set_milestone_field(new, m["id"], "Where it stands", m["stands"])
+            ms_text = new
+            decisions.append(dict(stamp, kind="milestones_changed", proposal=c.get("proposal", ""), why=c.get("why", "")))
+        elif do == "decision":
+            decisions.append(dict(stamp, **{k: c[k] for k in ("kind", "qid", "agent", "question", "answer",
+                                                               "milestone", "proposal", "why") if k in c}))
+        else:
+            raise ValueError(f"unknown change '{do}'")
+        return ms_text
+
+    def apply_record(self, k: int) -> list:
+        with self.lock:
+            changes = sorted(self.pending_record(), key=lambda c: c.get("t", 0))
+        if not self.record_on() and not any(c.get("do") == "milestones_replace" for c in changes):
+            return []
+        claims, ms_old, goals_old = self.load_claims(), read_text(self.p.milestones), read_text(self.p.objective)
+        caps_old = read_text(self.p.capabilities)
+        ms_text, goals, caps_text, decisions, skipped = ms_old, goals_old, caps_old, [], []
+        progress = load_json(self.p.progress, {})
+        progress_old = json.dumps(progress, sort_keys=True)
+        findings = self.load_findings()
+        findings_old = json.dumps(findings, sort_keys=True)
+        for c in changes:
+            try:
+                if c.get("do") == "goals_replace":
+                    goals = c["text"]
+                    decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()), "kind": "goals_changed",
+                                      "why": c.get("why", "")})
+                    continue
+                if c.get("do") == "capabilities_replace":
+                    cprob = capabilities_problem(c.get("text", ""))
+                    if cprob:
+                        raise ValueError(f"the capabilities can't be used: {cprob}")
+                    caps_text = c.get("text", "")
+                    decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()),
+                                      "kind": "capabilities_changed", "why": c.get("why", "")})
+                    continue
+                if c.get("do") == "capability_status":
+                    caps_text = set_capability_status(caps_text, c["capability"], c["status"])
+                    stamp = {"by": c.get("by", "planner"), "t": c.get("t", time.time())}
+                    stamp.update({k: c[k] for k in ("team", "step", "checkpoint") if c.get(k) is not None})
+                    decisions.append(dict(stamp, kind="capability_status", capability=c["capability"],
+                                          status=c["status"], why=c.get("why", "")))
+                    continue
+                if c.get("do") == "capability_approach":
+                    caps_text = set_capability_field(caps_text, c["capability"], "Approach", c["text"])
+                    continue
+                ms_text = self.apply_change(c, claims, ms_text, decisions, progress, findings)
+            except (ValueError, KeyError) as e:
+                skipped.append(f"{c.get('line') or c.get('do')}: {e}")
+        self.p.record.mkdir(exist_ok=True)
+        if changes:
+            self.p.claims.write_text("".join(json.dumps(c) + "\n" for c in claims.values()))
+        if ms_text != ms_old:
+            self.p.milestones.write_text(ms_text)
+        if goals != goals_old:
+            self.p.objective.write_text(goals)
+        if caps_text != caps_old:
+            if caps_text.strip():
+                self.p.capabilities.write_text(caps_text.strip() + "\n")
+            elif self.p.capabilities.exists():
+                self.p.capabilities.unlink()
+        if json.dumps(progress, sort_keys=True) != progress_old:
+            save_json(self.p.progress, progress)
+        if json.dumps(findings, sort_keys=True) != findings_old:
+            self.p.findings.write_text("".join(json.dumps(f) + "\n" for f in findings.values()))
+        was = {m["id"]: m.get("status") for m in parse_milestones(ms_old)}
+        newly_done = [m["id"] for m in parse_milestones(ms_text) if m.get("status") == "done" and was.get(m["id"]) != "done"]
+        self.done_now = newly_done
+        if decisions:
+            with self.p.decisions.open("a") as f:
+                f.writelines(json.dumps(d) + "\n" for d in decisions)
+        deck = read_text(self.p.deck)
+        if deck.strip() and read_text(self.p.record_deck) != deck:
+            self.p.record_deck.parent.mkdir(parents=True, exist_ok=True)
+            self.p.record_deck.write_text(deck)
+            md_deck = self.p.record_deck.with_name("deck.md")
+            if md_deck.exists():
+                md_deck.unlink()
+        story_txt = read_text(story_file(self.repo))
+        rec_story = record_story_file(self.repo)
+        if story_txt.strip() and read_text(rec_story) != story_txt:
+            rec_story.parent.mkdir(parents=True, exist_ok=True)
+            rec_story.write_text(story_txt)
+        md = render_claims_md(list(claims.values()), parse_milestones(ms_text), list(findings.values()))
+        if read_text(self.p.claims_md) != md:
+            self.p.claims_md.write_text(md)
+        with self.lock:
+            done = {c.get("eid") for c in changes}
+            save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("eid") not in done]})
+        self.p.cp(k).mkdir(parents=True, exist_ok=True)
+        save_json(self.p.cp(k) / "record-applied.json", {"changes": changes, "skipped": skipped})
+        for s in skipped:
+            self.ev(f"record: skipped a change ({s})")
+        if self.commit_record(f"loop: update the project record at checkpoint c{k:02d}"):
+            self.ev(f"c{k:02d}: the project record was updated ({len(changes)} change(s)) and committed")
+            for tid in self.active_teams():
+                if self.is_isolated(tid) and (self.team_dir(tid) / ".git").exists():
+                    note = self.sync_clone(tid)
+                    if note:
+                        self.ev(note)
+        for mid in newly_done:
+            for o in list(self.st["orders"]):
+                if o["active"] and o.get("event") == "milestone_done" and o.get("milestone") == mid:
+                    self.fire_order(o["id"], f"{mid} was marked done at checkpoint c{k:02d}")
+        return changes
+
+    def commit_record(self, msg: str) -> bool:
+        if not (is_git(self.repo) and self.p.record.exists()):
+            return False
+        try:
+            if not git(self.repo, "status", "--porcelain", "--", cfg.RECORD_DIR):
+                return False
+            git(self.repo, "add", "--", cfg.RECORD_DIR)
+            git(self.repo, "commit", "-q", "-m", msg, "--", cfg.RECORD_DIR)
+            return True
+        except RuntimeError as e:
+            self.ev(f"couldn't commit the project record: {' '.join(str(e).split())[:200]}")
+            return False
+
+    def check_proposal(self, a: Agent, k: int, since: float) -> None:
+        f = self.p.cp(k) / "milestones-proposed.md"
+        if not self.record_on() or not f.exists() or mtime(f) < since - 1:
+            return
+        if any(p.get("checkpoint") == k for p in self.st.get("proposals", [])):
+            return
+        prob = milestones_problem(read_text(f))
+        if prob:
+            self.followup(a, f"Your proposed milestones in `{self.R(a, f)}` can't be used: {prob}. Fix the file (the "
+                             "format of MILESTONES.md: `## M<n>: <title>` sections with Status, Objective and Done when "
+                             "lines), then stop.")
+            prob = milestones_problem(read_text(f))
+            if prob:
+                self.ev(f"the planner's milestone proposal was dropped ({prob})")
+                return
+        why = strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "Milestone proposal"))
+        why_txt = why[:3000] or "(no reasons given)"
+        rw = rewrite_request_plain(
+            self.repo, why_txt, kind="proposal",
+            is_stopped=lambda: self.stop_req.is_set() or self.exiting.is_set(),
+        ) if why.strip() else {}
+        plain_why = rw["text"][:3000] if rw.get("rewritten") else ""
+        with self.lock:
+            self.st["proposal_seq"] = self.st.get("proposal_seq", 0) + 1
+            pid = f"mp{self.st['proposal_seq']}"
+            prop = {"id": pid, "checkpoint": k, "status": "pending",
+                    "t": time.time(), "why": why_txt,
+                    "text": read_text(f), "base": read_text(self.p.milestones)}
+            if plain_why:
+                prop["plain_why"] = plain_why
+            self.st.setdefault("proposals", []).append(prop)
+            self.save()
+        self.feed_add({"kind": "proposal", "id": pid, "checkpoint": k, "why": why[:3000]})
+        first = (why.splitlines() or [""])[0].strip(" -#")
+        self.alert(f"The planner proposes a change to the milestones ({pid})" + (f": {first[:160]}" if first else "")
+                   + f". Approve it with /approve {pid}, or reject it with /reject {pid} <why>.")
+
+    def decide_proposal(self, pid: str, approve: bool, why: str = "") -> str:
+        with self.lock:
+            p = next((x for x in self.st.get("proposals", []) if x["id"] == pid.lower().strip("#")), None)
+            if not p or p["status"] != "pending":
+                open_ = [x["id"] for x in self.st.get("proposals", []) if x["status"] == "pending"]
+                raise ValueError(f"no open milestone proposal {pid}" + (f" (open: {', '.join(open_)})" if open_ else ""))
+            p.update(status="approved" if approve else "rejected", decided=time.time(), decision_why=why)
+            self.st["tells"].setdefault("planner", []).append(
+                f"The human {'approved' if approve else 'rejected'} your milestone proposal {p['id']}"
+                + (f": {why}" if why else "") + (". The new milestones take effect at the next checkpoint."
+                                                  if approve else "."))
+            self.save()
+        change = {"by": "human", "t": time.time(), "eid": secrets.token_hex(6), "proposal": p["id"]}
+        if approve:
+            change.update(do="milestones_replace", text=p["text"], base=p.get("base", ""), why=why or p["why"][:500])
+        else:
+            change.update(do="decision", kind="proposal_rejected", why=why)
+        self.hold_record("", [change])
+        self.feed_add({"kind": "proposal_decided", "id": p["id"], "approved": approve, "why": why})
+        return (f"{'Approved' if approve else 'Rejected'} {p['id']}."
+                + (" The new milestones take effect at the next checkpoint." if approve else ""))
+
+    def human_change(self, ch: dict) -> str:
+        if not self.record_on():
+            raise ValueError("this project has no project record")
+        do, why = ch.get("do"), " ".join(str(ch.get("why") or "").split())
+        if not why:
+            raise ValueError("say why, in a few words")
+        if do == "claim_status":
+            cid, status = str(ch.get("claim", "")), str(ch.get("status", ""))
+            known = set(self.load_claims()) | {e["claim"] for e in self.pending_record() if e.get("do") == "claim_new"}
+            if cid not in known:
+                raise ValueError(f"there's no claim {cid}")
+            if status not in cfg.CLAIM_STATUSES:
+                raise ValueError(f"a claim's status is one of {', '.join(cfg.CLAIM_STATUSES)}")
+            c = {"do": do, "claim": cid, "status": status, "why": why, "line": f"CLAIM_STATUS: {cid}: {status}: {why}"}
+            tell = (f"The human challenged claim {cid}: {why}. Treat it as contested: plan what would settle it."
+                    if status == "contested" else f"The human marked claim {cid} {status}: {why}.")
+        elif do == "milestone_status":
+            mid, status = str(ch.get("milestone", "")).upper(), str(ch.get("status", ""))
+            if mid not in {m["id"] for m in self.milestones()}:
+                raise ValueError(f"there's no milestone {mid}")
+            if status not in cfg.MILESTONE_STATUSES:
+                raise ValueError(f"a milestone's status is one of {', '.join(cfg.MILESTONE_STATUSES)}")
+            c = {"do": do, "milestone": mid, "status": status, "why": why,
+                 "line": f"MILESTONE_STATUS: {mid}: {status}: {why}"}
+            tell = f"The human set milestone {mid} to {status}: {why}."
+        else:
+            raise ValueError(f"unknown change '{do}'")
+        c.update(by="human", t=time.time(), eid=secrets.token_hex(6))
+        self.hold_record("", [c])
+        with self.lock:
+            self.st["tells"].setdefault("planner", []).append(tell + " It takes effect in the record at the next "
+                                                                     "checkpoint.")
+            self.save()
+        self.feed_add({"kind": "human_change", "line": c["line"]})
+        self.ev(f"the human: {c['line']}")
+        return "Noted. It goes into the record at the next checkpoint, and the planner has been told."
+
+    def record_edit(self, ch: dict) -> str:
+        why = " ".join(str(ch.get("why") or "").split())
+        changes, what = [], []
+        if ch.get("milestones") is not None:
+            ms, base = str(ch["milestones"]).strip() + "\n", read_text(self.p.milestones)
+            prob = milestones_problem(ms)
+            if prob:
+                raise ValueError(f"the milestones can't be used: {prob}")
+            if ms.strip() != base.strip():
+                diff = milestones_diff(base, ms)
+                summary = "; ".join(f"{d['id']} {d['change']}" for d in diff) if base else "set up for the first time"
+                changes.append({"do": "milestones_replace", "text": ms, "base": base, "why": why,
+                                "line": f"The human edited the milestones ({summary})"})
+                what.append(f"the milestones ({summary})")
+        if ch.get("goals") is not None and str(ch["goals"]).strip() != read_text(self.p.objective).strip():
+            if not self.record_on() and not changes:
+                raise ValueError("a project record needs milestones; add at least one")
+            changes.append({"do": "goals_replace", "text": str(ch["goals"]).strip() + "\n", "why": why,
+                            "line": "The human edited the scientific objective"})
+            what.append("the scientific objective")
+        if ch.get("capabilities") is not None:
+            raw_caps = str(ch["capabilities"]).strip()
+            caps = (raw_caps + "\n") if raw_caps else ""
+            base_caps = read_text(self.p.capabilities)
+            cprob = capabilities_problem(caps)
+            if cprob:
+                raise ValueError(f"the capabilities can't be used: {cprob}")
+            if caps.strip() != base_caps.strip():
+                if not self.record_on() and not changes:
+                    raise ValueError("a project record needs milestones; add at least one")
+                cdiff = capabilities_diff(base_caps, caps)
+                csum = "; ".join(f"{d['id']} {d['change']}" for d in cdiff) if base_caps.strip() else "set up for the first time"
+                changes.append({"do": "capabilities_replace", "text": caps, "base": base_caps, "why": why,
+                                "line": f"The human edited the technical capabilities ({csum})"})
+                what.append(f"the technical capabilities ({csum})")
+        if not changes:
+            return "Nothing changed."
+        for c in changes:
+            c.update(by="human", t=time.time(), eid=secrets.token_hex(6))
+        self.hold_record("", changes)
+        with self.lock:
+            self.st["tells"].setdefault("planner", []).append(
+                f"The human edited {' and '.join(what)}" + (f": {why}" if why else "")
+                + f". The new version takes effect at the next checkpoint (read {cfg.RECORD_DIR}/ then).")
+            self.save()
+        for c in changes:
+            self.feed_add({"kind": "human_change", "line": c["line"]})
+            self.ev(f"the human: {c['line']}")
+        return "Saved. It goes into the record at the next checkpoint, and the planner has been told."
+
+    def feed_add(self, entry: dict) -> None:
+        try:
+            with self.lock, self.p.feed.open("a") as f:
+                f.write(json.dumps(dict(entry, t=time.time(), run=self.st.get("run_id"))) + "\n")
+        except OSError as e:
+            cfg.log.error("couldn't write to the feed: %s", e)
+
+    def results_since(self, tid: str, mark: int) -> list:
+        out = []
+        for line in read_text(self.team_dir(tid) / cfg.RESULTS_FILE).splitlines()[mark:]:
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(r, dict) and r.get("team", tid) == tid and r.get("id"):
+                out.append(str(r["id"]))
+        return out
+
+    def flush_steps(self, recover=False) -> None:
+        """The phase save is the commit point. A restart can replay an interrupted append."""
+        with self.lock:
+            pending = self.st.get("unpublished_steps", [])
+            if not pending:
+                return
+            seen = set()
+            if recover:
+                seen = {(e.get("run"), e.get("team"), e.get("step")) for e in jsonl_dicts(self.p.feed)
+                        if e.get("kind") == "step" and e.get("finalized")}
+            try:
+                with self.p.feed.open("a+b") as f:
+                    if f.tell():
+                        f.seek(-1, os.SEEK_END)
+                        if f.read(1) != b"\n":
+                            f.write(b"\n")
+                    for row in pending:
+                        if (row["run"], row["team"], row["step"]) not in seen:
+                            f.write((json.dumps(row) + "\n").encode())
+                    f.flush()
+            except OSError as exc:
+                cfg.log.warning("Keeping step for feed retry: %s", exc)
+                return
+            self.st.pop("unpublished_steps", None)
+            self.save()
+
+    def step_feed(self, tid: str, n: int, verdicts: dict, directive_held_back: bool = False) -> dict:
+        t, wd, d = self.team(tid), self.team_dir(tid), self.step_dir(tid, n)
+        commits = []
+        if t.get("phase_head") and is_git(wd):
+            try:
+                commits = git(wd, "log", "--format=%h %s", "-n", "30", f"{t['phase_head']}..HEAD").splitlines()
+            except RuntimeError:
+                pass
+        src = rel(d, self.repo) + os.sep
+        single_rev = any(v in ("SKIPPED", "MISSING", "UNAVAILABLE") for v in verdicts.values())
+        objections = {r: review_excerpts(read_text(d / f"review-{r}.md"))
+                      for r, v in verdicts.items() if v == "CHANGES"}
+        fixed = {r: corrected_steps(read_text(d / f"review-{r}.md"))
+                 for r, v in verdicts.items() if v == "OK"}
+        return {"kind": "step", "team": tid, "step": n, "workstream": t.get("workstream"),
+                "finalized": True, "run": self.st.get("run_id"), "t": time.time(),
+                "objections": objections, "corrected": fixed, "coder_seconds": t.get("coder_seconds"),
+                "milestone": t.get("milestone"), "directive": t.get("directive"),
+                "status": t.get("coder_status"), "verdicts": verdicts,
+                "single_reviewed": single_rev,
+                **({"directive_held_back": True} if directive_held_back else {}),
+                "summary": strip_markers(section(read_text(d / "coder.md"), "For the human")),
+                "commits": commits, "results": self.results_since(tid, t.get("results_mark") or 0),
+                "record": [c["line"] for c in self.pending_record() if str(c.get("src", "")).startswith(src)]}
+

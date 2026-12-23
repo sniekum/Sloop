@@ -217,20 +217,20 @@ def _project_python(repo: Path) -> str:
     return sys.executable
 
 
+from .jobs import (
+    extract_json_block as _viz_json_block,
+    resolve_cross_provider_reviewer,
+    sandbox_readonly_cmd,
+)
+
+
 def _guarded_cli(cmd: list, repo: Path) -> list:
-    if sys.platform != "darwin" or not os.path.exists(SANDBOX_EXEC):
-        return cmd
-    real = os.path.realpath(str(repo)).replace("\\", "\\\\").replace('"', '\\"')
-    return [SANDBOX_EXEC, "-p", f'(version 1)(allow default)(deny file-write* (subpath "{real}"))'] + cmd
+    return sandbox_readonly_cmd(cmd, repo, deny_network=False)
 
 
 def _guarded_extract(cmd: list, repo: Path) -> list:
     """Run extract.py with BOTH network denied and project repo writes denied."""
-    if sys.platform != "darwin" or not os.path.exists(SANDBOX_EXEC):
-        return cmd
-    real = os.path.realpath(str(repo)).replace("\\", "\\\\").replace('"', '\\"')
-    profile = f'(version 1)(allow default)(deny network*)(deny file-write* (subpath "{real}"))'
-    return [SANDBOX_EXEC, "-p", profile] + cmd
+    return sandbox_readonly_cmd(cmd, repo, deny_network=True)
 
 
 def _norm_rel(raw: str) -> str:
@@ -1419,21 +1419,7 @@ def viz_reviewer_model(writer_kind: str = "") -> tuple:
     """Resolve DATAVIZ_REVIEW_MODEL. Empty setting (or unpinned built-in default matching `writer_kind`) prefers an
     installed CLI of a DIFFERENT kind than `writer_kind`, falling back to `writer_kind` / first installed when
     only one CLI is available. Returns (reviewer_or_None, configured_spec, effective_label)."""
-    cfg.reload_if_changed()
-    reviewer, configured, eff_lbl, models = cfg.resolve_model_setting("DATAVIZ_REVIEW_MODEL")
-    explicit = cfg.is_model_setting_explicit("DATAVIZ_REVIEW_MODEL")
-    need_other = (not configured) or (not explicit and writer_kind and reviewer and reviewer.get("kind") == writer_kind)
-    if need_other:
-        other = next((m for m in models if m["ok"] and (not writer_kind or m["kind"] != writer_kind)), None)
-        if other:
-            reviewer = dict(other, spec=other["name"], model_id="", cli_name=other["name"])
-            eff_lbl = reviewer["name"]
-        elif writer_kind:
-            same = next((m for m in models if m["ok"] and m["kind"] == writer_kind), None)
-            if same:
-                reviewer = dict(same, spec=same["name"], model_id="", cli_name=same["name"])
-                eff_lbl = reviewer["name"]
-    return (reviewer if reviewer and reviewer.get("ok") else None), configured, eff_lbl
+    return resolve_cross_provider_reviewer("DATAVIZ_REVIEW_MODEL", writer_kind)
 
 
 def viz_models() -> tuple:
@@ -1443,17 +1429,6 @@ def viz_models() -> tuple:
     b_ok = builder if builder and builder.get("ok") else None
     reviewer, _, _ = viz_reviewer_model(b_ok["kind"] if b_ok else "")
     return b_ok, reviewer
-
-
-def _viz_json_block(text: str) -> dict:
-    for cand in [*reversed(re.findall(r"```(?:json)?\s*\n(.*?)\n\s*```", text or "", re.S)), text or ""]:
-        try:
-            d = json.loads(cand)
-        except ValueError:
-            continue
-        if isinstance(d, dict):
-            return d
-    return {}
 
 
 def _viz_review_passes(r: dict) -> bool:

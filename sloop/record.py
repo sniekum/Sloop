@@ -909,7 +909,7 @@ def record_view(repo: Path) -> dict:
 
 def search_project(repo: Path, query: str, limit: int = 40) -> dict:
     """Fast substring/token search across milestones, findings, claims, experiments, decisions, feed, and slides."""
-    from .slides_feed import slides_view, split_slides
+    from .slides import slides_view, split_slides
 
     q = " ".join(str(query or "").strip().lower().split())
     if not q:

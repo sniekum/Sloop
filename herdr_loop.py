@@ -144,20 +144,22 @@ from sloop.record import (  # noqa: E402, F401
     set_milestone_status,
     write_record,
 )
-from sloop.slides_feed import (  # noqa: E402, F401
-    SLIDES_REWRITES,
+from sloop.feed import (  # noqa: E402, F401
     briefing_since,
     checkpoint_list_view,
+    feed_view,
+    parse_question_options,
+)
+from sloop.slides import (  # noqa: E402, F401
+    SLIDES_REWRITES,
     clear_slides_job,
     cold_read_slides_deck,
     export_slides_html,
     extract_slides_html,
-    feed_view,
     format_slides_review_feedback,
     generate_slides,
     is_html_deck,
     is_slides_busy,
-    parse_question_options,
     resolve_reporter_model,
     resumable_slides_job,
     review_slides_deck,

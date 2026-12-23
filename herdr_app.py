@@ -56,11 +56,6 @@ STATIC_TYPES = {".js": "application/javascript; charset=utf-8", ".css": "text/cs
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 AGENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}$")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
-CTTY = ("import fcntl, os, sys, termios\n"  # make the pty the child's controlling terminal, then run the command
-        "req = getattr(termios, 'TIOCSCTTY', 0x20007461 if sys.platform == 'darwin' else 0x540E)\n"
-        "try:\n    fcntl.ioctl(0, req, 0)\nexcept OSError:\n"
-        "    try:\n        os.close(os.open(os.ttyname(0), os.O_RDWR))\n    except OSError:\n        pass\n"
-        "os.execvp(sys.argv[1], sys.argv[1:])")
 
 LOCK = threading.RLock()
 PROCS: dict = {}    # project key -> Popen of a loop this app started
@@ -93,11 +88,7 @@ def augment_path() -> None:
     os.environ["PATH"] = os.pathsep.join(p for p in parts if p)
 
 
-def child_env() -> dict:
-    env = dict(os.environ)
-    env.pop("PYTHONHOME", None)
-    env["PYTHONUNBUFFERED"] = "1"
-    return env
+from sloop.app_terminal import child_env  # noqa: E402
 
 
 # ─────────────────────────────── herdr's server ───────────────────────────────
@@ -616,473 +607,34 @@ def run_job(sock: Path, cmd: str, args: list) -> str:
 
 
 # ─────────────────────────────── chat about a project ───────────────────────────────
-# A question goes to a command-line agent run headless on the user's subscription (claude -p, codex exec, agy -p), in
-# the project's folder. It can read the project but not change it: on macOS a sandbox profile refuses every write
-# inside the folder, since Codex and Antigravity don't reliably keep to their own read-only settings. Changes it's
-# asked for come back as drafts (SLIDES: and PLANNER: lines) that the human sends with a click. Conversations are
-# kept in the app's state folder, not in the project.
-CHAT_KINDS = ("claude", "codex", "agy")
-CHAT_LOCK = threading.Lock()
-CHAT_RUNS: dict = {}  # "<repo key>/<thread id>" -> {"proc": Popen or None, "stopped": bool}
-CHAT_DRAFT = re.compile(r"^[ \t>*_`-]*(SLIDES|PLANNER|VIZ|ANSWER(?:\s*\(?#?q\d+\)?)?):[ \t]*(.+?)[ \t*_`]*$", re.M)
-SANDBOX_EXEC = "/usr/bin/sandbox-exec"
-CHAT_INTRO = """# Research Advisor (read-only) for a research project
-
-You're the researcher's **read-only Research Advisor**, helping them understand, critique, and steer an ongoing \
-research project run by AI agents with Sloop. A planner sets the plan, and teams (coder + bug reviewer + science \
-reviewer) take steps toward it. At checkpoints the reviewers assess progress and the planner re-plans. Answer from \
-what's actually in this folder.
-
-**You can read this folder but not change it — and you do not steer the loop directly.** Don't edit, create or \
-delete files, and don't run anything that writes.
-
-Pedagogical stance:
-- **Ground abstract ideas** in the concrete running examples in `research/OBJECTIVE.md` whenever they exist.
-- **Think critically when asked to red-team or advise on a decision:** name hidden assumptions, confounds, \
-missing controls, pre-mortem failure modes, and the single cheapest experiment that would settle a doubt.
-- **Be honest about uncertainty and reviewer disagreements:** check `.herdr-loop/steps/` and `.herdr-loop/checkpoints/` \
-for dissent or overruled concerns, not just the final summary.
-
-Where things are, when they exist:
-- `research/OBJECTIVE.md` (`research/GOALS.md` in older projects), `research/CAPABILITIES.md` (when present), and \
-`research/MILESTONES.md`: the scientific objective, technical capabilities (stable ideas + evolving approaches), \
-running examples, glossary terms, and milestones.
-- `research/CLAIMS.md`: the claims, with their status and evidence (details in `research/claims.jsonl`). \
-`research/decisions.jsonl`: the researcher's decisions.
-- `.herdr-loop/NOTEBOOK.md`: the planner's summary at the last checkpoint. `.herdr-loop/PLAN.md`: the plan. \
-`.herdr-loop/STATUS.md`: where the loop is now.
-- `.herdr-loop/feed.jsonl`: what happened, one line per step, checkpoint, question and answer.
-- `.herdr-loop/steps/NNNN/` and `.herdr-loop/checkpoints/cNN/`: reports and reviews (older ones are archived in \
-`.herdr-loop/archive/`).
-- `.herdr-loop/results.jsonl`: the experiment registry (including pre-registered hypotheses and expected outcomes).
-- `.herdr-loop/slides/deck.html`: the slides, which a reporter agent keeps (one `<section>` per slide).
-
-When the researcher wants a change to happen in the running loop, don't make it yourself: draft it for them to send \
-with one click, as a line at the very end of your reply:
-- An answer to an open question waiting on the researcher (e.g. `q6`): \
-`ANSWER q6: <the answer, in the researcher's voice>` (ALWAYS use `ANSWER <qid>:` rather than `PLANNER:` when \
-drafting an answer to an open waiting question, so sending it clears the blockage and unblocks the waiting agent)
-- A change to the slides: `SLIDES: <the change, as a request to the reporter>`
-- A change to the scientific objective, milestones, or direction of work (not answering a specific open question): \
-`PLANNER: <a message to the planner, in the researcher's voice>`
-- A data visualization or visual explainer to build in the DataViz tab: \
-`VIZ: <what to plot or visually explain>`
-
-One line per draft. They see each draft and decide whether to open or send it."""
-RECORD_INTRO = """# The scientific objective, technical capabilities, and milestones of a research project
-
-You're helping a researcher {task}. AI agents work on the project with Sloop, and this record is what they work \
-toward:
-1. the **scientific objective** (`research/OBJECTIVE.md`): what the project is trying to find out, why it matters, and what counts as scientific proof;
-2. the **technical capabilities** (`research/CAPABILITIES.md`, optional but recommended): the 3–6 conceptual pieces/capabilities the approach needs — separating each piece's stable **Idea** (what it must accomplish) from its evolvable **Approach** (current or planned method, which can say *"Open — to be explored in M2"* when unsettled at project start);
-3. the **milestones** (`research/MILESTONES.md`): the chronological validation stages toward the objective, each with checkable criteria for when it's done.
-
-**You can read this folder but not change it.** The researcher edits your drafts in the app and saves them there.
-
-Whenever you write or change a draft, put the whole of it in your reply, in a fenced block tagged `objective`, \
-`capabilities`, or `milestones`. The researcher's editor takes them from there.
-
-The capabilities (when drafted) must follow this format:
-
-```capabilities
-# Technical capabilities
-
-A short sentence on how the pieces connect end-to-end.
-
-## C1: <short conceptual name>
-- Status: planned
-- Idea: <what this capability must accomplish and what it hands off (stable)>
-- Approach: <current or planned technical method/algorithm — or "Open — to be explored in M2" if unsettled>
-- Success bar: <what makes this capability count as working vs. failing/declining>
-- Milestones: M1, M2
-- Source: <where it came from, if imported>
-
-## C2: <short conceptual name>
-- Status: planned
-...
-```
-
-A capability status is one of planned, partial, done, blocked or dropped.
-
-The milestones must follow this format exactly:
-
-```milestones
-# Milestones
-
-## M1: <short title>
-- Status: active
-- Objective: <one or two sentences, on one line>
-- Done when:
-  - <a criterion a reviewer could check>
-  - <another>
-- Depends on: <milestone ids, if any>
-- Source: <where it came from, if imported>
-
-## M2: <short title>
-- Status: planned
-...
-```
-
-A milestone status is one of planned, active, done, blocked or dropped. Anything else under a capability or milestone is kept as a note."""
-RECORD_TASKS = {"setup": "set up the scientific objective, technical capabilities, and milestones of their project",
-                "import": "turn their own planning documents into the scientific objective, technical capabilities, and "
-                          "milestones of their project",
-                "edit": "change the scientific objective, technical capabilities, and milestones of their project (the "
-                        "current ones are in `research/`)"}
-RECORD_BLOCK = re.compile(r"^```[ \t]*(objective|goals|capabilities|milestones)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
-
-
-def chat_file(repo: Path) -> Path:
-    return H.state_dir() / "chat" / f"{H.loop_key(repo)}.json"
-
-
-def chat_load(repo: Path) -> dict:
-    try:
-        d = json.loads(chat_file(repo).read_text())
-    except (OSError, ValueError):
-        d = {}
-    d.setdefault("threads", [])
-    d.setdefault("current", "")         # the chat's conversation
-    d.setdefault("current_record", "")  # the record editor's
-    return d
-
-
-def chat_save(repo: Path, d: dict) -> None:
-    f = chat_file(repo)
-    f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d))
-    os.replace(tmp, f)
-
-
-def chat_thread(d: dict, tid: str):
-    return next((t for t in d["threads"] if t["id"] == tid), None)
-
-
-def chat_models() -> list:
-    out = []
-    for m in H.CHAT_MODELS:
-        kind = str(m.get("kind", ""))
-        out.append({"name": str(m.get("name") or kind), "kind": kind,
-                    "ok": kind in CHAT_KINDS and bool(shutil.which(kind))})
-    return out
-
-
-def chat_guard() -> bool:
-    return sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC)
-
-
-def guarded(cmd: list, repo: Path) -> list:
-    """cmd, run so that nothing inside the project's folder can be written (macOS; elsewhere cmd as it is)."""
-    if not chat_guard():
-        return cmd
-    real = os.path.realpath(str(repo)).replace("\\", "\\\\").replace('"', '\\"')
-    return [SANDBOX_EXEC, "-p", f'(version 1)(allow default)(deny file-write* (subpath "{real}"))'] + cmd
-
-
-def chat_command(kind: str, args: list, prompt: str, session: str, repo: Path) -> list:
-    """The tool's headless command line: read-only where the tool offers it, resuming its session if there is one."""
-    args = [str(a) for a in args]
-    if kind == "claude":  # the safety flags last, so they win over the user's
-        return (["claude", "-p", prompt, "--output-format", "json"] + (["--resume", session] if session else [])
-                + args + ["--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob"])
-    if kind == "codex":
-        if session:
-            return (["codex", "exec", "resume", "--json", "--skip-git-repo-check"] + args
-                    + ["-c", 'sandbox_mode="read-only"', session, prompt])
-        return ["codex", "exec", "--json", "--skip-git-repo-check", "-C", str(repo)] + args + ["-s", "read-only", prompt]
-    has_mode = any(a == "--mode" or a.startswith("--mode=") for a in args)
-    extra = ["--mode=auto"] if (not has_mode and chat_guard()) else []
-    return ["agy", "-p", prompt, "--output-format", "json"] + (["--conversation", session] if session else []) + extra + args
-
-
-def chat_parse(kind: str, out: str) -> tuple:
-    """(reply, session id, error) from a tool's output."""
-    if kind == "codex":  # JSON lines: the session, progress messages, the final answer
-        sid, texts, err = "", [], ""
-        for line in out.splitlines():
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            item = e.get("item") or {}
-            if e.get("type") == "thread.started":
-                sid = str(e.get("thread_id") or "")
-            elif e.get("type") == "item.completed" and item.get("type") == "agent_message":
-                texts.append((item.get("phase") == "final_answer", str(item.get("text") or "")))
-            elif e.get("type") in ("error", "turn.failed"):
-                err = str(e.get("message") or (e.get("error") or {}).get("message") or "the turn failed")
-        final = [t for f, t in texts if f] or [t for _, t in texts]
-        return (final[-1] if final else ""), sid, err
-    d: dict = {}
-    for cand in (out, *reversed(out.strip().splitlines())):
-        try:
-            d = json.loads(cand)
-            break
-        except ValueError:
-            continue
-    if not isinstance(d, dict):
-        d = {}
-    if kind == "claude":
-        res = str(d.get("result") or "")
-        return ("", "", res or "it failed") if d.get("is_error") else (res, str(d.get("session_id") or ""), "")
-    ok = d.get("status") in (None, "SUCCESS")
-    return (str(d.get("response") or "") if ok else ""), str(d.get("conversation_id") or ""), \
-        ("" if ok else str(d.get("error") or d.get("status")))
-
-
-def _thread_request_qid(th: dict) -> str:
-    """Return the most recent request question ID (e.g. 'q6') attached in this thread, if any."""
-    if not th:
-        return ""
-    for m in reversed(th.get("msgs") or []):
-        ab = m.get("about")
-        if not isinstance(ab, dict):
-            continue
-        if ab.get("kind") == "request" and ab.get("id"):
-            return str(ab["id"]).lower()
-        found = re.search(r"\bquestion\s+(q\d+)\b", str(ab.get("label") or ""), re.I)
-        if found:
-            return found.group(1).lower()
-    return ""
-
-
-def _open_questions_hint(repo: Path) -> str:
-    """One-line summary of open waiting questions from state.json so Advisor uses ANSWER <qid>:."""
-    if not repo:
-        return ""
-    st = H.load_json(repo / H.LOOP / "state.json", None)
-    pend = (st or {}).get("pending") if isinstance(st, dict) else None
-    if not pend:
-        return ""
-    bits = [f"{q.get('id')} (from {q.get('agent') or 'an agent'})" for q in pend if q.get("id")]
-    if not bits:
-        return ""
-    return ("Open waiting question(s) in Command Center: " + ", ".join(bits)
-            + ". When drafting an answer to one of them, use `ANSWER <qid>: <reply>` — NOT `PLANNER:`.")
-
-
-def chat_drafts(text: str, mode: str = "chat", default_qid: str = "") -> tuple:
-    """The reply without its drafts, and the drafts: ANSWER/SLIDES/PLANNER/VIZ lines in the chat, or the whole
-    objective and milestones in fenced blocks in the record editor (an objective draft keeps its old kind, "goals")."""
-    if mode == "record":
-        drafts = [{"kind": "goals" if k == "objective" else k, "text": v.strip() + "\n", "sent": 0}
-                  for k, v in RECORD_BLOCK.findall(text)]
-        return RECORD_BLOCK.sub("", text).strip(), drafts
-    drafts = []
-    for k, v in CHAT_DRAFT.findall(text):
-        ku = k.upper()
-        if ku.startswith("ANSWER"):
-            qm = re.search(r"(q\d+)", ku, re.I)
-            qid = qm.group(1).lower() if qm else str(default_qid or "").lower()
-            drafts.append({"kind": "answer", "qid": qid, "text": v.strip(), "sent": 0})
-        else:
-            drafts.append({"kind": k.lower(), "text": v.strip(), "sent": 0})
-    return CHAT_DRAFT.sub("", text).strip(), drafts
-
-
-def chat_prompt(th: dict, first: bool, repo: Path = None) -> str:
-    q = th["msgs"][-2]  # the question; the last message is the reply being written
-    parts = []
-    if first and th.get("mode") == "record":
-        rules = H.load_rules()
-        parts += [RECORD_INTRO.format(task=RECORD_TASKS.get(th.get("task", ""), RECORD_TASKS["setup"])),
-                  "## How to go about it\n\n" + rules["setup"],
-                  "## How to write the objective and milestones\n\n" + rules["goals_milestones"],
-                  "## How to write for them\n\n" + rules["writing"]]
-        if th.get("files"):
-            parts.append("The documents to import:\n" + "\n".join(f"- `{f}`" for f in th["files"]))
-    elif first:
-        parts += [CHAT_INTRO, "## How to write for them\n\n" + H.load_rules()["writing"]]
-    if first:
-        earlier = [m for m in th["msgs"][:-2] if m.get("text")][-20:]  # (when switching models)
-        if earlier:
-            parts.append("## The conversation so far\n\n" + "\n\n".join(
-                f"**{'The researcher' if m['who'] == 'you' else m['who']}:**\n{m['text']}" for m in earlier))
-    if q.get("looking"):
-        parts.append(f"They're looking at {q['looking']} in the app.")
-    if q.get("depth") == "technical":
-        parts.append("Explanation depth: **Technical** — include exact metrics, equations, statistical checks, file "
-                     "paths, and implementation/method details where relevant.")
-    elif q.get("depth") == "plain":
-        parts.append("Explanation depth: **Plain** — lead with intuition, plain language, and concrete running "
-                     "examples; keep code and file paths minimal unless directly asked.")
-    if q.get("about"):  # an item they pressed Ask on, or text they selected
-        parts.append(f"They're asking about {q['about']['label']}. What the app shows of it:\n\n"
-                     + q["about"]["detail"])
-    if th.get("mode", "chat") == "chat":
-        req_qid = _thread_request_qid(th)
-        if req_qid:
-            parts.append(f"This conversation concerns open question `{req_qid}`. If you draft a reply to it, "
-                         f"use `ANSWER {req_qid}: <the answer>` (not `PLANNER:`) so sending it clears `{req_qid}`.")
-        elif repo:
-            oh = _open_questions_hint(repo)
-            if oh:
-                parts.append(oh)
-    if q.get("editor"):  # the record editor's text, which may have changes the files don't
-        parts.append("What their editor has now (maybe not saved yet):\n\n" + "\n\n".join(
-            f"```{'objective' if k == 'goals' else k}\n{v.strip()}\n```" for k, v in q["editor"].items() if v.strip()))
-    parts.append("Their question:\n\n" + "\n".join("> " + x for x in q["text"].splitlines()))
-    return "\n\n".join(parts)
-
-
-def kill_group(p, sig) -> None:
-    try:
-        os.killpg(p.pid, sig)
-    except OSError:  # it already ended
-        pass
-
-
-def chat_call(repo: Path, key: str, m: dict, prompt: str, session: str) -> tuple:
-    cmd = guarded(chat_command(m["kind"], m.get("args") or [], prompt, session, repo), repo)
-    p = subprocess.Popen(cmd, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, env=child_env(), start_new_session=True)
-    with CHAT_LOCK:
-        run = CHAT_RUNS.setdefault(key, {"stopped": False})
-        run["proc"] = p
-        stopped = run["stopped"]
-    if stopped:
-        kill_group(p, signal.SIGTERM)
-    try:
-        out, err_out = p.communicate(timeout=H.CHAT_TIMEOUT_SEC)
-    except subprocess.TimeoutExpired:
-        kill_group(p, signal.SIGKILL)
-        p.communicate()
-        return "", "", f"No reply after {H.CHAT_TIMEOUT_SEC // 60} minutes."
-    if CHAT_RUNS.get(key, {}).get("stopped"):
-        return "", "", "Stopped."
-    text, sid, err = chat_parse(m["kind"], out.decode(errors="replace"))
-    if not text and not err:
-        lines = err_out.decode(errors="replace").strip().splitlines()
-        err = lines[-1][:300] if lines else f"It stopped without a reply (exit code {p.returncode})."
-    return text, sid, err
-
-
-def chat_reply(repo: Path, tid: str, chosen: dict) -> None:
-    """Runs in a thread: asks the model, then stores its reply."""
-    key = f"{H.loop_key(repo)}/{tid}"
-    sess_key = str(chosen.get("spec") or chosen.get("name") or chosen.get("kind") or "")
-    text, sid, err = "", "", ""
-    try:
-        with CHAT_LOCK:
-            th = chat_thread(chat_load(repo), tid)
-        session = th["sessions"].get(sess_key, "")
-        text, sid, err = chat_call(repo, key, chosen, chat_prompt(th, not session, repo), session)
-        if session and not text and err != "Stopped.":  # the tool may have cleaned the session up: start a new one
-            text, sid, err = chat_call(repo, key, chosen, chat_prompt(th, True, repo), "")
-    except Exception as e:
-        log_error(traceback.format_exc())
-        err = f"error: {e}"
-    real = os.path.realpath(str(repo))
-    for base in {str(repo), real}:  # links to files in the project, relative (Antigravity writes file:// links)
-        text = text.replace(f"file://{base}/", "")
-    with CHAT_LOCK:
-        d = chat_load(repo)
-        th = chat_thread(d, tid)
-        body, drafts = chat_drafts(text, th.get("mode", "chat") if th else "chat", default_qid=_thread_request_qid(th))
-        if th:
-            th["msgs"][-1].update(text=body, drafts=drafts, busy=False, error="" if text else err, t=time.time())
-            if sid:
-                th["sessions"][sess_key] = sid
-            chat_save(repo, d)
-        CHAT_RUNS.pop(key, None)
-
-
-def chat_view(repo: Path, mode: str = "chat") -> dict:
-    key = H.loop_key(repo)
-    with CHAT_LOCK:
-        d = chat_load(repo)
-        lost = [m for th in d["threads"] if f"{key}/{th['id']}" not in CHAT_RUNS for m in th["msgs"] if m.get("busy")]
-        for m in lost:
-            m.update(busy=False, error="The app restarted before the reply came.")
-        if lost:
-            chat_save(repo, d)
-    th = chat_thread(d, d["current_record" if mode == "record" else "current"])
-    chosen, configured, eff_name, _ = H.resolve_model_setting("ADVISOR_MODEL")
-    return {"models": chat_models(), "guard": chat_guard(), "current": th["id"] if th else "", "thread": th,
-            "model_configured": configured, "model_effective": eff_name, "model_ok": bool(chosen and chosen.get("ok")),
-            "threads": [{"id": t["id"], "title": t["title"], "t": t["t"]} for t in reversed(d["threads"])
-                        if t.get("mode", "chat") == mode]}
-
-
-def chat_post(repo: Path, body: dict) -> dict:
-    op, tid = str(body.get("op", "")), str(body.get("thread") or "")
-    key = H.loop_key(repo)
-    mode = "record" if body.get("mode") == "record" else "chat"
-    cur = "current_record" if mode == "record" else "current"
-    if op == "ask":
-        text = str(body.get("text", "")).strip()
-        model_req = str(body.get("model") or "").strip()
-        chosen, _, eff_name, _ = H.resolve_model_setting("ADVISOR_MODEL", model_req)
-        if not text:
-            return {"ok": False, "msg": "Write a question first."}
-        if not chosen or not chosen.get("ok"):
-            return {"ok": False, "msg": f"{eff_name or 'That model'} isn't available: its CLI command wasn't found."}
-        model = chosen["name"]
-        with CHAT_LOCK:
-            d = chat_load(repo)
-            th = chat_thread(d, tid) if tid else None
-            ab = body.get("about") if mode == "chat" and isinstance(body.get("about"), dict) else {}
-            about = {
-                "label": str(ab.get("label") or "")[:200],
-                "detail": str(ab.get("detail") or "")[:8000],
-                **({"kind": str(ab.get("kind"))[:40]} if ab.get("kind") else {}),
-                **({"id": str(ab.get("id"))[:120]} if ab.get("id") else {}),
-            }
-            if th is None:
-                title = f"About {about['label']}: {text}" if about["label"] else text
-                th = {"id": f"c{int(time.time() * 1000)}", "t": time.time(), "title": title[:80], "sessions": {},
-                      "msgs": [], "mode": mode}
-                if mode == "record":
-                    th["task"] = body.get("task") if body.get("task") in RECORD_TASKS else "setup"
-                    th["files"] = [f for f in (str(x) for x in body.get("files") or [])
-                                   if f and (repo / f).resolve().is_relative_to(repo.resolve())][:20]
-                d["threads"] = (d["threads"] + [th])[-40:]
-            if f"{key}/{th['id']}" in CHAT_RUNS:
-                return {"ok": False, "msg": "Still waiting for the last reply."}
-            now = time.time()
-            ed = body.get("editor") if mode == "record" and isinstance(body.get("editor"), dict) else {}
-            depth = str(body.get("depth") or "").lower()
-            if depth not in ("plain", "technical"):
-                depth = ""
-            th["msgs"] += [{"who": "you", "text": text, "t": now, "looking": str(body.get("looking") or "")[:300],
-                            **({"depth": depth} if depth else {}),
-                            "editor": {k: str(ed.get(k) or "")[:40000] for k in ("goals", "capabilities", "milestones") if ed.get(k)},
-                            **({"about": about} if about["label"] else {})},
-                           {"who": model, "text": "", "t": now, "busy": True}]
-            d[cur] = th["id"]
-            chat_save(repo, d)
-            CHAT_RUNS[f"{key}/{th['id']}"] = {"proc": None, "stopped": False}
-        threading.Thread(target=chat_reply, args=(repo, th["id"], dict(chosen)), daemon=True).start()
-        return {"ok": True, "thread": th["id"]}
-    if op == "stop":
-        with CHAT_LOCK:
-            run = CHAT_RUNS.get(f"{key}/{tid}")
-            if run:
-                run["stopped"] = True
-                p = run.get("proc")
-                if p and p.poll() is None:
-                    kill_group(p, signal.SIGTERM)
-        return {"ok": True}
-    with CHAT_LOCK:
-        d = chat_load(repo)
-        if op == "open":  # "" starts a new conversation
-            if tid and not chat_thread(d, tid):
-                return {"ok": False, "msg": "That conversation is gone."}
-            d[cur] = tid
-        elif op == "sent":  # the human sent one of the drafts (the page sends it through the loop)
-            th = chat_thread(d, tid)
-            try:
-                dr = th["msgs"][int(body.get("i", -1))]["drafts"][int(body.get("j", -1))]
-            except (TypeError, IndexError, KeyError, ValueError):
-                return {"ok": False, "msg": "That draft is gone."}
-            dr.update(sent=time.time(), text=str(body.get("text") or dr["text"]))
-            if body.get("answered_qid"):
-                dr["answered_qid"] = str(body["answered_qid"])[:40]
-        else:
-            return {"ok": False, "msg": f"unknown chat request: {op}"}
-        chat_save(repo, d)
-    return {"ok": True}
+from sloop import app_advisor as _app_advisor  # noqa: E402
+from sloop.app_advisor import (  # noqa: E402, F401
+    CHAT_DRAFT,
+    CHAT_INTRO,
+    CHAT_KINDS,
+    CHAT_LOCK,
+    CHAT_RUNS,
+    SANDBOX_EXEC,
+    _open_questions_hint,
+    _thread_request_qid,
+    chat_call,
+    chat_command,
+    chat_drafts,
+    chat_file,
+    chat_guard,
+    chat_load,
+    chat_models,
+    chat_parse,
+    chat_post,
+    chat_prompt,
+    chat_reply,
+    chat_save,
+    chat_thread,
+    chat_view,
+    guarded,
+    kill_group,
+)
+_app_advisor.log_error = log_error
 
 
 def record_save(repo: Path, body: dict) -> dict:
@@ -1170,380 +722,30 @@ def pick_folder_native():
 
 
 # ─────────────────────────────── a snapshot to send ───────────────────────────────
-# A read-only copy of a project in one HTML file that opens in any browser, with nothing to install: the app's page with
-# its scripts and styles inlined and the answers to its requests built in (web/snapshot.js gives them to the page). It
-# has the Command Center's brief and feed, the Explorer, the slides and the charts, plus text previews of the files the
-# record points to and the images it shows. It leaves out the agents, the Advisor, the Code tab and source code (commits
-# keep their message and list of files, not their changes), search, the app's token and this computer's paths. The
-# export dialog describes one build and Save writes that same build.
-SNAP_DROP = ("/vendor/xterm.css", "/vendor/xterm.js", "/vendor/addon-fit.js")  # no terminals in a snapshot
-SNAP_IMAGES_MAX = 20_000_000  # all of a snapshot's images together
-SNAP_CODE = (".py", ".ipynb", ".js", ".jsx", ".ts", ".tsx", ".rs", ".go", ".c", ".cc", ".cpp", ".h", ".hpp", ".cu",
-             ".java", ".kt", ".scala", ".swift", ".jl", ".r", ".m", ".rb", ".pl", ".lua", ".sh")
-SNAP_IMG = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)|<img\b[^>]*?\bsrc\s*=\s*[\"']?([^\"'\s>]+)", re.I)
-SNAP_CSP = ("default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; "
-            "img-src data: blob:; font-src data:; frame-src about: data: blob:; connect-src 'none'; "
-            "form-action 'none'; base-uri 'none'")  # nothing it shows can reach the network
-SNAP_HEAD = ("name", "repo", "taken", "tabs", "files")  # what the page needs at once (the rest is packed)
-SNAP_BUILT: dict = {}  # the last build: its project's key, time, file name and document
-SNAP_SAVED: dict = {}  # project key -> the file its last snapshot was saved to
-
-
-def _snap_join(base: str, rel: str):
-    """joinPath in web/render.js: a path inside the project, or None if it would leave it."""
-    out = []
-    for part in (("" if rel.startswith("/") else base or "") + "/" + rel).split("/"):
-        if not part or part == ".":
-            continue
-        if part == "..":
-            if not out:
-                return None
-            out.pop()
-        else:
-            out.append(part)
-    return "/".join(out)
-
-
-def _snap_scrub(obj, subs: list):
-    """obj with this computer's paths replaced (the project's folder by nothing, the home folder by ~)."""
-    if isinstance(obj, str):
-        for a, b in subs:
-            obj = obj.replace(a, b)
-        return obj
-    if isinstance(obj, dict):
-        return {_snap_scrub(k, subs): _snap_scrub(v, subs) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_snap_scrub(x, subs) for x in obj]
-    return obj
-
-
-def _snap_strings(obj):
-    if isinstance(obj, str):
-        yield obj
-    elif isinstance(obj, dict):
-        for v in obj.values():
-            yield from _snap_strings(v)
-    elif isinstance(obj, list):
-        for v in obj:
-            yield from _snap_strings(v)
-
-
-def snapshot_data(repo: Path) -> tuple:
-    """What a snapshot's page reads (see web/snapshot.js), without this computer's paths, and what it holds."""
-    subs = []
-    for p in sorted({str(repo), str(repo.resolve())}, key=len, reverse=True):
-        subs += [(p + "/", ""), (p, repo.name)]
-    home = str(Path.home())
-    subs += [(home + "/", "~/"), (home, "~")]
-    feed = H.feed_view(repo, limit=500)
-    # The live timeline can show pending edits. Published snapshots cannot.
-    feed["entries"] = [{k: v for k, v in e.items() if k not in ("record", "objections")}
-                       if e.get("kind") == "step" else e for e in feed["entries"]]
-    s0 = H.slides_view(repo, 0)
-    slides = {str(s0["v"]): s0}
-    for x in s0.get("versions") or []:
-        if str(x["v"]) not in slides:
-            slides[str(x["v"])] = H.slides_view(repo, x["v"])
-    for s in slides.values():  # an earlier version is in the snapshot by itself (web/snapshot.js pairs them)
-        s.pop("prev_deck", None)
-        s.pop("prev_format", None)
-        s["busy"] = None
-        s["last_error"] = ""
-    viz, items, frames = H.viz_list_view(repo, set()), {}, {}
-    viz.pop("catalog", None)
-    for it in viz.get("items") or []:
-        try:
-            d0 = H.viz_item_view(repo, it["id"], 0, set())
-            views = {str(d0["v"]): d0}
-            for x in d0.get("versions") or []:
-                if str(x["v"]) not in views:
-                    views[str(x["v"])] = H.viz_item_view(repo, it["id"], x["v"], set())
-            for d in views.values():
-                d.update(busy=False, stale=False)
-                for theme in ("light", "dark") if d.get("has_spec") or d.get("has_html") else ():
-                    doc = H.render_viz_frame_html(repo, it["id"], d["v"], theme)[1]  # its policy names the app's Plotly
-                    frames[f"{it['id']}|{d['v']}|{theme}"] = doc.replace(" /vendor/plotly-cartesian.min.js;", ";")
-        except FileNotFoundError:
-            continue
-        it.update(busy=False, stale=False)
-        items[it["id"]] = {"latest": d0["v"], "v": views}
-    viz["items"] = [it for it in viz.get("items") or [] if it["id"] in items]
-    rec = record_payload(repo)
-    if rec.get("plain"):
-        rec["plain"].update(busy=None, stale=0, last_error="")  # nothing is being written in a snapshot
-    data = _snap_scrub({"record": rec, "feed": feed, "briefing": dict(H.briefing_view(repo, 0.0), busy=False),
-                        "glossary": H.glossary_view(repo),
-                        "slides": slides, "slidesLatest": s0["v"], "viz": viz, "vizItems": items, "frames": frames}, subs)
-
-    rec, refs, shas, imgs = data["record"], set(), set(), set()
-
-    def evidence(e):
-        if e.get("kind") == "commit":
-            shas.add(str(e.get("ref") or ""))
-        elif e.get("kind") == "result":
-            shas.add(str((e.get("result") or {}).get("commit") or ""))
-        elif e.get("ref"):
-            refs.add(str(e["ref"]))
-    for c in (rec.get("claims") or {}).values():
-        for e in c.get("evidence") or []:
-            evidence(e)
-    for e in rec.get("pending") or []:
-        if e.get("do") == "claim_evidence":
-            evidence(e)
-    for x in rec.get("experiments") or []:
-        refs.update(str(a["path"]) for a in x.get("artifacts") or [] if a.get("path"))
-        shas.add(str(x.get("commit") or ""))
-    for e in data["feed"]["entries"]:
-        shas.update(str(c)[:7] for c in e.get("commits") or [])  # the feed opens a commit by its short hash
-    for it in items.values():
-        for d in it["v"].values():
-            refs.update(str(s["path"]) for s in d.get("sources") or [] if s.get("path"))
-            if (d.get("ref") or {}).get("kind") == "file":
-                refs.add(str(d["ref"].get("id") or ""))
-    refs.discard("")
-    shas.discard("")
-    previews, n_text, n_code, n_commits = {}, 0, 0, 0
-    for ref in sorted(refs):
-        if Path(ref).suffix.lower() in SNAP_CODE:
-            previews["file:" + ref] = {"ok": False, "msg": "Source code isn't part of this snapshot."}
-            n_code += 1
-            continue
-        try:
-            r = project_text_preview(repo, ref)
-        except (OSError, ValueError):  # missing, outside the project, or hidden (PermissionError is an OSError)
-            continue
-        if r["kind"] == "image":
-            imgs.add(r["path"])
-        else:
-            n_text += 1
-        previews["file:" + ref] = _snap_scrub(r, subs)
-    for sha, r in H.commit_summaries(repo, shas).items():
-        r["patch"] = "The code changes aren't part of this snapshot."
-        previews["commit:" + sha] = _snap_scrub(r, subs)
-        n_commits += 1
-
-    def text_images(s: str, bases: tuple) -> None:  # images in agent text, as web/render.js finds them
-        for m in SNAP_IMG.finditer(s):
-            src = re.split(r"[?#]", m.group(1) or m.group(2))[0]
-            if src and not re.match(r"[a-z][a-z0-9+.-]*:", src, re.I) and not src.startswith("//"):
-                imgs.update(p for p in (_snap_join(b, src) for b in bases) if p)
-    for s in _snap_strings({k: data[k] for k in ("record", "feed", "briefing", "slides")}):
-        if "](" in s or "<img" in s.lower():
-            text_images(s, ("", "research/"))
-    for r in previews.values():
-        if r.get("markdown"):
-            text_images(r.get("content") or "", (r["path"].rpartition("/")[0],))
-    for c in (rec.get("claims") or {}).values():
-        imgs.update(str(e["ref"]) for e in c.get("evidence") or [] if e.get("image") and e.get("ref"))
-    for x in rec.get("experiments") or []:
-        imgs.update(str(a["path"]) for a in x.get("artifacts") or [] if a.get("image") and a.get("path"))
-    files, total, n_left = {}, 0, 0
-    for rel in sorted({_snap_join("", p) for p in imgs} - {None, ""}):
-        try:
-            f = project_image(repo, rel)
-            b = f.read_bytes()
-        except (OSError, ValueError):
-            continue
-        if total + len(b) > SNAP_IMAGES_MAX:
-            n_left += 1
-            continue
-        total += len(b)
-        files[rel] = f"data:{IMAGE_TYPES[f.suffix.lower()]};base64,{base64.b64encode(b).decode()}"
-
-    tabs = ["overview"] + ["explorer"] * bool(rec.get("on")) + ["slides"] * bool(s0["deck"].strip()) + ["viz"] * bool(items)
-    data.update(name=repo.name, repo=repo.name, taken=time.time(), tabs=tabs, previews=previews, files=files,
-                feedKinds={k: list(v) for k, v in H._config.FEED_KINDS.items()})
-    summary = {"name": repo.name, "brief": bool((data["briefing"].get("brief") or {}).get("text")),
-               "feed": len(feed["entries"]), "capabilities": len(rec.get("capabilities") or []),
-               "milestones": len(rec.get("milestones") or []),
-               "findings": len(rec.get("findings") or {}), "claims": len(rec.get("claims") or {}),
-               "experiments": len(rec.get("experiments") or []),
-               "slides": len(H.split_slides(s0["deck"])) if s0["deck"].strip() else 0,
-               "versions": len(s0.get("versions") or []), "charts": len(items), "files": n_text, "code": n_code,
-               "commits": n_commits, "images": len(files), "images_left": n_left}
-    return data, summary
-
-
-def _snap_pack(b: bytes) -> str:
-    """gzip, as base64: the snapshot's data and big libraries (web/snapshot.js unpacks them), a third of the size."""
-    return base64.b64encode(gzip.compress(b, 9)).decode()
-
-
-def _snap_script(text: str) -> str:
-    """Script text that can't end its <script> element early (the same code, written differently)."""
-    return re.sub(r"</(script)", r"<\\/\1", text, flags=re.I).replace("<!--", "<\\x21--")
-
-
-def snapshot_html(repo: Path) -> tuple:
-    """A project's snapshot: its file name, the document, and what it holds."""
-    data, summary = snapshot_data(repo)
-    page = (HERE / "web" / "index.html").read_text()
-    page = page.replace("<title>Sloop</title>", f"<title>{html_escape(repo.name)} · Sloop snapshot</title>", 1)
-    page = page.replace('<meta charset="utf-8">', f'<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" '
-                                                  f'content="{SNAP_CSP}">', 1)
-    logo = base64.b64encode((HERE / "web" / "logo.png").read_bytes()).decode()
-    page = page.replace('src="/web/logo.png"', f'src="data:image/png;base64,{logo}"')
-
-    def inline(m):
-        url = m.group(1) or m.group(2)
-        if url in SNAP_DROP:
-            return ""
-        if url.endswith(".css"):
-            css = inline_katex_css() if url.endswith("/katex.min.css") else (HERE / url.lstrip("/")).read_text()
-            return "<style>\n" + css.replace("</style", "<\\/style") + "\n</style>"
-        js = "<script>\n" + _snap_script((HERE / url.lstrip("/")).read_text()) + "\n</script>"
-        if url == "/web/core.js":  # its get() and post() hand the page's requests to snapshot.js
-            js += "\n<script>\n" + _snap_script((HERE / "web" / "snapshot.js").read_text()) + "\n</script>"
-        return js
-    page = re.sub(r'<link rel="stylesheet" href="(/(?:web|vendor)/[^"]+)">|<script src="(/(?:web|vendor)/[^"]+)"></script>',
-                  inline, page)
-    parts = {"snap-data": json.dumps({k: v for k, v in data.items() if k not in SNAP_HEAD}, separators=(",", ":")).encode(),
-             "snap-lib-mermaid": (HERE / "vendor" / "mermaid.tiny.js").read_bytes()}  # when a page first draws a diagram
-    if any("/vendor/plotly-cartesian.min.js" in x for x in data["frames"].values()):  # for the charts' frames
-        parts["snap-lib-plotly"] = (HERE / "vendor" / "plotly-cartesian.min.js").read_bytes()
-    packed = "".join(f'<script type="text/plain" id="{k}">{_snap_pack(v)}</script>\n' for k, v in parts.items())
-    blob = json.dumps({k: data[k] for k in SNAP_HEAD}, separators=(",", ":"))
-    blob = blob.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    token_line = '<script>const TOKEN = "__TOKEN__";</script>'
-    if token_line not in page:
-        raise RuntimeError("web/index.html has changed: the snapshot can't find where the token goes")
-    # before the page's scripts, which ask for the data as they start
-    page = page.replace(token_line, f'{packed}<script>const TOKEN = "";\nconst SNAPSHOT = {blob};</script>', 1)
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", repo.name) or "project"
-    summary["size"] = len(page.encode("utf-8"))
-    return f"{name}-snapshot-{time.strftime('%Y-%m-%d')}.html", page, summary
-
-
-def snapshot_build(repo: Path) -> dict:
-    """Build a project's snapshot for the export dialog to describe."""
-    name, doc, summary = snapshot_html(repo)
-    with LOCK:
-        SNAP_BUILT.clear()
-        SNAP_BUILT.update(key=H.loop_key(repo), t=time.time(), name=name, doc=doc)
-    return dict(summary, ok=True, file=name)
-
-
-def snapshot_save(repo: Path) -> dict:
-    """Save the build the dialog described (or a new one, after half an hour) in Downloads, never over another file."""
-    with LOCK:
-        b = dict(SNAP_BUILT)
-    if b.get("key") != H.loop_key(repo) or time.time() - b["t"] > 1800:
-        snapshot_build(repo)
-        with LOCK:
-            b = dict(SNAP_BUILT)
-    folder = Path.home() / "Downloads"
-    if not folder.is_dir():
-        folder = Path.home()
-    f, n = folder / b["name"], 1
-    while f.exists():
-        n += 1
-        f = folder / f"{b['name'][:-5]}-{n}.html"
-    f.write_text(b["doc"], encoding="utf-8")
-    SNAP_SAVED[H.loop_key(repo)] = f
-    return {"ok": True, "name": f.name, "folder": "Downloads" if folder.name == "Downloads" else "home"}
-
-
-def snapshot_reveal(repo: Path) -> dict:
-    f = SNAP_SAVED.get(H.loop_key(repo))
-    if not f or not f.exists():
-        return {"ok": False, "msg": "The snapshot isn't where it was saved any more."}
-    if sys.platform == "darwin":
-        subprocess.Popen(["open", "-R", str(f)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-    else:
-        reveal(f.parent)
-    return {"ok": True}
-
+from sloop import app_snapshot as _app_snapshot  # noqa: E402
+from sloop.app_snapshot import (  # noqa: E402, F401
+    SNAP_BUILT,
+    SNAP_CODE,
+    SNAP_CSP,
+    SNAP_DROP,
+    SNAP_HEAD,
+    SNAP_IMAGES_MAX,
+    SNAP_IMG,
+    SNAP_SAVED,
+    _snap_join,
+    _snap_pack,
+    _snap_script,
+    _snap_scrub,
+    _snap_strings,
+    snapshot_build,
+    snapshot_data,
+    snapshot_html,
+    snapshot_reveal,
+    snapshot_save,
+)
 
 # ─────────────────────────────── terminals ───────────────────────────────
-class Term:
-    """`herdr agent attach <agent>` running in a pseudo-terminal."""
-
-    def __init__(self, argv: list, cols: int, rows: int):
-        self.master, slave = os.openpty()
-        self.resize(cols, rows)
-        env = child_env()
-        env.update(TERM="xterm-256color", COLORTERM="truecolor")
-        if not env.get("LANG"):
-            env["LANG"] = "en_US.UTF-8"
-        try:
-            self.proc = subprocess.Popen([sys.executable, "-I", "-c", CTTY] + argv, stdin=slave, stdout=slave,
-                                         stderr=slave, start_new_session=True, close_fds=True, env=env,
-                                         cwd=str(Path.home()))
-        finally:
-            os.close(slave)
-        self.recent = b""
-
-    def resize(self, cols: int, rows: int) -> None:
-        cols, rows = max(20, min(int(cols), 500)), max(5, min(int(rows), 300))
-        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-
-    def write(self, data: bytes) -> None:
-        while data:
-            n = os.write(self.master, data)
-            data = data[n:]
-
-    def pump(self, send) -> None:
-        while True:
-            try:
-                data = os.read(self.master, 65536)
-            except OSError:
-                break
-            if not data:
-                break
-            self.recent = (self.recent + data)[-4000:]
-            send(data)
-
-    def close(self) -> None:
-        """Hang up: the attach client exits, which detaches it (the agent keeps running in herdr)."""
-        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGKILL):
-            if self.proc.poll() is not None:
-                break
-            try:
-                os.killpg(self.proc.pid, sig)
-            except OSError:
-                break
-            try:
-                self.proc.wait(1.0)
-            except subprocess.TimeoutExpired:
-                continue
-        try:
-            os.close(self.master)
-        except OSError:
-            pass
-
-
-def ws_frame(op: int, payload: bytes) -> bytes:
-    n = len(payload)
-    if n < 126:
-        head = struct.pack("!BB", 0x80 | op, n)
-    elif n < 65536:
-        head = struct.pack("!BBH", 0x80 | op, 126, n)
-    else:
-        head = struct.pack("!BBQ", 0x80 | op, 127, n)
-    return head + payload
-
-
-def ws_read(rfile):
-    """One client frame: (fin, opcode, payload), or None when the connection is gone."""
-    head = rfile.read(2)
-    if len(head) < 2:
-        return None
-    fin, op, masked, n = head[0] & 0x80, head[0] & 0x0F, head[1] & 0x80, head[1] & 0x7F
-    if n == 126:
-        n = struct.unpack("!H", rfile.read(2))[0]
-    elif n == 127:
-        n = struct.unpack("!Q", rfile.read(8))[0]
-    if n > 4_000_000:
-        return None
-    mask = rfile.read(4) if masked else b""
-    data = rfile.read(n)
-    if len(data) < n:
-        return None
-    if masked and n:
-        k = (mask * (n // 4 + 1))[:n]
-        data = (int.from_bytes(data, "big") ^ int.from_bytes(k, "big")).to_bytes(n, "big")
-    return fin, op, data
+from sloop.app_terminal import CTTY, Term, ws_frame, ws_read  # noqa: E402, F401
 
 
 # ─────────────────────────────── the server ───────────────────────────────
@@ -1616,6 +818,12 @@ def briefing_post(repo: Path, body: dict) -> dict:
 APP_SHUTTING_DOWN = threading.Event()
 PLAIN_LOCK = threading.Lock()
 PLAIN_RUNS: dict = {}  # loop_key -> {"procs": set[Popen], "stopped": bool, "thread": Thread|None}
+
+
+_app_snapshot.LOCK = LOCK
+_app_snapshot.HERE = HERE
+_app_snapshot.project_text_preview = project_text_preview
+_app_snapshot.reveal = reveal
 
 
 def record_payload(repo: Path) -> dict:
@@ -2496,6 +1704,9 @@ def make_handler(conf: dict):
                 term.close()
 
     return Handler
+
+
+_app_snapshot.record_payload = record_payload
 
 
 class AppServer(ThreadingHTTPServer):

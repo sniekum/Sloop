@@ -22,8 +22,15 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from .briefing import _cli_command, _guarded, _pid_alive, run_readonly, run_readonly_turn
+from .briefing import _cli_command, _guarded, run_readonly, run_readonly_turn
 from .glossary import glossary_view, merge_glossary_terms
+from .jobs import (
+    active_busy_marker,
+    pid_alive as _pid_alive,
+    read_live_config_values,
+    resolve_cross_provider_reviewer,
+    resumable_job_state,
+)
 from .prompts import rules_dir
 from .record import record_view
 from .slides_lint import (
@@ -326,19 +333,14 @@ def clear_plain_job(repo: Path) -> None:
 
 def resumable_plain_job(repo: Path) -> dict:
     """Return an interrupted plain-words job checkpoint ready to auto-resume, or {} if none/expired/active."""
-    jf = plain_job_file(repo)
-    d = load_json(jf, None)
-    if not isinstance(d, dict):
-        return {}
-    pending = d.get("pending_keys") or []
-    age = time.time() - float(d.get("updated_at") or d.get("started_at") or 0)
-    if not pending or age > JOB_MAX_AGE or int(d.get("auto_resumes") or 0) >= JOB_MAX_AUTO_RESUMES:
-        clear_plain_job(repo)
-        return {}
-    pid = int(d.get("pid") or 0)
-    if (pid and _pid_alive(pid)) or is_plain_busy(repo):
-        return {}
-    return d
+    return resumable_job_state(
+        plain_job_file(repo),
+        max_age_sec=JOB_MAX_AGE,
+        max_auto_resumes=JOB_MAX_AUTO_RESUMES,
+        is_busy=lambda: bool(is_plain_busy(repo)),
+        clear_fn=lambda: clear_plain_job(repo),
+        require_key="pending_keys",
+    )
 
 
 def plain_progress_pct(
@@ -378,43 +380,21 @@ def plain_progress_pct(
 
 def is_plain_busy(repo: Path) -> dict:
     """The running rewrite's progress, or {} (a stale marker is removed)."""
-    bf = plain_busy_file(repo)
-    d = load_json(bf, None)
-    if not isinstance(d, dict):
-        return {}
-    if time.time() - float(d.get("t") or 0) > 6 * 3600 or (d.get("pid") and not _pid_alive(int(d["pid"]))):
-        try:
-            bf.unlink()
-        except OSError:
-            pass
-        return {}
-    return d
+    return active_busy_marker(plain_busy_file(repo), 6 * 3600)
 
 
 def read_live_plain_settings() -> bool:
     """PLAIN_AFTER_CHECKPOINT, read live from herdr_loop_config.py (Settings edits apply to running processes)."""
-    auto = bool(cfg.PLAIN_AFTER_CHECKPOINT)
-    cf = cfg.config_file()
-    if cf.exists():
-        try:
-            ns: dict = {}
-            exec(compile(cf.read_text(), str(cf), "exec"), ns)
-            auto = bool(ns.get("PLAIN_AFTER_CHECKPOINT", auto))
-        except Exception:
-            pass
-    return auto
+    live = read_live_config_values({"PLAIN_AFTER_CHECKPOINT": cfg.PLAIN_AFTER_CHECKPOINT})
+    return bool(live["PLAIN_AFTER_CHECKPOINT"])
 
 
 def plain_models() -> tuple:
     """(writer, reviewer): model dicts or None. Built-in reviewer stays cross-provider if writer switches."""
-    writer, _, _, models = cfg.resolve_model_setting("PLAIN_MODEL")
-    reviewer, configured, _, _ = cfg.resolve_model_setting("PLAIN_REVIEW_MODEL")
-    explicit = cfg.is_model_setting_explicit("PLAIN_REVIEW_MODEL")
-    need_other = (not configured) or (not explicit and writer and reviewer and reviewer.get("kind") == writer.get("kind"))
-    if need_other and writer:
-        other = next((m for m in models if m["ok"] and m["kind"] != writer["kind"]), None)
-        reviewer = dict(other, spec=other["name"], model_id="", cli_name=other["name"]) if other else writer
-    return (writer if writer and writer.get("ok") else None), (reviewer if reviewer and reviewer.get("ok") else None)
+    writer, _, _, _ = cfg.resolve_model_setting("PLAIN_MODEL")
+    w_ok = writer if writer and writer.get("ok") else None
+    reviewer, _, _ = resolve_cross_provider_reviewer("PLAIN_REVIEW_MODEL", w_ok["kind"] if w_ok else "", reload=False)
+    return w_ok, reviewer
 
 
 def _claim_why(c: dict) -> str:
@@ -1043,7 +1023,7 @@ def rewrite_request_plain(
     undefined jargon/coined compounds, or number dumps), and always when `about` is given (a team's question,
     with what the team is doing and the human's earlier answers, so the rewrite can say what happened).
     Fails open to original text on any error."""
-    from .slides_feed import question_for_display
+    from .feed import question_for_display
 
     raw = str(text or "").strip()
     if not raw:

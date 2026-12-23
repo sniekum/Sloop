@@ -1,0 +1,744 @@
+"""Checkpoint coordination, planning, record/skill application, rollback, and archive hygiene for Loop."""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import tarfile
+import time
+from pathlib import Path
+
+from . import config as cfg
+from . import skills
+from .cleanup import (
+    SIZES as CLEANUP_SIZES,
+    cited_files,
+    code_size,
+    directive_lines as cleanup_directive,
+    is_cleanup,
+    plan_workstreams as cleanup_workstreams,
+    suggestion as cleanup_suggestion,
+)
+from .gitops import dirty, fetch_team_branch, git, git_head, git_ok, is_git, is_worktree
+from .herdr import HerdrError, StopLoop
+from .record import plan_milestone
+from .storage import (
+    check_volume_free,
+    cleanup_retired_teams,
+    compress_uncompressed_runs,
+    fmt_bytes,
+    prune_old_slide_versions,
+    storage_scan,
+)
+from .swarm import parse_swarm_spec
+from .util import Agent, first_line_of, mtime, new_health, parse_plan, read_marker, read_text, rel, save_json, section, strip_markers
+
+
+def _reviewer_reset_due(ast: dict, boundary: bool) -> bool:
+    """Keep the same reviewer through corrections, with a ceiling for long directives."""
+    n = cfg.REVIEWER_RESET_TURNS
+    age = int(ast.get("turns_since_reset", ast.get("turns", 0)) or 0)
+    return bool(n and age >= (n if boundary else 2 * n))
+
+
+def _under_replan_cap(team: dict) -> bool:
+    limit = cfg.MAX_LOCAL_REPLANS_PER_TEAM
+    return not limit or team.get("local_replans_since_cp", 0) < limit
+
+
+def _independent_continuation(body: str) -> bool:
+    return [line.strip() for line in body.splitlines()
+            if line.strip().startswith("CONTINUATION:")] == ["CONTINUATION: INDEPENDENT"]
+
+
+
+
+class CheckpointsMixin:
+    # ── checkpoints (main thread, while every team is parked) ──
+    def ask_cleanup(self, spec: dict) -> str:
+        """Queue a code cleanup (the File Explorer's dialog, or `run --cleanup` resuming a stopped run), planned at a
+        checkpoint now. A paused run resumes for it; with `after: pause`, the checkpoint that ends it pauses the run."""
+        if self.st.get("phase") == "done":
+            raise ValueError("this run is finished")
+        if spec.get("size") == "thorough" and spec.get("others") != "keep" and any(
+                self.team(tid).get("swarm") for tid in self.active_teams()):
+            raise ValueError("finish the active swarm before requesting a thorough cleanup")
+        repause = spec.get("after") == "pause"
+        with self.lock:
+            if self.st.get("code_cleanup"):
+                raise ValueError("a code cleanup is already planned or running")
+            was_paused = bool(self.st.get("paused"))
+            self.st["code_cleanup"] = {
+                "status": "queued", "size": spec.get("size") if spec.get("size") in CLEANUP_SIZES else "light",
+                "others": "keep" if spec.get("others") == "keep" else "pause",
+                "note": str(spec.get("note") or "").strip()[:2000], "asked": time.time(), "repause": repause}
+            self.st["cleanup_suggest"] = None
+            self.st["paused"] = False
+            self.queue_refactor()
+            self.request_checkpoint("you asked for a code cleanup")
+        if was_paused:
+            self.recheck.set()
+            self.ev("resumed for the code cleanup")
+        return ("A checkpoint after the teams' current steps plans the cleanup."
+                + (" The run pauses again when the cleanup is done." if repause else ""))
+
+    def cancel_cleanup(self) -> str:
+        """Cancel a queued or running code cleanup / parallel refactor so the human can resume research or restart
+        with different cleanup options."""
+        with self.lock:
+            cl = self.st.get("code_cleanup")
+            if not cl:
+                raise ValueError("no code cleanup or refactor is active")
+            if cl.get("status") == "queued" or (cl.get("mode") == "refactor" and cl.get("stage") == "drain"):
+                self.st["code_cleanup"] = None
+                cp = self.st.get("checkpoint")
+                if (cp and cp.get("stage", "merge") == "merge" and not cp.get("announced")
+                        and cp.get("reason") in ("you asked for a code cleanup", "finish the current step before refactoring")):
+                    self.st["checkpoint"] = None
+                self.save()
+                self.ev("Cancelled the queued code cleanup.")
+                return "Cancelled the queued code cleanup. You can start a new one any time."
+            if cl.get("mode") == "refactor":
+                if cl.get("stage") in ("publish", "complete"):
+                    raise ValueError("the refactor is already finishing")
+                cl["cancel_requested"] = True
+                paused_now = bool(self.st.get("paused") or cl.get("error"))
+                self.save()
+            else:
+                cl["cancelled"] = True
+                cl["steps"] = 0
+                self.save()
+                paused_now = None
+        if cl.get("mode") == "refactor":
+            if paused_now:
+                self.abort_refactor(cl)
+                return "Refactor cancelled; your branch is untouched and research sessions are restored."
+            self.ev("Cancel requested for refactor; aborting after active turns.")
+            return "Cancelling the refactor. Your branch stays untouched and research sessions resume once active turns stop."
+        self.request_checkpoint("code cleanup cancelled")
+        self.ev("Code cleanup cancelled; ending after the current step.")
+        return "Cancelling the code cleanup. Team 1 will wrap up its current step, then a checkpoint will end the cleanup so you can start a new one."
+
+    def request_checkpoint(self, reason: str, **extra) -> None:
+        with self.lock:
+            self.st["deferred_checkpoint"] = None
+            cp = self.st.get("checkpoint")
+            if cp:
+                if reason not in cp["reason"]:
+                    cp["reason"] += "; " + reason
+                cp.update(extra)
+            else:
+                self.st["checkpoint"] = {"id": len(self.st["checkpoints"]), "reason": reason, "stage": "merge",
+                                         "at": time.time(), **extra}
+            self.save()
+        self.ev(f"checkpoint requested: {reason}")
+
+    def run_checkpoint(self) -> None:
+        cp = self.st["checkpoint"]
+        k = cp["id"]
+        if cp.get("stage") == "merge" and not cp.get("announced"):
+            self.ev(f"checkpoint c{k:02d}: {cp['reason']}")
+            cp["announced"] = True
+        self.queue_refactor()
+        cl = self.st.get("code_cleanup") or {}
+        refactor = cl.get("mode") == "refactor" and cl.get("stage") != "complete"
+        order = ["rollback", "merge", *(["refactor"] if refactor else []), "reviews", "planner", "apply"]
+        stage = cp.get("stage", "merge")
+        for s in order[order.index(stage):]:
+            if self.stop_req.is_set():
+                raise StopLoop("stop requested")
+            if s == "rollback":
+                self.do_rollback(cp)
+            elif s == "merge":
+                if refactor and not self.refactor_boundary():
+                    return
+                if k > 0:
+                    self.merge_teams(cp)
+                if refactor:
+                    self.begin_refactor()
+                    continue
+            elif s == "refactor":
+                self.run_refactor()
+                return
+            elif s == "reviews":
+                self.cp_reviews(k)
+            elif s == "planner":
+                cp["plan_value"] = self.cp_planner(k)
+            elif s == "apply":
+                self.cp_apply(k)
+                return
+            with self.lock:
+                cp["stage"] = order[order.index(s) + 1]
+                cp["stage_started"] = time.time()
+                self.save()
+
+    def merge_teams(self, cp: dict) -> None:
+        notes = []
+        if not self.can_parallel():
+            cp["merge_notes"] = notes
+            return
+        for tid in sorted(self.st["teams"]):
+            if (self.st.get("code_cleanup") or {}).get("mode") == "refactor" and not self.team(tid).get("active"):
+                continue
+            if self.team(tid).get("workdir", ".") == "." or not (self.team_dir(tid) / ".git").exists():
+                continue
+            t, wd = self.team(tid), self.team_dir(tid)
+            ws = t.get("workstream") or "?"
+            try:
+                fetch_team_branch(self.repo, wd, t["branch"])
+                if git_ok(self.repo, "merge-base", "--is-ancestor", t["branch"], "HEAD"):
+                    n = self.sync_clone(tid)
+                    if n:
+                        notes.append(n)
+                    continue
+                if dirty(self.repo, untracked=False):
+                    notes.append(f"team {tid}'s work ({ws}) wasn't merged: the main checkout has uncommitted changes")
+                    continue
+                git(self.repo, "merge", "--no-ff", "--no-edit", "-m",
+                    f"loop: merge team {tid} (workstream {ws})", t["branch"])
+                notes.append(f"team {tid}'s work ({ws}) was merged into the main branch")
+                n = self.sync_clone(tid)
+                if n:
+                    notes.append(n)
+            except RuntimeError as e:
+                if "untracked working tree files would be overwritten" in str(e):
+                    notes.append(f"team {tid}'s work ({ws}) wasn't merged: it adds files that are already in the main "
+                                 "checkout, untracked; move them aside and it merges at the next checkpoint")
+                    continue
+                subprocess.run(["git", "merge", "--abort"], cwd=self.repo, capture_output=True)
+                notes.append(f"team {tid}'s work ({ws}) conflicts with the main branch; team t1 will integrate it "
+                             "in its next step")
+                with self.lock:
+                    lead = self.team(cfg.LEAD)
+                    if tid not in lead["integrate"]:
+                        lead["integrate"].append(tid)
+                self.ev(f"merge of {tid} failed: " + " ".join(str(e).split())[:200])
+        for n in notes:
+            self.ev(n)
+        cp["merge_notes"] = notes
+
+    def cp_reviews(self, k: int) -> None:
+        teams = [cfg.LEAD] if k == 0 else self.active_teams()
+        if self.p.notebook.exists():
+            self.p.cp(k).mkdir(parents=True, exist_ok=True)
+            if not (self.p.cp(k) / "notebook-before.md").exists():
+                shutil.copy2(self.p.notebook, self.p.cp(k) / "notebook-before.md")
+        jobs, meta = [], []
+        for tid in teams:
+            for role in cfg.REVIEW_ROLES:
+                a = self.agent_of(tid, role)
+                d = self.cp_dir(tid, k)
+                jobs.append((self.review_turn, a, d / f"review-{role}.task.md",
+                             (lambda f, tid=tid, role=role: self.cp_review_card(tid, role, k, f)),
+                             d / f"review-{role}.md", "ASSESSMENT", f"checkpoint c{k:02d} review",
+                             "checkpoint", None, k))
+                meta.append((tid, role, a, d))
+        for (tid, role, a, d), (v, det, skipped) in zip(meta, self.parallel(jobs)):
+            if not skipped:
+                v, det = self.resolve_human(a, d / f"review-{role}.task.md", d / f"review-{role}.md", "ASSESSMENT", v,
+                                            det, "ON_TRACK")
+                self.scan_record(a, d / f"review-{role}.md", {"team": tid, "checkpoint": k})
+            if k > 0 and v == "OFF_TRACK":
+                with self.lock:
+                    self.team(tid)["rot_flag"] = True
+            with self.lock:
+                cp_cur = self.st.get("checkpoint")
+                if isinstance(cp_cur, dict):
+                    cp_cur.setdefault("assessments", {})[f"{tid}.{role}"] = v
+            self.ev(f"c{k:02d}: {tid} {role} -> {v} {det}".rstrip())
+
+    def cp_planner(self, k: int) -> str:
+        a = self.agents["planner"]
+        if k and not self.st["checkpoint"].get("planner_reset"):
+            hard_n = int(cfg.PLANNER_RESET_CHECKPOINTS or 0)
+            soft_n = int(cfg.PLANNER_COMPACT_CHECKPOINTS or 0)
+            with self.lock:
+                past = self.st["agents"]["planner"]
+                # Older runs only counted turns. Estimate once, then count full checkpoints only.
+                turns = int(past.get("turns_since_reset", past.get("turns", 0)) or 0)
+                start = past.setdefault("reset_checkpoint", max(0, k - turns))
+                age = k - start
+                if hard_n and age >= 2 * hard_n:
+                    past.update(fresh=True, compact=False)
+                elif soft_n and age > 0 and age % soft_n == 0 and not past.get("fresh"):
+                    past["compact"] = True
+                self.st["checkpoint"]["planner_reset"] = True
+                self.save()
+        self.write_status_md()
+        started = self.st["checkpoint"].get("stage_started") or time.time()
+        card, out = self.p.cp(k) / "planner.task.md", self.p.cp(k) / "planner.md"
+        v, det, _ = self.marker_turn(a, card, lambda f: self.planner_card(k, f), out, "PLAN", "CONTINUE",
+                                     f"checkpoint c{k:02d} plan")
+        if v == "NEEDS_HUMAN":
+            with self.lock:
+                self.st["checkpoint"]["swarm_authorized"] = True
+        v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
+        self.scan_record(a, out, {"checkpoint": k})
+        self.check_proposal(a, k, started)
+        if v == "COMPLETE":
+            open_ms = self.unfinished_milestones()
+            if open_ms:
+                desc = ", ".join(f"{m['id']} ({m.get('status') or 'planned'})" for m in open_ms)
+                self.ev(f"c{k:02d}: planner returned PLAN: COMPLETE with unfinished milestone(s): {desc}; asking to clarify")
+                self.followup(
+                    a,
+                    f"You ended `{self.R(a, out)}` with `PLAN: COMPLETE`, but these milestones are not done or dropped: "
+                    f"{desc}. Either keep working (write plan P{k + 1:03d} to `{self.R(a, self.p.plan)}` and end "
+                    f"`{self.R(a, out)}` with `PLAN: CONTINUE`), mark any already-satisfied milestone done in `## Record` "
+                    "(once every \"Done when\" criterion is met/moot and supported claims back it), or end with "
+                    "`PLAN: NEEDS_HUMAN: <reason>` if the human should decide to end early. Then stop."
+                )
+                m = read_marker(out, "PLAN")
+                if m:
+                    v, det = m
+                v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
+                self.scan_record(a, out, {"checkpoint": k})
+                self.check_proposal(a, k, started)
+                open_ms = self.unfinished_milestones()
+                if v == "COMPLETE" and open_ms:
+                    desc = ", ".join(f"{m['id']} ({m.get('status') or 'planned'})" for m in open_ms)
+                    reply = self.wait_for_human(
+                        a,
+                        f"the planner wants to end the loop (PLAN: COMPLETE), but these milestones are still open: "
+                        f"{desc}. Reply 'complete' to end the loop anyway, or give guidance to continue.",
+                        out,
+                        "PLAN",
+                    )
+                    if reply is not None and reply.strip().lower() in ("complete", "done", "ok", "yes", "approve"):
+                        self.ev(f"c{k:02d}: human approved PLAN: COMPLETE despite open milestone(s): {desc}")
+                        return "COMPLETE"
+                    if reply:
+                        self.followup(
+                            a,
+                            f"The human says: {reply} Continue working: write plan P{k + 1:03d} to "
+                            f"`{self.R(a, self.p.plan)}` and end `{self.R(a, out)}` with `PLAN: CONTINUE`."
+                        )
+                    m = read_marker(out, "PLAN")
+                    if m:
+                        v, det = m
+                    self.scan_record(a, out, {"checkpoint": k})
+                    if v == "COMPLETE" and self.unfinished_milestones():
+                        v = "CONTINUE"
+            if v == "COMPLETE":
+                return v
+
+        def plan_problem():
+            if mtime(self.p.plan) < started - 1:
+                return f"you didn't write plan P{k + 1:03d} to `{self.R(a, self.p.plan)}`"
+            ws = parse_plan(read_text(self.p.plan))
+            if not ws:
+                return f"`{self.R(a, self.p.plan)}` has no `## Workstream: <name>` sections"
+            if len(ws) > self.max_teams():
+                return f"the plan has {len(ws)} workstreams but at most {self.max_teams()} can run"
+            return None
+
+        asked = False
+        while True:
+            prob = plan_problem()
+            if not prob:
+                self.check_plan_milestones(a)
+                return v
+            if not asked:
+                asked = True
+                self.followup(a, f"Problem with your plan: {prob}. Fix `{self.R(a, self.p.plan)}` (format in "
+                                 "PROTOCOL.md), then stop.")
+                continue
+            if k > 0 and parse_plan(read_text(self.p.plan)):
+                self.ev(f"the planner's new plan is unusable ({prob}); keeping the current plan")
+                return v
+            reply = self.wait_for_human(a, f"the planner's plan is unusable: {prob}. Give it guidance, or fix "
+                                           f"{rel(self.p.plan, self.repo)} yourself and answer 'done'", self.p.plan, None)
+            if reply and reply.strip().lower() not in ("done", "ok", "fixed"):
+                self.followup(a, f"The human says: {reply} Now write a valid plan to `{self.R(a, self.p.plan)}`.")
+            started = 0.0
+
+    def plan_milestones_problem(self):
+        known = {m["id"] for m in self.milestones()}
+        cleaning = bool(self.st.get("code_cleanup"))  # the cleanup workstream advances no milestone
+        bad = [name for slug, name, body in parse_plan(read_text(self.p.plan))
+               if plan_milestone(body) not in known and not (cleaning and is_cleanup(slug))]
+        return (f"these workstreams don't name one of the milestones ({', '.join(sorted(known))}): "
+                + ", ".join(bad)) if bad else None
+
+    def check_plan_milestones(self, a: Agent) -> None:
+        if not self.record_on():
+            return
+        prob = self.plan_milestones_problem()
+        if prob:
+            self.followup(a, f"In `{self.R(a, self.p.plan)}`, {prob}. Give each workstream a `### Milestone` section "
+                             "with the id of the milestone it advances, then stop.")
+            prob = self.plan_milestones_problem()
+            if prob:
+                self.ev(f"the plan doesn't tie every workstream to a milestone ({prob})")
+
+    def cp_apply(self, k: int) -> None:
+        cp = self.st["checkpoint"]
+        v = cp.get("plan_value", "CONTINUE")
+        self.done_now = []
+        applied = self.apply_record(k)
+        memory = skills.prepare(self, self.p.cp(k) / "skills-proposal.json", k)
+        tag = None
+        commit = None
+        if is_git(self.repo) and git_head(self.repo):
+            tag = f"hl-{self.st['run_id']}-c{k:02d}"
+            try:
+                git(self.repo, "tag", "-f", tag)
+                commit = git_head(self.repo)
+            except RuntimeError as e:
+                self.ev(f"couldn't tag the checkpoint: {e}")
+                tag = None
+        # A cleanup the planner was asked to plan in this checkpoint starts now; one already running ends now.
+        now, base = code_size(self.repo, top=8), self.code_base()
+        cl = self.st.get("code_cleanup")
+        ending = bool(cl and cl.get("status") == "running" and cl.get("cp") != k)
+        starting = bool(cl and cl.get("status") == "queued" and cl.get("planned_at") == k and v != "COMPLETE")
+        assigned = {}
+        if v != "COMPLETE":
+            ws = parse_plan(read_text(self.p.plan))
+            if starting:
+                swarming = {t.get("workstream") for t in self.st["teams"].values() if t.get("active") and t.get("swarm")}
+                ws, note = cleanup_workstreams(ws, cl.get("others"), swarming)
+                if note:
+                    self.ev(f"c{k:02d}: {note}")
+            ws = ws[: self.max_teams()]
+            if ws:
+                assigned[cfg.LEAD] = ws[0]
+                by_ws = {t.get("workstream"): tid for tid, t in self.st["teams"].items() if tid != cfg.LEAD}
+                rest = []
+                for w in ws[1:]:
+                    if by_ws.get(w[0]):
+                        assigned[by_ws[w[0]]] = w
+                    else:
+                        rest.append(w)
+                for w in rest:
+                    tid = next(f"t{i}" for i in range(2, cfg.MAX_TEAMS + 2) if f"t{i}" not in assigned)
+                    assigned[tid] = w
+            elif self.team(cfg.LEAD).get("workstream"):
+                assigned = {tid: (self.team(tid)["workstream"], self.team(tid)["title"], None)
+                            for tid in self.active_teams()}
+        old_milestones = {self.team(tid).get("milestone") for tid in self.active_teams()}
+        label = f"D{k + 1:03d}"
+        summary = {tid: (w[0], first_line_of(w[2] or "", "Objective")) for tid, w in assigned.items()}
+        for tid, (slug, name, body) in sorted(assigned.items()):
+            if tid not in self.st["teams"] or f"{tid}.coder" not in self.st["agents"]:
+                self.add_team(tid)
+            t = self.team(tid)
+            changed = t.get("workstream") != slug
+            was_completed = bool(t.get("directive_completed"))
+            assignment_boundary = changed or was_completed
+            old_ms = t.get("milestone")
+            new_ms = plan_milestone(body) if body is not None else old_ms
+            ms_changed = bool(old_ms and new_ms and new_ms != old_ms)
+            no_ms_switch = changed and not old_ms and not new_ms
+            rot = bool(t.get("rot_flag"))
+            if self.is_isolated(tid) and not t.get("active") and (self.team_dir(tid) / ".git").exists():
+                note = self.sync_clone(tid)
+                if note:
+                    self.ev(note)
+            if body is not None:
+                others = [f"- `{s}` (team {o}): {obj or 'see PLAN.md'}" for o, (s, obj) in sorted(summary.items())
+                          if o != tid]
+                text = (f"# Directive {label} · workstream `{slug}` (team {tid})\n"
+                        f"_From the planner's plan P{k + 1:03d} at checkpoint c{k:02d}. The full plan is in "
+                        f"`{cfg.LOOP}/PLAN.md`._\n\n{body}\n")
+                if others:
+                    text += ("\n## Other workstreams running in parallel\nStay out of their areas unless your directive "
+                             "says otherwise.\n" + "\n".join(others) + "\n")
+                if starting and tid == cfg.LEAD:
+                    text += cleanup_directive(cl, now, base, self.rules.get("cleanup", ""), cited_files(self.repo))
+                if self.is_isolated(tid):
+                    self.ensure_clone(tid)
+                self.loop_dir(tid).mkdir(parents=True, exist_ok=True)
+                (self.loop_dir(tid) / "DIRECTIVE.md").write_text(text)
+                (self.p.directives / f"{label}-{tid}.md").write_text(text)
+            with self.lock:
+                t.update(active=True, workstream=slug, title=name, steps_since_cp=0, cp_steps=[],
+                         directive_held_back=False, rot_flag=False, directive_completed=False,
+                         local_replans_since_cp=0, health=new_health(), error=None)
+                if changed and not t.get("wait"):
+                    t["wait_review_wake"] = None
+                if body is not None:
+                    t.update(directive=label, new_directive=True, milestone=new_ms,
+                             independent_continuation=_independent_continuation(body))
+                    sw_spec = parse_swarm_spec(body)
+                    if sw_spec and not t.get("swarm"):
+                        if cp.get("swarm_authorized"):
+                            t["pending_swarm"] = {
+                                "goal": sw_spec.get("goal") or first_line_of(body, "Objective") or name,
+                                "explorers": sw_spec.get("explorers"),
+                                "max_rounds": sw_spec.get("max_rounds"),
+                                "model_strategy": sw_spec.get("models"),
+                                "max_local_heavy": sw_spec.get("max_local_heavy"),
+                                "approaches": sw_spec.get("approaches") or [],
+                                "dev_eval": sw_spec.get("dev_eval") or "",
+                                "held_out": sw_spec.get("held_out") or "",
+                                "authorized_by": "human_checkpoint",
+                            }
+                            self.ev(f"{tid}: authorized swarm queued from checkpoint c{k:02d}")
+                        else:
+                            self.ev(f"{tid}: ignored unprompted ### Swarm block in PLAN.md (swarms require human request or approval)")
+                    skills.assign(t, memory)
+                if ms_changed or no_ms_switch or (cfg.RESET_AT_CHECKPOINT and k > 0):
+                    for role in cfg.TEAM_ROLES:
+                        ast = self.st["agents"][f"{tid}.{role}"]
+                        ast["fresh"] = True
+                        ast["compact"] = False
+                elif k > 0:
+                    coder_ast = self.st["agents"][f"{tid}.coder"]
+                    coder_a = self.agent_of(tid, "coder")
+                    c_tsr = int(coder_ast.get("turns_since_reset", coder_ast.get("turns", 0)) or 0)
+                    c_tsc = int(coder_ast.get("turns_since_compact", c_tsr) or 0)
+                    healthy_compact = self._coder_compaction_healthy(coder_a, coder_ast)
+                    coder_reset_due = bool(
+                        cfg.CODER_RESET_TURNS and (
+                            (c_tsr >= cfg.CODER_RESET_TURNS)
+                            if (assignment_boundary or not healthy_compact)
+                            else (c_tsr >= 2 * cfg.CODER_RESET_TURNS)
+                        )
+                    )
+                    if rot or coder_reset_due:
+                        coder_ast["fresh"] = True
+                        coder_ast["compact"] = False
+                    elif changed or (cfg.CODER_COMPACT_TURNS and c_tsc >= cfg.CODER_COMPACT_TURNS):
+                        coder_ast["compact"] = True
+                    for role in cfg.REVIEW_ROLES:
+                        rast = self.st["agents"][f"{tid}.{role}"]
+                        if rot or _reviewer_reset_due(rast, boundary=assignment_boundary):
+                            rast["fresh"] = True
+                            rast["compact"] = False
+        retired_swarms = []
+        with self.lock:
+            for tid, t in self.st["teams"].items():
+                if tid not in assigned and t.get("active"):
+                    t["active"] = False
+                    if t.get("swarm"):
+                        retired_swarms.append((tid, t["swarm"]))
+                        t["swarm"] = None
+                        t["phase"] = "coder"
+                    self.ev(f"team {tid} (workstream {t.get('workstream')}) finished")
+            cp_entry = {"id": k, "reason": cp["reason"], "plan": v, "tag": tag, "at": time.time(),
+                        "teams": {tid: w[0] for tid, w in assigned.items()}}
+            if commit:
+                cp_entry["commit"] = commit
+            if memory.get("error"):
+                cp_entry["skill_error"] = memory["error"]
+            elif memory:
+                self.st["skill_version"] = memory["version"]
+            cp_entry["skill_version"] = self.st.get("skill_version", "")
+            self.st["checkpoints"].append(cp_entry)
+            self.st["plan_no"] = k + 1
+            # The planner has just updated the notebook. Rotate only when the whole
+            # research agenda moves on, never for a team rename, split or cleanup.
+            new_milestones = {self.team(tid).get("milestone") for tid in assigned}
+            planner = self.st["agents"]["planner"]
+            n = cfg.PLANNER_RESET_CHECKPOINTS
+            if (n and k - planner.get("reset_checkpoint", 0) >= n and not cl
+                    and old_milestones and new_milestones and all(old_milestones | new_milestones)
+                    and old_milestones.isdisjoint(new_milestones)):
+                planner.update(fresh=True, compact=False)
+            # A valid planner report clears its own streak. A checkpoint alone doesn't.
+            health = self.st.get("planner_health", {})
+            self.st["planner_health"] = dict(new_health(), malformed_streak=health.get("malformed_streak", {}))
+            self.st["checkpoint"] = None
+            self.st["deferred_checkpoint"] = None
+            for ot in self.st["teams"].values():
+                ot["local_replans_since_cp"] = 0
+            if ending:
+                if cl.get("repause"):  # asked for while the run was paused or stopped
+                    self.st["paused"] = True
+                    self.ev(f"c{k:02d}: pausing the run again now that the code cleanup is done, as you asked")
+                self.st.setdefault("cleanups", []).append({**cl, "status": "cancelled" if cl.get("cancelled") else "done",
+                                                           "cp_end": k, "ended": time.time(),
+                                                           "lines_after": now.get("lines"),
+                                                           "files_after": now.get("files")})
+                self.st["code_cleanup"] = cl = None
+                if now:
+                    self.st["code_base"] = {"lines": now["lines"], "files": now["files"], "why": "cleanup",
+                                            "at": time.time()}
+                self.ev(f"c{k:02d}: the code cleanup ended")
+            if starting:
+                cl.update(status="running", cp=k, team=cfg.LEAD, steps=cfg.CLEANUP_STEPS.get(cl.get("size"), 2),
+                          lines_before=now.get("lines"), files_before=now.get("files"), started=time.time())
+            elif cl and v == "COMPLETE":
+                self.st["code_cleanup"] = cl = None
+                self.ev(f"c{k:02d}: the run is complete, so the code cleanup that was asked for won't run")
+            if now:
+                self.st["code_size"] = {**now, "at": time.time(), "cp": k}
+            if not (cl or ending or v == "COMPLETE" or self.st.get("cleanup_suggest")):
+                sug = cleanup_suggestion(now, base, self.done_now)
+                if sug:
+                    self.st["cleanup_suggest"] = sug
+                    self.ev(f"c{k:02d}: suggesting a code cleanup ({sug['why']}: {base.get('lines')} -> "
+                            f"{sug['lines']} lines)")
+            if v == "COMPLETE":
+                self.st["phase"] = "done"
+            self.save()
+        for rtid, rsw in retired_swarms:
+            self._close_swarm_agents(rtid, rsw)
+            self._cleanup_round_worktrees(rsw)
+        self.feed_add({"kind": "checkpoint", "id": k, "reason": cp["reason"], "plan": v, "tag": tag,
+                       "teams": {tid: {"workstream": w[0], "milestone": self.team(tid).get("milestone"),
+                                       "directive": self.team(tid).get("directive"), "new_directive": w[2] is not None}
+                                 for tid, w in sorted(assigned.items())},
+                       "merge_notes": cp.get("merge_notes") or [],
+                       **({"assessments": cp.get("assessments")} if cp.get("assessments") else {}),
+                       "digest": strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")),
+                       "record": [c.get("line") or c["do"].replace("_", " ") for c in applied]})
+        if cfg.SLIDES_AFTER_CHECKPOINT and self.record_on():
+            self.request_slides(f"checkpoint c{k:02d}", after_plain=True)
+        self.request_briefing(f"checkpoint c{k:02d}")
+        for tid in self.active_teams():
+            try:
+                self.ensure_team_agents(tid)
+            except (HerdrError, RuntimeError) as e:
+                self.alert(f"couldn't start team {tid}: {e}")
+        teams_txt = ", ".join(f"{tid}: {w[0]}" for tid, w in sorted(assigned.items())) or "no teams"
+        self.ev(f"c{k:02d} done: planner -> {v}; {teams_txt}" + (f"; tagged {tag}" if tag else ""))
+        self.archive_old()
+        self.storage_hygiene(k)
+        self.fire_event("next_checkpoint")
+        if v == "COMPLETE":
+            self.alert(f"The planner marked the scientific objective met (COMPLETE) at checkpoint c{k:02d}.")
+            unmerged = [self.team(t)["branch"] for t in self.team(cfg.LEAD).get("integrate") or []]
+            if unmerged:
+                self.alert("Some parallel work was never merged because of conflicts; it's on branch(es) "
+                           + ", ".join(unmerged) + " in your repo. Merge them by hand if you want them.")
+        cl = self.st.get("code_cleanup")
+        if cl and cl.get("status") == "queued" and not self.st.get("checkpoint"):  # asked for after the planner's task
+            self.request_checkpoint("you asked for a code cleanup")
+
+    def code_base(self) -> dict:
+        """What the code's size is compared with to suggest a cleanup: its size at the last cleanup (or when the human
+        last put one off), else at the start of this run."""
+        b = self.st.get("code_base")
+        if not b:
+            first = next((c for c in self.st["checkpoints"] if c.get("commit")), None)
+            size = (code_size(self.repo, first["commit"]) if first else {}) or code_size(self.repo)
+            b = {**size, "why": "run", "at": first["at"] if first else time.time()}
+            if size:
+                self.st["code_base"] = b
+        return b
+
+    def do_rollback(self, cp: dict) -> None:
+        k = cp.get("rollback_to")
+        tag = next((c.get("tag") for c in self.st["checkpoints"] if c["id"] == k), None)
+        if not tag or dirty(self.repo):
+            self.alert("rollback skipped: " + ("that checkpoint has no git tag" if not tag else
+                                               "the main checkout has uncommitted changes"))
+            return
+        stamp = f"hl-{self.st['run_id']}-abandoned-{int(time.time())}"
+        git(self.repo, "tag", "-f", stamp)
+        git(self.repo, "reset", "--hard", tag)
+        sha = git(self.repo, "rev-parse", tag)
+        for tid in sorted(self.st["teams"]):
+            wd = self.team_dir(tid)
+            if not self.is_isolated(tid) or not (wd / ".git").exists():
+                continue
+            try:
+                if is_worktree(wd):
+                    git(self.repo, "tag", "-f", f"{stamp}-{tid}", git_head(wd) or sha)
+                    git(wd, "reset", "--hard", sha)
+                else:
+                    git(self.repo, "fetch", "--quiet", str(wd), f"+HEAD:refs/tags/{stamp}-{tid}")
+                    git(wd, "fetch", "--quiet", "origin")
+                    git(wd, "reset", "--hard", sha)
+            except RuntimeError as e:
+                self.ev(f"couldn't roll back {tid}'s checkout: {e}")
+        with self.lock:
+            for a in self.st["agents"].values():
+                a["fresh"] = True
+                a["compact"] = False
+                a["compact_status"] = None
+                a["compact_cooldown"] = 0
+                a.pop("compact_explicit", None)
+            self.st["deferred_checkpoint"] = None
+            self.st["skill_version"] = next((c.get("skill_version", "") for c in self.st["checkpoints"]
+                                              if c["id"] == k), "")
+            for t in self.st["teams"].values():
+                t.pop("skill_selection", None)
+                t.update(wait=None, wait_review_wake=None, integrate=[], local_replans_since_cp=0,
+                         handoff_floor=max(int(t.get("handoff_floor") or 0), int(t.get("last_step") or 0)))
+            save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("by") == "human"]})
+        self.feed_add({"kind": "rollback", "to": k, "kept_under": stamp})
+        self.alert(f"rolled back to c{k:02d}; the abandoned work is kept under tags {stamp}*. Re-planning.", False)
+
+    def archive_old(self) -> None:
+        def pack(items: list, dest: Path, base: Path) -> None:
+            if dest.exists():
+                dest = dest.with_name(dest.name.replace(".tar.gz", f"-{int(time.time())}.tar.gz"))
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(dest, "w:gz") as tf:
+                for it in items:
+                    tf.add(it, arcname=rel(it, base))
+            with tarfile.open(dest) as tf:
+                if not tf.getmembers():
+                    return
+            for it in items:
+                shutil.rmtree(it) if it.is_dir() else it.unlink()
+            self.ev(f"archived {len(items)} item(s) into {rel(dest, self.repo)}")
+
+        keep = max(cfg.KEEP_STEPS_LIVE, 2 * self.N)
+        cutoff = time.time() - cfg.ARCHIVE_INBOX_AFTER_DAYS * 86400
+        for tid in sorted(self.st["teams"]):
+            ld = self.loop_dir(tid)
+            try:
+                steps = sorted(int(x.name) for x in (ld / "steps").iterdir()
+                               if x.is_dir() and x.name.isdigit()) if (ld / "steps").exists() else []
+                old = steps[:-keep] if len(steps) > keep else []
+                if old:
+                    pack([ld / "steps" / f"{n:04d}" for n in old], ld / "archive" / f"steps-{old[0]:04d}-{old[-1]:04d}.tar.gz", ld)
+                cps = sorted(x for x in (ld / "checkpoints").iterdir() if x.is_dir()) if (ld / "checkpoints").exists() else []
+                if len(cps) > cfg.KEEP_CHECKPOINTS_LIVE:
+                    oldc = cps[:-cfg.KEEP_CHECKPOINTS_LIVE]
+                    pack(oldc, ld / "archive" / f"checkpoints-{oldc[0].name}-{oldc[-1].name}.tar.gz", ld)
+                inbox = ld / "inbox"
+                olda = [f for f in inbox.iterdir() if mtime(f) < cutoff] if inbox.exists() else []
+                if olda:
+                    pack(olda, ld / "archive" / f"inbox-{time.strftime('%Y%m%d')}.tar.gz", ld)
+            except OSError as e:
+                self.ev(f"archiving skipped for {tid}: {e}")
+
+    def check_disk_guard(self) -> bool:
+        """Auto-pause the loop if volume free space drops below cfg.DISK_PAUSE_FREE_GB. Returns True if paused."""
+        if self.st.get("paused") or not getattr(cfg, "DISK_PAUSE_FREE_GB", 0):
+            return False
+        vol = check_volume_free(self.repo)
+        if not vol.get("critical"):
+            return False
+        with self.lock:
+            if self.st.get("paused"):
+                return True
+            self.st["paused"] = True
+            self.save()
+        self.alert(f"Auto-paused: free disk space dropped to {vol['free_gb']:.1f} GB "
+                   f"(below {cfg.DISK_PAUSE_FREE_GB} GB limit). Free up space or open Storage before resuming.")
+        return True
+
+    def storage_hygiene(self, k: int) -> None:
+        """Clean merged retired worktrees, trim old slide versions, compress archived runs, and record disk usage."""
+        try:
+            active = set(self.active_teams())
+            lead = self.st["teams"].get(cfg.LEAD) or {}
+            res = cleanup_retired_teams(
+                self.repo, active_teams=active, main_branch=self.st.get("branch"),
+                pending_integrate=set(lead.get("integrate") or []),
+            )
+            if res.get("removed"):
+                self.ev(f"cleaned retired checkout(s): {', '.join(res['removed'])} ({fmt_bytes(res['freed_bytes'])} freed)")
+            for sk in res.get("skipped") or []:
+                if sk.get("bytes", 0) >= 50 * 1024 * 1024:
+                    self.ev(f"kept retired checkout {sk['team']} ({fmt_bytes(sk['bytes'])}: {sk.get('reason')})")
+            sv = prune_old_slide_versions(self.repo)
+            if sv.get("removed"):
+                self.ev(f"archived {sv['removed']} older slide version(s) ({fmt_bytes(sv['freed_bytes'])} saved)")
+            cr = compress_uncompressed_runs(self.repo)
+            if cr.get("compressed"):
+                self.ev(f"compressed archived run(s): {', '.join(cr['compressed'])} ({fmt_bytes(cr['freed_bytes'])} saved)")
+            scan = storage_scan(self.repo, force=True, active_teams=active, checkpoint=k, record_history=True)
+            for al in scan.get("alerts") or []:
+                if al["code"] == "low_disk_critical":
+                    self.check_disk_guard()
+                elif al["code"] in ("disk_spike", "over_budget"):
+                    self.ev(f">>> Storage: {al['title']} — {al['detail']}")
+        except Exception as e:
+            self.ev(f"storage check skipped: {e}")
+

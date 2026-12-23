@@ -1,0 +1,811 @@
+"""Direct-the-planner conversations, live status snapshots, and Unix-socket command handling for Loop."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import socketserver
+import sys
+import threading
+import time
+import traceback
+
+from . import config as cfg
+from .feed import checkpoint_list_view, question_for_display
+from .slides_story import story_problems, write_story
+from .storage import storage_alerts_fast
+from .util import (
+    Agent,
+    directive_plain,
+    format_note_block,
+    heading_body,
+    jsonl_dicts,
+    loop_key,
+    parse_notes_blocks,
+    parse_notes_items,
+    read_text,
+    save_json,
+    section,
+    sock_path,
+    split_note_input,
+    state_dir,
+    strip_markers,
+)
+
+
+class ControlMixin:
+    # ── conversations ──
+    def write_status_md(self) -> None:
+        from .cli import format_status
+        self.p.status_md.write_text(f"# Loop status, {time.strftime('%Y-%m-%d %H:%M')}\n\n"
+                                    + format_status(self.status(), plain=True) + "\n")
+
+    def converse(self, a: Agent, text: str, qid: str = ""):
+        q = None
+        with self.lock:
+            if qid:
+                q = next((x for x in self.st["pending"] if x["id"] == qid), None)
+                if not q:
+                    raise ValueError(f"no open question {qid}")
+                a = self.find_agent(q["agent"])
+                q.setdefault("thread", []).append({"who": "you", "text": text[:4000], "t": time.time()})
+            self.st["msg_seq"] += 1
+            mid = f"m{self.st['msg_seq']:04d}"
+            self.save()
+        inbox = self.loop_dir(a.team) / "inbox"
+        card, reply, actions = inbox / f"{mid}.task.md", inbox / f"{mid}.reply.md", inbox / f"{mid}.actions.json"
+        if not q:
+            self.say_convo("you", (f"@{a.label} " if a.role != "planner" else "") + text, kind="msg", to=a.label)
+        if a.lock.locked():
+            yield {"msg": f"{a.label} is busy ({a.activity}); your message goes in when it finishes..."}
+        else:
+            yield {"msg": f"{a.label} is thinking..."}
+        if a.role == "planner" and not q:
+            self.write_status_md()
+        self.turn(a, card, lambda f: self.message_card(a, mid, text, reply, actions, f, q),
+                  lambda: True if reply.exists() else None,
+                  f"Please write your reply to `{self.R(a, reply)}` now.", "message from the human",
+                  keep=bool(q))
+        answer = read_text(reply).strip() or "(no reply)"
+        if q:
+            with self.lock:
+                q["thread"].append({"who": a.label, "text": answer[:6000], "t": time.time()})
+                self.save()
+            yield {"ok": True, "msg": f"{a.label}: {answer}"}
+            return
+        done = []
+        if a.role == "planner" and actions.exists():
+            acts = None
+            for attempt in range(2):
+                try:
+                    data = json.loads(read_text(actions))
+                    acts = data.get("actions", []) if isinstance(data, dict) else data
+                    break
+                except json.JSONDecodeError as e:
+                    if attempt:
+                        break
+                    self.followup(a, f"`{self.R(a, actions)}` isn't valid JSON ({e}). Rewrite it as "
+                                     '{"actions": [...]} and stop.')
+            done = self.apply_actions(acts or [])
+        self.say_convo(a.label, answer + (("\n\nDone: " + "; ".join(done)) if done else ""), kind="msg", done=done,
+                       reply=answer[:4000])
+        yield {"ok": True, "msg": f"{a.label}: {answer}" + (("\n\nDone: " + "; ".join(done)) if done else "")}
+
+    def apply_actions(self, acts: list) -> list:
+        done = []
+        for act in acts:
+            if not isinstance(act, dict):
+                continue
+            do = str(act.get("do", "")).lower()
+            try:
+                if do in ("pause", "resume"):
+                    with self.lock:
+                        self.st["paused"] = do == "pause"
+                        if do == "resume":
+                            for t in self.st["teams"].values():
+                                t["error"] = None
+                        self.save()
+                    done.append("paused the loop" if do == "pause" else "resumed the loop")
+                elif do == "stop":
+                    self.stop_req.set()
+                    done.append("stopping after the current turns")
+                elif do == "checkpoint":
+                    self.request_checkpoint(act.get("reason") or "the human asked for a re-plan")
+                    done.append("a checkpoint will run after the teams' current steps")
+                elif do == "tell":
+                    targets = self.find_agents(act.get("to", "all"))
+                    with self.lock:
+                        for x in targets:
+                            self.st["tells"].setdefault(x.id, []).append(str(act.get("text", "")))
+                        self.save()
+                    done.append("queued a message for " + ", ".join(x.label for x in targets))
+                elif do == "note":
+                    self.add_note(str(act.get("text", "")), by="planner")
+                    done.append("added a standing note")
+                elif do == "order":
+                    oid = self.add_order(act.get("when"), act.get("event"), str(act.get("then", "notify")).lower(),
+                                         milestone=act.get("milestone"), by="planner", replaces=act.get("replaces"))
+                    o = next(x for x in self.st["orders"] if x["id"] == oid)
+                    done.append(f"added standing order {oid} ({self.order_text(o).replace(' → ', ', then ')})"
+                                + (f", replacing {o['replaces']}" if o.get("replaces") else ""))
+                elif do == "cancel_order":
+                    done.append(self.cancel_order(str(act.get("id", "")), by="planner"))
+                elif do == "set" and "checkpoint_every" in act:
+                    with self.lock:
+                        self.st["checkpoint_every"] = max(1, int(act["checkpoint_every"]))
+                        self.save()
+                    done.append(f"checkpoints every {self.N} steps")
+                elif do == "restart":
+                    a = self.find_agent(act.get("agent", ""))
+                    with self.lock:
+                        self.st["agents"][a.id]["fresh"] = True
+                        self.save()
+                    done.append(f"{a.label}'s context resets before its next task")
+                elif do == "swarm":
+                    tid = str(act.get("team") or cfg.LEAD).strip().lower()
+                    if tid not in self.st["teams"] or not self.team(tid).get("active"):
+                        raise ValueError(f"team '{tid}' is not active")
+                    if not self.can_parallel():
+                        raise ValueError("swarm exploration requires a git repository with at least one commit on a branch")
+                    t = self.team(tid)
+                    if t.get("swarm") or t.get("pending_swarm"):
+                        raise ValueError(f"team {tid} already has an active or queued swarm")
+                    goal = str(act.get("goal") or t.get("title") or t.get("workstream") or "Swarm exploration").strip()
+                    spec = {
+                        "goal": goal,
+                        "explorers": act.get("explorers"),
+                        "max_rounds": act.get("max_rounds"),
+                        "model_strategy": act.get("models") or act.get("model_strategy"),
+                        "max_local_heavy": act.get("max_local_heavy"),
+                        "approaches": act.get("approaches") if isinstance(act.get("approaches"), list) else [],
+                        "dev_eval": str(act.get("dev_eval") or ""),
+                        "held_out": str(act.get("held_out") or ""),
+                        "authorized_by": "human_direct",
+                    }
+                    with self.lock:
+                        t["pending_swarm"] = spec
+                        self.save()
+                    k_eff = max(2, min(cfg.SWARM_MAX_EXPLORERS, int(spec["explorers"] or cfg.SWARM_MAX_EXPLORERS)))
+                    done.append(f"queued a {k_eff}-explorer swarm on {tid} ({goal[:80]})")
+                elif do:
+                    done.append(f"skipped unknown action '{do}'")
+            except (ValueError, TypeError) as e:
+                done.append(f"couldn't {do}: {e}")
+        for d in done:
+            self.ev("action: " + d)
+        return done
+
+    def add_note(self, text: str, by: str = "you") -> int:
+        items = split_note_input(text)
+        if not items:
+            raise ValueError("empty note")
+        date = time.strftime("%Y-%m-%d")
+        with self.lock:
+            existing = read_text(self.p.notes)
+            blocks = [format_note_block(it, date=date, by=by) for it in items]
+            if not existing.strip():
+                content = "# Standing instructions from the human\n\n" + "\n".join(blocks) + "\n"
+            else:
+                sep = "" if existing.endswith("\n") else "\n"
+                content = existing + sep + "\n".join(blocks) + "\n"
+            self.p.notes.write_text(content)
+        for tid in self.active_teams():
+            self.mirror_shared(tid)
+        return len(items)
+
+    def notes_list(self) -> list:
+        return parse_notes_items(read_text(self.p.notes))
+
+    def paused_notes_list(self) -> list:
+        from .util import _note_summary_fields
+        out = []
+        for idx, p in enumerate(self.st.get("paused_notes") or [], 1):
+            text = str(p.get("text") or "").strip()
+            title, body, collapsible = _note_summary_fields(text)
+            out.append({
+                "n": idx, "date": p.get("date", ""), "by": p.get("by", ""), "text": text,
+                "title": title, "body": body, "collapsible": collapsible, "active": False,
+            })
+        return out
+
+    def edit_note(self, n: int, new_text: str) -> str:
+        new_text = (new_text or "").strip()
+        if not new_text:
+            raise ValueError("empty note")
+        with self.lock:
+            raw = read_text(self.p.notes)
+            blocks = parse_notes_blocks(raw)
+            if not 1 <= n <= len(blocks):
+                raise ValueError(f"no note {n}")
+            b = blocks[n - 1]
+            lines = raw.splitlines()
+            formatted = format_note_block(new_text, date=b["date"] or time.strftime("%Y-%m-%d"),
+                                          by=b["by"] or "you").splitlines()
+            lines[b["start"]:b["end"]] = formatted
+            self.p.notes.write_text("\n".join(lines).rstrip() + "\n")
+        for tid in self.active_teams():
+            self.mirror_shared(tid)
+        return "Updated the rule. Every agent re-reads NOTES.md with its next task."
+
+    def toggle_note(self, which: str, n: int) -> str:
+        if which == "active":
+            with self.lock:
+                raw = read_text(self.p.notes)
+                blocks = parse_notes_blocks(raw)
+                if not 1 <= n <= len(blocks):
+                    raise ValueError(f"no note {n}")
+                b = blocks[n - 1]
+                lines = raw.splitlines()
+                del lines[b["start"]:b["end"]]
+                self.p.notes.write_text(("\n".join(lines).rstrip() + "\n") if any(x.strip() for x in lines) else "")
+                self.st.setdefault("paused_notes", []).append({
+                    "text": b["text"], "date": b["date"], "by": b["by"], "paused_at": time.time(),
+                })
+                self.save()
+            for tid in self.active_teams():
+                self.mirror_shared(tid)
+            return "Paused the rule. Agents won't see it until you resume it."
+        if which == "paused":
+            with self.lock:
+                paused = self.st.setdefault("paused_notes", [])
+                if not 1 <= n <= len(paused):
+                    raise ValueError(f"no paused note {n}")
+                item = paused.pop(n - 1)
+                existing = read_text(self.p.notes)
+                block = format_note_block(item["text"], date=item.get("date") or time.strftime("%Y-%m-%d"),
+                                          by=item.get("by") or "you")
+                if not existing.strip():
+                    content = "# Standing instructions from the human\n\n" + block + "\n"
+                else:
+                    sep = "" if existing.endswith("\n") else "\n"
+                    content = existing + sep + block + "\n"
+                self.p.notes.write_text(content)
+                self.save()
+            for tid in self.active_teams():
+                self.mirror_shared(tid)
+            return "Resumed the rule. Every agent re-reads NOTES.md with its next task."
+        raise ValueError("expected 'active' or 'paused'")
+
+    def remove_note(self, n: int, which: str = "active") -> str:
+        if which == "paused":
+            with self.lock:
+                paused = self.st.setdefault("paused_notes", [])
+                if not 1 <= n <= len(paused):
+                    raise ValueError(f"no paused note {n}")
+                paused.pop(n - 1)
+                self.save()
+            return "Removed the paused rule."
+        with self.lock:
+            raw = read_text(self.p.notes)
+            blocks = parse_notes_blocks(raw)
+            if not 1 <= n <= len(blocks):
+                raise ValueError(f"no note {n}")
+            b = blocks[n - 1]
+            lines = raw.splitlines()
+            del lines[b["start"]:b["end"]]
+            self.p.notes.write_text(("\n".join(lines).rstrip() + "\n") if any(x.strip() for x in lines) else "")
+        for tid in self.active_teams():
+            self.mirror_shared(tid)
+        return "Removed the rule. Every agent re-reads NOTES.md with its next task."
+
+    def replace_notes(self, raw_md: str) -> str:
+        text = (raw_md or "").strip()
+        with self.lock:
+            if not text:
+                self.p.notes.write_text("")
+            else:
+                if not text.startswith("#"):
+                    text = "# Standing instructions from the human\n\n" + text
+                self.p.notes.write_text(text + "\n")
+        for tid in self.active_teams():
+            self.mirror_shared(tid)
+        return "Saved NOTES.md. Every agent re-reads it with its next task."
+
+    def cancel_order(self, oid: str, by: str = "you") -> str:
+        with self.lock:
+            o = next((x for x in self.st["orders"] if x["id"].lower() == oid.lower() and x["active"]), None)
+            if not o:
+                raise ValueError(f"no active order {oid}")
+            o["active"], o["cancelled"] = False, {"t": time.time(), "by": by}
+            self.save()
+        return f"cancelled {o['id']}"
+
+    def orders_view(self) -> dict:
+        def one(o):
+            return dict({k: o[k] for k in ("id", "when", "event", "then", "milestone", "by", "created", "fired",
+                                           "cancelled", "replaced_by", "replaces", "acked") if o.get(k) is not None},
+                        text=self.order_text(o))
+        os_ = self.st["orders"]
+        return {"active": [one(o) for o in os_ if o["active"]],
+                "fired": [one(o) for o in os_ if o.get("fired") and not o.get("acked")],
+                "history": [one(o) for o in os_ if not o["active"]][-15:]}
+
+    # ── status & telemetry ──
+    def health_summary(self) -> dict:
+        steps = [e for e in jsonl_dicts(self.p.feed, 300) if e.get("kind") == "step"]
+        total = len(steps)
+        single = sum(1 for e in steps if e.get("single_reviewed") or any(
+            v in ("SKIPPED", "MISSING", "UNAVAILABLE") for v in (e.get("verdicts") or {}).values()))
+        dual = max(0, total - single)
+        pass_ok = sum(1 for e in steps if (e.get("verdicts") or {}) and all(
+            v == "OK" for v in (e.get("verdicts") or {}).values()))
+        now = time.time()
+        long_turns = []
+        for a in self.agents.values():
+            if a.team is not None and not self.team(a.team).get("active"):
+                continue
+            mins = int((now - a.since) / 60)
+            if a.activity not in ("idle", "background job running") and mins >= 60:
+                long_turns.append({"agent": a.label, "activity": a.activity, "min": mins})
+        dc = self.st.get("deferred_checkpoint")
+        dc_view = ({"due_min": int((now - float(dc.get("due_at") or now)) / 60),
+                    "reason": dc.get("reason") or "", "stalled": bool(dc.get("stalled")),
+                    "extra_steps": dict(dc.get("extra_steps") or {})}
+                   if isinstance(dc, dict) else None)
+        return {
+            "steps_total": total,
+            "dual_reviewed": dual,
+            "single_reviewed": single,
+            "dual_rate": round(100 * dual / total) if total else 100,
+            "ok_rate": round(100 * pass_ok / total) if total else None,
+            "long_turns": long_turns,
+            "checkpoint_waiters": self.checkpoint_waiters(),
+            "deferred_checkpoint": dc_view,
+            "headless_reviewers": bool(cfg.HEADLESS_REVIEWERS),
+            "disk_alerts": storage_alerts_fast(self.repo),
+        }
+
+    def status(self) -> dict:
+        with self.lock:
+            st = self.st
+            last = st["checkpoints"][-1] if st["checkpoints"] else None
+            cp = st.get("checkpoint")
+            teams = []
+            for tid in sorted(st["teams"]):
+                t = st["teams"][tid]
+                if not t.get("active"):
+                    continue
+                w = t.get("wait") or self.refactor_waits.get(tid)
+                teams.append({"id": tid, "workstream": t.get("workstream"), "directive": t.get("directive"),
+                              "plain": directive_plain(self.p.root, t.get("directive"), tid).get("title"),
+                              "phase": t["phase"], "step": t.get("step") or t.get("last_step"),
+                              "steps_since_cp": t.get("steps_since_cp", 0), "wait": w,
+                              "wait_log": self.wait_log_info(tid, w) if w else None,
+                              "error": t.get("error"), "parked": bool(self.parked.get(tid)),
+                              "swarm": self.swarm_status(tid),
+                              "pending_swarm": bool(t.get("pending_swarm")),
+                              "agents": {r: (self.agents[f"{tid}.{r}"].activity,
+                                             int((time.time() - self.agents[f"{tid}.{r}"].since) / 60))
+                                         for r in cfg.TEAM_ROLES}})
+            pl = self.agents["planner"]
+            return {
+                "repo": str(self.repo), "run": st["run_id"], "phase": st.get("phase"),
+                "paused": bool(st.get("paused")), "stopping": self.stop_req.is_set(), "starting": self.starting,
+                "plan": f"P{st.get('plan_no', 0):03d}",
+                "last_checkpoint": f"c{last['id']:02d}" if last else None,
+                "checkpoint": {"id": cp["id"], "reason": cp["reason"], "stage": cp.get("stage")} if cp else None,
+                "every": self.N, "planner": (pl.activity, int((time.time() - pl.since) / 60)), "teams": teams,
+                "pending": [{k: q[k] for k in ("id", "agent", "reason", "question")} for q in st["pending"]],
+                "review_errors": list(st.get("review_errors", [])),
+                "orders": [{"id": o["id"], "text": self.order_text(o)} for o in st["orders"] if o["active"]],
+                "convo": [{"t": time.strftime("%H:%M", time.localtime(c["t"])), "who": c["who"], "text": c["text"]}
+                          for c in st["convo"][-6:]],
+                "events": [f"{time.strftime('%H:%M', time.localtime(t))} {m}" for t, m in list(self.events)[-8:]],
+            }
+
+    def summaries(self) -> list:
+        clean = strip_markers
+        out = []
+        last = self.st["checkpoints"][-1] if self.st["checkpoints"] else None
+        if last:
+            digest = clean(section(read_text(self.p.cp(last["id"]) / "planner.md"), "For the human"))
+            if digest:
+                out.append({"title": f"Planner, at checkpoint c{last['id']:02d}", "text": digest})
+        for tid in self.active_teams():
+            t = self.team(tid)
+            n = t.get("last_step")
+            if n:
+                s = clean(section(read_text(self.step_dir(tid, n) / "coder.md"), "For the human"))
+                if s:
+                    out.append({"title": f"Team {tid} ({t.get('workstream')}), step {n}", "text": s})
+        return out
+
+    def brief(self) -> str:
+        return "\n\n".join(f"■ {s['title']}\n{s['text']}" for s in self.summaries()) or "No summaries yet."
+
+    def gui_state(self) -> dict:
+        s = self.status()
+        with self.lock:
+            s["convo"] = [{"t": time.strftime("%H:%M", time.localtime(c["t"])), "who": c["who"], "text": c["text"]}
+                          for c in self.st["convo"][-40:]]
+            live = [a for a in self.agents.values() if a.team is None or self.team(a.team).get("active")]
+            s["agents_list"] = [a.label for a in live]
+            s["agents_info"] = [{"label": a.label, "name": a.name, "role": a.role, "team": a.team, "kind": a.kind,
+                                 "model": (self.st["agents"].get(a.id, {}).get("model")
+                                           or cfg.agent_model_label(
+                                               a.kind, a.role,
+                                               args=self.running_args(a),
+                                           )),
+                                 "approach": self.st["agents"].get(a.id, {}).get("approach") or "",
+                                 "swarm_slot": self.st["agents"].get(a.id, {}).get("swarm_slot") or "",
+                                 "activity": a.activity, "min": int((time.time() - a.since) / 60),
+                                 "turns": int(self.st["agents"].get(a.id, {}).get("turns", 0) or 0),
+                                 "turns_since_reset": int(
+                                     self.st["agents"].get(a.id, {}).get(
+                                         "turns_since_reset",
+                                         self.st["agents"].get(a.id, {}).get("turns", 0),
+                                     ) or 0
+                                 ),
+                                 "held": self.hold_left(a),
+                                 "headless": bool(cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES)} for a in live]
+            s["pid"] = os.getpid()
+            cps_raw = list(self.st["checkpoints"][-20:])
+            cps_total = len(self.st["checkpoints"])
+            run_id = str(self.st.get("run_id") or "")
+        s["checkpoints_total"] = cps_total
+        s["checkpoint_list"] = checkpoint_list_view(self.repo, cps_raw, run_id=run_id, limit=20)
+        s["summaries"] = self.summaries()
+        s["record"] = self.record_summary()
+        s["health"] = self.health_summary()
+        with self.lock:
+            s["convo"] = [dict(c, **{k: v for k, v in raw.items() if k in ("kind", "to", "done", "reply", "qid")})
+                          for c, raw in zip(s["convo"], self.st["convo"][-40:])]
+            s["requests"] = [self.request_context(q) for q in self.st["pending"]]
+            s["review_errors"] = list(self.st.get("review_errors", []))
+            s["orders_view"] = self.orders_view()
+            s["notes"] = self.notes_list()
+            s["paused_notes"] = self.paused_notes_list()
+            s["notes_raw"] = read_text(self.p.notes)
+            s["queued"] = [{"agent": self.agents[aid].label, "n": i + 1, "text": t}
+                           for aid, ts in self.st["tells"].items() if aid in self.agents for i, t in enumerate(ts)]
+            s["blocked"] = sorted(self.blocked)
+            s["blocked_info"] = [dict({k: v for k, v in (self.blocked_info.get(b) or {}).items() if k != "read"}, agent=b) for b in s["blocked"]]
+            s["cleanup"] = {"now": self.cleanup_view(), "suggest": self.st.get("cleanup_suggest"),
+                            "size": self.st.get("code_size"), "base": self.st.get("code_base"),
+                            "last": (self.st.get("cleanups") or [None])[-1]}
+            s["slides"] = {
+                "busy": self.deck_busy, "stage": self.deck_stage, "reviewer": self.deck_reviewer,
+                "queued": len(self.st.get("deck_requests", [])),
+                "requests": [r["request"] for r in self.st.get("deck_requests", []) if r.get("request")],
+                **({k: self.deck_progress[k] for k in ("pct", "started_at", "round", "two_stage", "has_reviewer", "cold_on", "steps", "step_idx", "step_total") if k in self.deck_progress} if self.deck_busy and self.deck_progress else {}),
+            }
+        return s
+
+    def request_context(self, q: dict) -> dict:
+        plain, parsed = question_for_display(q.get("question", ""), q.get("plain_question"))
+        out = dict({k: q.get(k) for k in ("id", "agent", "reason", "question", "file", "since")},
+                   thread=q.get("thread", []), plain_question=plain, parsed=parsed)
+        a = self.agents.get(q["agent"].replace("-", ".", 1)) if q["agent"] != "planner" else self.agents["planner"]
+        out["role"] = a.role if a else ""
+        out["report"] = read_text(self.repo / q["file"])[:12000] if q.get("file") else ""
+        tid = a.team if a else None
+        if tid and tid in self.st["teams"]:
+            t = self.team(tid)
+            ms = next((m for m in self.milestones() if m["id"] == t.get("milestone")), None) if self.record_on() else None
+            n = t.get("last_step")
+            pl = directive_plain(self.p.root, t.get("directive"), tid)
+            out.update(team=tid, workstream=t.get("workstream"), step=t.get("step") or n,
+                       plain_title=pl.get("title"), plain_summary=pl.get("summary"),
+                       milestone=t.get("milestone"), milestone_title=ms["title"] if ms else None,
+                       objective=heading_body(read_text(self.loop_dir(tid) / "DIRECTIVE.md"), "Objective")[:2000],
+                       last_step=n, last_summary=strip_markers(section(read_text(self.step_dir(tid, n) / "coder.md"),
+                                                                       "For the human"))[:4000] if n else "")
+        return out
+
+    # ── commands ──
+    def handle(self, cmd: str, args: list):
+        def ok(msg, **kw):
+            return {"ok": True, "msg": msg, **kw}
+        cmd = {"reply": "say", "ask": "msg", "toggle-pause": "toggle"}.get(cmd, cmd)
+        try:
+            if cmd == "status":
+                yield ok("", status=self.status())
+            elif cmd == "state":
+                yield ok("", state=self.gui_state())
+            elif cmd == "hold":
+                a = self.find_agent(args[0])
+                secs = float(args[1]) if len(args) > 1 else 60.0
+                with self.lock:
+                    self.holds[a.id] = time.time() + secs if secs > 0 else 0
+                yield ok(f"{a.label} gets no loop tasks " + (f"for {int(secs)} s." if secs > 0 else "until you release it."))
+            elif cmd == "release":
+                a = self.find_agent(args[0])
+                with self.lock:
+                    self.holds.pop(a.id, None)
+                yield ok(f"{a.label} is back with the loop.")
+            elif cmd == "brief":
+                yield ok(self.brief())
+            elif cmd in ("pause", "resume", "toggle"):
+                new = {"pause": True, "resume": False}.get(cmd, not self.st.get("paused"))
+                with self.lock:
+                    self.st["paused"] = new
+                    if not new:
+                        (self.st.get("code_cleanup") or {}).pop("error", None)
+                        for t in self.st["teams"].values():
+                            t["error"] = None
+                    self.save()
+                if not new:
+                    self.recheck.set()
+                self.ev("pause requested: holding after the current turns" if new else "resumed")
+                yield ok("Pausing after the current turns. You can still talk to everyone." if new else "Resumed.")
+            elif cmd == "stop":
+                self.stop_req.set()
+                if args and args[0].lstrip("-") == "now":
+                    self.ev("stop now requested")
+                    threading.Timer(0.5, self.hard_exit).start()
+                    yield ok("Stopping now. The agents keep running; resume any time.")
+                else:
+                    self.ev("stop requested: stopping after the current turns")
+                    yield ok("Stopping after the current turns. The agents keep running; resume any time.")
+            elif cmd == "checkpoint":
+                self.request_checkpoint(" ".join(args).strip() or "the human asked for one")
+                yield ok("A checkpoint will run after the teams' current steps.")
+            elif cmd == "cleanup":  # cleanup <json {size, others, note, after}>: a code cleanup, planned at a checkpoint now
+                yield ok(self.ask_cleanup(json.loads(" ".join(args)) if args else {}))
+            elif cmd == "cleanup_cancel":
+                yield ok(self.cancel_cleanup())
+            elif cmd == "refactor_accept_baseline":
+                yield ok(self.accept_refactor_baseline())
+            elif cmd == "cleanup_dismiss":  # "Not now" on a suggested cleanup: ask again once the code grows from here
+                with self.lock:
+                    sug = self.st.get("cleanup_suggest")
+                    self.st["cleanup_suggest"] = None
+                    if sug:
+                        self.st["code_base"] = {"lines": sug.get("lines"), "files": sug.get("files"),
+                                                "why": "dismissed", "at": time.time()}
+                    self.save()
+                yield ok("Sloop will ask again once a milestone is done or the code has grown more.")
+            elif cmd == "say":
+                text = " ".join(args).strip()
+                if not text:
+                    raise ValueError("say what?")
+                m = re.match(r"^#?(q\d+)[:\s]+(.*)$", text, re.S | re.I)
+                if m:
+                    yield ok(self.answer(m.group(1).lower(), m.group(2).strip()))
+                elif self.st["pending"]:
+                    yield ok(self.answer(None, text))
+                else:
+                    yield from self.converse(self.agents["planner"], text)
+            elif cmd == "msg":
+                if len(args) < 2:
+                    raise ValueError("usage: @<agent> <message>")
+                yield from self.converse(self.find_agent(args[0]), " ".join(args[1:]))
+            elif cmd == "followup":
+                if len(args) < 2 or not " ".join(args[1:]).strip():
+                    raise ValueError("usage: followup <question id> <message>")
+                yield from self.converse(self.agents["planner"], " ".join(args[1:]).strip(), qid=args[0].lstrip("#"))
+            elif cmd == "tell":
+                targets = self.find_agents(args[0])
+                with self.lock:
+                    for x in targets:
+                        self.st["tells"].setdefault(x.id, []).append(" ".join(args[1:]))
+                    self.save()
+                yield ok("Queued for " + ", ".join(x.label for x in targets) + " (with their next task).")
+            elif cmd == "note":
+                added = self.add_note(" ".join(args))
+                yield ok(f"Added {added} rule{'s' if added != 1 else ''} to NOTES.md; every agent re-reads it with its next task.")
+            elif cmd == "orders":
+                os_ = [f"{o['id']}: {self.order_text(o)}" for o in self.st["orders"] if o["active"]]
+                yield ok("\n".join(os_) or "No standing orders.")
+            elif cmd == "cancel":
+                yield ok(self.cancel_order(args[0]))
+            elif cmd == "order":
+                o = json.loads(args[0]) if args else {}
+                if not isinstance(o, dict):
+                    raise ValueError("expected an order as JSON")
+                when = " ".join(str(o.get("when") or "").split()) or None
+                oid = self.add_order(when, o.get("event") or None, str(o.get("then", "notify")).lower(),
+                                     milestone=o.get("milestone"), by="you", replaces=o.get("replaces"))
+                yield ok(f"Added standing order {oid}." + (f" It replaces {o['replaces']}." if o.get("replaces") else ""))
+            elif cmd == "ack":
+                with self.lock:
+                    o = next((x for x in self.st["orders"] if x["id"].lower() == args[0].lower()), None)
+                    if not o:
+                        raise ValueError(f"no order {args[0]}")
+                    o["acked"] = True
+                    self.save()
+                yield ok("OK.")
+            elif cmd == "cancel_generation":
+                yield ok(self.cancel_generation(args[0]))
+            elif cmd == "slides":
+                if not self.record_on():
+                    raise ValueError("the slides need a project record (research/MILESTONES.md)")
+                fresh = bool(args and args[0] == "--fresh")
+                msg_args = args[1:] if fresh else args
+                self.request_slides("you asked to regenerate" if fresh else "you asked", " ".join(msg_args),
+                                    fresh=fresh, human=True)
+                yield ok("The reporter is regenerating the slides from scratch." if fresh
+                         else ("The reporter will update the slides" + (" with your change." if msg_args else ".")))
+            elif cmd == "story_save":
+                if not self.record_on():
+                    raise ValueError("the story contract needs a project record (research/MILESTONES.md)")
+                text = args[0] if args else ""
+                probs = story_problems(text)
+                if probs:
+                    raise ValueError(" ".join(probs))
+                write_story(self.repo, text, human_edited=True, strict=True)
+                self.request_slides("you edited the story", fresh=True, human=True)
+                yield ok("Saved the story contract and queued a fresh slides update.")
+            elif cmd == "note_remove":
+                if len(args) >= 2 and args[0] == "paused":
+                    yield ok(self.remove_note(int(args[1]), which="paused"))
+                else:
+                    yield ok(self.remove_note(int(args[0])))
+            elif cmd == "note_edit":
+                yield ok(self.edit_note(int(args[0]), " ".join(args[1:])))
+            elif cmd == "note_toggle":
+                yield ok(self.toggle_note(args[0], int(args[1])))
+            elif cmd == "notes_replace":
+                yield ok(self.replace_notes(args[0] if args else ""))
+            elif cmd == "untell":
+                a, n = self.find_agent(args[0]), int(args[1])
+                with self.lock:
+                    q = self.st["tells"].get(a.id, [])
+                    if not 1 <= n <= len(q):
+                        raise ValueError(f"no queued message {n} for {a.label}")
+                    q.pop(n - 1)
+                    self.save()
+                yield ok(f"Withdrawn; {a.label} won't get it.")
+            elif cmd == "proposals":
+                ps = [p for p in self.st.get("proposals", []) if p["status"] == "pending"]
+                yield ok("\n\n".join(f"{p['id']} (from checkpoint c{p['checkpoint']:02d}):\n{p['why']}" for p in ps)
+                         or "No open milestone proposals.")
+            elif cmd in ("approve", "reject"):
+                yield ok(self.decide_proposal(args[0], cmd == "approve", " ".join(args[1:]).strip()))
+            elif cmd == "record_edit":
+                yield ok(self.record_edit(json.loads(args[0])))
+            elif cmd == "record_change":
+                yield ok(self.human_change(json.loads(args[0])))
+            elif cmd == "restart":
+                a = self.find_agent(args[0])
+                with self.lock:
+                    self.st["agents"][a.id]["fresh"] = True
+                    self.st["agents"][a.id]["compact"] = False
+                    self.save()
+                yield ok(f"{a.label}'s context resets before its next task.")
+            elif cmd == "respawn":
+                a = self.find_agent(args[0])
+                yield ok(self.respawn_agent(a))
+            elif cmd == "term_pick":  # term_pick <agent> <option index> <sig>: answer the menu in its terminal
+                yield ok(self.term_pick(args[0], int(args[1]), args[2] if len(args) > 2 else ""))
+            elif cmd in ("review_retry", "review_respawn", "review_skip"):
+                action = cmd.split("_", 1)[1]
+                eid = args[0] if args else ""
+                yield ok(self.resolve_review_error(eid, action))
+            elif cmd == "wake":
+                if (self.st.get("code_cleanup") or {}).get("stage") == "drain":
+                    raise ValueError("the refactor needs confirmed job completion")
+                tid = args[0] if args else next((t for t in self.active_teams() if self.team(t).get("wait")), None)
+                if not tid or not self.team(tid).get("wait"):
+                    raise ValueError("no team has a background job running")
+                self.wakes.setdefault(tid, threading.Event()).set()
+                yield ok(f"Ending {tid}'s wait; its coder gets its next task.")
+            elif cmd == "rollback":
+                k = int(args[0].lower().lstrip("c"))
+                if not any(c["id"] == k and c.get("tag") for c in self.st["checkpoints"]):
+                    raise ValueError(f"no tagged checkpoint c{k:02d}")
+                cp = self.st.get("checkpoint")
+                if cp and cp.get("stage") not in ("merge", "rollback"):
+                    raise ValueError("a checkpoint is in progress; try again when it's done")
+                self.request_checkpoint(f"the human rolled back to checkpoint c{k:02d}", stage="rollback",
+                                        rollback_to=k)
+                yield ok(f"Rolling back to c{k:02d} once the teams finish their current steps, then re-planning.")
+            elif cmd == "swarm":
+                if (self.st.get("code_cleanup") or {}).get("mode") == "refactor":
+                    raise ValueError("wait for the refactor to finish before starting a swarm")
+                # Direct human/CLI swarm trigger: `swarm <tid> <json_or_goal>`
+                tid = args[0] if args else cfg.LEAD
+                raw = " ".join(args[1:]).strip() if len(args) > 1 else ""
+                if raw.startswith("{"):
+                    spec = json.loads(raw)
+                else:
+                    spec = {"goal": raw or "Swarm exploration"}
+                if tid not in self.st["teams"] or not self.team(tid).get("active"):
+                    raise ValueError(f"team '{tid}' is not active")
+                if not self.can_parallel():
+                    raise ValueError("swarm exploration requires a git repository with at least one commit on a branch")
+                t = self.team(tid)
+                if t.get("swarm") or t.get("pending_swarm"):
+                    raise ValueError(f"team {tid} already has an active or queued swarm")
+                with self.lock:
+                    t["pending_swarm"] = {
+                        "goal": str(spec.get("goal") or t.get("title") or t.get("workstream") or "Swarm exploration"),
+                        "explorers": spec.get("explorers"),
+                        "max_rounds": spec.get("max_rounds"),
+                        "model_strategy": spec.get("models") or spec.get("model_strategy"),
+                        "max_local_heavy": spec.get("max_local_heavy"),
+                        "approaches": spec.get("approaches") if isinstance(spec.get("approaches"), list) else [],
+                        "dev_eval": str(spec.get("dev_eval") or ""),
+                        "held_out": str(spec.get("held_out") or ""),
+                        "authorized_by": "human_cmd",
+                    }
+                    self.save()
+                yield ok(f"Queued swarm exploration on {tid}.")
+            elif cmd == "log":
+                n = int(args[0]) if args else 40
+                with self.lock:
+                    lines = [f"{time.strftime('%H:%M:%S', time.localtime(t))} {m}" for t, m in list(self.events)[-n:]]
+                yield ok("\n".join(lines))
+            else:
+                raise ValueError(f"unknown command '/{cmd}' (try /help)")
+        except (ValueError, IndexError) as e:
+            yield {"ok": False, "msg": str(e) or "bad arguments"}
+        except Exception as e:
+            cfg.log.error("command %s failed:\n%s", cmd, traceback.format_exc())
+            yield {"ok": False, "msg": f"error: {e}"}
+
+    def console(self) -> None:
+        from .cli import HELP_TEXT, format_response, parse_input
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                return
+            line = line.strip()
+            if not line:
+                continue
+            cmd, args = parse_input(line)
+            if cmd == "help":
+                print(HELP_TEXT, flush=True)
+                continue
+            if cmd == "rollback" and "--yes" not in args:
+                print("rollback resets the branch: repeat it with --yes to confirm", flush=True)
+                continue
+            args = [x for x in args if x != "--yes"]
+
+            def run(cmd=cmd, args=args):
+                for r in self.handle(cmd, args):
+                    print(format_response(r), flush=True)
+            if cmd in ("say", "msg"):
+                threading.Thread(target=run, daemon=True).start()
+            else:
+                run()
+
+    def start_server(self) -> None:
+        sp = sock_path(self.repo)
+        if sp.exists():
+            sp.unlink()
+        loop = self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                try:
+                    req = json.loads(self.rfile.readline() or b"{}")
+                    via = req.get("via")
+                    if isinstance(via, str) and via and req.get("cmd") not in ("status", "state"):
+                        loop.ev(f"from your {via[:20]}: " + " ".join(
+                            [str(req.get("cmd", ""))] + [str(a) for a in req.get("args", [])])[:200])
+                    for r in loop.handle(req.get("cmd", ""), list(req.get("args", []))):
+                        self.wfile.write((json.dumps(r) + "\n").encode())
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, json.JSONDecodeError):
+                    pass
+
+        class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+            daemon_threads = True
+
+        self.server = Server(str(sp), Handler)
+        os.chmod(sp, 0o600)
+        self.sock_ino = sp.stat().st_ino
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        info = state_dir() / f"{loop_key(self.repo)}.json"
+        save_json(info, {"repo": str(self.repo), "pid": os.getpid(), "sock": str(sp), "started": time.time()})
+        os.chmod(info, 0o600)
+
+    def stop_server(self) -> None:
+        sp, info = sock_path(self.repo), state_dir() / f"{loop_key(self.repo)}.json"
+        try:
+            if self.sock_ino and sp.stat().st_ino == self.sock_ino:
+                sp.unlink()
+        except OSError:
+            pass
+        try:
+            if json.loads(info.read_text()).get("pid") == os.getpid():
+                info.unlink()
+        except (OSError, ValueError):
+            pass
+        if self.server:
+            try:
+                self.server.shutdown()
+                self.server.server_close()
+            except OSError:
+                pass
