@@ -13,11 +13,11 @@ import time
 import traceback
 from pathlib import Path
 
-from . import config as cfg
+from . import advisor_context, config as cfg
 from .app_terminal import child_env
 from .jobs import SANDBOX_EXEC, sandbox_readonly_cmd
 from .prompts import load_rules
-from .util import load_json, loop_key, state_dir
+from .util import loop_key, state_dir
 
 
 def _log_error_default(msg: str) -> None:
@@ -255,15 +255,17 @@ def _thread_request_qid(th: dict) -> str:
     return ""
 
 
-def _open_questions_hint(repo: Path) -> str:
+def _open_questions_hint(repo: Path, st=None) -> str:
     """One-line summary of open waiting questions from state.json so Advisor uses ANSWER <qid>:."""
     if not repo:
         return ""
-    st = load_json(repo / cfg.LOOP / "state.json", None)
+    if st is None:
+        st = advisor_context.read_state(repo)
     pend = (st or {}).get("pending") if isinstance(st, dict) else None
-    if not pend:
+    if not isinstance(pend, list):
         return ""
-    bits = [f"{q.get('id')} (from {q.get('agent') or 'an agent'})" for q in pend if q.get("id")]
+    bits = [f"{q.get('id')} (from {q.get('agent') or 'an agent'})"
+            for q in pend if isinstance(q, dict) and q.get("id")]
     if not bits:
         return ""
     return ("Open waiting question(s) in Command Center: " + ", ".join(bits)
@@ -319,12 +321,15 @@ def chat_prompt(th: dict, first: bool, repo: Path = None) -> str:
         parts.append(f"They're asking about {q['about']['label']}. What the app shows of it:\n\n"
                      + q["about"]["detail"])
     if th.get("mode", "chat") == "chat":
+        if repo:
+            state = advisor_context.read_state(repo)
+            parts.append(advisor_context.activity_prompt(repo, state))
         req_qid = _thread_request_qid(th)
         if req_qid:
             parts.append(f"This conversation concerns open question `{req_qid}`. If you draft a reply to it, "
                          f"use `ANSWER {req_qid}: <the answer>` (not `PLANNER:`) so sending it clears `{req_qid}`.")
         elif repo:
-            oh = _open_questions_hint(repo)
+            oh = _open_questions_hint(repo, state)
             if oh:
                 parts.append(oh)
     if q.get("editor"):  # the record editor's text, which may have changes the files don't

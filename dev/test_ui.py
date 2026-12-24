@@ -1254,6 +1254,9 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(True, "you can go back to an earlier conversation, and the chat stays open across reloads")
     # pedagogical quick-action chips & Plain / Technical depth toggle
     check(pg.locator("#chat-chips .qchip").count() >= 2, "the Advisor shows pedagogical quick-action chips")
+    activity = pg.locator("#chat-chips .qchip", has_text="Team activity")
+    check(activity.is_visible() and "handoffs" in activity.get_attribute("data-qchip"),
+          "the Advisor offers a team activity question with no attachment")
     pg.click("#depth-tech")
     check(pg.locator("#depth-tech").get_attribute("aria-pressed") == "true", "Technical depth toggle activates")
     t_tech = ask("Give me the exact numbers.").inner_text()

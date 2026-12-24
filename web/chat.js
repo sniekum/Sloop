@@ -186,6 +186,7 @@ const QUICK_CHIPS = {
   ],
   default: [
     ["Catch me up", "Catch me up in 3–5 concise bullets: what changed recently, what beliefs shifted, and what's the main bottleneck right now?"],
+    ["Team activity", "What is each active team working on? Check the latest task cards, handoffs and job markers. Separate plans and blockers from reviewed results. Cite the relevant files and mention lessons where they matter."],
     ["Red-team project", "Where might the team currently be fooling itself? Check recent reviews and overruled concerns for weak assumptions or rabbit holes."],
     ["Looming decisions", "What strategic forks or human judgment calls are likely to come up in the next 1–2 checkpoints?"],
   ],

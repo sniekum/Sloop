@@ -108,6 +108,14 @@ def _eligible(bank, rows, spec):
             if key not in spec.get("suspended", []) and _valid(entry, rows)}
 
 
+def published_lessons(p, version, rows):
+    """The active bank for read-only consumers, subject to current project controls."""
+    spec = settings(p)
+    if spec.get("mode") not in LEARNING_MODES:
+        return {}
+    return _eligible(_snapshot(p, version), rows, spec)
+
+
 def candidate_prompt(p):
     if settings(p).get("mode") in LEARNING_MODES:
         return ["Optional: outside the human summary and Record, add one LESSON_CANDIDATE: line if a "
