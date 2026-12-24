@@ -980,6 +980,22 @@ class SwarmAuthTests(unittest.TestCase):
             self.assertEqual(loop.swarm_auth_remaining(), 0)
             self.assertIsNotNone(loop.team("t1").get("pending_swarm"))
 
+            # Planner's retired `note` action must not modify NOTES.md
+            before_notes = loop.p.notes.read_text() if loop.p.notes.exists() else ""
+            done_note = loop.apply_actions([{"do": "note", "text": "Never use split B"}])
+            self.assertTrue(any("retired" in d for d in done_note))
+            self.assertEqual(loop.p.notes.read_text(), before_notes)
+            self.assertNotIn("Never use split B", loop.p.notes.read_text())
+            loop.st["checkpoint"] = {"id": 1, "reason": "scheduled", "stage": "planner"}
+            pcard = loop.planner_card(1, fresh=False)
+            self.assertIn("Human constraints", pcard)
+            mcard = loop.message_card(
+                loop.agents["planner"], "m0001", "From now on, never use split B",
+                loop.p.root / "inbox" / "m1.reply.md", loop.p.root / "inbox" / "m1.actions.json", False
+            )
+            self.assertIn("Human constraints", mcard)
+            self.assertNotIn('"do": "note"', mcard)
+
             # Revoking via human standing note clears active auth
             loop.grant_swarm_auth("direct_planner", detail="launch swarm next")
             self.assertEqual(loop.swarm_auth_remaining(), 1)

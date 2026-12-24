@@ -79,21 +79,11 @@
        <div class="col-kicker">Steer &amp; guide</div>
        <section id="instr" class="panel-steer"><h2 class="sec-title"><svg class="sec-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2L7.2 8.8"/><path d="M14 2l-4.2 12-2.6-5.2L2 6.2 14 2z"/></svg>Direct the Planner</h2>
         <p class="hint">Redirect the plan, reprioritize workstreams, or send guidance to a team.</p>
+        <div id="convo" class="convo"></div>
         <form id="composer">
          <textarea id="msg" rows="2" placeholder="Tell the planner what to change, e.g. “focus on the baseline” or “try approach B in parallel”"></textarea>
          <div class="row end"><span id="busy" class="busy"></span>
           <button type="submit" class="primary" id="send">Send</button></div>
-        </form>
-        <div id="convo" class="convo"></div>
-       </section>
-       <section id="rules-sec" class="panel-rules">
-        <div class="sec-head"><h2 class="sec-title"><svg class="sec-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h8a1 1 0 0 1 1 1v10.5l-5-3-5 3V3.5a1 1 0 0 1 1-1z"/></svg>Standing Rules</h2><button type="button" class="tool" id="notes-md-btn">Edit Markdown</button></div>
-        <p class="hint">Persistent rules every agent follows on every task.</p>
-        <div id="notes"></div>
-        <details id="notes-paused-box" class="paused-rules" hidden><summary id="notes-paused-sum">Paused rules</summary><div id="notes-paused"></div></details>
-        <form id="note-form" class="note-add">
-         <textarea id="note-text" rows="1" placeholder="+ Add a standing rule…"></textarea>
-         <div class="row end note-add-foot"><span class="hint note-add-hint">⌘↵ to add · paste <code>- </code> bullets to split</span><button type="submit">Add rule</button></div>
         </form>
        </section>
       </div>

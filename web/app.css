@@ -119,8 +119,6 @@ h2{margin:0 0 12px;font-size:16px;font-weight:600}
 .panel-steer{background:color-mix(in srgb,var(--work) 5.5%,var(--sheet));border-color:color-mix(in srgb,var(--work) 24%,var(--rule));box-shadow:0 1px 3px rgba(47,99,214,.06);margin-bottom:24px}
 .panel-steer .sec-ic{color:var(--work)}
 .panel-steer #composer textarea{background:var(--sheet);border-color:color-mix(in srgb,var(--work) 24%,var(--rule))}
-.panel-rules{box-shadow:none}
-.panel-rules .sec-head{padding-bottom:8px;margin-bottom:8px;border-bottom:1px solid var(--rule)}
 .prose{font-family:var(--prose);font-size:16px;line-height:1.55;max-width:72ch}
 .prose :is(h1,h2,h3,h4,h5,h6){font-family:var(--ui);font-size:14px;margin:12px 0 4px;color:var(--soft);font-weight:600}
 .prose p{margin:4px 0}.prose :is(ul,ol){margin:4px 0;padding-left:20px}.prose li{margin:2px 0}
@@ -159,7 +157,7 @@ h2{margin:0 0 12px;font-size:16px;font-weight:600}
 .row{display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap}.row.end{justify-content:space-between}
 .hint,.busy{color:var(--soft);font-size:13px}
 .busy.err{color:var(--bad)}
-.convo{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.convo{display:flex;flex-direction:column;gap:8px;margin:10px 0 12px}
 .convo:empty{display:none}
 .exch{border:1px solid var(--rule);border-radius:8px;padding:9px 11px;background:var(--paper)}
 .exch-h{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
@@ -300,8 +298,8 @@ button.link:hover{text-decoration:underline}
 .rcol{min-width:0}
 .sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px}
 .sec-head h2{margin:0}
-#instr > p.hint,#rules-sec > p.hint{margin:0 0 10px}
-#instr .hint.none,#rules-sec .hint.none{margin:6px 0}
+#instr > p.hint{margin:0 0 10px}
+#instr .hint.none{margin:6px 0}
 .receipt{margin:6px 0 0;padding:5px 10px 5px 24px;background:var(--sheet);border:1px solid color-mix(in srgb,var(--good) 35%,var(--rule));border-radius:6px;font-size:12.5px;color:var(--good)}
 .receipt li{margin:2px 0}.receipt.none{padding-left:9px;color:var(--soft);border-color:var(--rule)}
 
@@ -322,28 +320,6 @@ button.link:hover{text-decoration:underline}
 .qchip-tell{display:inline-flex;align-items:center;gap:6px;padding:3px 6px 3px 9px;border-radius:6px;background:var(--paper);border:1px solid var(--rule);font-size:12.5px;color:var(--ink)}
 .qchip-tell .qt-lbl{font-weight:600;color:var(--work)}
 
-/* Standing Rules cards */
-#notes{display:flex;flex-direction:column;gap:8px}
-.rule-card{border:1px solid var(--rule);border-radius:8px;padding:9px 11px;background:var(--paper)}
-.rule-card.paused{opacity:.72;border-style:dashed;background:transparent}
-.rule-inline{font-size:14px;line-height:1.45}
-.rule-det summary.rule-sum{font-size:14px;line-height:1.4;cursor:pointer;list-style:revert}
-.rule-body{margin-top:6px;padding-top:6px;border-top:1px solid var(--rule);font-size:13.5px}
-.rule-body p:first-child{margin-top:0}.rule-body p:last-child{margin-bottom:0}
-.rule-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:12px}
-.rule-acts{display:flex;gap:4px;align-items:center}
-.rule-acts button{padding:1px 6px;font-size:12px}
-.paused-rules{margin-top:10px}
-.paused-rules > summary{font-size:13px;color:var(--soft);margin-bottom:6px}
-.paused-rules #notes-paused{display:flex;flex-direction:column;gap:6px}
-.note-add{margin-top:12px;padding-top:10px;border-top:1px solid var(--rule);display:flex;align-items:center;gap:8px}
-.note-add textarea{flex:1;min-width:0;min-height:34px;height:34px;padding:6px 10px;line-height:1.4;resize:none;overflow:hidden;white-space:nowrap;background:var(--paper);font-size:13.5px}
-.note-add .note-add-foot{margin-top:0;flex:none}
-.note-add .note-add-hint{display:none}
-.note-add:focus-within,.note-add.expanded{flex-direction:column;align-items:stretch}
-.note-add:focus-within textarea,.note-add.expanded textarea{height:auto;min-height:66px;resize:vertical;overflow:auto;white-space:normal;background:var(--sheet)}
-.note-add:focus-within .note-add-foot,.note-add.expanded .note-add-foot{margin-top:6px;width:100%}
-.note-add:focus-within .note-add-hint,.note-add.expanded .note-add-hint{display:inline}
 #watch-dlg{width:min(480px,94vw)}
 #cleanup-dlg{width:min(560px,94vw)}#cleanup-dlg textarea{width:100%;box-sizing:border-box}
 #cleanup-dlg .field > label.check{margin:6px 0}#cleanup-dlg #cl-size:empty{display:none}

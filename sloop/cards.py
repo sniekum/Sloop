@@ -167,8 +167,6 @@ class CardsMixin:
         '{"do": "checkpoint", "reason": "..."}: re-plan after the teams\' current steps (use this for anything that '
         'needs a new plan, e.g. starting a parallel workstream; put the human\'s intent in the reason)',
         '{"do": "tell", "to": "<agent or group>", "text": "..."}: one-off guidance delivered with their next task',
-        '{"do": "note", "text": "..."}: a persistent standing rule for everyone (appended to NOTES.md — keep each '
-        'note to ONE short, focused rule like "**Title:** concise instruction", never a multi-topic paragraph)',
         '{"do": "order", "when": "<condition in plain words>", "then": "stop|pause|notify|checkpoint"}: the agents '
         'check the condition at every step and report when it is met',
         '{"do": "order", "event": "next_checkpoint|directive_done|step_done", "then": "stop|pause|notify"}',
@@ -616,6 +614,9 @@ class CardsMixin:
               "- **Delegate questions, not checklists:** frame each workstream around a scientific question, competing "
               "explanations, permitted data/compute, and what observation distinguishes them — giving the coder "
               "discretion over the route while keeping frozen protocols, acceptance criteria, and boundaries explicit.",
+              "- **Human constraints:** keep durable human preferences and guardrails in a short `## Human constraints` "
+              "section near the top of `NOTEBOOK.md`, retire entries once superseded, and copy active constraints "
+              "relevant to a workstream into its `PLAN.md` section so coders and reviewers see them.",
               f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
               "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.",
               *(["- " + _CONTINUATION_RULE] if cfg.DEFER_ROUTINE_CHECKPOINT else []),
@@ -949,7 +950,11 @@ class CardsMixin:
             L += [f"   Agents: planner, {groups}. Groups: all, coders, reviewers, bugs, science, or a team id like t2.",
                   "   If nothing should change, write `{\"actions\": []}`.",
                   "   Current standing orders: " + (", ".join(orders) or "none") + ".",
-                  "3. Then stop. Don't change the plan or the code for this; if it needs a new plan, use the "
+                  "3. For durable human preferences, guardrails, or persistent constraints (\"from now on...\", \"never...\"), "
+                  f"update the `## Human constraints` section of `{self.R(a, self.p.notebook)}` directly (pruning any "
+                  "superseded ones), use `tell` if active teams need to hear it immediately, and propagate active "
+                  "constraints into directives at the next checkpoint.",
+                  "4. Then stop. Don't change `PLAN.md` or project code here; if it needs a new plan, use the "
                   "checkpoint action and handle it at the checkpoint."]
         else:
             L += ["This is a side conversation, not a loop task: don't commit, and don't touch your task cards or "

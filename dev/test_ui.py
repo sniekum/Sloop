@@ -2293,45 +2293,21 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_selector("#triggers-bar:not([hidden]) .trig-pill:has-text('Notify after next step')", timeout=10000)
     check(True, "Schedule menu sets a one-click trigger pill")
 
-    # Standing Rules: paste 2 bullets -> 2 separate cards, edit, pause/resume (hides from NOTES.md), Markdown edit, remove
-    pg.fill("#note-text", "- **Seeds:** Report three seeds for every number.\n- **Split:** Never touch the held-out split during tuning.")
-    pg.click("#note-form button[type='submit']")
-    pg.wait_for_function("() => document.querySelectorAll('#notes .rule-card').length === 2", timeout=10000)
-    check("by you" in pg.locator("#notes .rule-card").first.inner_text()
-          and pg.locator("#notes .rule-card strong", has_text="Seeds").count() == 1,
-          "pasting multiple bullets creates separate Markdown-rendered Standing Rule cards")
-    pg.click('[data-note-edit="1"]')
-    pg.wait_for_selector("#dlg[open]", timeout=5000)
-    pg.fill("#dlg-input", "**Seeds:** Report five seeds for every number.")
-    pg.click("#dlg-ok")
-    pg.wait_for_selector("#notes .rule-card:has-text('five seeds')", timeout=10000)
-    check(True, "individual standing rules can be edited in place")
-    pg.click('[data-note-pause="1"]')
-    pg.wait_for_selector("#notes-paused-box:not([hidden])", timeout=10000)
-    check(pg.locator("#notes .rule-card").count() == 1
-          and "five seeds" not in (toy / ".herdr-loop" / "NOTES.md").read_text(),
-          "pausing a rule hides it from NOTES.md so agents stop seeing it")
-    pg.click("#notes-paused-sum")
-    pg.click('[data-note-resume="1"]')
-    pg.wait_for_function("() => document.querySelectorAll('#notes .rule-card').length === 2", timeout=10000)
-    check("five seeds" in (toy / ".herdr-loop" / "NOTES.md").read_text(), "resuming a paused rule restores it to NOTES.md")
-    pg.click("#notes-md-btn")
-    pg.wait_for_selector("#dlg[open]", timeout=5000)
-    pg.fill("#dlg-input", "# Standing instructions from the human\n\n- **Only rule:** Keep logs tidy.\n")
-    pg.click("#dlg-ok")
-    pg.wait_for_function("() => document.querySelectorAll('#notes .rule-card').length === 1 && document.querySelector('#notes').innerText.includes('Keep logs tidy')", timeout=10000)
-    pg.click('[data-note-rm="1"]')
-    pg.click("#dlg-ok")
-    pg.wait_for_selector("#notes .none", timeout=10000)
-    check(True, "Edit Markdown and selective removal both work cleanly")
+    # Standing Rules panel retired: steering & persistent human constraints go through Direct the Planner -> NOTEBOOK.md
+    check(pg.locator("#rules-sec").count() == 0 and pg.locator("#note-form").count() == 0,
+          "Standing Rules panel is removed from Command Center")
 
-    # Direct the Planner (no agent dropdown, no chat history): shows single dismissible receipt; queued message appears inline
+    # Direct the Planner: conversation sits above the blank reply box, shows single dismissible receipt; queued message appears inline
     check(pg.locator("#to").count() == 0, "Direct the Planner targets the planner directly without an agent dropdown")
     pg.fill("#msg", "Please remind the planner to keep the ablation small.")
     pg.click("#send")
     pg.wait_for_selector("#convo .receipt li:has-text('queued a message')", timeout=60000)
     check(pg.locator("#convo .exch").count() == 1 and pg.locator("#convo .exch-old").count() == 0,
           "Direct the Planner shows only the single latest receipt (no chat history or Earlier exchanges)")
+    convo_box = pg.locator("#convo").bounding_box()
+    comp_box = pg.locator("#composer").bounding_box()
+    check(convo_box and comp_box and convo_box["y"] + convo_box["height"] <= comp_box["y"] + 2,
+          f"Direct the Planner conversation renders above the blank reply box ({convo_box}, {comp_box})")
     pg.click("#convo [data-convo-dismiss]")
     pg.wait_for_function("() => document.querySelectorAll('#convo .exch').length === 0", timeout=5000)
     check(True, "dismissing the planner receipt clears #convo cleanly")

@@ -1,4 +1,4 @@
-// Command Center tab: running dashboard, Welcome-Back Delta briefing, run health, triggers, Standing Rules, and start/resume panel.
+// Command Center tab: running dashboard, Welcome-Back Delta briefing, run health, triggers, Direct the Planner, and start/resume panel.
 // ── overview: running dashboard ──
 const whoIs = (label) => {
   if (!label || label === "planner") return refactorNow() ? "The lead architect" : "The planner";
@@ -822,9 +822,8 @@ function updateQuestion(el, q) {
     + (waiting ? `<div class="hint">Waiting for ${esc(whoIs(q.agent))} to reply…</div>` : ""));
 }
 
-// ── Direct the Planner & Standing Rules ──
-const noteOpen = new Set(), convoOpen = new Set();
-const ruleByWho = (b) => b === "planner" ? "through the planner" : b === "you" ? "by you" : "";
+// ── Direct the Planner ──
+const convoOpen = new Set();
 
 function pairExchanges(msgs) {
   const out = [];
@@ -870,23 +869,6 @@ function exchangeHtml(ex, key) {
     ${receipt}${replyBlock}
   </div>`;
 }
-function ruleCardHtml(n, paused = false) {
-  const key = (paused ? "p:" : "a:") + n.text.slice(0, 60);
-  const meta = [n.date, ruleByWho(n.by)].filter(Boolean).join(", ");
-  const content = n.collapsible
-    ? `<details class="rule-det" data-nopen="${esc(key)}"${noteOpen.has(key) ? " open" : ""}>
-        <summary class="rule-sum">${n.title ? `<strong>${mdInline(n.title)}</strong>` : mdInline(n.text.slice(0, 100) + "…")}</summary>
-        <div class="prose rule-body">${md(n.body || n.text)}</div></details>`
-    : `<div class="rule-inline prose">${n.title ? `<strong>${mdInline(n.title)}:</strong> ` : ""}${mdInline(n.body || n.text)}</div>`;
-  const acts = paused
-    ? `<button type="button" class="quiet" data-note-resume="${n.n}">Resume</button><button type="button" class="quiet" data-note-rm-paused="${n.n}" title="Remove rule" aria-label="Remove rule">×</button>`
-    : `<button type="button" class="quiet" data-note-edit="${n.n}">Edit</button><button type="button" class="quiet" data-note-pause="${n.n}">Pause</button><button type="button" class="quiet" data-note-rm="${n.n}" title="Remove rule" aria-label="Remove rule">×</button>`;
-  return `<div class="rule-card${paused ? " paused" : ""}" data-rn="${n.n}">
-    <div class="rule-main">${content}</div>
-    <div class="rule-foot">${meta ? `<span class="hint">${esc(meta)}</span>` : `<span></span>`}<span class="rule-acts">${acts}</span></div>
-  </div>`;
-}
-
 function renderInstructions(s) {
   const msgs = s.convo.filter(m => m.kind ? m.kind === "msg" : m.who !== "loop" && !/^(Question q\d+|Answer to q\d+)/.test(m.text));
   const box = $("#convo");
@@ -896,26 +878,9 @@ function renderInstructions(s) {
   const show = latest && (!latest.reply || dismissed !== key);
   const html = show ? exchangeHtml(latest, key) : "";
   if (setHtml(box, html) && html) markTerms(box);
-
-  const activeNotes = s.notes || [], pausedNotes = s.paused_notes || [];
-  const nEl = $("#notes");
-  if (setHtml(nEl, activeNotes.length ? activeNotes.map(n => ruleCardHtml(n, false)).join("") : `<div class="hint none">No standing rules yet.</div>`)) {
-    markTerms(nEl);
-    for (const d of nEl.querySelectorAll("details[data-nopen]")) d.ontoggle = () => d.open ? noteOpen.add(d.dataset.nopen) : noteOpen.delete(d.dataset.nopen);
-  }
-  const pBox = $("#notes-paused-box"), pEl = $("#notes-paused");
-  pBox.hidden = !pausedNotes.length;
-  if (pausedNotes.length) {
-    $("#notes-paused-sum").textContent = `Paused rules (${pausedNotes.length}, hidden from agents)`;
-    if (setHtml(pEl, pausedNotes.map(n => ruleCardHtml(n, true)).join(""))) {
-      for (const d of pEl.querySelectorAll("details[data-nopen]")) d.ontoggle = () => d.open ? noteOpen.add(d.dataset.nopen) : noteOpen.delete(d.dataset.nopen);
-    }
-  } else {
-    setHtml(pEl, "");
-  }
 }
 
-// ── Watchpoint modal & Standing Rules handlers ──
+// ── Watchpoint modal & Command Center actions ──
 $("#watch-add")?.addEventListener("click", () => {
   $("#schedmenu").open = false;
   $("#wf-when").value = ""; $("#wf-then").value = "pause"; $("#wf-busy").textContent = "";
@@ -930,33 +895,9 @@ $("#watch-form")?.addEventListener("submit", async (e) => {
   if (r.ok) { $("#watch-dlg").close(); toast("Watchpoint added"); }
   else { $("#wf-busy").className = "busy err"; $("#wf-busy").textContent = r.msg; }
 });
-$("#note-form").onsubmit = async (e) => {
-  e.preventDefault(); const t = $("#note-text").value.trim(); if (!t) return;
-  const r = await runCmd("note", [t]);
-  if (r.ok) { $("#note-text").value = ""; $("#note-form").classList.remove("expanded"); toast(r.msg.split(";")[0]); }
-  else tell("Couldn't add it", `<p>${esc(r.msg)}</p>`);
-};
-$("#note-text")?.addEventListener("input", () => {
-  $("#note-form")?.classList.toggle("expanded", !!$("#note-text").value.trim());
-});
-$("#note-text")?.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $("#note-form").requestSubmit(); }
-});
-$("#notes-md-btn")?.addEventListener("click", async () => {
-  const raw = (ST && ST.state && ST.state.notes_raw) || "";
-  const updated = await ask({
-    title: "Edit Standing Rules (NOTES.md)",
-    body: "<p>Each top-level <code>- </code> bullet becomes its own editable rule card. Indented lines stay attached to that rule.</p>",
-    input: raw, ok: "Save rules", wide: true, rows: 12,
-  });
-  if (updated === null) return;
-  const r = await runCmd("notes_replace", [updated]);
-  if (r.ok) toast("Standing rules saved");
-  else tell("Couldn't save rules", `<p>${esc(r.msg)}</p>`);
-});
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-sched],[data-ack],[data-note-edit],[data-note-pause],[data-note-resume],[data-note-rm],[data-note-rm-paused],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
+  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-sched],[data-ack],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
   const d = b.dataset;
   if (d.cmore) {
     convoOpen.has(d.cmore) ? convoOpen.delete(d.cmore) : convoOpen.add(d.cmore);
@@ -990,39 +931,6 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (d.ack) { await runCmd("ack", [d.ack]); return; }
-  if (d.noteEdit) {
-    const item = ((ST && ST.state && ST.state.notes) || []).find(x => String(x.n) === String(d.noteEdit));
-    if (!item) return;
-    const val = await ask({
-      title: "Edit standing rule",
-      body: "<p>Use <code>**Title:** details</code> for a scannable headline. Multi-line bullets are preserved.</p>",
-      input: item.text, ok: "Save rule", wide: true, rows: 6,
-    });
-    if (val === null || !val.trim()) return;
-    const r = await runCmd("note_edit", [d.noteEdit, val.trim()]);
-    if (r.ok) toast("Rule updated"); else tell("Couldn't update it", `<p>${esc(r.msg)}</p>`);
-    return;
-  }
-  if (d.notePause) {
-    const r = await runCmd("note_toggle", ["active", d.notePause]);
-    if (r.ok) toast("Rule paused"); else tell("Couldn't pause it", `<p>${esc(r.msg)}</p>`);
-    return;
-  }
-  if (d.noteResume) {
-    const r = await runCmd("note_toggle", ["paused", d.noteResume]);
-    if (r.ok) toast("Rule resumed"); else tell("Couldn't resume it", `<p>${esc(r.msg)}</p>`);
-    return;
-  }
-  if (d.noteRm) {
-    if (await ask({title: "Remove this rule?", body: "<p>Every agent re-reads NOTES.md with its next task, so it stops applying from then on.</p>", ok: "Remove"})) {
-      const r = await runCmd("note_remove", [d.noteRm]); if (!r.ok) tell("Couldn't remove it", `<p>${esc(r.msg)}</p>`); }
-    return;
-  }
-  if (d.noteRmPaused) {
-    const r = await runCmd("note_remove", ["paused", d.noteRmPaused]);
-    if (r.ok) toast("Paused rule removed"); else tell("Couldn't remove it", `<p>${esc(r.msg)}</p>`);
-    return;
-  }
   if (d.untell) { const r = await runCmd("untell", [d.untell, d.n]); toast(r.ok ? "Withdrawn" : "Couldn't withdraw it"); return; }
   if (d.xms) { openMilestone(d.xms); return; }
   if (d.xclaim) { openClaim(d.xclaim); return; }

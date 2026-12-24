@@ -127,8 +127,7 @@ class ControlMixin:
                         self.save()
                     done.append("queued a message for " + ", ".join(x.label for x in targets))
                 elif do == "note":
-                    self.add_note(str(act.get("text", "")), by="planner")
-                    done.append("added a standing note")
+                    done.append("skipped retired action 'note' (keep durable human constraints in NOTEBOOK.md and directives)")
                 elif do == "order":
                     oid = self.add_order(act.get("when"), act.get("event"), str(act.get("then", "notify")).lower(),
                                          milestone=act.get("milestone"), by="planner", replaces=act.get("replaces"))

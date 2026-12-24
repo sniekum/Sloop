@@ -28,7 +28,7 @@ function chatLooking() {
   }
   if (VIEW === "code") return "the File Explorer";
   if (VIEW === "agents") return `the Agents tab, ${whoIs(selAgent())}'s terminal`;
-  return "Command Center: requests, teams, planner steering, standing rules and the research feed";
+  return "Command Center: requests, teams, planner steering and the research feed";
 }
 
 // ── asking about one thing: an Ask button on an item, or text selected anywhere ──

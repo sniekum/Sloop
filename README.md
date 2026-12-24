@@ -128,8 +128,7 @@ The page for running the project, top to bottom:
 - **Run health and storage** appear only when there's a problem: single-reviewed steps, a team holding up a checkpoint, a very long turn, or disk space. Sloop warns when free space drops below `DISK_WARN_FREE_GB` (20 GB), pauses the run below `DISK_PAUSE_FREE_GB` (5 GB), and flags a checkpoint that grew the project by more than `DISK_SPIKE_GB` or large files committed to git. *Inspect* (or *Clean up storage…* in the File Explorer) shows where the space went and frees it.
 - **Scheduled triggers** show as small pills you can dismiss, only while one is active. Add them from the header's **Schedule** menu (*Run checkpoint after current steps*, *Pause* or *Stop after next checkpoint*, *Pause* or *Notify after next step*, or *Custom watchpoint…*), from the **When done** menu on a milestone, or by telling the planner (*"stop once the new model beats 90%"*).
 - **Teams:** what every agent is doing right now. When a team waits on a long experiment, you see the live end of its log. Clicking an agent opens its terminal in the **Agents** tab.
-- **Direct the Planner:** tell the planner how to steer, in plain words (*"try approach B in parallel"*, *"stop chasing the last half-point"*). A small receipt under its reply lists exactly what changed, or says nothing did. One-off notes for a team show as chips on that team's card, where you can withdraw them.
-- **Standing Rules:** instructions every agent follows on every task, kept in the project's `.herdr-loop/NOTES.md`. Each rule is a card you can **Edit**, **Pause** (hidden from the agents but kept), **Resume** or **Remove**. Paste several `- ` bullets to add several rules at once, or use **Edit Markdown** to rework the file directly.
+- **Direct the Planner:** tell the planner how to steer, in plain words (*"try approach B in parallel"*, *"stop chasing the last half-point"*, or persistent constraints like *"never touch split X"*). The planner keeps durable human constraints in `NOTEBOOK.md` (`## Human constraints`), prunes them once superseded, and propagates active ones into team directives. A small receipt above the reply box lists exactly what changed, or says nothing did. One-off notes for a team show as chips on that team's card, where you can withdraw them.
 - **Checkpoints** (with *Roll back*), folded away by default.
 
 The header also has **Search** (⌘K), **Settings**, **Export snapshot** and **Show in Finder**. The page updates live as the run moves.
@@ -459,9 +458,9 @@ In each project, `.herdr-loop/` (git ignores it):
 
 ```
 state.json, STATUS.md     the loop's state, and a status snapshot the planner reads
-PROTOCOL.md               the agents' rulebook, built from rules/ (your own rules go in NOTES.md)
-NOTES.md, KICKOFF.md      your standing rules, and your description of the run
-NOTEBOOK.md, PLAN.md      the planner's summary and plan; directives/ has each team's assignments
+PROTOCOL.md               the agents' rulebook, built from rules/
+KICKOFF.md                your description of the run (optional NOTES.md is still honored if present)
+NOTEBOOK.md, PLAN.md      the planner's summary (including Human constraints) and plan; directives/ has each team's assignments
 results.jsonl             the experiment registry (parallel teams' results are copied in, tagged by team)
 feed.jsonl                what happened, in order: steps, checkpoints, questions and answers (kept across runs)
 briefing.json, plain.json the Project Brief, and the plain words shown in Milestones
