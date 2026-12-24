@@ -619,13 +619,24 @@ class CardsMixin:
               f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
               "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.",
               *(["- " + _CONTINUATION_RULE] if cfg.DEFER_ROUTINE_CHECKPOINT else []),
-              *(["- **Swarm exploration (opt-in only):** Never start a swarm unprompted. Only if a major line of inquiry is "
+              *(["- **Swarm authorization active ("
+                 + str(self.swarm_auth_remaining())
+                 + " launch remaining, from " + str((self.st.get("swarm_auth") or {}).get("source") or "human")
+                 + "):** The human has already approved launching a swarm"
+                 + (f" ({(self.st.get('swarm_auth') or {}).get('detail')})" if (self.st.get("swarm_auth") or {}).get("detail") else "")
+                 + ". You do NOT need to ask `PLAN: NEEDS_HUMAN` again — add a `### Swarm` subsection (`Explorers:`, "
+                 "`Eval:`, `Held-out:`, `Local heavy max:`) under the target workstream in `PLAN.md` at this checkpoint, "
+                 "or after prerequisite prep at a later checkpoint (approval stays active until a swarm launches)."]
+                if (getattr(self, "swarm_auth_remaining", lambda: 0)() > 0 and self.can_parallel()) else
+                ["- **Swarm exploration (opt-in only):** Never start a swarm unprompted. Only if a major line of inquiry is "
                  "genuinely deadlocked across serious attempts and 2–" + str(cfg.SWARM_MAX_EXPLORERS) + " diverse parallel "
                  "approaches to the *same* task would break the impasse, end with `PLAN: NEEDS_HUMAN` proposing a swarm (with "
-                 "concrete option cards describing the fork and shared evaluation vs. continuing single-path). If approved, add a "
-                 "`### Swarm` subsection with `Explorers:`, `Eval:`, `Held-out:`, and `Local heavy max:` (`1`..`K` or "
-                 "`unlimited`, sized for the local machine specs above and the job's GPU/RAM footprint; defaults safely to `1`). "
-                 "Leave approaches open for independent brainstorming. Only list methods explicitly required by the human (`- s1: <name> — <charter>`)."]
+                 "concrete option cards describing the fork and shared evaluation vs. continuing single-path). Once approved, "
+                 "authorization persists across checkpoints until a swarm launches (so you may run prep steps first and add "
+                 "`### Swarm` at a later checkpoint). Add a `### Swarm` subsection with `Explorers:`, `Eval:`, `Held-out:`, "
+                 "and `Local heavy max:` (`1`..`K` or `unlimited`, sized for the local machine specs above and the job's "
+                 "GPU/RAM footprint; defaults safely to `1`). Leave approaches open for independent brainstorming. Only list "
+                 "methods explicitly required by the human (`- s1: <name> — <charter>`)."]
                 if (cfg.SWARM_ALLOW_SUGGESTIONS and self.can_parallel()) else []), ""]
         if k == 0 and rec and pw.get("needs_backfill"):
             L += ["### Backfill existing repository progress (starting checkpoint)",
@@ -712,6 +723,10 @@ class CardsMixin:
             *([_CONTINUATION_RULE] if cfg.DEFER_ROUTINE_CHECKPOINT else []),
             *(["A checkpoint is due. If you cannot mark this directive independent, leave the directive file empty."]
               if self.st.get("deferred_checkpoint") else []),
+            *(["**Swarm authorization active:** The human has already approved launching a swarm; if ready to launch on "
+               f"team {tid} now, you may include a `### Swarm` subsection (`Explorers:`, `Eval:`, `Held-out:`, "
+               "`Local heavy max:`) in the directive."]
+              if (getattr(self, "swarm_auth_remaining", lambda: 0)() > 0 and self.can_parallel()) else []),
             f"2. Write a short note in `{self.R(a, out)}` with `## For the human` explaining what team {tid} is "
             "taking on next (or why it should wait for the full checkpoint).",
             "3. End the report with `PLAN: CONTINUE` (if you wrote a new directive) or leave the directive file empty "

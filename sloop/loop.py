@@ -28,7 +28,7 @@ from .cards import CardsMixin, review_objection_keys
 from .history import corrected_steps, review_excerpts
 from .refactor import RefactorMixin
 from .phone import agent_name
-from .swarm import SwarmMixin, parse_swarm_spec
+from .swarm import SwarmMixin, _SWARM_TERM_RE, eval_swarm_approval, parse_swarm_spec, queue_authorized_swarm
 from .cleanup import (SIZES as CLEANUP_SIZES, cited_files, code_size, directive_lines as cleanup_directive,
                       is_cleanup, plan_workstreams as cleanup_workstreams, suggestion as cleanup_suggestion)
 from .gitops import (
@@ -1310,6 +1310,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             if not q:
                 raise ValueError(f"no open question {qid} (open: {', '.join(x['id'] for x in pend)})")
             self.replies[q["id"]].put(text)
+        sw_act = eval_swarm_approval(text, question=q.get("question", ""), reason=q.get("reason", ""))
+        if sw_act == "grant":
+            self.grant_swarm_auth(f"question {q['id']}", detail=text)
+        elif sw_act == "revoke":
+            self.clear_swarm_auth(f"declined in {q['id']}")
         self.say_convo("you", f"Answer to {q['id']}: {text}", kind="answer", qid=q["id"])
         self.feed_add({"kind": "answer", "id": q["id"], "agent": q["agent"], "answer": text,
                        "thread": q.get("thread", [])})
@@ -1325,6 +1330,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         while value == "NEEDS_HUMAN":
             reply = self.wait_for_human(a, detail or f"see {rel(out, self.repo)}", out, key)
             if reply is None:
+                if a.role == "planner" and _SWARM_TERM_RE.search(f"{detail}\n{read_text(out)}"):
+                    self.grant_swarm_auth("terminal", detail=detail)
                 m = read_marker(out, key)
                 return m if m else (default, "")
             sent = time.time()
@@ -1737,6 +1744,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                      steps_since_cp=0, health=new_health(), error=None, wait_review_wake=None,
                      independent_continuation=_independent_continuation(body),
                      local_replans_since_cp=int(t.get("local_replans_since_cp") or 0) + 1)
+            if self.can_parallel():
+                queue_authorized_swarm(self, tid, name, body, label=f"local replan {label}")
             skills.assign(t, plan)
             if cfg.RESET_AT_CHECKPOINT or ms_changed or no_ms_switch:
                 for role in cfg.TEAM_ROLES:

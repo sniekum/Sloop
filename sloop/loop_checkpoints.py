@@ -29,7 +29,7 @@ from .storage import (
     prune_old_slide_versions,
     storage_scan,
 )
-from .swarm import parse_swarm_spec
+from .swarm import parse_swarm_spec, queue_authorized_swarm
 from .util import Agent, first_line_of, mtime, new_health, parse_plan, read_marker, read_text, rel, save_json, section, strip_markers
 
 
@@ -268,9 +268,6 @@ class CheckpointsMixin:
         card, out = self.p.cp(k) / "planner.task.md", self.p.cp(k) / "planner.md"
         v, det, _ = self.marker_turn(a, card, lambda f: self.planner_card(k, f), out, "PLAN", "CONTINUE",
                                      f"checkpoint c{k:02d} plan")
-        if v == "NEEDS_HUMAN":
-            with self.lock:
-                self.st["checkpoint"]["swarm_authorized"] = True
         v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
         self.scan_record(a, out, {"checkpoint": k})
         self.check_proposal(a, k, started)
@@ -459,23 +456,7 @@ class CheckpointsMixin:
                 if body is not None:
                     t.update(directive=label, new_directive=True, milestone=new_ms,
                              independent_continuation=_independent_continuation(body))
-                    sw_spec = parse_swarm_spec(body)
-                    if sw_spec and not t.get("swarm"):
-                        if cp.get("swarm_authorized"):
-                            t["pending_swarm"] = {
-                                "goal": sw_spec.get("goal") or first_line_of(body, "Objective") or name,
-                                "explorers": sw_spec.get("explorers"),
-                                "max_rounds": sw_spec.get("max_rounds"),
-                                "model_strategy": sw_spec.get("models"),
-                                "max_local_heavy": sw_spec.get("max_local_heavy"),
-                                "approaches": sw_spec.get("approaches") or [],
-                                "dev_eval": sw_spec.get("dev_eval") or "",
-                                "held_out": sw_spec.get("held_out") or "",
-                                "authorized_by": "human_checkpoint",
-                            }
-                            self.ev(f"{tid}: authorized swarm queued from checkpoint c{k:02d}")
-                        else:
-                            self.ev(f"{tid}: ignored unprompted ### Swarm block in PLAN.md (swarms require human request or approval)")
+                    queue_authorized_swarm(self, tid, name, body, cp=cp, label=f"checkpoint c{k:02d}")
                     skills.assign(t, memory)
                 if ms_changed or no_ms_switch or (cfg.RESET_AT_CHECKPOINT and k > 0):
                     for role in cfg.TEAM_ROLES:

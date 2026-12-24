@@ -14,6 +14,7 @@ from . import config as cfg
 from .feed import checkpoint_list_view, question_for_display
 from .slides_story import story_problems, write_story
 from .storage import storage_alerts_fast
+from .swarm import eval_swarm_approval
 from .util import (
     Agent,
     directive_plain,
@@ -56,6 +57,12 @@ class ControlMixin:
         card, reply, actions = inbox / f"{mid}.task.md", inbox / f"{mid}.reply.md", inbox / f"{mid}.actions.json"
         if not q:
             self.say_convo("you", (f"@{a.label} " if a.role != "planner" else "") + text, kind="msg", to=a.label)
+            if a.role == "planner":
+                sw_act = eval_swarm_approval(text)
+                if sw_act == "grant":
+                    self.grant_swarm_auth("direct_planner", detail=text)
+                elif sw_act == "revoke":
+                    self.clear_swarm_auth("revoked via Direct the Planner")
         if a.lock.locked():
             yield {"msg": f"{a.label} is busy ({a.activity}); your message goes in when it finishes..."}
         else:
@@ -163,6 +170,7 @@ class ControlMixin:
                         "authorized_by": "human_direct",
                     }
                     with self.lock:
+                        self._consume_swarm_auth()  # avoid leaving an extra credit after immediate launch
                         t["pending_swarm"] = spec
                         self.save()
                     k_eff = max(2, min(cfg.SWARM_MAX_EXPLORERS, int(spec["explorers"] or cfg.SWARM_MAX_EXPLORERS)))
@@ -191,6 +199,12 @@ class ControlMixin:
             self.p.notes.write_text(content)
         for tid in self.active_teams():
             self.mirror_shared(tid)
+        if by == "you":
+            sw_act = eval_swarm_approval(text)
+            if sw_act == "grant":
+                self.grant_swarm_auth("standing_note", detail=text)
+            elif sw_act == "revoke":
+                self.clear_swarm_auth("revoked in standing rule")
         return len(items)
 
     def notes_list(self) -> list:
@@ -385,6 +399,7 @@ class ControlMixin:
                 "last_checkpoint": f"c{last['id']:02d}" if last else None,
                 "checkpoint": {"id": cp["id"], "reason": cp["reason"], "stage": cp.get("stage")} if cp else None,
                 "every": self.N, "planner": (pl.activity, int((time.time() - pl.since) / 60)), "teams": teams,
+                "swarm_auth": dict(st["swarm_auth"]) if isinstance(st.get("swarm_auth"), dict) else None,
                 "pending": [{k: q[k] for k in ("id", "agent", "reason", "question")} for q in st["pending"]],
                 "review_errors": list(st.get("review_errors", [])),
                 "orders": [{"id": o["id"], "text": self.order_text(o)} for o in st["orders"] if o["active"]],

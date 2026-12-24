@@ -23,11 +23,13 @@ from .gitops import (
     is_worktree,
     setup_team_checkout,
 )
+from .feed import parse_question_options
 from .heavy_lock import heavy_lock_command, read_heavy_lock_state
 from .herdr import AgentGone, HerdrError, StopLoop, herdr
 from .util import (
     Agent,
     clip_words,
+    first_line_of,
     heading_body,
     load_json,
     save_json,
@@ -38,6 +40,90 @@ from .util import (
     section,
     strip_markers,
 )
+
+
+_SWARM_TERM_RE = re.compile(
+    r"\b(?:swarms?|explorers?|parallel\s+(?:explor(?:ation|ers?)|approaches|branches|candidates|workers|agents))\b",
+    re.I,
+)
+_SWARM_REJECT_RE = re.compile(
+    r"\b(?:"
+    r"no\s+(?:swarms?|explorers?)"
+    r"|(?:don['’]?t|do\s+not|never|not\s+to)\s+(?:run|start|launch|use|do|trigger|queue)\s+"
+    r"(?:a\s+|the\s+|any\s+)?(?:swarms?|explorers?)(?!\s+(?:yet|until|before|first)\b)"
+    r"|(?:skip|cancel|abort|revoke|drop|decline|reject)\s+(?:the\s+|a\s+|any\s+)?(?:swarms?|explorers?)"
+    r"|(?:without|instead\s+of|rather\s+than)\s+(?:a\s+|the\s+|any\s+)?(?:swarms?|explorers?)"
+    r"|single[- ]path(?:\s+only)?"
+    r")\b",
+    re.I,
+)
+_SWARM_QUESTION_ONLY_RE = re.compile(
+    r"^\s*(?:should|would|could|can|do\s+you\s+think|what\s+about|why|when|is\s+it|are\s+we)\b.*\?\s*$",
+    re.I | re.S,
+)
+_SWARM_NEG_REPLY_RE = re.compile(
+    r"^\s*(?:no\b|nope\b|nah\b|decline\b|reject\b|don['’]?t\b|do\s+not\b|skip\b|cancel\b|pass\b|not\s+now\b|hold\s+off\b)",
+    re.I,
+)
+
+
+def _match_selected_option(reply: str, options: list):
+    """Return the option dict from `parse_question_options` selected by `reply`, or None."""
+    if not options:
+        return None
+    s = str(reply or "").strip()
+    if not s:
+        return None
+    by_key = {str(o.get("key") or "").strip().upper(): o for o in options if o.get("key")}
+    want = None
+    for pat in (
+        r"\b(?:option|answer|choice)\s+([A-H1-9])\b",
+        r"^\s*([A-H1-9])\s*(?:$|[.:)\-–—])",
+        r"\b(?:go\s+with|pick|choose|select|use|approve)\s+(?:option\s+)?([A-H1-9])\b",
+    ):
+        m = re.search(pat, s, re.I)
+        if m:
+            want = m.group(1).upper()
+            break
+    if want:
+        if want in by_key:
+            return by_key[want]
+        # Map 1..9 <-> A..I when user types a number for lettered options (or vice versa)
+        idx = (int(want) - 1) if want.isdigit() else (ord(want) - ord("A"))
+        if 0 <= idx < len(options):
+            return options[idx]
+    if re.search(r"\b(?:recommend(?:ed|ation)?|your\s+pick)\b", s, re.I):
+        rec = next((o for o in options if o.get("recommended")), None)
+        if rec is not None:
+            return rec
+    return None
+
+
+def eval_swarm_approval(reply: str, *, question: str = "", reason: str = "") -> str:
+    """Inspect a human message/reply (and optional question context) for swarm authorization.
+    Returns 'grant', 'revoke', or ''."""
+    rep = str(reply or "").strip()
+    if not rep:
+        return ""
+    if _SWARM_REJECT_RE.search(rep):
+        return "revoke"
+    if _SWARM_TERM_RE.search(rep):
+        if not question and _SWARM_QUESTION_ONLY_RE.match(rep):
+            return ""
+        return "grant"
+    q_all = f"{reason or ''}\n{question or ''}".strip()
+    if q_all and _SWARM_TERM_RE.search(q_all):
+        opts = parse_question_options(question).get("options") or []
+        picked = _match_selected_option(rep, opts)
+        if picked is not None:
+            ptxt = f"{picked.get('title') or ''}\n{picked.get('detail') or ''}"
+            if _SWARM_TERM_RE.search(ptxt) and not _SWARM_REJECT_RE.search(ptxt):
+                return "grant"
+            return ""
+        if _SWARM_NEG_REPLY_RE.match(rep):
+            return "revoke"
+        return "grant"
+    return ""
 
 
 # ─────────────────────────── pure parsing & formatting ───────────────────────────
@@ -434,6 +520,48 @@ def remove_swarm_worktree(repo: Path, wd: Path, branch: str = "") -> None:
             subprocess.run(["git", "branch", "-D", branch], cwd=repo, capture_output=True)
 
 
+def consume_swarm_auth(loop, cp: dict = None) -> str:
+    """Consume one unit of human swarm authorization (caller holds `loop.lock`).
+    Returns the authorization source string if authorized, else ''."""
+    auth = loop.st.get("swarm_auth")
+    if isinstance(auth, dict) and int(auth.get("remaining") or 0) > 0:
+        src = str(auth.get("source") or "human")
+        rem = int(auth.get("remaining") or 0) - 1
+        loop.st["swarm_auth"] = dict(auth, remaining=rem) if rem > 0 else None
+        return f"human:{src}"
+    if isinstance(cp, dict) and cp.get("swarm_authorized"):
+        cp["swarm_authorized"] = False
+        return "human_checkpoint"
+    return ""
+
+
+def queue_authorized_swarm(loop, tid: str, name: str, body: str, *, cp: dict = None, label: str = "") -> bool:
+    """Parse an optional `### Swarm` block in `body` and queue `pending_swarm` if human-authorized.
+    Caller holds `loop.lock`. Returns True if a swarm was queued."""
+    t = loop.team(tid)
+    sw_spec = parse_swarm_spec(body)
+    if not sw_spec or t.get("swarm") or t.get("pending_swarm"):
+        return False
+    auth_by = consume_swarm_auth(loop, cp)
+    if auth_by:
+        t["pending_swarm"] = {
+            "goal": sw_spec.get("goal") or first_line_of(body, "Objective") or name,
+            "explorers": sw_spec.get("explorers"),
+            "max_rounds": sw_spec.get("max_rounds"),
+            "model_strategy": sw_spec.get("models"),
+            "max_local_heavy": sw_spec.get("max_local_heavy"),
+            "approaches": sw_spec.get("approaches") or [],
+            "dev_eval": sw_spec.get("dev_eval") or "",
+            "held_out": sw_spec.get("held_out") or "",
+            "authorized_by": auth_by,
+        }
+        where = f" from {label}" if label else ""
+        loop.ev(f"{tid}: authorized swarm queued{where} ({auth_by})")
+        return True
+    loop.ev(f"{tid}: ignored unprompted ### Swarm block in PLAN.md (swarms require human request or approval)")
+    return False
+
+
 # ─────────────────────────── SwarmMixin (mixed into Loop) ───────────────────────────
 
 class SwarmMixin:
@@ -441,6 +569,55 @@ class SwarmMixin:
 
     def swarm_dir(self, sw_id: str) -> Path:
         return self.p.root / "swarms" / sw_id
+
+    def swarm_auth_remaining(self) -> int:
+        auth = self.st.get("swarm_auth")
+        if not isinstance(auth, dict):
+            return 0
+        try:
+            return max(0, int(auth.get("remaining") or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    def grant_swarm_auth(self, source: str, detail: str = "", count: int = 1) -> None:
+        """Persist human swarm authorization across checkpoints until consumed by a swarm launch or revoked."""
+        n = max(1, int(count or 1))
+        with self.lock:
+            cur = self.st.get("swarm_auth") if isinstance(self.st.get("swarm_auth"), dict) else {}
+            rem = max(n, int(cur.get("remaining") or 0))
+            self.st["swarm_auth"] = {
+                "remaining": rem,
+                "source": str(source or "human"),
+                "detail": clip_words(str(detail or "").strip(), 160),
+                "at": time.time(),
+            }
+            cp = self.st.get("checkpoint")
+            if isinstance(cp, dict):
+                cp["swarm_authorized"] = True
+            self.save()
+        self.ev(f"swarm authorization recorded ({source}; persists across checkpoints until launched)")
+
+    def clear_swarm_auth(self, reason: str = "") -> None:
+        """Clear any pending swarm authorization (e.g. when the human declines or cancels a swarm)."""
+        changed = False
+        with self.lock:
+            if self.st.get("swarm_auth"):
+                self.st["swarm_auth"] = None
+                changed = True
+            cp = self.st.get("checkpoint")
+            if isinstance(cp, dict) and cp.get("swarm_authorized"):
+                cp["swarm_authorized"] = False
+                changed = True
+            if changed:
+                self.save()
+        if changed and reason:
+            self.ev(f"swarm authorization cleared ({reason})")
+
+    def _consume_swarm_auth(self, cp: dict = None) -> str:
+        return consume_swarm_auth(self, cp)
+
+    def _queue_authorized_swarm(self, tid: str, name: str, body: str, *, cp: dict = None, label: str = "") -> bool:
+        return queue_authorized_swarm(self, tid, name, body, cp=cp, label=label)
 
     def start_swarm(
         self,
