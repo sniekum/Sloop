@@ -154,6 +154,8 @@ class ControlMixin:
                     if not self.can_parallel():
                         raise ValueError("swarm exploration requires a git repository with at least one commit on a branch")
                     t = self.team(tid)
+                    if t.get("mode") == "confirmation":
+                        raise ValueError(f"team {tid} is confirming a frozen candidate. Assign exploration first.")
                     if t.get("swarm") or t.get("pending_swarm"):
                         raise ValueError(f"team {tid} already has an active or queued swarm")
                     goal = str(act.get("goal") or t.get("title") or t.get("workstream") or "Swarm exploration").strip()
@@ -380,6 +382,8 @@ class ControlMixin:
                     continue
                 w = t.get("wait") or self.refactor_waits.get(tid)
                 teams.append({"id": tid, "workstream": t.get("workstream"), "directive": t.get("directive"),
+                              "mode": "exploration" if t.get("swarm") else (
+                                  (t.get("step_mode") if t.get("step") else None) or t.get("mode", "exploration")),
                               "plain": directive_plain(self.p.root, t.get("directive"), tid).get("title"),
                               "phase": t["phase"], "step": t.get("step") or t.get("last_step"),
                               "steps_since_cp": t.get("steps_since_cp", 0), "wait": w,
@@ -391,6 +395,19 @@ class ControlMixin:
                                              int((time.time() - self.agents[f"{tid}.{r}"].since) / 60))
                                          for r in cfg.TEAM_ROLES}})
             pl = self.agents["planner"]
+            open_proposals = sum(1 for p in st.get("proposals") or [] if p.get("status") == "pending")
+            fired_orders = sum(1 for o in st["orders"] if o.get("fired") and not o.get("acked"))
+            team_errors = sum(1 for t in teams if t.get("error"))
+            cleanup_err = 1 if (st.get("code_cleanup") or {}).get("error") else 0
+            needs_human = (
+                len(st["pending"])
+                + len(st.get("review_errors") or [])
+                + len(self.blocked)
+                + open_proposals
+                + fired_orders
+                + team_errors
+                + cleanup_err
+            )
             return {
                 "repo": str(self.repo), "run": st["run_id"], "phase": st.get("phase"),
                 "paused": bool(st.get("paused")), "stopping": self.stop_req.is_set(), "starting": self.starting,
@@ -401,6 +418,8 @@ class ControlMixin:
                 "swarm_auth": dict(st["swarm_auth"]) if isinstance(st.get("swarm_auth"), dict) else None,
                 "pending": [{k: q[k] for k in ("id", "agent", "reason", "question")} for q in st["pending"]],
                 "review_errors": list(st.get("review_errors", [])),
+                "blocked": sorted(self.blocked),
+                "needs_human": needs_human,
                 "orders": [{"id": o["id"], "text": self.order_text(o)} for o in st["orders"] if o["active"]],
                 "convo": [{"t": time.strftime("%H:%M", time.localtime(c["t"])), "who": c["who"], "text": c["text"]}
                           for c in st["convo"][-6:]],
@@ -719,6 +738,8 @@ class ControlMixin:
                 if not self.can_parallel():
                     raise ValueError("swarm exploration requires a git repository with at least one commit on a branch")
                 t = self.team(tid)
+                if t.get("mode") == "confirmation":
+                    raise ValueError(f"team {tid} is confirming a frozen candidate. Assign exploration first.")
                 if t.get("swarm") or t.get("pending_swarm"):
                     raise ValueError(f"team {tid} already has an active or queued swarm")
                 with self.lock:

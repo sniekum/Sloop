@@ -62,14 +62,17 @@ class WorkflowProtocolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             loop = _make_loop(Path(tmp) / "repo")
             proto = protocol_text(loop)
-            self.assertIn("2–4 cheap, related", proto)
-            self.assertIn("one completed line per trial", proto)
+            self.assertIn("one row per experiment or coherent sweep", proto)
+            self.assertIn("### Mode\nexploration", proto)
             self.assertIn("Delegate scientific questions", proto)
-            self.assertIn("Before each trial, record its ID", proto)
+            self.assertNotIn("Before each trial, record its ID", proto)
+            self.assertIn("For confirmation only", proto)
             self.assertIn("WAITING", loop.rules["bugs"])
             self.assertIn("WAITING", loop.rules["science"])
             card = loop.coder_card("t1", 1, fresh=False)
-            self.assertIn("2–4 cheap, related trials/controls", card)
+            self.assertIn("Research mode: exploration", card)
+            self.assertIn("sanity-check the measurement", card)
+            self.assertNotIn("pre-trial prediction", card)
             self.assertIn("## Handoff", card)
             self.assertEqual(cfg.AUTONOMY_MODE, "high")
             self.assertEqual(cfg._coerce_setting("AUTONOMY_MODE", "standard"), "standard")
@@ -1001,6 +1004,45 @@ class SwarmAuthTests(unittest.TestCase):
             self.assertEqual(loop.swarm_auth_remaining(), 1)
             loop.add_note("No swarm for M3 — stay single-path", by="you")
             self.assertEqual(loop.swarm_auth_remaining(), 0)
+
+    def test_status_needs_human_counts_all_actionable_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = _make_loop(Path(tmp) / "repo")
+            self.assertEqual(loop.status()["needs_human"], 0)
+            # 1) Open question
+            loop.st["pending"].append({"id": "q1", "agent": "planner", "reason": "fork", "question": "A or B?"})
+            self.assertEqual(loop.status()["needs_human"], 1)
+            # 2) Review error
+            loop.st["review_errors"].append({"id": "re1", "agent": "t1-bugs"})
+            self.assertEqual(loop.status()["needs_human"], 2)
+            # 3) Blocked terminal prompt
+            loop.blocked.add("t1-coder")
+            self.assertEqual(loop.status()["needs_human"], 3)
+            # 4) Pending milestone proposal (approved/rejected proposals must not count)
+            loop.st["proposals"] = [
+                {"id": "mp1", "status": "pending"},
+                {"id": "mp2", "status": "approved"},
+            ]
+            self.assertEqual(loop.status()["needs_human"], 4)
+            # 5) Fired unacknowledged standing order (acked orders must not count)
+            loop.st["orders"] = [
+                {"id": "O1", "active": False, "when": "done", "then": "pause", "fired": {"t": 1}, "acked": False},
+                {"id": "O2", "active": False, "when": "old", "then": "notify", "fired": {"t": 1}, "acked": True},
+            ]
+            self.assertEqual(loop.status()["needs_human"], 5)
+            # 6) Team error + 7) Refactor error
+            loop.team("t1")["error"] = "git conflict"
+            loop.st["code_cleanup"] = {"status": "running", "error": "baseline failed"}
+            self.assertEqual(loop.status()["needs_human"], 7)
+            # Clearing everything brings needs_human back to 0
+            loop.st["pending"].clear()
+            loop.st["review_errors"].clear()
+            loop.blocked.clear()
+            loop.st["proposals"][0]["status"] = "approved"
+            loop.st["orders"][0]["acked"] = True
+            loop.team("t1")["error"] = None
+            loop.st["code_cleanup"] = None
+            self.assertEqual(loop.status()["needs_human"], 0)
 
 
 if __name__ == "__main__":

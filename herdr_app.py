@@ -428,8 +428,12 @@ def project_summary(repo: Path) -> dict:
         mark_up(repo)
         try:
             s = ask(Path(info["sock"]), "status", [], timeout=3).get("status") or {}
+            needs = int(
+                s["needs_human"] if s.get("needs_human") is not None
+                else (len(s.get("pending") or []) + len(s.get("review_errors") or []))
+            )
             d.update(running=True, starting=bool(s.get("starting")),
-                     pending=len(s.get("pending") or []) + len(s.get("review_errors") or []),
+                     pending=needs,
                      review_errors=len(s.get("review_errors") or []),
                      paused=bool(s.get("paused")), stopping=bool(s.get("stopping")), phase=s.get("phase"),
                      teams=[t["id"] for t in s.get("teams", [])], run=s.get("run"),
@@ -1314,7 +1318,9 @@ def make_handler(conf: dict):
                 if u.path == "/api/overview":
                     reap()
                     listed = project_paths()
-                    return self._json({"projects": [project_summary(p) for p in listed], "closed": closed_view(listed),
+                    projs = [project_summary(p) for p in listed]
+                    mac_dock_badge(any(p.get("pending") for p in projs))
+                    return self._json({"projects": projs, "closed": closed_view(listed),
                                        "herdr": dict(HERDR, found=bool(shutil.which("herdr"))),
                                        "window": MODE["window"], "hold_sec": H.TYPING_HOLD_SEC})
                 if u.path == "/api/state":
@@ -1797,16 +1803,129 @@ def mac_tweaks() -> None:
         pass
 
 
-def mac_icon() -> None:
+_DOCK_LOCK = threading.Lock()
+_DOCK_STATE: dict = {"active": None, "plain": None, "badged": None}
+
+
+def _mac_dock_images():
+    """Lazily load plain and red-dot-badged NSImage variants of icon.png (macOS AppKit only)."""
+    if _DOCK_STATE["plain"] is not None:
+        return _DOCK_STATE["plain"], _DOCK_STATE["badged"]
+    icon = HERE / "icon.png"
+    if not icon.exists():
+        return None, None
+    from AppKit import (
+        NSBezierPath,
+        NSBitmapImageRep,
+        NSColor,
+        NSCompositingOperationSourceOver,
+        NSGraphicsContext,
+        NSImage,
+        NSMakeRect,
+        NSMakeSize,
+        NSShadow,
+    )
+    from Foundation import NSZeroRect
+
+    plain = NSImage.alloc().initWithContentsOfFile_(str(icon))
+    if plain is None:
+        return None, None
+    w, h = plain.size().width, plain.size().height
+    rep = NSBitmapImageRep.alloc().initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel_(
+        None, int(w), int(h), 8, 4, True, False, "NSCalibratedRGBColorSpace", 0, 0
+    )
+    ctx = NSGraphicsContext.graphicsContextWithBitmapImageRep_(rep)
+    NSGraphicsContext.saveGraphicsState()
+    try:
+        NSGraphicsContext.setCurrentContext_(ctx)
+        plain.drawInRect_fromRect_operation_fraction_(
+            NSMakeRect(0, 0, w, h), NSZeroRect, NSCompositingOperationSourceOver, 1.0
+        )
+        cx, cy = w * 0.855, h * 0.855
+        r_ring, r_dot = w * 0.104, w * 0.084
+        sh = NSShadow.alloc().init()
+        sh.setShadowOffset_(NSMakeSize(0, -h * 0.008))
+        sh.setShadowBlurRadius_(h * 0.022)
+        sh.setShadowColor_(NSColor.colorWithCalibratedRed_green_blue_alpha_(0.0, 0.0, 0.0, 0.34))
+        sh.set()
+        NSColor.whiteColor().setFill()
+        NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(cx - r_ring, cy - r_ring, 2 * r_ring, 2 * r_ring)).fill()
+        NSShadow.alloc().init().set()
+        NSColor.colorWithCalibratedRed_green_blue_alpha_(0.95, 0.12, 0.16, 1.0).setFill()
+        NSBezierPath.bezierPathWithOvalInRect_(NSMakeRect(cx - r_dot, cy - r_dot, 2 * r_dot, 2 * r_dot)).fill()
+    finally:
+        NSGraphicsContext.restoreGraphicsState()
+    badged = NSImage.alloc().initWithSize_(NSMakeSize(w, h))
+    badged.addRepresentation_(rep)
+    _DOCK_STATE["plain"] = plain
+    _DOCK_STATE["badged"] = badged
+    return plain, badged
+
+
+def mac_icon(badged: bool = False) -> None:
     if sys.platform != "darwin":
         return
     try:
-        from AppKit import NSApplication, NSImage
-        icon = HERE / "icon.png"
-        if icon.exists():
-            NSApplication.sharedApplication().setApplicationIconImage_(NSImage.alloc().initWithContentsOfFile_(str(icon)))
+        from AppKit import NSApplication
+        plain, dot = _mac_dock_images()
+        img = dot if badged else plain
+        if img is not None:
+            app = NSApplication.sharedApplication()
+            app.setApplicationIconImage_(img)
+            tile = app.dockTile()
+            if tile is not None:
+                tile.display()
     except Exception:
         pass
+
+
+def mac_dock_badge(active: bool, force: bool = False) -> None:
+    """Show or clear the little red notification dot on the macOS Dock icon (thread-safe, idempotent)."""
+    if sys.platform != "darwin" or not MODE.get("window"):
+        return
+    want = bool(active)
+    with _DOCK_LOCK:
+        if not force and _DOCK_STATE["active"] is want:
+            return
+        _DOCK_STATE["active"] = want
+
+    def _apply() -> None:
+        mac_icon(badged=want)
+
+    try:
+        if threading.current_thread() is threading.main_thread():
+            _apply()
+        else:
+            from PyObjCTools import AppHelper
+            AppHelper.callAfter(_apply)
+    except Exception:
+        pass
+
+
+def any_project_needs_human() -> bool:
+    """True if any active project currently needs the human (questions, review outages, prompts, proposals, errors)."""
+    for repo in project_paths():
+        try:
+            if project_summary(repo).get("pending"):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _dock_badge_watcher(stop_ev: threading.Event, interval: float = 3.0) -> None:
+    """Background watcher keeping the macOS Dock red dot current even when the window is minimized or hidden."""
+    # Brief initial pause so pywebview finishes initializing the Cocoa app before the first paint.
+    if stop_ev.wait(0.8):
+        return
+    first = True
+    while not stop_ev.is_set():
+        try:
+            mac_dock_badge(any_project_needs_human(), force=first)
+            first = False
+        except Exception:
+            pass
+        stop_ev.wait(interval)
 
 
 def run_window(url: str) -> bool:
@@ -1875,10 +1994,18 @@ def run_window(url: str) -> bool:
     icon = HERE / "icon.png"
     if icon.exists():
         kw["icon"] = str(icon)
+    with _DOCK_LOCK:
+        _DOCK_STATE["active"] = None
+    dock_stop = threading.Event()
+    if sys.platform == "darwin":
+        threading.Thread(target=_dock_badge_watcher, args=(dock_stop,), daemon=True, name="dock-badge").start()
     try:
-        webview.start(**kw)
-    except TypeError:  # an older pywebview without some of these options
-        webview.start()
+        try:
+            webview.start(**kw)
+        except TypeError:  # an older pywebview without some of these options
+            webview.start()
+    finally:
+        dock_stop.set()
     return True
 
 
