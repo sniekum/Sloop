@@ -241,6 +241,23 @@ A read-only chat, opened with **Advisor** at the right of the tabs, for understa
 - **Which model:** pick it in the Advisor's header (`ADVISOR_MODEL`, from the tools in `CHAT_MODELS`). Each runs as its command-line tool on your own subscription.
 - **Conversations are kept** per project in the app's state folder, not in the project. If you switch models partway, the new one gets the conversation so far. *New conversation* starts afresh, and the drop-down at the top goes back to an earlier one.
 
+### Exploration and confirmation
+
+Each research team starts in **exploration**. Reuse authorized development data, sanity-check the measurement before sweeping, and log the full trial table behind one development result. Both reviewers check each step, including background launches. A useful negative can finish a directive. Pre-registration is optional for routine probes. Project instructions in `.herdr-loop/NOTES.md` and existing data restrictions still apply.
+
+Ask the planner for **confirmation** when a candidate is ready for a formal test. In that workstream of `PLAN.md` it writes
+
+```markdown
+### Mode
+confirmation
+```
+
+A new directive without a mode defaults to exploration. Jobs retain their launch mode. Confirmation freezes the candidate, registers predictions and thresholds before observation, audits exposure and requires independent verification on protected evaluation data. Revising the method returns to development. A rollback cannot make exposed data fresh.
+
+The project record can support a claim scoped to development. Held-out criteria require confirmation evidence. An optional `[confirmation]` prefix on a milestone title or a “Done when” criterion adds a minimum closure check for one independently supported claim backed by a confirmation result. Reviewers still check each criterion separately. Legacy results without a known mode do not qualify for this check.
+
+After upgrading, stop and resume an existing controller to load the new assignment logic. Interrupted steps retain their original cards.
+
 ### Search and terms
 
 - **Search** (⌘K) looks through milestones, findings, claims, reviewed experiments, the feed, slides, decisions and file names. Search includes all retained feed and decision rows. A reviewer’s objection becomes searchable as soon as the step finishes review.

@@ -58,7 +58,7 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
                         m = r.get("metrics")
                         m_str = json.dumps(m)[:240] if isinstance(m, (dict, list)) else str(m or "")[:240]
                         poe.append({
-                            "id": str(rid),
+                            "id": str(rid), "mode": r.get("mode"),
                             "hypothesis": str(r.get("hypothesis") or "")[:300],
                             "expected": str(r.get("expected") or "")[:300],
                             "metrics": m_str,

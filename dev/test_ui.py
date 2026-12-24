@@ -221,6 +221,7 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             pg.click("#learn-invite [data-history=later]")
             pg.wait_for_selector("#learn-invite", state="hidden")
         pg.screenshot(path=str(out / "overview.png"))
+        check("exploration" in pg.locator("#teams .tstep").first.inner_text(), "Command Center shows the team's research mode")
         check(pg.locator("#tab-overview").inner_text() == "Command Center"
               and pg.locator("#tab-slides").inner_text() == "Overview Slides"
               and pg.locator("#tab-explorer").inner_text() == "Milestones",
@@ -729,7 +730,7 @@ MILESTONES = """# Milestones
 - Done when: the ablation is run
 """
 RULES = {
-    "planner:c0": "PLAN:baseline=M1|MILESTONE_STATUS: M1: active: the baseline comes first",
+    "planner:c0": "PLAN:baseline=M1|MODE:confirmation|MILESTONE_STATUS: M1: active: the baseline comes first",
     "t1-coder:1": "RESULT:exp-1|CLAIM_NEW: M1: base-acc: The baseline reaches $0.90$ held-out accuracy"
                   "|CLAIM_EVIDENCE: base-acc: exp-1: Three seeds reach 90% on held-out data"
                   "|CLAIM_EVIDENCE: base-acc: work/t1-coder-1.txt: The run log",
@@ -763,7 +764,8 @@ def record_api_checks(app: App, toy: Path, fresh: Path) -> None:
           and {"pre-registered", "independently reviewed", "replicated"}.issubset(set(b.get("badges", []))),
           f"base-acc is supported with all three badges ({b.get('badges')})")
     exps = {e["id"]: e for e in v.get("experiments", [])}
-    check({"exp-1", "exp-2"}.issubset(set(exps)) and exps["exp-1"].get("preregistered"),
+    check({"exp-1", "exp-2"}.issubset(set(exps)) and exps["exp-1"].get("preregistered")
+          and exps["exp-1"].get("mode") == "confirmation",
           f"record_view exposes structured experiments ({sorted(exps)})")
     check(any("held-out data" in t.get("term", "").lower() and t.get("example") == "" for t in v.get("terms", [])),
           f"record_view parses glossary terms ({v.get('terms')})")

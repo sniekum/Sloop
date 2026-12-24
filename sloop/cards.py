@@ -32,6 +32,50 @@ _CONTINUATION_RULE = (
 )
 
 
+_SWARM_MODE = ("**Research mode: exploration** · Development comparisons only. "
+               "Reserve confirmation for a separate directive.")
+
+_PLAN_MODE = (
+    "**Research mode per workstream.** Use `### Mode` followed by `exploration` (default on every new "
+    "directive) or `confirmation`. Explore until development justifies a formal test. To confirm, name the "
+    "frozen candidate, claim, untouched resource and decision rule. Review each held-out criterion against "
+    "independent confirmation evidence. Preserve launch conditions for pending jobs."
+)
+
+
+def _step_mode(t):
+    return t.get("step_mode") if t.get("step") and t.get("step_mode") else t.get("mode", "exploration")
+
+
+def _mode_banner(t):
+    mode = _step_mode(t)
+    if mode == "unknown":
+        return "**Research mode: legacy step.** Preserve its original instructions and evidence scope."
+    return f"**Research mode: {mode}** · Follow project restrictions and `NOTES.md`."
+
+
+def _mode_rules(loop, role, mode):
+    # Only the applicable rubric goes on this task. The full protocol describes both.
+    for line in loop.rule_lines(role):
+        if mode != "confirmation" and line.startswith("- **Confirmation.**"):
+            continue
+        if mode != "exploration" and line.startswith("- **Exploration.**"):
+            continue
+        yield line
+
+
+def _checkpoint_steps(loop, a, tid, team):
+    modes = team.get("cp_modes", {})
+    return ", ".join(f"`{loop.R(a, loop.step_dir(tid, n))}` ({modes.get(str(n), 'unknown')})"
+                     for n in team.get("cp_steps") or []) or "none"
+
+
+def _assignment(t):
+    job = t.get("wait") or t.get("wait_result") or (t.get("wait_review_wake") or {}).get("wait") or {}
+    return "mode " + t.get("mode", "exploration") + (
+        f", pending job from step {job.get('step', '?')} ({job.get('mode', 'unknown')})" if job else "")
+
+
 def _quote_block(text: str) -> list:
     """Quote inlined markdown so nested headings/bullets cannot collide with task-card structure."""
     return ["> " + line if line else ">" for line in text.strip().splitlines()]
@@ -289,6 +333,7 @@ class CardsMixin:
         t = self.team(a.team)
         ld = self.loop_dir(a.team)
         parts = [
+            _mode_banner(t),
             f"Resume step {t['step']} where you left off. Re-read `{self.R(a, card)}` as the original assignment.",
             f"Check the current PROTOCOL.md, DIRECTIVE.md, NOTEBOOK.md and any NOTES.md in `{self.R(a, ld)}`.",
         ]
@@ -320,8 +365,10 @@ class CardsMixin:
 
     def coder_card(self, tid: str, n: int, fresh: bool) -> str:
         a, t = self.agent_of(tid, "coder"), self.team(tid)
+        mode = _step_mode(t)
         ld = self.loop_dir(tid)
         L = self.header(a, f"Task card: CODER (team {tid}), step {n}", fresh)
+        L[2:2] = [_mode_banner(t), ""]
         if self.st.get("deferred_checkpoint") and t.get("independent_continuation"):
             L += ["A checkpoint is due. Continue only within the independent scope of this assignment. "
                   "Stop and report any new dependency before using shared resources or making shared writes.", ""]
@@ -423,10 +470,14 @@ class CardsMixin:
             if (reset_soon or dead_end) else ""
         )
         L += ["", "## Do",
-              f"Step {n}: advance your directive's question (one decisive test, or 2–4 cheap, related trials/controls "
-              f"within authorized scope), following the CODER rules in `{self.R(a, ld / 'PROTOCOL.md')}`: commit your "
-              f"work, record each trial's pre-trial prediction, log one completed row per trial to `{cfg.RESULTS_FILE}`, "
-              "report unsuccessful trials honestly, and don't block on long jobs.",
+              f"Step {n}: advance your directive's question within scope. Commit your work. Report unsuccessful "
+              "trials honestly. Yield WAITING for long jobs.",
+              *_mode_rules(self, "coder", mode),
+              f"Append completed results to `{cfg.RESULTS_FILE}` with unique id, team `{tid}`, step {n}, "
+              f'`"mode": "{mode}"`, commit, command, seed and key metrics. '
+              + {"confirmation": "Use one row per registered trial and link the registration and manifest.",
+                 "exploration": "Use one row per experiment or sweep, link the full table and label development outputs.",
+                 "unknown": "Preserve the launch requirements and original evidence. Do not certify held-out claims."}[mode],
               *([handoff_nudge] if handoff_nudge else []), ""]
         dn = disk_notice_for_agent(self.repo)
         if dn:
@@ -435,7 +486,7 @@ class CardsMixin:
         L += skills.candidate_prompt(self.p)
         L += self.write_block(a, self.step_dir(tid, n) / "coder.md", "STATUS", [
             f"`## For the human`: a short incremental summary (headline + 3-5 bullets, <=120 words). {self.reminder}",
-            "`## For the team`: Did · Commits · Ran · Pre-registration / Results · Decisions · Next",
+            "`## For the team`: Did · Commits · Ran · Results and evidence scope · Decisions · Next",
             "when closing a directive, approaching a context reset, or hitting a significant dead end: a brief "
             "free-form `## Handoff` (open question, decisive evidence & paths, failed approaches, next test, live job IDs)",
             *self.record_part(),
@@ -454,10 +505,14 @@ class CardsMixin:
         a, t = self.agent_of(tid, role), self.team(tid)
         ld, d = self.loop_dir(tid), self.step_dir(tid, n)
         L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), step {n}", fresh)
+        L[2:2] = [_mode_banner(t), ""]
         L += [f"## Review step {n}",
               f"- The coder's report: `{self.R(a, d / 'coder.md')}`. Review the commits and results it lists "
               f"(`git show`, `git diff`), and check its claims against `{cfg.RESULTS_FILE}` and the artifacts.",
               f"- The team's directive: `{self.R(a, ld / 'DIRECTIVE.md')}` ({self.directive_label(tid)}).",
+              *(["- For exploration, evaluate only the stated development goal. A clean negative may finish "
+                 "an investigation. Do not add a new validation gate during review."]
+                if _step_mode(t) == "exploration" else []),
               *(["- **The coder declared `STATUS: DIRECTIVE_DONE`.** Verify every \"Done when\" criterion in "
                  "`DIRECTIVE.md` (through your lens) against the commits, results, and artifacts. If any criterion "
                  "is unmet or unverified, list it under **MUST FIX** and return `VERDICT: CHANGES` (this holds back "
@@ -475,7 +530,10 @@ class CardsMixin:
                  "evidence that the job was actually cancelled or terminated (not left running unmonitored); return "
                  "`VERDICT: CHANGES` if termination is unconfirmed."]
                 if t.get("wait_dropped") else []),
-              *self.record_lines(a), *self.rule_lines(role)]
+              *self.record_lines(a), *_mode_rules(self, role, _step_mode(t))]
+        if t.get("mode_warnings"):
+            warnings = t["mode_warnings"]
+            L.append(f"Check result attribution ({len(warnings)} warnings). " + ", ".join(warnings[:5]))
         if int(t.get("last_step") or 0) > int(t.get("handoff_floor") or 0):
             prev = self.step_dir(tid, t["last_step"]) / f"review-{role}.md"
             if prev.exists():
@@ -494,6 +552,7 @@ class CardsMixin:
         a, t = self.agent_of(tid, role), self.team(tid)
         ld = self.loop_dir(tid)
         L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), checkpoint c{k:02d}", fresh)
+        L[2:2] = [_mode_banner(t) if k else "**Default research mode: exploration** · Preserve prior evidence scope.", ""]
         if k == 0:
             pw = repo_prior_work(self.repo)
             L += ["## Starting assessment (checkpoint c00)",
@@ -506,7 +565,7 @@ class CardsMixin:
                 L.append(f"- Material from earlier loop runs: `{pm}` (its NOTEBOOK.md, if present, summarizes it)")
             L += ["", "Report what already exists and works (with evidence: files, commits, test runs), what's "
                       "missing, risks or doubtful results, and what you'd do first. Look through your lens:",
-                  *self.rule_lines(role), ""]
+                  *_mode_rules(self, role, "exploration"), ""]
             if self.record_on() and pw.get("needs_backfill"):
                 if role == "science":
                     L += ["**Backfill prior work into `## Record`:** This repository already has prior work whose "
@@ -519,9 +578,11 @@ class CardsMixin:
                           "and flag any large committed binary files, broken paths, or stale artifacts that should "
                           "be cleaned up before building on them.", ""]
         else:
-            steps = ", ".join(f"`{self.R(a, self.step_dir(tid, n))}`" for n in t.get("cp_steps") or []) or "none"
+            steps = _checkpoint_steps(self, a, tid, t)
             tag = self.last_tag()
-            L += [f"## Checkpoint c{k:02d}: progress review of your team's workstream",
+            L += ["Judge each step under its listed mode. Require independent confirmation for held-out claims. "
+                  "Check each result’s original mode. Never upgrade old results when a directive changes.",
+                  f"## Checkpoint c{k:02d}: progress review of your team's workstream",
                   f"Why now: {self.st['checkpoint']['reason']}.", "Inputs:",
                   f"- `{self.R(a, ld / 'NOTEBOOK.md')}`; your directive `{self.R(a, ld / 'DIRECTIVE.md')}` "
                   f"({self.directive_label(tid)})"] + self.goal_lines(a)
@@ -545,6 +606,7 @@ class CardsMixin:
         a = self.agents["planner"]
         cp = self.st["checkpoint"]
         L = self.header(a, f"Task card: PLANNER, checkpoint c{k:02d}", fresh)
+        L[2:2] = [_PLAN_MODE, ""]
         nxt = f"P{k + 1:03d}"
         cap = (f"You can run up to {self.max_teams()} workstreams in parallel." if self.max_teams() > 1 else
                "Parallel workstreams aren't available here (they need a git repository with at least one commit on "
@@ -555,11 +617,11 @@ class CardsMixin:
         for tid in teams:
             t = self.team(tid)
             reviews = ", ".join(f"`{self.R(a, self.cp_dir(tid, k) / f'review-{r}.md')}`" for r in cfg.REVIEW_ROLES)
-            steps = ", ".join(f"`{self.R(a, self.step_dir(tid, n))}`" for n in t.get("cp_steps") or []) or "none"
+            steps = _checkpoint_steps(self, a, tid, t)
             h = t["health"]
             mal = ", ".join(f"{r} {c}" for r, c in h["malformed_since_cp"].items() if c) or "none"
             chg = ", ".join(f"{r} {c}" for r, c in (h.get("changes_streak") or {}).items() if c) or "none"
-            L.append(f"- **{tid}** ({self.directive_label(tid)}): reviewer assessments {reviews}; steps since the last "
+            L.append(f"- **{tid}** ({self.directive_label(tid)}, {_assignment(t)}): reviewer assessments {reviews}; steps since the last "
                      f"checkpoint: {steps}. Health: unusable outputs {mal}; steps without a commit in a row "
                      f"{h['no_commit_streak']}; consecutive CHANGES streaks ({chg}); both-CHANGES streak "
                      f"{h['both_changes_streak']}.")
@@ -702,8 +764,9 @@ class CardsMixin:
         """Fast single-team replan card when `tid` finished its directive while another team is mid-long-turn."""
         a, t = self.agents["planner"], self.team(tid)
         L = self.header(a, f"Task card: PLANNER, local next directive for team {tid}", fresh)
+        L[2:2] = [f"**Team {tid} current {_assignment(t)}**", _PLAN_MODE, ""]
         others = [o for o in self.active_teams() if o != tid]
-        other_desc = ", ".join(f"{o} (`{self.team(o).get('workstream')}`, {self.team(o).get('phase')})" for o in others)
+        other_desc = ", ".join(f"{o} (`{self.team(o).get('workstream')}`, {self.team(o).get('phase')}, {_assignment(self.team(o))})" for o in others)
         rec = self.record_on()
         L += skills.planner_lines(self, out.with_suffix(".skills-proposal.json"), local=True)
         L += [
@@ -1002,6 +1065,7 @@ class CardsMixin:
         a = self.agents["planner"]
         k = sw["max_explorers"]
         L = self.header(a, f"Task card: PLANNER, Swarm {sw['id']} round {sw['round']} charter (team {tid})", fresh)
+        L[2:2] = [_SWARM_MODE, ""]
         L += [
             f"Choose {k} structurally distinct approaches for **{sw['goal']}**.",
             f"- **Local machine:** {machine_specs_summary()}.",
@@ -1038,6 +1102,7 @@ class CardsMixin:
         a = self.agents[e["agent_id"]]
         rnd = sw["round"]
         L = self.header(a, f"Task card: SWARM EXPLORER {slot} (team {tid}, {sw['id']} round {rnd}/{sw['max_rounds']})", fresh)
+        L[2:2] = [_SWARM_MODE, ""]
         L += [
             f"You are **Explorer `{slot}`** inside swarm `{sw['id']}` (round {rnd} of {sw['max_rounds']}) in an "
             f"isolated git worktree on branch `{e['branch']}`.",
@@ -1069,6 +1134,7 @@ class CardsMixin:
         e = sw["explorers"][slot]
         a = self.agents[e["agent_id"]]
         L = self.header(a, f"Task card: SWARM EXPLORER {slot} finish after job ({sw['id']})", fresh)
+        L[2:2] = [_SWARM_MODE, ""]
         L += [
             f"Your background/external job (`{wait_info.get('target', '')}`) ended with status: **{wait_res}**.",
             "",
@@ -1089,6 +1155,7 @@ class CardsMixin:
         contract_path = self.repo / sw["contract_file"]
         slots = sorted((sw.get("explorers") or {}).keys(), key=lambda s: int(re.sub(r"\D", "", s) or 0))
         L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), Swarm {sw['id']} round {rnd} comparative review", fresh)
+        L[2:2] = [_SWARM_MODE, ""]
         L += [
             f"Team **{tid}** just completed **Swarm `{sw['id']}` round {rnd}/{sw['max_rounds']}** ({len(slots)} parallel explorers).",
             "You are judging **all candidates side-by-side**. Review independently (do not read the other reviewer's swarm review, and do not edit code or commit).",
@@ -1102,17 +1169,17 @@ class CardsMixin:
         ]
         if role == "bugs":
             L += [
-                *self.rule_lines("bugs"),
+                *_mode_rules(self, "bugs", "exploration"),
                 "- Audit **every** candidate's diff/code in its read-only worktree for bugs, broken tests, irreproducibility, or violations of the frozen eval / locked held-out boundary.",
                 "- Explicitly mark each slot **VALID** or **DISQUALIFIED** (with exact blocking bugs if disqualified).",
                 "- Format one concise summary bullet per slot like `- **s1**: VALID — <short engineering verdict>` so the comparison table captures it cleanly.",
             ]
         else:
             L += [
-                *self.rule_lines("science"),
+                *_mode_rules(self, "science", "exploration"),
                 "- Rank valid candidates strictly on **verifiable empirical dev evidence** — NEVER by persuasive prose or majority vote.",
                 "- Explicitly flag any **complementary strengths** across two candidates that would justify a single `SYNTHESIZE` convergence round.",
-                f"- Note selection multiplicity ({len(slots)} approaches tried on dev -> locked held-out confirmatory check is still required after promotion before marking claims `supported`).",
+                f"- Note selection multiplicity ({len(slots)} approaches tried on dev -> a separate confirmation directive is required for held-out claims).",
                 "- Format one concise summary bullet per slot like `- **s1**: #1 — <short scientific verdict>` so the comparison table captures it cleanly.",
             ]
         L += [""] + self.write_block(a, out, "SWARM_REVIEW", [
@@ -1130,6 +1197,7 @@ class CardsMixin:
         is_final = rnd >= sw["max_rounds"]
         slots = sorted((sw.get("explorers") or {}).keys(), key=lambda s: int(re.sub(r"\D", "", s) or 0))
         L = self.header(a, f"Task card: PLANNER, Swarm {sw['id']} round {rnd}/{sw['max_rounds']} convergence decision", fresh)
+        L[2:2] = [_SWARM_MODE, ""]
         L += [
             f"All explorers and both comparative reviewers have finished **Swarm `{sw['id']}` round {rnd} of {sw['max_rounds']}** for team **{tid}**.",
             "",
@@ -1144,7 +1212,7 @@ class CardsMixin:
         L += [
             "",
             "## Choose ONE convergence action",
-            f"- **`SWARM_DECISION: PROMOTE: <slot>`** (one of {', '.join(slots)}): merge ONLY that winning branch into team {tid}, archive losers, and hand off to team {tid} for locked held-out confirmation.",
+            f"- **`SWARM_DECISION: PROMOTE: <slot>`** (one of {', '.join(slots)}): merge ONLY that winning branch into team {tid}, archive losers, and report development evidence. Reserve locked held-out testing for a separate confirmation directive.",
             "- **`SWARM_DECISION: SYNTHESIZE: <s_i>, <s_j>`**: spawn 1 focused convergence coder starting from `<s_i>` to integrate the exact winning piece from `<s_j>`, followed by Bug + Science review.",
         ]
         if not is_final:
@@ -1164,7 +1232,7 @@ class CardsMixin:
         ]
         L += self.write_block(a, out, "SWARM_DECISION", [
             f"`## For the human`: crisp 3–5 line plain-language comparison explaining why this decision won and what happens next. {self.reminder}",
-            "`## Synthesis / Handoff details`: if `SYNTHESIZE`, state exact pieces to take from `<s_i>` and `<s_j>`; if `PROMOTE`, note the locked held-out confirmatory check to run next.",
+            "`## Synthesis / Handoff details`: if `SYNTHESIZE`, state exact pieces to take from `<s_i>` and `<s_j>`; if `PROMOTE`, propose a separate confirmation directive if warranted.",
             *self.record_part(),
         ])
         return "\n".join(L) + "\n"
@@ -1177,6 +1245,7 @@ class CardsMixin:
         e_i = (sw.get("explorers") or {}).get(s_i, {})
         e_j = (sw.get("explorers") or {}).get(s_j, {})
         L = self.header(a, f"Task card: SWARM SYNTHESIZER (team {tid}, {sw['id']}: {s_i} + {s_j})", fresh)
+        L[2:2] = [_SWARM_MODE, ""]
         L += [
             f"You are running the **single convergence round** for swarm `{sw['id']}` on branch `{sy['branch']}` "
             f"(already branched from primary candidate `{s_i}: {e_i.get('approach', s_i)}`).",
@@ -1208,6 +1277,7 @@ class CardsMixin:
         sy = sw["synthesizer"]
         from_slots = " + ".join(sy.get("from_slots") or [])
         L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), Swarm {sw['id']} synthesis review", fresh)
+        L[2:2] = [_SWARM_MODE, ""]
         L += [
             f"Verify the synthesized convergence branch combining **{from_slots}** before Sloop promotes it to team **{tid}**.",
             "",
@@ -1217,8 +1287,8 @@ class CardsMixin:
             f"- Synthesis candidate report: `{self.R(a, self.repo / sy['candidate_file'])}`" if sy.get("candidate_file") else "",
             "",
             "## Lens",
-            *self.rule_lines(role),
-            "- Return `VERDICT: OK` if the synthesized branch is sound and ready to promote (locked held-out confirmation still runs next). Return `VERDICT: CHANGES` if a blocking flaw prevents promotion (Sloop will fall back to the verified primary candidate).",
+            *_mode_rules(self, role, "exploration"),
+            "- Return `VERDICT: OK` if the synthesized branch is sound and ready to promote (development evidence only). Return `VERDICT: CHANGES` if a blocking flaw prevents promotion (Sloop will fall back to the verified primary candidate).",
             "",
         ]
         L += self.write_block(a, out, "VERDICT", [

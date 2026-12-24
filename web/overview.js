@@ -490,7 +490,7 @@ function renderDash(s) {
       ? `swarm round ${sw.round}/${sw.max_rounds}`
       : `${t.step ? "step " + t.step + ", " : ""}${t.parked ? "holding" : phaseText[t.phase] || t.phase}`;
     return `<div class="team" data-team="${esc(t.id)}"><div class="thead"><strong>${esc(teamName(t.id))}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream yet")}</span>
-      <span class="tstep">${esc(stepRight)}</span></div>
+      <span class="tstep">${!cleanup && t.mode ? esc(t.mode) + " · " : ""}${esc(stepRight)}</span></div>
       ${swarmBlock}<ul class="agents">${agents}</ul>${tQueued}${notes}</div>`;
   }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;
   renderCheckpoints(s);

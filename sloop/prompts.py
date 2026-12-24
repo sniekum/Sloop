@@ -162,13 +162,14 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 {r['writing']}
 
 ## CODER
-- **Coherent step per turn**: one decisive test, or 2–4 cheap, related trials/controls investigating your directive's question within authorized scope. Then stop; both reviewers examine every step's cumulative diff, evidence, and report.
+- **One coherent investigation per step.** Batch cheap related tests within the directive's scope. Both reviewers examine the cumulative diff, evidence and report at the step boundary.
 {r['coder']}
 - Commit your work with clear messages.
-- **Experiments.** Before each trial, record its ID, hypothesis, and expected result (in the project's registration or a dated note in your step directory). After each trial finishes, append one completed line per trial to `{res}` linking the prediction and outcome by ID:
-  `{{"id": "...", "team": "...", "step": N, "commit": "...", "command": "...", "config": {{...}}, "hypothesis": "...", "expected": "...", "metrics": {{...}}, "artifacts": ["..."], "notes": "..."{res_extra}}}`{res_note}
+- **Experiments.** Append completed results to `{res}` with a unique ID, team, step, research mode, commit, command, seed and key metrics. Only the coder appends rows after gathering results. Background workers write artifacts and logs. For exploration use one row per experiment or coherent sweep and link the complete trial table.
+  `{{"id":"dev-17","team":"t1","step":17,"mode":"exploration","commit":"...","command":"...","seed":7,"metrics":{{"score":0.7,"baseline":0.6}},"artifacts":["runs/17/trials.json"],"notes":"Development only"{res_extra}}}`{res_note}
+- For confirmation only, use `"mode":"confirmation"` and one row per registered trial. Include `hypothesis`, `expected`, `thresholds`, `registration` (path or ID), `config`, `manifest`, exposure and evaluation references. Link the prediction and observation by ID. Keep immutable observations separate.
 - **Long jobs** (more than a few minutes): start them in the background with output logged to a file, make them create a done-marker file when they finish (for example `... > runs/exp7/train.log 2>&1 && touch runs/exp7/DONE`), and end the step with `STATUS: WAITING` plus a `WAIT_FOR: file <path>` line{wait_cmd} (and optionally `WAIT_LOG: <log-path>` so the dashboard can show live progress). Don't sit in a turn waiting; the loop wakes you when the job finishes.
-- Report: `## For the human` (see Writing for the human: Headline, then incremental bullets) · `## For the team` (Did · Commits · Ran · Pre-registration / Results · Decisions · Next) · and only if needed `## Question for the human`.
+- Report: `## For the human` (see Writing for the human: Headline, then incremental bullets) · `## For the team` (Did · Commits · Ran · Results and evidence scope · Decisions · Next) · and only if needed `## Question for the human`.
 - Marker: `STATUS: STEP_DONE | DIRECTIVE_DONE | WAITING | NEEDS_HUMAN: <reason>`. `DIRECTIVE_DONE` only takes effect when both reviewers pass the step (`VERDICT: OK`); if either returns `CHANGES`, you continue on the directive to handle the MUST FIX items.
 
 ## BUG REVIEWER, every step
@@ -197,10 +198,13 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 {r.get('swarm', '')}
 {record}
 ## PLAN.md format
+Each workstream may include `### Mode`, followed by `exploration` (the default when omitted) or `confirmation`. Repeat confirmation explicitly on each new assignment that requires it. The same format applies to local replans. Sloop includes the resolved mode in DIRECTIVE.md.
 ```
 # Plan P###
 ## Workstream: <short-name>
-{milestone_fmt}{plain_fmt}### Objective (the scientific question, plausible competing explanations, and what distinguishes them)
+{milestone_fmt}### Mode
+exploration
+{plain_fmt}### Objective (the scientific question, plausible competing explanations, and what distinguishes them)
 ### Why (the milestone or scientific goal it serves)
 ### Done when (concrete evidence: metrics, tests, figures)
 ### Out of scope (disallowed data, compute, scoring changes, or other teams' files)

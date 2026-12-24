@@ -15,9 +15,9 @@ These files are the judgment part of the agents' rulebook: how they write for yo
 | `everyone.md` | Rules for every agent: evidence, and when to ask you |
 | `writing.md` | Writing for the human: 3-tier inverted pyramid, running examples, and Structured Decision Briefs |
 | `planner.md` | The planner's stance: direction, surfacing reviewer overrules/tensions, looming decisions, and parallelism |
-| `coder.md` | How the coder works: two-failure zoom-out and Predict–Observe–Explain pre-registration |
+| `coder.md` | How the coder works: exploratory sweeps, confirmation registration and the two-failure zoom-out |
 | `bug-reviewer.md` | What the bug reviewer looks for: MUST FIX vs. SHOULD FIX and two-failure zoom-out |
-| `science-reviewer.md` | What the science reviewer looks for: pre-registered prediction checks and independent certification |
+| `science-reviewer.md` | What the science reviewer looks for: exploration guardrails, registered predictions and independent confirmation |
 | `claims.md` | What counts as a claim, curbing evidence clutter, and separating proposer from certifier (project record only) |
 | `milestones.md` | How the planner treats milestones and ties findings to `"Done when"` criteria (project record only) |
 | `objective-and-milestones.md` | How to write the scientific objective (including running examples) and milestones (project record only) |

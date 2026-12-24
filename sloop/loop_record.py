@@ -13,6 +13,7 @@ from .gitops import commit_paths, git, git_ok, is_git
 from .history import corrected_steps, review_excerpts
 from .plain import rewrite_request_plain
 from .record import (
+    RESEARCH_MODES,
     capabilities_diff,
     capabilities_problem,
     milestones_diff,
@@ -29,6 +30,34 @@ from .record import (
 )
 from .slides_story import record_story_file, story_file
 from .util import Agent, jsonl_dicts, load_json, mtime, read_text, rel, save_json, section, strip_markers
+
+
+def _result_modes(path):
+    """Duplicate IDs cannot identify evidence unambiguously."""
+    modes = {}
+    for r in jsonl_dicts(path):
+        ref = str(r.get("id") or "")
+        mode = r.get("mode")
+        modes[ref] = mode if mode in RESEARCH_MODES and ref not in modes else "unknown"
+    return modes
+
+
+def _confirmation_required(m):
+    return any(text.lstrip().lower().startswith("[confirmation]")
+               for text in [m.get("title", ""), *m.get("done_when", [])])
+
+
+def _confirmed(claim, modes):
+    history = claim.get("history") or []
+    if claim.get("status") != "supported" or not history:
+        return False
+    review = history[-1]
+    if (review.get("status") != "supported" or review.get("role") != "science"
+            or not review.get("by") or review["by"] == history[0].get("by")):
+        return False
+    return any(e.get("kind") == "result" and e.get("mode") == "confirmation"
+               and modes.get(e.get("ref")) == "confirmation" and e.get("t", float("inf")) <= review.get("t", 0)
+               for e in claim.get("evidence", []))
 
 
 class RecordMixin:
@@ -134,6 +163,8 @@ class RecordMixin:
             c["kind"] = self.evidence_kind(c["ref"], a.cwd)
             if not c["kind"]:
                 return "evidence must be a result id from the experiment registry, a file path, or a commit"
+            if c["kind"] == "result":
+                c["mode"] = _result_modes(self.p.results).get(c["ref"], "unknown")
         return None
 
     def projected_record_state(self, held: list, extra: list = ()):
@@ -144,10 +175,7 @@ class RecordMixin:
             mid: {k: v.get("state", "open") for k, v in (info.get("checks") or {}).items() if isinstance(v, dict)}
             for mid, info in progress.items() if isinstance(info, dict)
         }
-        claims = {
-            cid: {"milestone": cl.get("milestone", ""), "status": cl.get("status", "proposed")}
-            for cid, cl in self.load_claims().items()
-        }
+        claims = self.load_claims()
         for c in sorted(held, key=lambda x: x.get("t", 0)) + list(extra):
             do = c.get("do")
             if do == "milestones_replace":
@@ -173,11 +201,12 @@ class RecordMixin:
                     n = 0
                 if m and 1 <= n <= len(m["done_when"]):
                     checks.setdefault(c["milestone"], {})[m["done_when"][n - 1]] = c["state"]
-            elif do == "claim_new":
-                claims[c["claim"]] = {"milestone": c["milestone"], "status": "proposed"}
-            elif do == "claim_status":
-                if c["claim"] in claims:
-                    claims[c["claim"]]["status"] = c["status"]
+            elif do in ("claim_new", "claim_evidence", "claim_status"):
+                # Use the same evidence order, attribution and status history as checkpoint application.
+                try:
+                    RecordMixin.apply_change(self, c, claims, ms_text, [], {})
+                except (ValueError, KeyError):
+                    continue
         return parse_milestones(ms_text), checks, claims
 
     def milestone_done_problem(self, mid: str, ms_list: list, checks: dict, claims: dict):
@@ -205,6 +234,11 @@ class RecordMixin:
                 f"no supported claim on {mid} — the science reviewer must mark supporting claims supported first, "
                 f"or mark {mid} dropped if no longer pursued"
             )
+        if _confirmation_required(m):
+            modes = _result_modes(self.p.results)
+            if not any(_confirmed(cl, modes) for _, cl in m_claims):
+                blockers.append("confirmation requires a supported claim with confirmation evidence attached "
+                                "before independent science review")
         if not blockers:
             return None
         return f"cannot mark {mid} done yet: " + "; ".join(blockers)
@@ -284,7 +318,7 @@ class RecordMixin:
         findings = {} if findings is None else findings
         do = c["do"]
         stamp = {"by": c.get("by", "human"), "t": c.get("t", time.time())}
-        stamp.update({k: c[k] for k in ("team", "step", "checkpoint") if c.get(k) is not None})
+        stamp.update({k: c[k] for k in ("team", "step", "checkpoint", "role") if c.get(k) is not None})
         if do == "claim_new":
             if c["claim"] in claims:
                 raise ValueError(f"claim {c['claim']} already exists")
@@ -299,6 +333,7 @@ class RecordMixin:
                 old = next((e for e in cl["evidence"] if e["ref"] == c["ref"]), None)
                 if not old:
                     cl["evidence"].append(dict(stamp, kind=c["kind"], ref=c["ref"],
+                                               **({"mode": c.get("mode", "unknown")} if c["kind"] == "result" else {}),
                                                **({"shows": c["shows"]} if c.get("shows") else {})))
                 elif c.get("shows"):
                     old["shows"] = c["shows"]
@@ -376,8 +411,14 @@ class RecordMixin:
         progress_old = json.dumps(progress, sort_keys=True)
         findings = self.load_findings()
         findings_old = json.dumps(findings, sort_keys=True)
+        if any(c.get("do") == "milestone_status" and c.get("status") == "done" for c in changes):
+            projected = self.projected_record_state(changes)
         for c in changes:
             try:
+                if c.get("do") == "milestone_status" and c.get("status") == "done":
+                    problem = self.milestone_done_problem(c["milestone"], *projected)
+                    if problem:
+                        raise ValueError(problem)
                 if c.get("do") == "goals_replace":
                     goals = c["text"]
                     decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()), "kind": "goals_changed",
@@ -681,7 +722,9 @@ class RecordMixin:
         return {"kind": "step", "team": tid, "step": n, "workstream": t.get("workstream"),
                 "finalized": True, "run": self.st.get("run_id"), "t": time.time(),
                 "objections": objections, "corrected": fixed, "coder_seconds": t.get("coder_seconds"),
-                "milestone": t.get("milestone"), "directive": t.get("directive"),
+                "milestone": t.get("milestone"), "directive": t.get("step_directive", t.get("directive")),
+                "mode": t.get("step_mode", t.get("mode", "exploration")),
+                **({"launch_step": t["launch_step"]} if t.get("launch_step") else {}),
                 "status": t.get("coder_status"), "verdicts": verdicts,
                 "single_reviewed": single_rev,
                 **({"directive_held_back": True} if directive_held_back else {}),

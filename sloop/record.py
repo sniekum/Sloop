@@ -299,6 +299,48 @@ def write_record(repo: Path, objective: str, milestones: str, msg: str, capabili
     return {"changed": changed, "commit": note}
 
 
+RESEARCH_MODES = ("exploration", "confirmation")
+
+
+def directive_mode(body: str) -> tuple:
+    """Resolve one optional workstream field and materialize it in the directive."""
+    lines = body.splitlines()
+    headings, fence = [], ""
+    for i, line in enumerate(lines):
+        if fence:
+            if line.strip().startswith(fence):
+                fence = ""
+            continue
+        code = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if code:
+            fence = code[1]
+        elif re.match(r"^###\s+Mode\b", line, re.I):
+            headings.append(i)
+    if not headings:
+        return "exploration", "### Mode\nexploration\n" + body
+    if len(headings) != 1:
+        raise ValueError("give each workstream only one ### Mode")
+    start = end = headings[0]
+    field = re.fullmatch(r"###\s+Mode\s*(?::\s*(.+))?", lines[start].strip(), re.I)
+    value = field and field[1]
+    if field and value is None:
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].strip()), len(lines))
+        value = lines[end] if end < len(lines) else ""
+    mode = (value or "").strip().lower()
+    following = next((s.strip().lower() for s in lines[end + 1:] if s.strip()), "")
+    if following in RESEARCH_MODES:
+        raise ValueError("give each workstream only one mode value")
+    if mode not in RESEARCH_MODES:
+        raise ValueError("### Mode must be exploration or confirmation")
+    lines[start:end + 1] = ["### Mode", mode]
+    return mode, "\n".join(lines)
+
+
+def plan_mode(body: str) -> str:
+    """Mode of a PLAN workstream or DIRECTIVE. Missing means exploration."""
+    return directive_mode(body)[0]
+
+
 def plan_milestone(body: str):
     """The milestone id (M<n>) a plan workstream names in its `### Milestone` section, or None."""
     lines = body.splitlines()
@@ -547,6 +589,12 @@ def placed_claims(findings) -> set:
     return {i for f in findings if not f.get("dropped") for i in f.get("claims", [])}
 
 
+def _preregistered(r):
+    # Historical rows predate modes. Keep their badge convention without granting confirmation credit.
+    return bool(str(r.get("hypothesis") or "").strip() and str(r.get("expected") or "").strip()
+                and ("mode" not in r or (r.get("mode") == "confirmation" and r.get("registration"))))
+
+
 def claim_badges(c: dict, results: dict) -> list:
     """Evidence-quality badges:
     - pre-registered: an experiment stated its hypothesis and expected result before running
@@ -556,7 +604,7 @@ def claim_badges(c: dict, results: dict) -> list:
     ev = [e for e in c.get("evidence", []) if e.get("kind") == "result"]
     regs = [results[e["ref"]] for e in ev if e["ref"] in results]
     out = []
-    if any(str(r.get("hypothesis") or "").strip() and str(r.get("expected") or "").strip() for r in regs):
+    if any(_preregistered(r) for r in regs):
         out.append("pre-registered")
     hist = c.get("history") or []
     proposer = str(hist[0].get("by") or "").strip().lower() if hist else ""
@@ -569,6 +617,10 @@ def claim_badges(c: dict, results: dict) -> list:
     if len(base_exps) >= 2:
         out.append("replicated")
     return out
+
+
+def _evidence_label(e):
+    return f"[{e['mode']}] " if e.get("kind") == "result" and e.get("mode") else ""
 
 
 def render_claims_md(claims: list, milestones: list, findings: list = ()) -> str:
@@ -606,7 +658,7 @@ def render_claims_md(claims: list, milestones: list, findings: list = ()) -> str
             compact = is_done and c.get("status") not in ("contested", "refuted")
             if compact:
                 ev = c.get("evidence") or []
-                refs = ", ".join(f"`{e['ref']}`" for e in ev[:3])
+                refs = ", ".join(_evidence_label(e) + f"`{e['ref']}`" for e in ev[:3])
                 more = f" +{len(ev) - 3} more" if len(ev) > 3 else ""
                 ev_str = f" [{len(ev)} evidence: {refs}{more}]" if ev else ""
                 L.append(f"- **{c['id']}** ({c['status']}): {c['statement']}{ev_str}")
@@ -614,7 +666,7 @@ def render_claims_md(claims: list, milestones: list, findings: list = ()) -> str
             L.append(f"- **{c['id']}** ({c['status']}): {c['statement']}")
             if c.get("evidence"):
                 L.append("  - Evidence: " + "; ".join(
-                    f"{e['kind']} `{e['ref']}`" + (f" ({e['shows']})" if e.get("shows") else "") for e in c["evidence"]))
+                    _evidence_label(e) + f"{e['kind']} `{e['ref']}`" + (f" ({e['shows']})" if e.get("shows") else "") for e in c["evidence"]))
             last = (c.get("history") or [None])[-1]
             if last and last.get("why"):
                 who = "imported from the project's documents" if last.get("by") == "import" else f"by {last.get('by', '?')}"
@@ -685,7 +737,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
         rid = str(r.get("id") or f"row-{idx + 1}")
         hyp = str(r.get("hypothesis") or "").strip()
         exp = str(r.get("expected") or "").strip()
-        prereg = bool(hyp and exp)
+        prereg = _preregistered(r)
         metrics = r.get("metrics")
         metrics_str = json.dumps(metrics) if isinstance(metrics, (dict, list)) else str(metrics or "")
         arts = []
@@ -707,6 +759,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "command": r.get("command"),
             "hypothesis": hyp,
             "expected": exp,
+            "mode": r.get("mode"),
             "preregistered": prereg,
             "metrics": metrics if isinstance(metrics, dict) else None,
             "metrics_text": metrics_str[:800],
@@ -796,7 +849,7 @@ def record_view(repo: Path) -> dict:
     def source(e):  # what the Explorer can show of a piece of evidence, besides its sentence
         if e.get("kind") == "result" and e.get("ref") in results:
             r = results[e["ref"]]
-            e["result"] = {k: r[k] for k in ("hypothesis", "expected", "metrics", "command", "commit", "step",
+            e["result"] = {k: r[k] for k in ("mode", "hypothesis", "expected", "metrics", "command", "commit", "step",
                                              "team", "notes", "artifacts") if r.get(k) not in (None, "", [], {})}
             if "metrics" in e["result"]:
                 e["result"]["metrics"] = json.dumps(e["result"]["metrics"])[:600]

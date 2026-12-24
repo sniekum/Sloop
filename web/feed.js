@@ -93,7 +93,7 @@ function poeMiniHtml(poe) {
   return `<div class="poe-strip">${poe.map(p => `<div class="poe-card">
     <div class="poe-id"><button class="link" data-xexp="${esc(p.id)}"><code>${esc(p.id)}</code></button></div>
     <div class="poe-cols">
-      ${p.hypothesis || p.expected ? `<div><span class="poe-lbl">Predicted</span><div>${esc(p.expected || p.hypothesis)}</div></div>` : ""}
+      ${p.hypothesis || p.expected ? `<div><span class="poe-lbl">${p.mode === "exploration" ? "Working hypothesis" : "Predicted"}</span><div>${esc(p.expected || p.hypothesis)}</div></div>` : ""}
       ${p.metrics || p.notes ? `<div><span class="poe-lbl">Observed</span><div>${p.metrics ? `<code>${esc(p.metrics)}</code>` : ""}${p.notes ? ` ${esc(p.notes)}` : ""}</div></div>` : ""}
     </div></div>`).join("")}</div>`;
 }
@@ -110,7 +110,7 @@ function entryHtml(e) {
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
       return `<article class="fe step${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-step-key="${esc(e.team)}:${esc(e.step)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Step ${esc(e.step)}</strong>
-          <span class="ws" title="${esc(e.workstream || "")}">${esc(e.plain || e.workstream || "")}</span>${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${single ? `<span class="spill bad">Single-reviewed</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
+          <span class="ws" title="${esc(e.workstream || "")}">${esc(e.plain || e.workstream || "")}</span>${e.mode ? `<span class="hint">${esc(e.mode)}</span>` : ""}${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${single ? `<span class="spill bad">Single-reviewed</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
         ${longProse(key, e.summary)}
         ${Object.entries(e.objections || {}).filter(([, items]) => items.length).map(([role, items]) =>
             det(key + role, (nice[role] || role) + " review", '<ul class="flist">' + items.map(s => '<li>' + esc(s) + '</li>').join("") + '</ul>')).join("")}

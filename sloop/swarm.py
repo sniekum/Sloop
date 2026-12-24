@@ -542,6 +542,9 @@ def queue_authorized_swarm(loop, tid: str, name: str, body: str, *, cp: dict = N
     sw_spec = parse_swarm_spec(body)
     if not sw_spec or t.get("swarm") or t.get("pending_swarm"):
         return False
+    if t.get("mode") == "confirmation":
+        loop.ev(f"{tid}: swarms require exploration. Keeping authorization for a development directive.")
+        return False
     auth_by = consume_swarm_auth(loop, cp)
     if auth_by:
         t["pending_swarm"] = {
@@ -563,6 +566,11 @@ def queue_authorized_swarm(loop, tid: str, name: str, body: str, *, cp: dict = N
 
 
 # ─────────────────────────── SwarmMixin (mixed into Loop) ───────────────────────────
+
+_PROMOTION_NOTE = ("- Promotion establishes a development result only. Keep protected data closed. "
+                   "Run the **locked held-out confirmatory check** only under a separate, explicit "
+                   "confirmation directive with a frozen candidate and pre-registration.")
+
 
 class SwarmMixin:
     """Coder-swarm execution inside a team: isolated explorer worktrees, comparative reviews, convergence."""
@@ -639,6 +647,8 @@ class SwarmMixin:
         if tid not in self.st["teams"] or not self.team(tid).get("active"):
             raise ValueError(f"team {tid} is not active")
         t = self.team(tid)
+        if t.get("mode") == "confirmation":
+            raise ValueError(f"team {tid} has a frozen candidate. Assign exploration before launching a swarm.")
         if t.get("swarm"):
             raise ValueError(f"team {tid} is already running swarm {t['swarm']['id']}")
         k = max(2, min(cfg.SWARM_MAX_EXPLORERS, int(explorers or cfg.SWARM_MAX_EXPLORERS)))
@@ -884,6 +894,7 @@ class SwarmMixin:
                         obj = json.loads(raw)
                         if isinstance(obj, dict):
                             obj.setdefault("team", tid)
+                            obj["mode"] = "exploration"
                             obj["swarm"] = sw["id"]
                             obj["swarm_round"] = sw["round"]
                             obj["swarm_slot"] = slot
@@ -1420,8 +1431,7 @@ class SwarmMixin:
             handoff = (
                 f"Swarm `{sw['id']}` (round {rnd}/{sw['max_rounds']}) promoted **{win_slot}: {win_e.get('approach')}** "
                 f"({win_e.get('model') or win_e.get('kind')}) to this branch (`{promoted_sha[:7] if promoted_sha else 'merged'}`).\n"
-                f"- **Next required step (scientific rigor):** Run the **locked held-out confirmatory check** on this promoted "
-                f"solution and record results in `{cfg.RESULTS_FILE}` before marking claims `supported`.\n"
+                f"{_PROMOTION_NOTE}\n"
                 f"- **Do NOT re-explore pruned approaches** from this swarm ({', '.join(s for s in slots if s != win_slot)}): "
                 f"their outcomes and negative lessons are archived in `{sw['contract_file']}` / `.herdr-loop/swarms/{sw['id']}/`."
             )
@@ -1631,8 +1641,7 @@ class SwarmMixin:
             handoff = (
                 f"Swarm `{sw['id']}` synthesized **{' + '.join(from_slots)}**, passed Bug & Science review, and promoted "
                 f"the hybrid branch (`{promoted_sha[:7] if promoted_sha else 'merged'}`).\n"
-                f"- **Next required step:** Run the **locked held-out confirmatory check** on this promoted hybrid and "
-                f"record results in `{cfg.RESULTS_FILE}` before marking claims `supported`."
+                f"{_PROMOTION_NOTE}"
             )
             self._finish_swarm(tid, sw, outcome={
                 "decision": "PROMOTE", "winner": "synth", "synthesized_from": from_slots,
@@ -1654,7 +1663,7 @@ class SwarmMixin:
             handoff = (
                 f"Swarm `{sw['id']}` synthesis did not clear review; promoted verified primary candidate "
                 f"**{primary_slot}: {pe.get('approach')}** (`{promoted_sha[:7] if promoted_sha else 'merged'}`).\n"
-                f"- **Next required step:** Run the **locked held-out confirmatory check** and record results in `{cfg.RESULTS_FILE}`."
+                f"{_PROMOTION_NOTE}"
             )
             self._finish_swarm(tid, sw, outcome={
                 "decision": "PROMOTE", "winner": primary_slot, "approach": pe.get("approach"),

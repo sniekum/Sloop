@@ -335,7 +335,7 @@ function experimentsHtml() {
     const files = (e.artifacts || []).filter(a => !a.image).slice(0, 6)
       .map(a => `<button class="src" data-preview-file="${esc(a.path)}" title="${esc(a.path)}">${esc(a.path.split("/").pop())}</button>`).join("");
     return `<article class="exp-card" data-exp="${esc(e.id)}">
-      <div class="exp-h"><code>${esc(e.id)}</code>
+      <div class="exp-h"><code>${esc(e.id)}</code> ${e.mode ? `<span class="hint">${esc(e.mode)}</span>` : ""}
         ${e.milestone ? `<button class="link" data-xsel="${esc(e.milestone)}">${esc(e.milestone)}</button>` : ""}
         <span class="hint">${esc([e.team && teamName(e.team), e.step && "step " + e.step].filter(Boolean).join(", "))}</span>
         ${e.commit ? `<button class="src" data-preview-commit="${esc(e.commit)}">commit ${esc(String(e.commit).slice(0, 7))}</button>` : ""}
@@ -343,10 +343,10 @@ function experimentsHtml() {
         <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.id)}">Visualize</button>
       </div>
       <div class="poe-cols exp-poe">
-        <div><span class="poe-lbl">Predicted</span>
+        <div><span class="poe-lbl">${e.mode === "exploration" ? "Development" : "Predicted"}</span>
           ${e.hypothesis ? `<div><strong>Hypothesis:</strong> ${esc(e.hypothesis)}</div>` : ""}
           ${e.expected ? `<div><strong>Expected:</strong> ${esc(e.expected)}</div>` : ""}
-          ${!e.hypothesis && !e.expected ? `<div class="hint">Not pre-registered</div>` : ""}
+          ${e.mode !== "exploration" && !e.hypothesis && !e.expected ? `<div class="hint">Not pre-registered</div>` : ""}
         </div>
         <div><span class="poe-lbl">Observed</span>
           ${e.metrics_text ? `<div><code>${esc(e.metrics_text)}</code></div>` : ""}
@@ -515,7 +515,7 @@ function sourceHtml(e, claimId = "", evIdx = -1) {
   if (e.kind === "result") {
     const r = e.result;
     h += row("Experiment", `<code>${esc(e.ref)}</code> <button type="button" class="quiet" data-xexp="${esc(e.ref)}">Open in Experiments</button> <button type="button" class="quiet" data-code="experiment" data-codeid="${esc(e.ref)}">Code</button> <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.ref)}">Visualize in DataViz</button>`) + (!r ? `<p class="hint">It's no longer in the experiment registry.</p>`
-      : row("Hypothesis", esc(r.hypothesis)) + row("Expected", esc(r.expected)) + row("Measured", r.metrics && `<code>${esc(r.metrics)}</code>`)
+      : row("Research mode", esc(r.mode || "unknown")) + row("Hypothesis", esc(r.hypothesis)) + row("Expected", esc(r.expected)) + row("Measured", r.metrics && `<code>${esc(r.metrics)}</code>`)
         + row("Notes", esc(r.notes)) + row("Command", r.command && `<code>${esc(r.command)}</code>`)
         + row("Commit", r.commit && `<button type="button" class="link" data-preview-commit="${esc(String(r.commit))}"><code>${esc(String(r.commit).slice(0, 10))}</code>${SNAP ? "" : " (open diff in File Explorer)"}</button>`));
   } else if (e.kind === "commit") {

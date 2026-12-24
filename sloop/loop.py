@@ -14,6 +14,7 @@ import socketserver
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import traceback
@@ -64,7 +65,9 @@ from .record import (
     parse_capabilities,
     parse_milestones,
     parse_record_lines,
+    directive_mode,
     plan_milestone,
+    plan_mode,
     rename_objective,
     render_claims_md,
     set_capability_field,
@@ -170,6 +173,17 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.idea_procs = set()
         self.brief_req_n = self.brief_done_n = 0   # briefing rounds asked for / finished (checkpoint slides wait on them)
         self._last_disk_check = 0.0
+        for tid, t in self.st.get("teams", {}).items():
+            if "mode" not in t:
+                try:
+                    t["mode"] = plan_mode(read_text(self.loop_dir(tid) / "DIRECTIVE.md"))
+                except ValueError as exc:
+                    # Old directives could use a free-form heading with this name.
+                    t["mode"] = "exploration"
+                    self.ev(f"{tid}: unrecognized legacy directive ({exc}). No confirmation credit.")
+            # A legacy turn in progress cannot acquire confirmation credit on upgrade.
+            if t.get("step"):
+                t.setdefault("step_mode", "unknown")
         self.rebuild_agents()
 
     # ── basics ──
@@ -279,7 +293,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
     def new_team_state(self, tid: str) -> dict:
         lead = tid == cfg.LEAD
         isolate = (not lead) or (cfg.ISOLATE_LEAD_TEAM and self.can_parallel())
-        return {"id": tid, "active": False, "workstream": None, "title": "", "directive": None,
+        return {"id": tid, "active": False, "workstream": None, "title": "", "directive": None, "mode": "exploration",
                 "workdir": f"{cfg.LOOP}/teams/{tid}" if isolate else ".",
                 "branch": f"loop/{self.st['run_id']}-{tid}" if isolate else self.st.get("branch"),
                 "phase": "coder", "phase_started": time.time(), "phase_head": None, "step": None,
@@ -1451,6 +1465,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 # A peer can finish, or a global request arrive, after team_loop checked.
                 if self.hold_needed(tid) or t.get("directive_completed"):
                     return
+                origin = t.get("wait_result") or t.get("wait") or (t.get("wait_review_wake") or {}).get("wait")
+                t["step_mode"] = origin.get("mode", "unknown") if origin else t.get("mode", "exploration")
+                t["step_directive"] = (origin or {}).get("directive", t.get("directive"))
+                t["launch_step"] = (origin or {}).get("step")
                 t["step"] = self.st["next_step"]
                 self.st["next_step"] += 1
                 t["phase_started"] = time.time()
@@ -1476,7 +1494,6 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         if (resume or was_wait_wake) and bad:
             raise RuntimeError(f"Step {n} still needs a valid coder report. Check the coder's terminal and resume.")
         v, det = self.resolve_human(a, card, out, "STATUS", v, det, "WAITING" if prev_wait else "STEP_DONE")
-        self.scan_record(a, out, {"team": tid, "step": n})
         w = None
         if v == "WAITING":
             for attempt in range(2):
@@ -1537,8 +1554,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     dropped_wait = dict(prev_wait)
                     self.ev(f"{tid} step {n}: cleared unfinished background job monitor "
                             f"({prev_wait['kind']} {prev_wait['target']}) after review wake; reviewers asked to verify termination")
+        if w and w.get("step") == n:
+            w.update(mode=t.get("step_mode", "unknown"), directive=t.get("step_directive", t.get("directive")))
         self.ev(f"{tid} step {n}: coder -> {v} {det}".rstrip())
         self.collect_results(tid)
+        self.scan_record(a, out, {"team": tid, "step": n})
         with self.lock:
             h = t["health"]
             wd = self.team_dir(tid)
@@ -1708,9 +1728,14 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             return False
         plan = skills.prepare(self, out.with_suffix(".skills-proposal.json"))
         ws = parse_plan(read_text(dir_out))
-        if not ws:
+        if len(ws) != 1:
             return False
         slug, name, body = ws[0]
+        try:
+            mode, body = directive_mode(body)
+        except ValueError as exc:
+            self.ev(f"team {tid}: invalid local replan ({exc}), requesting a full checkpoint")
+            return False
         label = f"D{self.st.get('plan_no', 1):03d}L{seq}"
         text = (f"# Directive {label} · workstream `{slug}` (team {tid})\n"
                 f"_Local replan while other teams continue running._\n\n{body}\n")
@@ -1739,7 +1764,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             self.loop_dir(tid).mkdir(parents=True, exist_ok=True)
             (self.loop_dir(tid) / "DIRECTIVE.md").write_text(text)
             (self.p.directives / f"{label}-{tid}.md").write_text(text)
-            t.update(workstream=slug, title=name, directive=label, new_directive=True, directive_held_back=False,
+            t.update(workstream=slug, title=name, mode=mode, directive=label, new_directive=True, directive_held_back=False,
                      rot_flag=False, directive_completed=False, milestone=new_ms,
                      steps_since_cp=0, health=new_health(), error=None, wait_review_wake=None,
                      independent_continuation=_independent_continuation(body),
@@ -1830,6 +1855,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 cstreak[role] = cstreak.get(role, 0) + 1 if v == "CHANGES" else 0
             t["steps_since_cp"] = t.get("steps_since_cp", 0) + 1
             t.setdefault("cp_steps", []).append(n)
+            t.setdefault("cp_modes", {})[str(n)] = t.get("step_mode", t.get("mode", "exploration"))
             reasons = []
             if directive_accepted:
                 t["directive_completed"] = True
@@ -1854,6 +1880,9 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             cleaning = cl.get("status") == "running" and cl.get("team") == tid
             if cleaning and t["steps_since_cp"] >= cl.get("steps", 2) and t["steps_since_cp"] < self.N:
                 reasons.append(f"the code cleanup used its {cl.get('steps', 2)} steps")
+            if t.get("replan_after_wait") and not t.get("wait"):
+                t.pop("replan_after_wait")
+                reasons.append(f"team {tid} has reviewed the deferred job result")
             # Health and cleanup take precedence over both routine triggers, even when they coincide.
             # Keep a pending merge visible to peers from card creation through both reviews.
             routine = not reasons and not cl and not t.get("integrate")
@@ -1977,26 +2006,69 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.set_team_phase(tid, "coder", wait=None, wait_result={"result": result, **w})
 
     def collect_results(self, tid: str) -> None:
-        """Copy new lines from an isolated team's results file into the main one (tagged with the team)."""
-        if not self.is_isolated(tid) or not cfg.RESULTS_FILE.startswith(cfg.LOOP):
-            return
-        src = self.team_dir(tid) / cfg.RESULTS_FILE
-        lines = read_text(src).splitlines()
+        """Stamp new coder rows before review. Other teams can append to the lead registry too."""
         t = self.team(tid)
-        new = lines[t.get("results_offset", 0):]
-        if not new:
-            return
-        with self.p.results.open("a") as f:
-            for line in new:
-                try:
-                    obj = json.loads(line)
-                    obj.setdefault("team", tid)
-                except json.JSONDecodeError:
-                    obj = {"team": tid, "raw": line}
-                f.write(json.dumps(obj) + "\n")
+        src = self.team_dir(tid) / cfg.RESULTS_FILE
+        isolated = self.is_isolated(tid) and cfg.RESULTS_FILE.startswith(cfg.LOOP + "/")
+        mode, step = t.get("step_mode", "unknown"), t.get("step")
+        warnings = t["mode_warnings"] = []
         with self.lock:
-            t["results_offset"] = len(lines)
-            self.save()
+            if not src.is_file():
+                return
+            original = src.read_bytes()
+            lines = original.splitlines(keepends=True)
+            mark = t.get("results_mark") or 0
+            offset = t.get("results_offset", 0) if isolated else mark
+            additions = []
+            for i in range(offset, len(lines)):
+                try:
+                    row = json.loads(lines[i])
+                except (ValueError, UnicodeError):
+                    continue
+                if not isinstance(row, dict) or not row.get("id"):
+                    continue
+                # Only this step's writer can own the row. Never re-label an earlier experiment.
+                if not isolated and (row.get("swarm") or row.get("team", tid) != tid):
+                    continue
+                if i >= mark and step:
+                    same_step = row.get("step") in (step, t.get("launch_step") or step)
+                    owned = same_step and row.get("team", tid if isolated else None) == tid
+                    actual = mode if owned else "unknown"
+                    # A diagnostic inside a confirmation turn is still development evidence.
+                    if actual == "confirmation" and row.get("mode") not in (None, "confirmation"):
+                        actual = "exploration" if row["mode"] == "exploration" else "unknown"
+                    if row.get("swarm"):
+                        actual = "exploration"
+                    if not owned or row.get("mode") not in (None, mode):
+                        warnings.append(f"{str(row['id'])[:80]} recorded as {actual} after checking step ownership")
+                    if row.get("mode") != actual or row.get("team") != tid:
+                        row.update(mode=actual, team=tid)
+                        lines[i] = (json.dumps(row) + "\n").encode()
+                if isolated:
+                    row.setdefault("team", tid)
+                    additions.append(row)
+            if b"".join(lines) != original:
+                # Preserve all untouched lines byte-for-byte, including legacy and concurrent peer rows.
+                with tempfile.NamedTemporaryFile(dir=src.parent, delete=False) as f:
+                    tmp = Path(f.name)
+                    f.writelines(lines)
+                try:
+                    if src.read_bytes() != original:
+                        raise RuntimeError("Experiment registry changed during collection. Resume to retry.")
+                    tmp.chmod(src.stat().st_mode)
+                    tmp.replace(src)
+                finally:
+                    tmp.unlink(missing_ok=True)
+            if isolated and additions:
+                # A stop after append but before save must not publish the same results twice.
+                existing = {(str(r.get("id")), r.get("team"), str(r.get("step")))
+                            for r in jsonl_dicts(self.p.results)}
+                with self.p.results.open("a") as f:
+                    for row in additions:
+                        if (str(row["id"]), tid, str(row.get("step"))) not in existing:
+                            f.write(json.dumps(row) + "\n")
+                t["results_offset"] = len(lines)
+                self.save()
 
     def parallel(self, jobs: list) -> list:
         futs = [self.pool.submit(*job) for job in jobs]
@@ -2035,7 +2107,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     if not self.st.get("deferred_checkpoint") or not self.local_replan_team(tid):
                         self.request_checkpoint(f"team {tid}: completed directive requires a checkpoint")
                     continue
-                if ph == "coder" and t.get("pending_swarm") and not t.get("step") and not t.get("swarm"):
+                if (ph == "coder" and t.get("pending_swarm") and not t.get("step") and not t.get("swarm")
+                        and t.get("mode") != "confirmation" and not t.get("wait_result") and not t.get("wait_review_wake")):
                     with self.lock:
                         ps = t.pop("pending_swarm", None)
                         self.save()

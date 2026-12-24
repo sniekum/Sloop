@@ -570,7 +570,7 @@ if m:
                                                    "FINDING_"))]
     prop_part = next((p for p in parts if p.startswith("PROPOSE:")), "")
     res_parts = [p.split(":", 1)[1].strip() for p in parts if p.startswith("RESULT:")]
-    rule = next((p for p in parts if not p.startswith(("PLAN:", "PLAN_SWARM:", "ORDER_MET:", "CLAIM_", "MILESTONE_STATUS",
+    rule = next((p for p in parts if not p.startswith(("PLAN:", "MODE:", "PLAN_SWARM:", "ORDER_MET:", "CLAIM_", "MILESTONE_STATUS",
                                                          "MILESTONE_NOTE", "MILESTONE_CHECK", "FINDING_", "PROPOSE:",
                                                          "RESULT:"))), "")
     msfile = cwd / "research" / "MILESTONES.md"
@@ -596,6 +596,7 @@ if m:
             with open(reg, "a") as f:
                 f.write(json.dumps({"id": rid, "team": who.split("-")[0], "step": int(sm.group(1)) if sm else None,
                                     "command": "python train.py", "hypothesis": "the new loss helps",
+                                    **({"registration": "protocol/registered.json"} if "Research mode: confirmation" in card else {}),
                                     "expected": "held-out accuracy above 0.85", "metrics": {"acc": 0.9}}) + "\n")
         sh("git", "add", "-A"); sh("git", "commit", "-q", "-m", f"fake {rk}")
         body += HUMAN.format(what=f"{who} did {rk}") + "\n## For the team\nDid stuff.\n\n"
@@ -608,7 +609,9 @@ if m:
             for w in ws:  # "name" or "name=M2" (the milestone; default: the first one, if there's a record)
                 w, _, mid = w.partition("=")
                 mid = mid or first_ms
-                plan += (f"## Workstream: {w}\n" + (f"### Milestone\n{mid}\n" if mid and mid != "none" else "")
+                mode = next((p.split(":", 1)[1] for p in parts if p.startswith("MODE:")), "")
+                plan += (f"## Workstream: {w}\n" + (f"### Mode\n{mode}\n" if mode else "")
+                         + (f"### Milestone\n{mid}\n" if mid and mid != "none" else "")
                          + f"### In plain words\nGet the {w} right\nSo the {w} result can be trusted.\n"
                          + f"### Objective\nDo {w} well.\n### Why\nGoals.\n### Done when\nIt works.\n")
                 if plan_swarm_part and w == plan_swarm_part.split(":", 1)[1].strip():

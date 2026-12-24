@@ -386,7 +386,7 @@ def format_status(s: dict, plain: bool = False) -> str:
         sw_txt = (f" · swarm {sw['id']} r{sw['round']}/{sw['max_rounds']} ({sw['stage']})" if sw else "")
         extra = (f" · ERROR: {t['error']}" if t["error"] else
                  f" · background job running ({t['wait']['target']})" if t["wait"] else " · parked" if t["parked"] else "")
-        out.append(f"{t['id']} {t['workstream'] or '-'} · step {t['step'] or '-'} ({t['phase']}){sw_txt}{extra}\n    {ags}")
+        out.append(f"{t['id']} {t['workstream'] or '-'} · {t.get('mode', 'exploration')} · step {t['step'] or '-'} ({t['phase']}){sw_txt}{extra}\n    {ags}")
     if s["orders"]:
         out.append("standing orders: " + "; ".join(f"{o['id']} {o['text']}" for o in s["orders"]))
     if s.get("review_errors"):
