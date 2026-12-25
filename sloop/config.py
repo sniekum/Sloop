@@ -7,8 +7,11 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -70,7 +73,11 @@ TRIGGER_BOTH_CHANGES_STEPS = 3     # early checkpoint: both reviewers asked for 
 TRIGGER_SINGLE_REVIEWER_CHANGES = 3  # early checkpoint: either reviewer asked for changes this many steps in a row
 TRIGGER_MALFORMED_STREAK = 3       # early checkpoint: an agent wrote unusable files this many turns in a row
 FAST_CRASH_SEC = 15                # turn finishing faster than this without output triggers outage diagnostics
-CODEX_NETWORK_PROJECTS = []        # absolute project paths whose workspace-write Codex coders may use the network
+# Project paths opted in to outbound network use, independent of the model chosen for each role.
+CODER_NETWORK_PROJECTS = []
+PLANNER_NETWORK_PROJECTS = []
+REVIEWER_NETWORK_PROJECTS = []
+SWARM_NETWORK_PROJECTS = []
 HEADLESS_REVIEWERS = False         # run step/checkpoint reviews headless (codex exec / claude -p) instead of in panes
 ISOLATE_LEAD_TEAM = False          # run team t1 in its own git worktree instead of the main checkout
 TEAM_LOCAL_REPLAN = True           # replan a finished team locally when another team is mid-long-turn
@@ -195,8 +202,29 @@ def unattended_args(kind: str) -> list:
 _CODEX_PROFILE_OK: dict = {}
 
 
-def codex_network_enabled(repo) -> bool:
-    return isinstance(CODEX_NETWORK_PROJECTS, list) and str(Path(repo).resolve()) in CODEX_NETWORK_PROJECTS
+_NETWORK_ROLES = {"coder": "coder", "planner": "planner", "bugs": "reviewer", "science": "reviewer",
+                  "explorer": "swarm", "synthesizer": "swarm"}
+_NETWORK_KEYS = {group: group.upper() + "_NETWORK_PROJECTS" for group in _NETWORK_ROLES.values()}
+
+
+def network_enabled(repo, role: str) -> bool | None:
+    """None for agents outside these four project settings (e.g. the slide writer)."""
+    group = _NETWORK_ROLES.get(role, role)
+    if group not in _NETWORK_KEYS:
+        return None
+    projects = globals()[_NETWORK_KEYS[group]]
+    return isinstance(projects, list) and str(Path(repo).resolve()) in projects
+
+
+def network_prompt(text: str, enabled: bool | None) -> str:
+    if enabled is None:
+        return text
+    if enabled:
+        rule = "Network access is allowed for this task within project scope and provider permissions."
+    else:
+        rule = ("Network access is off for this role. Use local resources only. Do not make network calls or "
+                "use web tools. Report blocked dependencies. Other roles have their own network settings.")
+    return text + "\n" + rule
 
 
 def codex_workspace_args(args: list) -> list | None:
@@ -241,6 +269,79 @@ def codex_sandbox_args(args: list, cwd, repo, *, network: bool = False) -> list:
         return rest + profile + ["-c", f"permissions.sloop.network.enabled={json.dumps(network)}"]
     return args + [x for p in grant for x in ("--add-dir", p)] + [
         "-c", f"sandbox_workspace_write.network_access={json.dumps(network)}"]
+
+
+@lru_cache(maxsize=None)
+def _supports_session_settings(kind: str) -> bool:
+    try:
+        r = subprocess.run([kind, "--help"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=10)
+        return r.returncode == 0 and "--settings " in r.stdout + r.stderr
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _agy_permissions(enabled: bool) -> dict | None:
+    # A session override can replace the whole permissions object. Preserve existing rules, including
+    # higher-priority asks and denials. Don't forward unrelated settings or change the user's file.
+    f = agy_settings_file()
+    try:
+        rules = json.loads(f.read_text()).get("permissions", {}) if f.exists() else {}
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(rules, dict):
+        return None
+    entries = rules.setdefault("allow" if enabled else "deny", [])
+    if not isinstance(entries, list):
+        return None
+    if "read_url(*)" not in entries:
+        entries.append("read_url(*)")
+    return rules
+
+
+def _codex_review_args(args: list, enabled: bool) -> list:
+    """codex exec rejects the interactive approval flag. Keep its policy and existing filesystem scope."""
+    out = []
+    it = iter(args)
+    for arg in it:
+        if arg in ("--ask-for-approval", "-a"):
+            value = next(it, None)
+            if value is None:
+                raise ValueError(f"Missing value for {arg}")
+            out += ["-c", "approval_policy=" + json.dumps(value)]
+        elif arg.startswith("--ask-for-approval="):
+            out += ["-c", "approval_policy=" + json.dumps(arg.split("=", 1)[1])]
+        else:
+            out.append(arg)
+    if codex_workspace_args(args) is not None:
+        out += ["-c", f"sandbox_workspace_write.network_access={json.dumps(enabled)}"]
+    return out
+
+
+@contextmanager
+def session_args(kind: str, args: list, enabled: bool | None, *, headless=False):
+    """Launch-only options. Custom settings files and agents outside the role switches stay untouched."""
+    if enabled is None:
+        yield args
+    elif kind == "codex":
+        yield _codex_review_args(args, enabled) if headless else args
+    elif (any(x == "--settings" or x.startswith("--settings=") for x in args)
+          or kind not in ("agy", "claude") or not _supports_session_settings(kind)):
+        yield args
+    elif kind == "claude":
+        # When enabled, let Claude's own rules decide. Never disable the user's filesystem sandbox.
+        settings = {"sandbox": {"network": {"strictAllowlist": True}},
+                    "permissions": {"deny": ["WebFetch", "WebSearch"]}}
+        yield args if enabled else args + ["--settings", json.dumps(settings, separators=(",", ":"))]
+    else:
+        permissions = _agy_permissions(enabled)
+        if permissions is None:
+            yield args
+            return
+        # Existing rules can contain private paths or commands. Keep them out of argv and herdr logs.
+        with tempfile.NamedTemporaryFile("w", prefix="sloop-agy-", suffix=".json") as f:
+            json.dump({"permissions": permissions}, f)
+            f.flush()
+            yield args + ["--settings", f.name]
 
 
 # Antigravity asks "Do you trust the contents of this project?" the first time it starts in a folder, and waits. Its
@@ -398,6 +499,9 @@ def _load_user_config() -> None:
     if cfg.exists():
         ns: dict = {}
         exec(compile(cfg.read_text(), str(cfg), "exec"), ns)
+        # Carry forward the old project opt-in for coders only. An explicit empty list revokes it.
+        if "CODEX_NETWORK_PROJECTS" in ns:
+            ns.setdefault("CODER_NETWORK_PROJECTS", ns["CODEX_NETWORK_PROJECTS"])
         _EXPLICIT_USER_KEYS = {k for k in ns if k.isupper() and k in _DEFAULT_SETTINGS}
         for k, v in ns.items():
             if k.isupper() and k in _DEFAULT_SETTINGS:
@@ -844,7 +948,10 @@ def editable_config(path: str = None, *, repo: Path = None) -> dict:
         "file": str(config_file()),
         "exists": config_file().exists(),
         "values": vals,
-        "codex_network": None if repo is None else {"repo": str(repo), "enabled": codex_network_enabled(repo)},
+        "network": None if repo is None else {
+            "repo": str(repo),
+            "enabled": {group: network_enabled(repo, group) for group in _NETWORK_KEYS},
+        },
         "defaults": {k: _DEFAULT_SETTINGS[k] for k in EDITABLE_KEYS},
         "model_groups": cat["groups"],
         "role_defaults": role_defaults,
@@ -1085,14 +1192,17 @@ def update_user_config(updates: dict, *, repo: Path = None) -> dict:
     if not isinstance(updates, dict) or not updates:
         raise ValueError("no settings given")
     clean = {k: _coerce_setting(k, v) for k, v in updates.items() if k in EDITABLE_KEYS}
-    if "CODEX_NETWORK_ACCESS" in updates:
-        enabled = updates["CODEX_NETWORK_ACCESS"]
-        if repo is None or not isinstance(enabled, bool):
-            raise ValueError("Codex network access needs a selected project and a boolean")
-        # Only the selected project can change. Never accept a list of grants from the app.
+    if "NETWORK_ACCESS" in updates:
+        switches = updates["NETWORK_ACCESS"]
+        if repo is None or not isinstance(switches, dict) or not switches:
+            raise ValueError("Network access needs a selected project and role switches")
         path = str(repo.resolve())
-        projects = [p for p in CODEX_NETWORK_PROJECTS if p != path]
-        clean["CODEX_NETWORK_PROJECTS"] = projects + ([path] if enabled else [])
+        for group, enabled in switches.items():
+            if group not in _NETWORK_KEYS or not isinstance(enabled, bool):
+                raise ValueError("Network access needs a known role and a boolean")
+            key = _NETWORK_KEYS[group]
+            projects = [p for p in globals()[key] if p != path]
+            clean[key] = projects + ([path] if enabled else [])
     if not clean:
         raise ValueError("no editable settings in request")
     cfg = config_file()

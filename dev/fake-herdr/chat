@@ -22,6 +22,11 @@ def opt(name):
     return args[args.index(name) + 1] if name in args else ""
 
 
+if kind in ("agy", "claude") and args == ["--help"]:
+    print("--settings <json>   Session settings")
+    sys.exit(0)
+
+
 if kind == "agy" and args == ["models"]:
     # Deliberately unsorted + includes non-Gemini models to verify Gemini-only filtering & effort ordering
     print("gemini-4-neon-high\tGemini 4 Neon (High)")

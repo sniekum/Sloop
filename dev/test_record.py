@@ -2995,10 +2995,10 @@ def codex_sandbox(H):
             try:
                 coder = H.Agent("t2.coder", "codex", "coder", "t2", "x-t2-coder", wt)
                 loop.st["agents"][coder.id] = {"name": coder.name, "kind": "codex", "role": "coder", "args": base}
-                with patch.object(cfg, "CODEX_NETWORK_PROJECTS", [str(repo.resolve())]):
+                with patch.object(cfg, "CODER_NETWORK_PROJECTS", [str(repo.resolve())]):
                     loop.start_agent(a, "p1")
                     check("permissions.sloop.network.enabled=false" in sent[-1]
-                          and not cfg.codex_network_enabled(wt), "network opt-in excludes explorers and other projects")
+                          and not cfg.network_enabled(wt, "coder"), "network opt-in excludes explorers and other projects")
                     check(loop.settings_changed(coder), "enabling network refreshes even a coder with pinned model flags")
                     loop.start_agent(coder, "p2")
                     check("permissions.sloop.network.enabled=true" in sent[-1] and not loop.settings_changed(coder),
@@ -3007,6 +3007,13 @@ def codex_sandbox(H):
                 loop.start_agent(coder, "p2")
                 check("permissions.sloop.network.enabled=false" in sent[-1] and not loop.settings_changed(coder),
                       "coder returns to offline on next launch")
+                with patch.object(cfg, "SWARM_NETWORK_PROJECTS", [str(repo.resolve())]):
+                    check(loop.settings_changed(a) and not loop.settings_changed(coder),
+                          "swarm changes affect pinned explorers independently of the coder")
+                    loop.start_agent(a, "p1")
+                    check("permissions.sloop.network.enabled=true" in sent[-1] and not loop.settings_changed(a),
+                          "swarm network access reaches the explorer launch")
+                check(loop.settings_changed(a), "revoking swarm access refreshes the explorer before another task")
             finally:
                 L.herdr = old_herdr
                 cfg._UNATTENDED_OK.clear()

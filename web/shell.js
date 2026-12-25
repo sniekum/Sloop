@@ -662,13 +662,18 @@ async function openSettings() {
     : swarmSection;
   const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k) && !SWARM_SET.has(k) && !SWARM_MODEL_KEYS.includes(k)).map(renderRow).join("");
   PHONE = ph;
-  const net = r.codex_network;
-  const networkRow = net ? `<label class="set-row">
-    <span><strong>Codex coder network access</strong>
-    <span class="hint">Allow Codex coders on every team in <b title="${esc(net.repo)}">${esc(net.repo.split("/").pop())}</b> to send data via SSH, rsync, APIs and other network connections. Saving a change restarts each coder before its next task. File permissions stay the same.</span></span>
-    <input type="checkbox" role="switch" class="switch" data-network-repo="${esc(net.repo)}"${net.enabled ? " checked" : ""}>
-  </label>` : "";
-  body.innerHTML = `<div id="phone-set">${phoneHtml(ph)}</div>` + networkRow + roleSection + otherRows;
+  const net = r.network;
+  const roles = {coder: "Coders", planner: "Planner", reviewer: "Bug and science reviewers", swarm: "Swarm explorers and synthesizers"};
+  const networkRows = net ? `<div class="set-group-head">
+    <h4>Network access · <span title="${esc(net.repo)}">${esc(net.repo.split("/").pop())}</span></h4>
+    <span class="hint">Allow outbound connections for these roles across all teams. Saving a change restarts affected agents before their next task.</span>
+    <span class="hint">Codex enforces this for workspace-write commands. Claude Code, Antigravity and custom sandboxes may still connect when off or block connections when on.</span>
+  </div>` + Object.entries(roles).map(([key, label]) =>
+    `<label class="set-row"><strong>${label}</strong>
+      <input type="checkbox" role="switch" class="switch" aria-label="${label} network access"
+        data-network-role="${key}" data-network-repo="${esc(net.repo)}"${net.enabled[key] ? " checked" : ""}>
+    </label>`).join("") : "";
+  body.innerHTML = `<div id="phone-set">${phoneHtml(ph)}</div>` + networkRows + roleSection + otherRows;
   if (ph && ph.state === "starting") phoneTimer = setTimeout(refreshPhone, 2000);
 }
 
@@ -900,11 +905,12 @@ $("#settings-form")?.addEventListener("submit", async (e) => {
     else values[k] = el.value;
   }
   busy.className = "busy"; busy.textContent = "Saving…";
-  const net = $("#settings-body [data-network-repo]");
   const payload = {values};
-  if (net && net.checked !== net.defaultChecked) {
+  for (const net of $("#settings-body").querySelectorAll("[data-network-role]")) {
+    if (net.checked === net.defaultChecked) continue;
     payload.repo = net.dataset.networkRepo;
-    values.CODEX_NETWORK_ACCESS = net.checked;
+    values.NETWORK_ACCESS ||= {};
+    values.NETWORK_ACCESS[net.dataset.networkRole] = net.checked;
   }
   const r = await post("/api/config", payload);
   if (r.ok) {

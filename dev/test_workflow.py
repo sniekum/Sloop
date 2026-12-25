@@ -57,6 +57,102 @@ def _make_loop(repo: Path, teams: int = 1, every: int = 3) -> Loop:
     return loop
 
 
+class NetworkAccessTests(unittest.TestCase):
+    def test_legacy_grant_follows_coder_only_and_can_be_revoked(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder).resolve()
+            config = repo / "settings.py"
+            config.write_text(f"CODEX_NETWORK_PROJECTS = {[str(repo)]!r}\n")
+            try:
+                with patch.object(cfg, "config_file", return_value=config):
+                    cfg._load_user_config()
+                    self.assertTrue(cfg.network_enabled(repo, "coder"))
+                    for role in ("planner", "science", "bugs", "explorer", "synthesizer"):
+                        self.assertFalse(cfg.network_enabled(repo, role))
+                    cfg.update_user_config({"NETWORK_ACCESS": {"planner": True, "reviewer": True}}, repo=repo)
+                    self.assertTrue(all(cfg.network_enabled(repo, r) for r in ("coder", "planner", "bugs", "science")))
+                    cfg.update_user_config({"NETWORK_ACCESS": {"coder": False, "swarm": True}}, repo=repo)
+                    cfg._load_user_config()
+                    self.assertFalse(cfg.network_enabled(repo, "coder"))
+                    self.assertTrue(all(cfg.network_enabled(repo, r) for r in ("explorer", "synthesizer", "planner")))
+                    self.assertFalse(cfg.network_enabled(repo.parent, "planner"))
+                    self.assertIsNone(cfg.network_enabled(repo, "reporter"))
+            finally:
+                cfg._load_user_config()
+
+    def test_session_overrides_preserve_provider_permissions(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(cfg, "_supports_session_settings", return_value=True):
+            repo = Path(folder)
+            path = repo / "settings.json"
+            original = {"allow": ["command(git)"], "deny": ["write_file(*)"], "ask": ["read_url(private.test)"]}
+            saved = json.dumps({"permissions": original, "model": "private"})
+            path.write_text(saved)
+            with patch.object(cfg, "agy_settings_file", return_value=path):
+                for enabled, policy in ((True, "allow"), (False, "deny")):
+                    with cfg.session_args("agy", ["--mode=auto"], enabled) as args:
+                        self.assertEqual(args[:2], ["--mode=auto", "--settings"])
+                        session = Path(args[-1])
+                        expected = {**original, policy: original[policy] + ["read_url(*)"]}
+                        self.assertEqual(json.loads(session.read_text()), {"permissions": expected})
+                        self.assertEqual(session.stat().st_mode & 0o077, 0)
+                    self.assertFalse(session.exists())
+                    self.assertEqual(path.read_text(), saved)
+                path.write_text("bad json")
+                with cfg.session_args("agy", [], True) as args:
+                    self.assertEqual(args, [])
+            base = ["--permission-mode", "auto"]
+            with cfg.session_args("claude", base, False) as args:
+                self.assertEqual(args[:3], base + ["--settings"])
+                settings = json.loads(args[-1])
+                self.assertEqual(settings["sandbox"], {"network": {"strictAllowlist": True}})
+                self.assertIn("WebFetch", settings["permissions"]["deny"])
+            with cfg.session_args("claude", base, True) as args:
+                self.assertEqual(args, base)
+            for kind in ("agy", "claude"):
+                custom = ["--settings", "mine.json"]
+                with cfg.session_args(kind, custom, False) as args:
+                    self.assertEqual(args, custom)
+                with cfg.session_args(kind, [], None) as args:
+                    self.assertEqual(args, [])
+
+    def test_planner_and_reviewer_launch_and_headless_policy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder).resolve()
+            loop = _make_loop(repo)
+            planner = loop.agents["planner"]
+            reviewer = loop.agent_of("t1", "science")
+            base = ["--sandbox", "workspace-write", "--ask-for-approval", "never"]
+            with patch.object(cfg, "PLANNER_NETWORK_PROJECTS", [str(repo)]), \
+                 patch.object(cfg, "_supports_session_settings", return_value=False), \
+                 patch("sloop.loop.herdr"), patch.object(loop, "_send_prompt") as send:
+                planner.kind = "claude"
+                state = loop.st["agents"][planner.id]
+                state.update(args=["--permission-mode", "auto"], started_args=[], started_codex_network=False)
+                with patch.object(cfg, "PLANNER_NETWORK_PROJECTS", []):
+                    self.assertTrue(loop.settings_changed(planner))
+                    loop.start_agent(planner, "p1")
+                    self.assertFalse(loop.settings_changed(planner))
+                self.assertTrue(loop.settings_changed(planner))
+                loop.start_agent(planner, "p1")
+                loop.prompt_and_wait(planner, "plan")
+                self.assertIn("Network access is allowed", send.call_args.args[-1])
+                self.assertFalse(loop.settings_changed(planner))
+            self.assertTrue(loop.settings_changed(planner))
+            spec = {"kind": "codex", "args": base}
+            with patch("sloop.loop.run_headless_turn") as run:
+                loop._headless_review(reviewer, spec, "review")
+                _, args, _, prompt = run.call_args.args
+                self.assertIn("sandbox_workspace_write.network_access=false", args)
+                self.assertIn('approval_policy="never"', args)
+                self.assertNotIn("--ask-for-approval", args)
+                self.assertIn("Use local resources only", prompt)
+                with patch.object(cfg, "REVIEWER_NETWORK_PROJECTS", [str(repo)]):
+                    loop._headless_review(reviewer, spec, "fix")
+                    self.assertIn("sandbox_workspace_write.network_access=true", run.call_args.args[1])
+                    self.assertIn("Network access is allowed", run.call_args.args[-1])
+            self.assertEqual(spec["args"], ["--sandbox", "workspace-write", "--ask-for-approval", "never"])
+
+
 class WorkflowProtocolTests(unittest.TestCase):
     def test_protocol_and_cards_delegate_questions_and_multi_trial_steps(self):
         with tempfile.TemporaryDirectory() as tmp:

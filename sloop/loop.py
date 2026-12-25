@@ -418,39 +418,45 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         args = list(ast["args"]) if ast.get("args") is not None else self.role_args(a.role)
         extra = cfg.unattended_args(a.kind)  # e.g. no update prompt; not part of started_args (settings_changed)
         launch = args + (extra if extra and extra[-1] not in args else [])
-        network = False
+        network = None
         if self.in_project(a.cwd):  # the project or a worktree Sloop made in it: don't stop to ask whether to trust it
             cfg.trust_folder(a.kind, a.cwd)
-            if a.kind == "codex":  # and let Codex commit and use the run queue from its sandbox
-                network = a.role == "coder" and cfg.codex_network_enabled(self.repo)
-                launch = cfg.codex_sandbox_args(launch, a.cwd, self.repo, network=network)
-        cmd = ["agent", "start", a.name, "--kind", a.kind, "--pane", pane, "--timeout", "120000"]
-        if launch:
-            cmd += ["--", *launch]
-        try:
-            herdr(*cmd)
-        except HerdrError:
-            if not self.agent_alive(a):
-                raise
+            network = cfg.network_enabled(self.repo, a.role)
+            if a.kind == "codex":
+                launch = cfg.codex_sandbox_args(launch, a.cwd, self.repo, network=bool(network))
+        with cfg.session_args(a.kind, launch, network) as flags:
+            cmd = ["agent", "start", a.name, "--kind", a.kind, "--pane", pane, "--timeout", "120000"]
+            if flags:
+                cmd += ["--", *flags]
+            try:
+                herdr(*cmd)
+            except HerdrError:
+                if not self.agent_alive(a):
+                    raise
         with self.lock:
             self.st["agents"][a.id].update(pane=pane, fresh=True, compact=False, turns=0,
                                            turns_since_reset=0, turns_since_compact=0,
                                            compact_status=None, compact_cooldown=0, compact_kind=a.kind,
-                                           started_args=list(args), started_codex_network=network)
+                                           started_args=list(args), started_network=network)
+            self.st["agents"][a.id].pop("started_codex_network", None)
             self.st["agents"][a.id].pop("compact_explicit", None)
             self.save()
         self.ev(f"started {a.label} ({a.kind}) as '{a.name}'")
 
     def settings_changed(self, a: Agent) -> str:
         """What Settings now give this agent's role that it wasn't started with (another CLI, model, effort
-        or network permissions), or ''. Planner and team roles only; the reporter has its own check (ensure_reporter)."""
+        or network permissions), or ''. Swarm agents pin their models but follow network changes.
+        The reporter has its own check (ensure_reporter)."""
+        ast = self.st["agents"].get(a.id) or {}
+        network = cfg.network_enabled(self.repo, a.role)
+        # Only Codex had launch restrictions before role settings. Refresh older Claude/Antigravity
+        # sessions on their next task so they also receive the default-off session rules.
+        previous = ast.get("started_codex_network", False) if a.kind == "codex" else None
+        started = ast.get("started_network", previous if "started_args" in ast else False)
+        if network is not None and started != network and self.in_project(a.cwd):
+            return "new network permissions"
         if a.role != "planner" and a.role not in cfg.TEAM_ROLES:
             return ""
-        ast = self.st["agents"].get(a.id) or {}
-        if (a.role == "coder" and a.kind == "codex"
-                and ast.get("started_codex_network", False) != cfg.codex_network_enabled(self.repo)
-                and self.in_project(a.cwd) and cfg.codex_workspace_args(self.running_args(a)) is not None):
-            return "new Codex network permissions"
         if ast.get("args") is not None:  # flags pinned for this agent, not taken from Settings
             return ""
         spec = self.role_spec(a.role)
@@ -830,7 +836,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 self._check_deck_cancel()
                 self.deck_target = a
         try:
-            self._send_prompt(a, text)
+            self._send_prompt(a, cfg.network_prompt(text, cfg.network_enabled(self.repo, a.role)))
         finally:
             if reporting:
                 with self.lock:
@@ -895,6 +901,12 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         except HerdrError as e:
             self.ev(f"couldn't compact {a.label}'s context ({e.code or e})")
             return False
+
+    def _headless_review(self, a: Agent, spec: dict, prompt: str):
+        kind = spec.get("kind") or a.kind
+        enabled = cfg.network_enabled(self.repo, a.role)
+        with cfg.session_args(kind, list(spec.get("args") or []), enabled, headless=True) as args:
+            return run_headless_turn(kind, args, a.cwd, cfg.network_prompt(prompt, enabled))
 
     def turn(self, a: Agent, card: Path, make_card, check, fix_msg: str, label: str, default=None, keep=False,
              headless: bool = False, resume_out: Path = None):
@@ -1051,17 +1063,16 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 if headless:
                     hspec = self.role_spec(a.role)
                     hkind = hspec.get("kind") or a.kind
-                    hargs = list(hspec.get("args") or [])
                     if hkind != a.kind:
                         a.kind = hkind
                         with self.lock:
                             ast["kind"] = hkind
                             self.save()
-                    rc, diag_tail, _ = run_headless_turn(hkind, hargs, a.cwd, prompt)
+                    rc, diag_tail, _ = self._headless_review(a, hspec, prompt)
                     r = check()
                     if r is None and fix_msg and rc == 0:
                         self.ev(f"{a.label}: output missing or malformed; asking it to fix it")
-                        rc, diag_tail, _ = run_headless_turn(hkind, hargs, a.cwd, fix_msg)
+                        rc, diag_tail, _ = self._headless_review(a, hspec, fix_msg)
                         r = check()
                 else:
                     self.prompt_and_wait(a, prompt)
@@ -1376,7 +1387,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 with a.lock:
                     a.set("deciding without questions")
                     try:
-                        run_headless_turn(spec.get("kind") or a.kind, list(spec.get("args") or []), a.cwd, prompt)
+                        self._headless_review(a, spec, prompt)
                     finally:
                         a.set("idle")
             else:
