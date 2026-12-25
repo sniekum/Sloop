@@ -517,7 +517,7 @@ class RecordMixin:
 
     def check_proposal(self, a: Agent, k: int, since: float) -> None:
         f = self.p.cp(k) / "milestones-proposed.md"
-        if not self.record_on() or not f.exists() or mtime(f) < since - 1:
+        if self.p.no_ask or not self.record_on() or not f.exists() or mtime(f) < since - 1:
             return
         if any(p.get("checkpoint") == k for p in self.st.get("proposals", [])):
             return
@@ -538,6 +538,8 @@ class RecordMixin:
         ) if why.strip() else {}
         plain_why = rw["text"][:3000] if rw.get("rewritten") else ""
         with self.lock:
+            if self.p.no_ask:
+                return
             self.st["proposal_seq"] = self.st.get("proposal_seq", 0) + 1
             pid = f"mp{self.st['proposal_seq']}"
             prop = {"id": pid, "checkpoint": k, "status": "pending",

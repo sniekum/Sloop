@@ -56,7 +56,7 @@ from .herdr import (
     herdr_check,
     run_headless_turn,
 )
-from .prompts import load_rules, marker_options, protocol_text, rules_dir, rules_signature
+from .prompts import NO_ASK, NO_ASK_GUIDANCE, NoAskBlocked, load_rules, marker_options, protocol_text, rules_dir, rules_signature
 from .record import (
     capabilities_diff,
     capabilities_problem,
@@ -161,7 +161,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.agents: dict = {}
         self.server = None
         self.holds: dict = {}               # agent id -> hold expiry (0 = until released): the human is typing to it
-        self.rules, self.rules_sig = load_rules(), (rules_signature(), self.record_on())
+        self.rules_sig = (rules_signature(), self.record_on(), self.p.no_ask)
+        self.rules = load_rules(no_ask=self.rules_sig[-1])
         self.sock_ino = None
         self.starting = False
         self.st.setdefault("review_errors", [])
@@ -349,13 +350,13 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
     def refresh_rules(self) -> None:
         """Pick up edits to rules/*.md, or a project record appearing: rewrite PROTOCOL.md; header() tells each agent to
         re-read it."""
-        sig = (rules_signature(), self.record_on())
+        sig = (rules_signature(), self.record_on(), self.p.no_ask)
         if sig == self.rules_sig:
             return
         with self.lock:
             if sig == self.rules_sig:
                 return
-            self.rules, self.rules_sig = load_rules(), sig
+            self.rules, self.rules_sig = load_rules(no_ask=sig[-1]), sig
             if self.write_protocol():
                 self.ev("the agents' rules changed; each agent re-reads them with its next task")
 
@@ -989,6 +990,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             if resume_out is not None:
                 label = f"resuming {label}"
                 prompt = self.step_resume_prompt(a, card, resume_out)
+                if self.p.no_ask:
+                    prompt = NO_ASK_GUIDANCE + "\n" + prompt
+                elif NO_ASK_GUIDANCE in read_text(card):
+                    prompt = "No-ask is now off. Follow the current protocol for questions.\n" + prompt
                 r = check()  # a late report can arrive during the checkout scan
                 if r is not None:
                     return r, False
@@ -1092,7 +1097,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
     def marker_turn(self, a: Agent, card: Path, make_card, out: Path, key: str, default: str, label: str,
                     fail_closed: bool = False, headless: bool = False, resume: bool = False):
         fix = (f"Your file `{self.R(a, out)}` is missing, or its last line isn't a valid marker. Write or fix it as "
-               f"your task card `{self.R(a, card)}` says. Its last line must be exactly one of: {marker_options(key)}")
+               f"your task card `{self.R(a, card)}` says. Its last line must be exactly one of: {marker_options(key, self.p.no_ask)}")
         (v, det), bad = self.turn(a, card, make_card, lambda: read_marker(out, key), fix, label,
                                   (default, ""), headless=headless, resume_out=out if resume else None)
         if bad:
@@ -1233,16 +1238,19 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
 
     # ── the human: questions ──
     def wait_for_human(self, a: Agent, reason: str, out: Path, key):
-        """Show a question to the human and wait. Returns the reply text, or None if the agent's file was
-        resolved directly (the human talked to the agent in its pane)."""
+        """Return an actual reply, None for a terminal resolution, or NO_ASK for agent judgment."""
+        if self.p.no_ask:
+            return NO_ASK
         report = read_text(out).strip()
         question = (strip_markers(section(report, "Question for the human")) or reason)[:8000]
         rw = rewrite_request_plain(
             self.repo, question, kind="question", about=self.request_about(a, out),
-            is_stopped=lambda: self.stop_req.is_set() or self.exiting.is_set(),
+            is_stopped=lambda: self.stop_req.is_set() or self.exiting.is_set() or self.p.no_ask,
         )
         plain_q = rw["text"][:8000] if rw.get("rewritten") else ""
         with self.lock:
+            if self.p.no_ask:  # switched on while the plain-language rewrite was running
+                return NO_ASK
             self.st["q_seq"] += 1
             qid = f"q{self.st['q_seq']}"
             entry = {"id": qid, "agent": a.label, "reason": reason, "question": question,
@@ -1277,6 +1285,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     if m and m[0] != "NEEDS_HUMAN" and mtime(out) > flagged + 1:
                         self.ev(f"{qid} resolved directly with {a.label}")
                         return None
+                if self.p.no_ask:
+                    self.feed_add({"kind": "question_returned", "id": qid, "agent": a.label,
+                                   "thread": entry["thread"]})
+                    self.ev(f"{qid}: No-ask enabled. Returning the decision to {a.label}.")
+                    return NO_ASK
         finally:
             a.set("idle")
             with self.lock:
@@ -1340,9 +1353,43 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                                    "by": "human", "t": time.time(), "eid": secrets.token_hex(6)}])
         return f"Sent to {q['agent']} ({q['id']})."
 
+    def decide_without_asking(self, a: Agent, card: Path, out: Path, key: str):
+        """Require a genuine revised report. A policy switch is never an answer or a verdict."""
+        self.ev(f"No-ask: {a.label} is deciding how to proceed.")
+        for _ in range(2):
+            if self.stop_req.is_set():
+                raise StopLoop("stop requested during No-ask decision")
+            prompt = (f"{NO_ASK_GUIDANCE}\nThis overrides any invitation to ask in the original task. "
+                      f"Read `{self.R(a, card)}` and your existing report `{self.R(a, out)}`. "
+                      "Continue from the work already done. Do not repeat launches or completed actions. "
+                      f"Remove the question and rewrite `{self.R(a, out)}`. Its last line must be one of: "
+                      f"{marker_options(key, no_ask=True)}")
+            sent = time.time()
+            if cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES:
+                spec = self.role_spec(a.role)
+                with a.lock:
+                    a.set("deciding without questions")
+                    try:
+                        run_headless_turn(spec.get("kind") or a.kind, list(spec.get("args") or []), a.cwd, prompt)
+                    finally:
+                        a.set("idle")
+            else:
+                self.followup(a, prompt)
+            marker = read_marker(out, key, since=sent)
+            if marker and marker[0] != "NEEDS_HUMAN":
+                self.scan_orders(out, a)
+                return marker
+            if marker and not self.p.no_ask:
+                return marker
+        raise NoAskBlocked(f"{a.label} could not produce a valid {key} report in No-ask mode. "
+                           "Check the report or turn No-ask off before resuming.")
+
     def resolve_human(self, a: Agent, card: Path, out: Path, key: str, value: str, detail: str, default: str):
         while value == "NEEDS_HUMAN":
             reply = self.wait_for_human(a, detail or f"see {rel(out, self.repo)}", out, key)
+            if reply is NO_ASK:
+                value, detail = self.decide_without_asking(a, card, out, key)
+                continue
             if reply is None:
                 if a.role == "planner" and _SWARM_TERM_RE.search(f"{detail}\n{read_text(out)}"):
                     self.grant_swarm_auth("terminal", detail=detail)
@@ -2192,6 +2239,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     and not any(self.team(tid).get("step") for tid in self.active_teams())):
                 try:
                     self.run_checkpoint()
+                except NoAskBlocked as e:
+                    with self.lock:
+                        self.st["paused"] = True
+                        self.save()
+                    self.alert(f"Checkpoint paused. {e}")
                 except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as e:
                     cl = self.st.get("code_cleanup") or {}
                     if cl.get("mode") != "refactor":

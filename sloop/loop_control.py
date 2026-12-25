@@ -409,7 +409,7 @@ class ControlMixin:
                 + cleanup_err
             )
             return {
-                "repo": str(self.repo), "run": st["run_id"], "phase": st.get("phase"),
+                "repo": str(self.repo), "run": st["run_id"], "phase": st.get("phase"), "no_ask": self.p.no_ask,
                 "paused": bool(st.get("paused")), "stopping": self.stop_req.is_set(), "starting": self.starting,
                 "plan": f"P{st.get('plan_no', 0):03d}",
                 "last_checkpoint": f"c{last['id']:02d}" if last else None,
@@ -548,6 +548,12 @@ class ControlMixin:
                 yield ok(f"{a.label} is back with the loop.")
             elif cmd == "brief":
                 yield ok(self.brief())
+            elif cmd == "no-ask":
+                with self.lock:
+                    msg = self.p.set_no_ask(args)
+                    self.refresh_rules()
+                self.ev(msg)
+                yield ok(msg)
             elif cmd in ("pause", "resume", "toggle"):
                 new = {"pause": True, "resume": False}.get(cmd, not self.st.get("paused"))
                 with self.lock:

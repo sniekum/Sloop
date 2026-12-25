@@ -4,7 +4,7 @@ These files are the judgment part of the agents' rulebook: how they write for yo
 
 - Each file becomes a section of `PROTOCOL.md`, the rulebook every agent reads (it's regenerated in each project's `.herdr-loop/`).
 - **Changes apply from each agent's next task.** The loop notices the edit, rewrites `PROTOCOL.md`, and tells each agent to re-read it.
-- Text inside `<!-- ... -->` is a note for you; the agents never see it.
+- HTML comments are omitted from the rulebook. Wrap instructions that only apply when agents can ask questions in `<!-- when-asking -->` and `<!-- /when-asking -->`. Sloop removes the enclosed text while No-ask is on.
 - In `writing.md`, the quoted line at the top is the short reminder added to every task that asks an agent to write something for you.
 - For one project only, use that project's `.herdr-loop/NOTES.md` instead (or tell the planner "from now on, ..."). Notes override these rules where the two conflict.
 - The mechanics the loop depends on (marker lines, file formats, report sections) stay in `sloop/`.

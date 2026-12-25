@@ -275,6 +275,13 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_selector("#start .onboard-step", timeout=20000)
         pg.wait_for_timeout(500)
         pg.screenshot(path=str(out / "start.png"))
+        pg.click("#no-ask")
+        pg.wait_for_function("() => ST.setup?.no_ask && !document.querySelector('#no-ask').disabled")
+        check((fresh / ".herdr-loop" / "no-ask").exists() and not (toy / ".herdr-loop" / "no-ask").exists(),
+              "No-ask can be enabled before a run, only for the selected project")
+        pg.click("#no-ask")
+        pg.wait_for_function("() => ST.setup?.no_ask === false && !document.querySelector('#no-ask').disabled")
+        check(not (fresh / ".herdr-loop" / "no-ask").exists(), "the header switch restores normal questions")
         check(pg.locator("#start [data-resetup='setup']").count() == 1
               and pg.locator("#start [data-resetup='import']").count() == 1
               and pg.locator("#start [data-gosetup]").count() == 0

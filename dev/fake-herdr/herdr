@@ -671,6 +671,11 @@ if m:
     key = re.search(r"one of: (\w+):", text).group(1)
     write(m.group(1), f"fixed\n{key}: {DEFAULT[key]}\n"); logcall({"event": "fix", "who": who}); out(agent())
 m = re.search(r"rewrite `([^`]+)`", text)
+if m and "No-ask mode is on" in text:
+    key = re.search(r"one of: (\w+):", text).group(1)
+    write(m.group(1), f"Decided within scope.\n{key}: {DEFAULT[key]}\n")
+    logcall({"event": "self_decision", "who": who, "key": key})
+    out(agent())
 if m and "answered your question" in text:
     key = re.search(r"one of: (\w+):", text).group(1)
     if who == "planner" and key == "PLAN" and "approve swarm" in text.lower():

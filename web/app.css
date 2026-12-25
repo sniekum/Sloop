@@ -69,6 +69,8 @@ h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
 .state.stopped{color:var(--soft)}
 .sub{color:var(--soft);font-size:13px}
 .controls{display:flex;gap:8px;align-items:center}
+.no-ask{display:flex;align-items:center;gap:6px;white-space:nowrap;font-weight:600;cursor:pointer}
+.no-ask:has(:disabled){color:var(--muted);cursor:default}
 .menu{position:relative}
 .menu summary{list-style:none;border:1px solid var(--rule);border-radius:6px;padding:6px 12px;cursor:pointer;background:var(--sheet)}
 .menu summary::-webkit-details-marker{display:none}

@@ -40,6 +40,7 @@ Or from a terminal:
     python3 herdr_loop.py run [--prompt "..."] [--yes] [--fresh]     start or resume in this repo
     <plain text>         answers a waiting question if there is one, otherwise goes to the planner
     @<agent> <text>      talk to one agent, e.g. @t2-coder why did you switch optimizers?
+    /no-ask on|off
     /status /brief /pause /resume /stop [now] /checkpoint [reason] /orders /cancel O2
     /restart <agent> /respawn <agent> /wake <team> /rollback cNN /log /help
   From another terminal:  python3 herdr_loop.py say "..." | msg <agent> "..." | status | pause | ...
@@ -53,6 +54,7 @@ Settings: herdr_loop_config.py next to herdr_loop.py overrides defaults (start f
 HELP_TEXT = """Plain text: answers the waiting question if there is one, otherwise goes to the planner
             (e.g. "stop once the new model beats the baseline", "what is team 2 doing?")
 #q3 <text>  answer a specific question        @<agent> <text>  talk to one agent (e.g. @t2-science ...)
+/no-ask on|off  let agents resolve questions themselves within existing permissions
 /status /brief /pause /resume /stop [now] /checkpoint [reason] /orders /cancel O2
 /tell <agent|group> <msg> /note <text> /restart <agent> /respawn <agent> /wake [team] /rollback cNN --yes /log [n]
 /review_retry re1  /review_respawn re1  /review_skip re1   resolve a failed review outage
@@ -109,7 +111,7 @@ def archive_previous(p: Paths) -> list:
             pass
         dest = p.archive / f"run-{old}"
         dest.mkdir(exist_ok=True)
-        keep = {"NOTES.md", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "slides", "storage.json", "storage-config.json",
+        keep = {"NOTES.md", "no-ask", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "slides", "storage.json", "storage-config.json",
                 "glossary.json", p.results.name if p.results.parent == p.root else ""}
         for f in list(p.root.iterdir()):
             if f.name not in keep:
@@ -376,6 +378,8 @@ def format_status(s: dict, plain: bool = False) -> str:
              else "RUNNING")
     out = [f"herdr loop · {Path(s['repo']).name} · run {s['run']} · {state}",
            f"plan {s['plan']} · last checkpoint {s['last_checkpoint'] or '-'} · checkpoints every {s['every']} steps"]
+    if s.get("no_ask"):
+        out.append("No-ask is on. Use /no-ask off to allow questions again.")
     if s["checkpoint"]:
         out.append(f"checkpoint c{s['checkpoint']['id']:02d} ({s['checkpoint']['stage']}): {s['checkpoint']['reason']}")
     pa, pm = s["planner"]
@@ -534,7 +538,7 @@ def main() -> int:
     if cmd.startswith("@"):
         return cmd_client("msg", [cmd[1:]] + argv[1:])
     aliases = {"reply": "say", "ask": "msg", "toggle-pause": "toggle"}
-    if cmd in {"status", "brief", "say", "msg", "pause", "resume", "toggle", "stop", "checkpoint", "orders",
+    if cmd in {"status", "brief", "say", "msg", "no-ask", "pause", "resume", "toggle", "stop", "checkpoint", "orders",
                "cancel", "restart", "respawn", "review_retry", "review_respawn", "review_skip",
                "wake", "rollback", "log", "tell", "note", "proposals", "approve",
                "reject"} | set(aliases):

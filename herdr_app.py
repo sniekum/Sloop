@@ -453,7 +453,7 @@ def project_summary(repo: Path) -> dict:
 
 
 def setup_info(repo: Path) -> dict:
-    d = {"path": str(repo), "name": repo.name, "exists": repo.is_dir(), "git": False, "branch": None,
+    d = {"no_ask": H.Paths(repo).no_ask, "path": str(repo), "name": repo.name, "exists": repo.is_dir(), "git": False, "branch": None,
          "dirty": False, "goal_files": [], "run": None, "agents": [],
          "defaults": {"checkpoint_every": H.CHECKPOINT_EVERY,
                       "name": re.sub(r"[^a-z0-9]+", "-", repo.name.lower()).strip("-")[:20] or "loop"},
@@ -1596,6 +1596,8 @@ def make_handler(conf: dict):
                     return self._json(storage_post(repo, body))
                 if path == "/api/cmd":
                     cmd, args = str(body.get("cmd", "")), [str(a) for a in body.get("args", [])]
+                    if cmd == "no-ask" and not live_info(repo):
+                        return self._json({"ok": True, "msg": H.Paths(repo).set_no_ask(args)})
                     sock = loop_sock(repo)
                     if cmd in ("say", "msg", "followup"):
                         return self._json({"ok": True, "job": run_job(sock, cmd, args)})

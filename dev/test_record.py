@@ -3852,6 +3852,26 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
           "the coder's task card names its milestone and the Record section")
 
 
+def run_no_ask(tmp: Path, code: Path, py: str) -> None:
+    print("turning on No-ask while an agent is waiting", flush=True)
+    rules = {"t1-coder:1": "NEEDS_HUMAN: Which metric?", "t1-science:1": "NEEDS_HUMAN: Is this adequate?",
+             "t1-coder:2": "NEEDS_HUMAN: Which control?", "planner:c1": "NEEDS_HUMAN: Which direction?"}
+    r = Run(tmp, code, "na", py, rules, record=False)
+    r.start()
+    try:
+        check(r.wait(r"needs you \(q1\)", 60), "asking is allowed by default")
+        check(r.send("no-ask", "on").get("ok") and r.state().get("no_ask"), "the live switch enables No-ask")
+        check(r.wait("c01 done", 60), "the open question returns to the coder and a checkpoint finishes unaided")
+        calls = {ev["key"] for ev in r.calls() if ev.get("event") == "self_decision"}
+        check({"STATUS", "VERDICT", "PLAN"} <= calls, f"coder, reviewer and planner decide independently ({calls})")
+        events = jsonl(r.proj / ".herdr-loop" / "feed.jsonl")
+        check([e["kind"] for e in events if e["kind"] in ("question", "answer", "question_returned")]
+              == ["question", "question_returned"], "no extra questions or invented answers enter the feed")
+        check("No-ask is off" in r.cli("no-ask", "off") and not r.state()["no_ask"], "CLI restores asking")
+    finally:
+        r.stop()
+
+
 def run_without_record(tmp: Path, code: Path, py: str) -> None:
     print("run without a project record", flush=True)
     rules = {"t1-coder:1": "CLAIM_NEW: M1: x: record lines are ignored here", "planner:c1": "PLAN:baseline,ablation",
@@ -4323,6 +4343,7 @@ def main() -> int:
     try:
         code = setup_code(tmp)
         unit(code)
+        run_no_ask(tmp, code, args.python)
         run_with_record(tmp, code, args.python)
         run_without_record(tmp, code, args.python)
         run_reliability_and_worktree(tmp, code, args.python)

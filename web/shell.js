@@ -94,6 +94,11 @@ function renderHeader() {
   // a team an error stopped
   const s = ST.running ? ST.state : null, u = ST.setup || {};
   $("#sub").textContent = s && s.starting ? "Setting up agents…" : "";
+  const noAsk = $("#no-ask"), mode = (s || u).no_ask;
+  if (!noAsk.dataset.saving) noAsk.checked = !!mode;
+  noAsk.disabled = !!noAsk.dataset.saving || u.old_loop || (!s && (!u.exists || u.starting)) || typeof mode !== "boolean";
+  noAsk.parentElement.title = s && mode == null ? "Stop and resume the loop to use No-ask." :
+    "All teams decide within existing permissions, including open questions. Stays on for this project until switched off.";
   $("#pause").disabled = !s || !!s.paused;
   $("#resume").disabled = s ? !(s.paused || (s.teams || []).some(t => t.error)) : !(u.run && u.run.phase !== "done" && !u.starting && !u.old_loop);
   for (const m of [$("#schedmenu"), $("#stopmenu")]) {
@@ -192,6 +197,21 @@ document.addEventListener("click", async (e) => {
   if (d.rollback && await ask({title: `Roll back to ${d.rollback}?`, body: "<p>Everything returns to that checkpoint. Work after it is kept under git tags, and the planner re-plans.</p>", ok: "Roll back", danger: true})) {
     const r = await runCmd("rollback", [d.rollback]); await tell(r.ok ? "Rolling back" : "Couldn't roll back", `<p>${esc(r.msg)}</p>`); }
 });
+$("#no-ask").onchange = async ({target}) => {
+  const repo = SEL, on = target.checked;
+  target.dataset.saving = "1";
+  target.disabled = true;
+  try {
+    const r = await runCmd("no-ask", [on ? "on" : "off"]);
+    if (repo === SEL) {
+      if (!r.ok) target.checked = !on;
+      toast(r.msg || "Couldn’t change No-ask.");
+    }
+  } finally {
+    delete target.dataset.saving;
+    await refreshProject();
+  }
+};
 $("#pause").onclick = () => runCmd("pause");
 $("#resume").onclick = async () => {   // a paused run carries on; a stopped one starts again, as Command Center's Resume run
   if (ST && ST.running) return runCmd("resume");

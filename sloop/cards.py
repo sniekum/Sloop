@@ -12,7 +12,7 @@ from .history import must_fix_items as _must_fix_items
 from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
 from .heavy_lock import machine_specs_summary
-from .prompts import marker_lines, rules_dir
+from .prompts import NO_ASK_GUIDANCE, marker_lines, rules_dir
 from .record import placed_claims
 from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
@@ -233,6 +233,8 @@ class CardsMixin:
                  f"_Task card from herdr_loop.py, {time.strftime('%Y-%m-%d %H:%M')}. You are the "
                  f"**{cfg.ROLE_TITLE[a.role]}**" + (f" of team {a.team}" if a.team else "") + " in an automated "
                  "research loop._", ""]
+        if self.p.no_ask:
+            lines += [NO_ASK_GUIDANCE, ""]
         notes_path = ld / "NOTES.md"
         notes_m = mtime(self.p.notes)
         notes_text = read_text(notes_path).strip() if notes_path.exists() else ""
@@ -286,8 +288,8 @@ class CardsMixin:
         return lines
 
     def write_block(self, a: Agent, out: Path, key: str, parts: list) -> list:
-        return (["## Write", f"- `{self.R(a, out)}`" + (", with:" if parts else ".")] + [f"  - {p}" for p in parts]
-                + ["  Its LAST line must be exactly one of:"] + marker_lines(key)
+        return (["## Write", f"- `{self.R(a, out)}`" + (", with:" if parts else ".")] + [f"  - {p}" for p in parts if p]
+                + ["  Its LAST line must be exactly one of:"] + marker_lines(key, self.p.no_ask)
                 + ["", "Then stop and wait for your next task card."])
 
     def directive_label(self, tid: str) -> str:
@@ -427,8 +429,10 @@ class CardsMixin:
                 "- First check whether the job has already completed or is still running.",
                 "- Inspect the MUST FIX objections below. You may justify continuing, fix a safe non-disruptive issue, "
                 "or cancel an invalid job within your existing authority.",
-                "- Before cancelling, verify ownership, scope, and actual job state (ask the human via `NEEDS_HUMAN` if "
-                "uncertain — a wait monitor alone conveys no cancellation rights). Confirm termination and preserve "
+                "- Before cancelling, verify ownership, scope, and actual job state. "
+                + ("If uncertain, leave the job alone. " if self.p.no_ask else
+                   "Ask the human via `NEEDS_HUMAN` if uncertain. ")
+                + "A wait monitor alone conveys no cancellation rights. Confirm termination and preserve "
                 "logs/evidence before clearing the wait; any replacement requires its own authorization.",
                 "- If the existing job stays valid and running, end with `STATUS: WAITING` and the **same** `WAIT_FOR:` "
                 "line (Sloop preserves the original timeout and will not re-wake for these handled objections).",
@@ -490,13 +494,13 @@ class CardsMixin:
             "when closing a directive, approaching a context reset, or hitting a significant dead end: a brief "
             "free-form `## Handoff` (open question, decisive evidence & paths, failed approaches, next test, live job IDs)",
             *self.record_part(),
-            ("rare — only for hard external blockers (missing credentials/data/permissions) or truly destructive/irreversible "
+            *([] if self.p.no_ask else [("rare — only for hard external blockers (missing credentials/data/permissions) or truly destructive/irreversible "
              "actions; otherwise make your best call (or escalate to the planner) and continue: `## Question for the human` "
              if getattr(cfg, "AUTONOMY_MODE", "high") == "high" else
              "only if you critically need the human: `## Question for the human` ")
             + "(What happened, The Crux, numbered Options with "
             "Upside / Pre-mortem Risk / Cost / Reversibility, Where the team stands, Recommendation + 'Choose another "
-            "option if…'), and end with NEEDS_HUMAN",
+            "option if…'), and end with NEEDS_HUMAN"]),
             "WAITING needs a `WAIT_FOR: file <path>` line just above the STATUS line (and optional `WAIT_LOG: <path>`)"
             + (" (or `WAIT_FOR: cmd <command>`)" if cfg.ALLOW_WAIT_COMMANDS else "")])
         return "\n".join(L) + "\n"
@@ -672,7 +676,7 @@ class CardsMixin:
                  "instead of asking `PLAN: NEEDS_HUMAN`. Resolve coder–reviewer disagreements directly. Check in with the human "
                  "only once a significant line of inquiry closes or deadlocks and broad strategic decisions or re-scoping are "
                  "needed, or for truly costly/irreversible commitments or human-only blockers."]
-                if getattr(cfg, "AUTONOMY_MODE", "high") == "high" else []),
+                if not self.p.no_ask and getattr(cfg, "AUTONOMY_MODE", "high") == "high" else []),
               "- **Delegate questions, not checklists:** frame each workstream around a scientific question, competing "
               "explanations, permitted data/compute, and what observation distinguishes them — giving the coder "
               "discretion over the route while keeping frozen protocols, acceptance criteria, and boundaries explicit.",
@@ -687,7 +691,7 @@ class CardsMixin:
                  + " launch remaining, from " + str((self.st.get("swarm_auth") or {}).get("source") or "human")
                  + "):** The human has already approved launching a swarm"
                  + (f" ({(self.st.get('swarm_auth') or {}).get('detail')})" if (self.st.get("swarm_auth") or {}).get("detail") else "")
-                 + ". You do NOT need to ask `PLAN: NEEDS_HUMAN` again — add a `### Swarm` subsection (`Explorers:`, "
+                 + ". Add a `### Swarm` subsection (`Explorers:`, "
                  "`Eval:`, `Held-out:`, `Local heavy max:`) under the target workstream in `PLAN.md` at this checkpoint, "
                  "or after prerequisite prep at a later checkpoint (approval stays active until a swarm launches)."]
                 if (getattr(self, "swarm_auth_remaining", lambda: 0)() > 0 and self.can_parallel()) else
@@ -700,7 +704,7 @@ class CardsMixin:
                  "and `Local heavy max:` (`1`..`K` or `unlimited`, sized for the local machine specs above and the job's "
                  "GPU/RAM footprint; defaults safely to `1`). Leave approaches open for independent brainstorming. Only list "
                  "methods explicitly required by the human (`- s1: <name> — <charter>`)."]
-                if (cfg.SWARM_ALLOW_SUGGESTIONS and self.can_parallel()) else []), ""]
+                if (not self.p.no_ask and cfg.SWARM_ALLOW_SUGGESTIONS and self.can_parallel()) else []), ""]
         if k == 0 and rec and pw.get("needs_backfill"):
             L += ["### Backfill existing repository progress (starting checkpoint)",
                   "This folder already contains prior work. Make sure Sloop's structured views start accurate:",
@@ -738,7 +742,10 @@ class CardsMixin:
                                                                     if rec else "."),
               "3. Write your report (below)." + (" If a milestone's status changed, add a MILESTONE_STATUS line for it."
                                                   if rec else ""), ""]
-        if rec:
+        if rec and self.p.no_ask:
+            L += ["Stay within approved milestones. Note potential changes in the digest for later. "
+                  "Do not submit a milestone proposal.", ""]
+        elif rec:
             L += [f"If the milestones themselves should change (a new one, a split, different \"done when\" criteria, "
                   f"one to drop), don't edit `{cfg.RECORD_DIR}/MILESTONES.md`. Write the complete proposed file to "
                   f"`{self.R(a, self.p.cp(k) / 'milestones-proposed.md')}` and explain the change and your reasons in a "
@@ -756,7 +763,7 @@ class CardsMixin:
                   "or validation status changed; " if self.p.capabilities.exists() else "")
                + "FINDING_SET, FINDING_WHY, FINDING_CLAIMS and FINDING_DROP lines so that every live claim sits under "
                "a finding that still says what the project has learned; and any claims you propose or retract",
-               "`## Milestone proposal`: only if you propose new milestones"]
+               None if self.p.no_ask else "`## Milestone proposal`: only if you propose new milestones"]
               if rec else [])])
         return "\n".join([x for x in L if x is not None]) + "\n"
 
@@ -794,7 +801,8 @@ class CardsMixin:
             f"2. Write a short note in `{self.R(a, out)}` with `## For the human` explaining what team {tid} is "
             "taking on next (or why it should wait for the full checkpoint).",
             "3. End the report with `PLAN: CONTINUE` (if you wrote a new directive) or leave the directive file empty "
-            "if it should wait for a global checkpoint (only use `PLAN: NEEDS_HUMAN: <reason>` for a hard external blocker).",
+            "if it should wait for a global checkpoint."
+            + ("" if self.p.no_ask else " Only use `PLAN: NEEDS_HUMAN: <reason>` for a hard external blocker."),
             "",
             "Then stop and wait for your next task card.",
         ]
@@ -1077,7 +1085,8 @@ class CardsMixin:
             "modes. Favor discriminating predictions. Popularity and number of similar ideas carry no weight.",
             "Pick at most one proposal per group. Put required proposals first in their listed order. "
             "Their text becomes the implementation assignment. If too few viable families remain or requirements "
-            "conflict, ask via `PLAN: NEEDS_HUMAN`. Never relabel duplicates to fill slots.",
+            "conflict, " + ("document the conflict and leave impossible slots unfilled." if self.p.no_ask
+                            else "ask via `PLAN: NEEDS_HUMAN`.") + " Never relabel duplicates to fill slots.",
             "Avoid previously tried mechanisms except for required refinements. "
             "Sloop writes SWARM.md from your choices. Respect the existing evaluation and held-out boundary "
             "in the brief. They stay fixed across rounds.", "",

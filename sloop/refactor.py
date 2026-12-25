@@ -17,6 +17,7 @@ from . import config as cfg
 from .cleanup import cited_files, code_size
 from .gitops import git, git_ok, link_shared
 from .herdr import HerdrError, StopLoop, herdr
+from .prompts import NO_ASK_GUIDANCE
 from .util import Paths, new_health, parse_wait_for, read_text, rel, strip_markers, tail_file
 
 TITLES = {"planner": "Lead architect", "coder": "Refactoring engineer",
@@ -162,7 +163,7 @@ def test_progress(repo, log):
 BASELINE_ERROR = "baseline tests are unverified. Check the lead inspection report before retrying"
 
 
-def baseline_budget_guidance(max_min=None):
+def baseline_budget_guidance(max_min=None, no_ask=False):
     """Prompt guidance keeping pre-refactor baselines focused on fast behavioral equivalence checks."""
     budget = cfg.CLEANUP_BASELINE_MAX_MIN if max_min is None else max_min
     budget = max(0, int(budget or 0))
@@ -177,7 +178,8 @@ def baseline_budget_guidance(max_min=None):
         base += (
             f" Target at most ~{budget} minutes total for the baseline suite; exclude heavier suites and list them "
             f"with reasons, or if a suite expected to exceed ~{budget} minutes is essential and not already "
-            "authorized, ask via NEEDS_HUMAN with fast vs. full options and rough runtimes before launching it."
+            "authorized, " + ("defer it and explain the resulting limits on verification." if no_ask else
+                              "ask via NEEDS_HUMAN with fast vs. full options and rough runtimes before launching it.")
         )
     base += (
         " Record exact commands, counts, excluded heavy suites (and why), and log paths so post-refactor "
@@ -436,6 +438,7 @@ class RefactorMixin:
     def refactor_card(self, a, task, out, key):
         cl = self.st["code_cleanup"]
         common = [f"# Refactor · {TITLES[a.role]}", "",
+                  *([NO_ASK_GUIDANCE, ""] if self.p.no_ask else []),
                   *(["First read `.herdr-loop/refactor/handoff.md`. Continue that exact cleanup, including all "
                      "its evidence preservation and ordering constraints. Don't repeat completed work."]
                     if cl.get("upgrading") else []),
@@ -451,7 +454,8 @@ class RefactorMixin:
                   f"Human's request: {cl.get('note') or 'Thorough cleanup'}", "", task, ""]
         return "\n".join(common + self.write_block(a, out, key, [
             "Give concrete evidence, commands, results, remaining risks and the relevant commit IDs.",
-            "Use NEEDS_HUMAN with a question if blocked. For a running job give WAIT_LOG: <path to live output>, "
+            ("" if self.p.no_ask else "Use NEEDS_HUMAN with a question if blocked. ")
+            + "For a running job give WAIT_LOG: <path to live output>, "
             "then WAIT_FOR: file <path> then "
             "STATUS: WAITING." if key == "STATUS" else "Do not approve missing or incomplete evidence."]))
 
@@ -474,7 +478,7 @@ class RefactorMixin:
                     "of sorted tracked source files and trace their callers. Propose specific changes, owned paths, "
                     "dependencies, risks and tests. Do not edit any project file. End with STATUS: STEP_DONE.")
             if tid == cfg.LEAD:
-                task += baseline_budget_guidance()
+                task += baseline_budget_guidance(no_ask=self.p.no_ask)
             suffix = f"-retry{cl['baseline_retry']}" if tid == cfg.LEAD and cl.get("baseline_retry") else ""
             if suffix:
                 task += " On this retry inspect the existing baseline reports and logs first. Never repeat a live job."

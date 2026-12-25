@@ -96,6 +96,14 @@ To skip the first step, open *Or start an exploratory run without milestones* an
 
 Every run begins with **checkpoint c00**. The reviewers assess what already exists: your planning documents, the code, `git log` and earlier runs. If they find earlier work, they go through its commits and results and add the claims, findings and experiments it supports to the record. Then the planner writes its notebook and the first plan. That's how Sloop picks up a project that's partway done.
 
+### No-ask mode
+
+Turn on **No-ask** beside **Pause** in the project header before starting a run or while it is running. This applies to every team in that project and stays on across restarts and new runs. Turn it off to restore your usual autonomy setting. In a running loop's console, use `/no-ask on` or `/no-ask off`.
+
+Agents make their own decisions, including strategic ones, and explain their assumptions in their reports. Sloop returns open agent questions to their authors to decide. You can still send instructions to the planner. Your answers and approvals are never inferred. The planner keeps working within the current milestones and leaves new proposals for later.
+
+Existing permissions, budgets and review requirements still apply. Agents should defer unavailable actions and keep working on authorized alternatives. Terminal permission prompts, failed reviews and other errors can still require your attention. If an agent repeatedly fails to give a valid decision, Sloop pauses the affected work.
+
 ### Stopping, resuming and quitting
 
 **The loop doesn't live in the window.** Each loop runs as its own background process, so closing the app never stops a run, and reopening the app reconnects to it. The app also starts herdr's background server if it isn't running. If the computer sleeps, everything pauses until it wakes. After a restart, open the app and press *Resume run*.

@@ -139,6 +139,7 @@ function entryHtml(e) {
         ${longProse(key, e.question)}
         ${th.length ? det(key + "t", plural(th.filter(m => m.who === "you").length, "follow-up"), th.map(m => `<div class="m ${m.who === "you" ? "me" : ""}"><div class="who"><strong>${m.who === "you" ? "You" : esc(whoIs(m.who))}</strong></div><div class="prose">${md(m.text)}</div></div>`).join("")) : ""}
         ${e.answer !== undefined ? `<div class="fanswer"><strong>You answered</strong> <span class="hint">${esc(fdWhen(e.answered_t))}</span><div class="prose">${md(e.answer)}</div></div>`
+          : e.returned_to_agent ? `<div class="hint">No-ask returned this decision to the agent.</div>`
           : open ? `<div class="hint">Waiting for your answer, under Requests above.</div>` : `<div class="hint">Settled in its terminal, or the run stopped first.</div>`}
       </article>`;
     }

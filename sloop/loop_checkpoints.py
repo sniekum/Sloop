@@ -20,6 +20,7 @@ from .cleanup import (
 )
 from .gitops import dirty, fetch_team_branch, git, git_head, git_ok, is_git, is_worktree
 from .herdr import HerdrError, StopLoop
+from .prompts import NO_ASK, NoAskBlocked
 from .record import directive_mode, plan_milestone, plan_mode
 from .storage import (
     check_volume_free,
@@ -286,8 +287,9 @@ class CheckpointsMixin:
                     f"You ended `{self.R(a, out)}` with `PLAN: COMPLETE`, but these milestones are not done or dropped: "
                     f"{desc}. Either keep working (write plan P{k + 1:03d} to `{self.R(a, self.p.plan)}` and end "
                     f"`{self.R(a, out)}` with `PLAN: CONTINUE`), mark any already-satisfied milestone done in `## Record` "
-                    "(once every \"Done when\" criterion is met/moot and supported claims back it), or end with "
-                    "`PLAN: NEEDS_HUMAN: <reason>` if the human should decide to end early. Then stop."
+                    "(once every \"Done when\" criterion is met/moot and supported claims back it). "
+                    + ("Keep working within scope if milestones are still open." if self.p.no_ask else
+                       "End with `PLAN: NEEDS_HUMAN: <reason>` if the human should decide to end early. Then stop.")
                 )
                 m = read_marker(out, "PLAN")
                 if m:
@@ -305,6 +307,9 @@ class CheckpointsMixin:
                         out,
                         "PLAN",
                     )
+                    if reply is NO_ASK:
+                        self.ev(f"c{k:02d}: No-ask keeps the loop running with open milestones")
+                        reply = None
                     if reply is not None and reply.strip().lower() in ("complete", "done", "ok", "yes", "approve"):
                         self.ev(f"c{k:02d}: human approved PLAN: COMPLETE despite open milestone(s): {desc}")
                         return "COMPLETE"
@@ -360,6 +365,8 @@ class CheckpointsMixin:
                 return v
             reply = self.wait_for_human(a, f"the planner's plan is unusable: {prob}. Give it guidance, or fix "
                                            f"{rel(self.p.plan, self.repo)} yourself and answer 'done'", self.p.plan, None)
+            if reply is NO_ASK:
+                raise NoAskBlocked(f"No usable initial plan after correction ({prob}). Resume to retry planning.")
             if reply and reply.strip().lower() not in ("done", "ok", "fixed"):
                 self.followup(a, f"The human says: {reply} Now write a valid plan to `{self.R(a, self.p.plan)}`.")
             started = 0.0

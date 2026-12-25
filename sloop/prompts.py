@@ -8,6 +8,21 @@ from . import config as cfg
 from .util import mtime, read_text
 
 
+# Distinct from a human reply and from None (an agent resolved the question in its terminal).
+NO_ASK = object()
+NO_ASK_GUIDANCE = (
+    "**No-ask mode is on.** Do not ask the human questions or wait for input, even for strategic choices. "
+    "Use your best judgment, choose a defensible path and briefly report the decision and assumptions. "
+    "Stay within existing permissions, project constraints and budget. Never infer approval. If an action "
+    "requires permission or unavailable access, defer that action, explain the blocker and continue authorized "
+    "work. If nothing is feasible, report that honestly. Never claim completion or pass a review without evidence."
+)
+
+
+class NoAskBlocked(RuntimeError):
+    """We cannot proceed safely without a valid agent report."""
+
+
 def rules_dir() -> Path:
     return Path(cfg.RULES_DIR).expanduser() if cfg.RULES_DIR else cfg.BASE_DIR / "rules"
 
@@ -17,13 +32,15 @@ def rules_signature() -> tuple:
     return tuple(mtime(d / name) for name in cfg.RULE_FILES.values()) + (str(getattr(cfg, "AUTONOMY_MODE", "high")),)
 
 
-def load_rules() -> dict:
+def load_rules(no_ask: bool = False) -> dict:
     """The editable parts of the agents' rulebook (rules/*.md). Notes in <!-- --> are for the human only."""
     out, missing = {}, []
     for key, name in cfg.RULE_FILES.items():
         text = read_text(rules_dir() / name)
         if not text:
             missing.append(name)
+        if no_ask:
+            text = re.sub(r"<!-- when-asking -->.*?<!-- /when-asking -->", "", text, flags=re.S)
         out[key] = re.sub(r"<!--.*?-->", "", text, flags=re.S).strip()
     m = re.match(r"((?:>[^\n]*(?:\n|$))+)", out["writing"])  # writing.md's leading quote: the per-task reminder
     if m:
@@ -32,12 +49,15 @@ def load_rules() -> dict:
     else:
         out["reminder"] = cfg.DEFAULT_REMINDER
     out["missing"] = missing
+    out["no_ask"] = no_ask
     return out
 
 
-def marker_lines(key: str) -> list:
+def marker_lines(key: str, no_ask: bool = False) -> list:
     out = []
     for v in cfg.MARKERS[key]:
+        if no_ask and v == "NEEDS_HUMAN":
+            continue
         line = f"    {key}: {v}" + (": <one-line reason>" if v == "NEEDS_HUMAN" else "")
         if v in cfg.MARKER_HINTS:
             line += f"      ({cfg.MARKER_HINTS[v]})"
@@ -45,8 +65,9 @@ def marker_lines(key: str) -> list:
     return out
 
 
-def marker_options(key: str) -> str:
-    return " | ".join(f"{key}: {v}" + (": <reason>" if v == "NEEDS_HUMAN" else "") for v in cfg.MARKERS[key])
+def marker_options(key: str, no_ask: bool = False) -> str:
+    return " | ".join(f"{key}: {v}" + (": <reason>" if v == "NEEDS_HUMAN" else "")
+                      for v in cfg.MARKERS[key] if not no_ask or v != "NEEDS_HUMAN")
 
 
 def protocol_text(L) -> str:
@@ -54,6 +75,7 @@ def protocol_text(L) -> str:
     res = cfg.RESULTS_FILE
     wait_cmd = " (or `WAIT_FOR: cmd <shell command that exits 0 when done>`)" if cfg.ALLOW_WAIT_COMMANDS else ""
     k, r = cfg.TEAM_ROLES, L.rules
+    no_ask = r.get("no_ask", False)
     rec = L.record_on()
     can = "; ".join(f"{key} {', '.join(cfg.ROLE_TITLE[x].lower() for x in who)}" for key, who in cfg.RECORD_CAN.items())
     can_st = "; ".join(f"{st}: {', '.join(cfg.ROLE_TITLE[x].lower() for x in who)}" for st, who in cfg.CLAIM_STATUS_CAN.items())
@@ -99,16 +121,17 @@ To change the record, put record lines in a `## Record` section of your report, 
     res_note = ("\n  `milestone` and `claims` tag the result with what it bears on; to link it to a claim as evidence, "
                 "also write a CLAIM_EVIDENCE line in your report.") if rec else ""
     owns = ("owns the plan (`PLAN.md`) and `NOTEBOOK.md`, keeps the milestones' status up to date in the project "
-            "record, and proposes changes to the milestones" if rec else
+            "record" + ("" if no_ask else ", and proposes changes to the milestones") if rec else
             "owns the objective, the milestones, `NOTEBOOK.md` and the plan (`PLAN.md`)")
     notebook = ("progress with evidence, decisions, open questions (the objective, milestones, findings and claims are "
                 f"in `{cfg.RECORD_DIR}/`)" if rec else
                 "the objective, milestones and their status, findings with evidence, decisions, open questions")
     planner_rec = (f"\n{r['milestones']}\n- **Milestones:** tie each workstream to the milestone it advances (`### Milestone` "
                    "in PLAN.md). Set milestone statuses with MILESTONE_STATUS lines, and keep the findings with "
-                   "FINDING lines. To change the milestones "
-                   "themselves, write a proposal (your checkpoint task card says where); the human approves or "
-                   "rejects it.\n\n### How to write the objective and milestones\n" + r["goals_milestones"]) if rec else ""
+                   "FINDING lines. " + ("Keep the current milestones." if no_ask else
+                   "To change the milestones themselves, write a proposal (your checkpoint task card says where). "
+                   "The human approves or rejects it.") + "\n\n### How to write the objective and milestones\n"
+                   + r["goals_milestones"]) if rec else ""
     lead_note = ("Team t1 works in its own git worktree on its own branch." if cfg.ISOLATE_LEAD_TEAM else
                  "Team t1 works in the main checkout.")
     autonomy = str(getattr(cfg, "AUTONOMY_MODE", "high") or "high").strip().lower()
@@ -124,6 +147,10 @@ To change the record, put record lines in a `## Record` section of your report, 
         "ambiguous, two agents disagree twice on the same point, a fork carries substantial trade-offs, or an action "
         "is destructive/expensive."
     )
+    ask_option = "" if no_ask else " | NEEDS_HUMAN: <reason>"
+    question_rules = "" if no_ask else """- When you use **NEEDS_HUMAN**, write a `## Question for the human` section (see below).
+- For a question confined to one team, a coder or step reviewer may put `QUESTION_SCOPE: TEAM` immediately above the final `STATUS: NEEDS_HUMAN` or `VERDICT: NEEDS_HUMAN` line. This may let other teams keep working. Omit it for permissions, shared resources, budget, cross-team dependencies or any uncertainty.
+"""
     return f"""\
 # Research loop protocol
 _Generated by herdr_loop.py from its rules folder; don't edit. The human's standing instructions are in `{cfg.LOOP}/NOTES.md`._
@@ -151,11 +178,9 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 
 ## Rules for everyone
 {r['everyone']}
-{autonomy_note}
+{"- " + NO_ASK_GUIDANCE if no_ask else autonomy_note}
 - The **last line** of the file you write must be exactly one of the marker lines your task card lists.
-- When you use **NEEDS_HUMAN**, write a `## Question for the human` section (see below).
-- For a question confined to one team, a coder or step reviewer may put `QUESTION_SCOPE: TEAM` immediately above the final `STATUS: NEEDS_HUMAN` or `VERDICT: NEEDS_HUMAN` line. This may let other teams keep working. Omit it for permissions, shared resources, budget, cross-team dependencies or any uncertainty.
-- **Standing orders.** Task cards may list standing orders from the human (e.g. "stop when ..."). If your evidence shows an order's condition is now met, add a line `ORDER_MET: O<n>: <one-line evidence>` just above your marker line. Only when you're confident.
+{question_rules}- **Standing orders.** Task cards may list standing orders from the human (e.g. "stop when ..."). If your evidence shows an order's condition is now met, add a line `ORDER_MET: O<n>: <one-line evidence>` just above your marker line. Only when you're confident.
 - The human may also message you directly. Handle it, and still finish your current task card.
 
 ## Writing for the human
@@ -169,8 +194,8 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
   `{{"id":"dev-17","team":"t1","step":17,"mode":"exploration","commit":"...","command":"...","seed":7,"metrics":{{"score":0.7,"baseline":0.6}},"artifacts":["runs/17/trials.json"],"notes":"Development only"{res_extra}}}`{res_note}
 - For confirmation only, use `"mode":"confirmation"` and one row per registered trial. Include `hypothesis`, `expected`, `thresholds`, `registration` (path or ID), `config`, `manifest`, exposure and evaluation references. Link the prediction and observation by ID. Keep immutable observations separate.
 - **Long jobs** (more than a few minutes): start them in the background with output logged to a file, make them create a done-marker file when they finish (for example `... > runs/exp7/train.log 2>&1 && touch runs/exp7/DONE`), and end the step with `STATUS: WAITING` plus a `WAIT_FOR: file <path>` line{wait_cmd} (and optionally `WAIT_LOG: <log-path>` so the dashboard can show live progress). Don't sit in a turn waiting; the loop wakes you when the job finishes.
-- Report: `## For the human` (see Writing for the human: Headline, then incremental bullets) · `## For the team` (Did · Commits · Ran · Results and evidence scope · Decisions · Next) · and only if needed `## Question for the human`.
-- Marker: `STATUS: STEP_DONE | DIRECTIVE_DONE | WAITING | NEEDS_HUMAN: <reason>`. `DIRECTIVE_DONE` only takes effect when both reviewers pass the step (`VERDICT: OK`); if either returns `CHANGES`, you continue on the directive to handle the MUST FIX items.
+- Report: `## For the human` (see Writing for the human: Headline, then incremental bullets) · `## For the team` (Did · Commits · Ran · Results and evidence scope · Decisions · Next){"" if no_ask else ", and only if needed `## Question for the human`"}.
+- Marker: `STATUS: STEP_DONE | DIRECTIVE_DONE | WAITING{ask_option}`. `DIRECTIVE_DONE` only takes effect when both reviewers pass the step (`VERDICT: OK`); if either returns `CHANGES`, you continue on the directive to handle the MUST FIX items.
 
 ## BUG REVIEWER, every step
 {r['bugs']}
@@ -183,11 +208,11 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 - Review independently: don't read the other reviewer's review of the same step. Don't edit code or commit.
 - Sections: **MUST FIX** (blocking) · **SHOULD FIX** · **Notes** · optionally **Suggested next**. MUST FIX is for correctness and validity problems, not for scope, ambition or taste.
 - Add a `## For the human` section only if something in your review changes the big picture for the human.
-- Marker: `VERDICT: OK | CHANGES | OFF_TRACK | NEEDS_HUMAN: <reason>`. OK = no MUST FIX; CHANGES = at least one MUST FIX; OFF_TRACK = the work is drifting from the directive or the objective, or going in circles (this calls an early checkpoint).
+- Marker: `VERDICT: OK | CHANGES | OFF_TRACK{ask_option}`. OK = no MUST FIX; CHANGES = at least one MUST FIX; OFF_TRACK = the work is drifting from the directive or the objective, or going in circles (this calls an early checkpoint).
 
 ## Checkpoints (every {L.N} steps per team, or earlier)
-- Each active team's reviewers assess their workstream: the bug reviewer its engineering health, the science reviewer its scientific progress and direction. Marker: `ASSESSMENT: ON_TRACK | DRIFTING | STUCK | NEEDS_HUMAN: <reason>`. The planner owns direction: give it your evidence and your honest read.
-- The **PLANNER** then updates `NOTEBOOK.md`, writes the new `PLAN.md`, and writes its checkpoint report. Marker: `PLAN: CONTINUE | COMPLETE | NEEDS_HUMAN: <reason>`. COMPLETE means the scientific objective is met and ends the loop{" (every non-dropped milestone must be `done`)." if rec else "."}
+- Each active team's reviewers assess their workstream: the bug reviewer its engineering health, the science reviewer its scientific progress and direction. Marker: `ASSESSMENT: ON_TRACK | DRIFTING | STUCK{ask_option}`. The planner owns direction: give it your evidence and your honest read.
+- The **PLANNER** then updates `NOTEBOOK.md`, writes the new `PLAN.md`, and writes its checkpoint report. Marker: `PLAN: CONTINUE | COMPLETE{ask_option}`. COMPLETE means the scientific objective is met and ends the loop{" (every non-dropped milestone must be `done`)." if rec else "."}
 
 ## PLANNER
 {r['planner']}

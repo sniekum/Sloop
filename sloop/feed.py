@@ -74,10 +74,14 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
         for e in rows:
             if e.get("kind") == "question":
                 asked[(e.get("run"), e.get("id"))] = e
-            elif e.get("kind") == "answer":
+            elif e.get("kind") in ("answer", "question_returned"):
                 q = asked.pop((e.get("run"), e.get("id")), None)
                 if q is not None:
-                    q["answer"], q["answered_t"], q["thread"] = e.get("answer"), e.get("t"), e.get("thread") or []
+                    q["thread"] = e.get("thread") or []
+                    if e["kind"] == "question_returned":
+                        q["returned_to_agent"] = True
+                    else:
+                        q["answer"], q["answered_t"] = e.get("answer"), e.get("t")
                     e["paired"] = True
         hit = _feed_cache[str(p)] = (key, rows)
     rows = [e for e in hit[1] if not e.get("paired")]

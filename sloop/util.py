@@ -548,6 +548,23 @@ class Paths:
         self.record_deck = self.record / "slides" / "deck.html"  # the copy committed with the record
 
     @property
+    def no_ask(self) -> bool:
+        """A project preference that survives stop, rollback and starting another run."""
+        return (self.root / "no-ask").is_file()
+
+    def set_no_ask(self, args: list) -> str:
+        if args not in (["on"], ["off"]):
+            raise ValueError("usage: no-ask on|off")
+        flag = self.root / "no-ask"
+        if args == ["on"]:
+            self.root.mkdir(parents=True, exist_ok=True)
+            if not self.no_ask:
+                flag.touch(exist_ok=False)
+            return "No-ask is on. Agents will decide within existing permissions."
+        flag.unlink(missing_ok=True)
+        return "No-ask is off. Agents can ask questions again."
+
+    @property
     def objective(self) -> Path:  # the scientific objective (GOALS.md, the old name, until the loop next starts)
         return objective_file(self.record)
 
