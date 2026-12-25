@@ -2972,11 +2972,15 @@ def codex_sandbox(H):
                   and all(q(x) in grant(got) for x in (repo / ".git", repo / ".git" / "worktrees" / "w1",
                                                        repo / ".herdr-loop" / "locks")),
                   f"a Codex agent in a worktree may write its git folders and the run queue, and nothing else more ({got})")
+            online = cfg.codex_sandbox_args(["--sandbox=workspace-write"], wt, repo, network=True)
+            check("permissions.sloop.network.enabled=false" in got and "permissions.sloop.network.enabled=true" in online
+                  and grant(online) == grant(got), "network is explicitly off by default and leaves file grants unchanged")
             main = cfg.codex_sandbox_args(["-s", "workspace-write"], repo, repo)
             check(q(repo / ".git") in grant(main) and "worktrees" not in grant(main) and "-s" not in main,
                   "one in the main checkout gets the project's git folder")
             check(cfg.codex_sandbox_args(["--sandbox", "danger-full-access"], wt, repo) == ["--sandbox", "danger-full-access"]
-                  and cfg.codex_sandbox_args(["--model", "m"], wt, repo) == ["--model", "m"],
+                  and cfg.codex_sandbox_args(["--model", "m"], wt, repo) == ["--model", "m"]
+                  and cfg.codex_sandbox_args(["-s", "read-only"], wt, repo, network=True) == ["-s", "read-only"],
                   "any other sandbox setting is left as it is")
             # start_agent passes them to herdr for a Codex agent in the project; its recorded flags stay the role's
             L = sys.modules["sloop.loop"]
@@ -2989,7 +2993,20 @@ def codex_sandbox(H):
             L.herdr = lambda *x: sent.append(x) or {}
             cfg._UNATTENDED_OK["codex"] = True  # (so the real codex isn't asked)
             try:
-                loop.start_agent(a, "p1")
+                coder = H.Agent("t2.coder", "codex", "coder", "t2", "x-t2-coder", wt)
+                loop.st["agents"][coder.id] = {"name": coder.name, "kind": "codex", "role": "coder", "args": base}
+                with patch.object(cfg, "CODEX_NETWORK_PROJECTS", [str(repo.resolve())]):
+                    loop.start_agent(a, "p1")
+                    check("permissions.sloop.network.enabled=false" in sent[-1]
+                          and not cfg.codex_network_enabled(wt), "network opt-in excludes explorers and other projects")
+                    check(loop.settings_changed(coder), "enabling network refreshes even a coder with pinned model flags")
+                    loop.start_agent(coder, "p2")
+                    check("permissions.sloop.network.enabled=true" in sent[-1] and not loop.settings_changed(coder),
+                          "a team coder in a worktree uses its project's opt-in without repeated restarts")
+                check(loop.settings_changed(coder), "revoking network triggers a coder restart")
+                loop.start_agent(coder, "p2")
+                check("permissions.sloop.network.enabled=false" in sent[-1] and not loop.settings_changed(coder),
+                      "coder returns to offline on next launch")
             finally:
                 L.herdr = old_herdr
                 cfg._UNATTENDED_OK.clear()
@@ -3000,6 +3017,8 @@ def codex_sandbox(H):
                   f"a Codex agent is started with them, and its recorded flags stay its role's ({cmd[-6:]})")
             cfg._CODEX_PROFILE_OK["codex"] = False
             fb = cfg.codex_sandbox_args(base, wt, repo)
+            check("sandbox_workspace_write.network_access=false" in fb and "sandbox_workspace_write.network_access=true"
+                  in cfg.codex_sandbox_args(base, wt, repo, network=True), "legacy sandbox explicitly sets both network states")
             check(fb[:6] == base and fb.count("--add-dir") == 3,
                   f"a Codex that doesn't take a profile gets the folders as --add-dir ({fb})")
         finally:

@@ -70,6 +70,7 @@ TRIGGER_BOTH_CHANGES_STEPS = 3     # early checkpoint: both reviewers asked for 
 TRIGGER_SINGLE_REVIEWER_CHANGES = 3  # early checkpoint: either reviewer asked for changes this many steps in a row
 TRIGGER_MALFORMED_STREAK = 3       # early checkpoint: an agent wrote unusable files this many turns in a row
 FAST_CRASH_SEC = 15                # turn finishing faster than this without output triggers outage diagnostics
+CODEX_NETWORK_PROJECTS = []        # absolute project paths whose workspace-write Codex coders may use the network
 HEADLESS_REVIEWERS = False         # run step/checkpoint reviews headless (codex exec / claude -p) instead of in panes
 ISOLATE_LEAD_TEAM = False          # run team t1 in its own git worktree instead of the main checkout
 TEAM_LOCAL_REPLAN = True           # replan a finished team locally when another team is mid-long-turn
@@ -194,17 +195,27 @@ def unattended_args(kind: str) -> list:
 _CODEX_PROFILE_OK: dict = {}
 
 
-def codex_sandbox_args(args: list, cwd, repo) -> list:
-    """`args` for a Codex agent working in `cwd` inside project `repo`, with its workspace-write sandbox widened to
-    the checkout's git folders and the project's lock folder. Any other sandbox setting is left as it is."""
-    args = list(args)
+def codex_network_enabled(repo) -> bool:
+    return isinstance(CODEX_NETWORK_PROJECTS, list) and str(Path(repo).resolve()) in CODEX_NETWORK_PROJECTS
+
+
+def codex_workspace_args(args: list) -> list | None:
+    """Flags without workspace-write, or None for a sandbox policy Sloop doesn't manage."""
     at = next((i for i, x in enumerate(args) if x in ("--sandbox", "-s") and args[i + 1:i + 2] == ["workspace-write"]),
               None)
     if at is not None:
-        rest = args[:at] + args[at + 2:]
-    elif "--sandbox=workspace-write" in args:
-        rest = [x for x in args if x != "--sandbox=workspace-write"]
-    else:
+        return args[:at] + args[at + 2:]
+    if "--sandbox=workspace-write" in args:
+        return [x for x in args if x != "--sandbox=workspace-write"]
+    return None
+
+
+def codex_sandbox_args(args: list, cwd, repo, *, network: bool = False) -> list:
+    """Grant workspace-write agents their git folders and the queue lock. Set network access explicitly
+    in both sandbox formats so a user's global Codex settings don't determine a project's permissions."""
+    args = list(args)
+    rest = codex_workspace_args(args)
+    if rest is None:
         return args
     locks = Path(repo) / LOOP / "locks"
     locks.mkdir(parents=True, exist_ok=True)
@@ -227,8 +238,9 @@ def codex_sandbox_args(args: list, cwd, repo) -> list:
             log.info("codex doesn't take a permission profile on its command line; its agents get --add-dir instead, "
                      "which lets them use the run queue but may not let them commit")
     if _CODEX_PROFILE_OK["codex"]:
-        return rest + profile
-    return args + [x for p in grant for x in ("--add-dir", p)]
+        return rest + profile + ["-c", f"permissions.sloop.network.enabled={json.dumps(network)}"]
+    return args + [x for p in grant for x in ("--add-dir", p)] + [
+        "-c", f"sandbox_workspace_write.network_access={json.dumps(network)}"]
 
 
 # Antigravity asks "Do you trust the contents of this project?" the first time it starts in a folder, and waits. Its
@@ -796,7 +808,7 @@ def model_display_name(spec: str, fallback: str = "") -> str:
     return format_model_display_name(spec, model_catalog(), fallback=fallback)
 
 
-def editable_config(path: str = None) -> dict:
+def editable_config(path: str = None, *, repo: Path = None) -> dict:
     """Current values of the settings the app's Settings dialog and inline model pickers edit."""
     g = globals()
     cat = model_catalog()
@@ -832,6 +844,7 @@ def editable_config(path: str = None) -> dict:
         "file": str(config_file()),
         "exists": config_file().exists(),
         "values": vals,
+        "codex_network": None if repo is None else {"repo": str(repo), "enabled": codex_network_enabled(repo)},
         "defaults": {k: _DEFAULT_SETTINGS[k] for k in EDITABLE_KEYS},
         "model_groups": cat["groups"],
         "role_defaults": role_defaults,
@@ -1067,11 +1080,19 @@ def _coerce_setting(key: str, val):
     raise ValueError(f"unsupported setting '{key}'")
 
 
-def update_user_config(updates: dict) -> dict:
+def update_user_config(updates: dict, *, repo: Path = None) -> dict:
     """Safely update editable settings in herdr_loop_config.py (preserving existing comments/other lines)."""
     if not isinstance(updates, dict) or not updates:
         raise ValueError("no settings given")
     clean = {k: _coerce_setting(k, v) for k, v in updates.items() if k in EDITABLE_KEYS}
+    if "CODEX_NETWORK_ACCESS" in updates:
+        enabled = updates["CODEX_NETWORK_ACCESS"]
+        if repo is None or not isinstance(enabled, bool):
+            raise ValueError("Codex network access needs a selected project and a boolean")
+        # Only the selected project can change. Never accept a list of grants from the app.
+        path = str(repo.resolve())
+        projects = [p for p in CODEX_NETWORK_PROJECTS if p != path]
+        clean["CODEX_NETWORK_PROJECTS"] = projects + ([path] if enabled else [])
     if not clean:
         raise ValueError("no editable settings in request")
     cfg = config_file()
@@ -1102,7 +1123,7 @@ def update_user_config(updates: dict) -> dict:
     tmp.write_text(text)
     tmp.replace(cfg)
     _load_user_config()
-    return editable_config()
+    return editable_config(repo=repo)
 
 
 _load_user_config()

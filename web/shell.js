@@ -611,7 +611,7 @@ async function openSettings() {
   busy.textContent = ""; body.innerHTML = `<div class="hint">Loading settings…</div>`;
   dlg.showModal();
   const [r, ph] = await Promise.all([
-    get("/api/config").catch(() => null),
+    get("/api/config" + (SEL && !SNAP ? "?repo=" + encodeURIComponent(SEL) : "")).catch(() => null),
     typeof ensureModels === "function" ? ensureModels(true).catch(() => null) : Promise.resolve(null),
     get("/api/phone").catch(() => null),
   ]).then(([c, , p]) => [c, p]);
@@ -662,7 +662,13 @@ async function openSettings() {
     : swarmSection;
   const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k) && !SWARM_SET.has(k) && !SWARM_MODEL_KEYS.includes(k)).map(renderRow).join("");
   PHONE = ph;
-  body.innerHTML = `<div id="phone-set">${phoneHtml(ph)}</div>` + roleSection + otherRows;
+  const net = r.codex_network;
+  const networkRow = net ? `<label class="set-row">
+    <span><strong>Codex coder network access</strong>
+    <span class="hint">Allow Codex coders on every team in <b title="${esc(net.repo)}">${esc(net.repo.split("/").pop())}</b> to send data via SSH, rsync, APIs and other network connections. Saving a change restarts each coder before its next task. File permissions stay the same.</span></span>
+    <input type="checkbox" role="switch" class="switch" data-network-repo="${esc(net.repo)}"${net.enabled ? " checked" : ""}>
+  </label>` : "";
+  body.innerHTML = `<div id="phone-set">${phoneHtml(ph)}</div>` + networkRow + roleSection + otherRows;
   if (ph && ph.state === "starting") phoneTimer = setTimeout(refreshPhone, 2000);
 }
 
@@ -894,7 +900,13 @@ $("#settings-form")?.addEventListener("submit", async (e) => {
     else values[k] = el.value;
   }
   busy.className = "busy"; busy.textContent = "Saving…";
-  const r = await post("/api/config", {values});
+  const net = $("#settings-body [data-network-repo]");
+  const payload = {values};
+  if (net && net.checked !== net.defaultChecked) {
+    payload.repo = net.dataset.networkRepo;
+    values.CODEX_NETWORK_ACCESS = net.checked;
+  }
+  const r = await post("/api/config", payload);
   if (r.ok) {
     if (typeof modelSaveSeq !== "undefined") modelSaveSeq++;
     if (MODEL_CAT && MODEL_CAT.values) {

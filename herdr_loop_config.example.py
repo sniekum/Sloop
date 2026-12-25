@@ -117,6 +117,9 @@ SHARE_INTO_TEAMS = ["data", "datasets", ".venv*", "venv*", "models"]
 # instead of persistent herdr terminal panes.
 # HEADLESS_REVIEWERS = False
 
+# Settings → Codex coder network access. Off by default. Only list trusted project folders.
+# CODEX_NETWORK_PROJECTS = []  # absolute paths, e.g. ["/Users/me/research"]
+
 # An agent you type to in the app gets no loop tasks until this many seconds after your last key.
 TYPING_HOLD_SEC = 60
 

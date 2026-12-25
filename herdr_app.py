@@ -1294,7 +1294,8 @@ def make_handler(conf: dict):
                 if u.path == "/ws/term":
                     return self.terminal(q)
                 if u.path == "/api/config":  # safe settings editor for herdr_loop_config.py
-                    return self._json(H._config.editable_config(path=child_env().get("PATH")))
+                    repo = known_project(q["repo"]) if q.get("repo") else None
+                    return self._json(H._config.editable_config(path=child_env().get("PATH"), repo=repo))
                 if u.path == "/api/models":  # grouped base models + ordered thinking efforts across installed CLIs
                     cat = H._config.model_catalog(force=q.get("refresh") == "1")
                     vals = {k: getattr(H._config, k, "") for k in (*H._config.MODEL_SETTING_KEYS, *H._config.ROLE_MODEL_KEYS)}
@@ -1518,7 +1519,9 @@ def make_handler(conf: dict):
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                 if path == "/api/config":
-                    updated = H._config.update_user_config(body.get("values") if isinstance(body.get("values"), dict) else body)
+                    values = body["values"] if isinstance(body.get("values"), dict) else body
+                    repo = known_project(body["repo"]) if body.get("repo") else None
+                    updated = H._config.update_user_config(values, repo=repo)
                     H.reload_config()
                     return self._json({"ok": True, **updated})
                 if path == "/api/projects/add":

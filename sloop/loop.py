@@ -418,10 +418,12 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         args = list(ast["args"]) if ast.get("args") is not None else self.role_args(a.role)
         extra = cfg.unattended_args(a.kind)  # e.g. no update prompt; not part of started_args (settings_changed)
         launch = args + (extra if extra and extra[-1] not in args else [])
+        network = False
         if self.in_project(a.cwd):  # the project or a worktree Sloop made in it: don't stop to ask whether to trust it
             cfg.trust_folder(a.kind, a.cwd)
             if a.kind == "codex":  # and let Codex commit and use the run queue from its sandbox
-                launch = cfg.codex_sandbox_args(launch, a.cwd, self.repo)
+                network = a.role == "coder" and cfg.codex_network_enabled(self.repo)
+                launch = cfg.codex_sandbox_args(launch, a.cwd, self.repo, network=network)
         cmd = ["agent", "start", a.name, "--kind", a.kind, "--pane", pane, "--timeout", "120000"]
         if launch:
             cmd += ["--", *launch]
@@ -434,17 +436,21 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             self.st["agents"][a.id].update(pane=pane, fresh=True, compact=False, turns=0,
                                            turns_since_reset=0, turns_since_compact=0,
                                            compact_status=None, compact_cooldown=0, compact_kind=a.kind,
-                                           started_args=list(args))
+                                           started_args=list(args), started_codex_network=network)
             self.st["agents"][a.id].pop("compact_explicit", None)
             self.save()
         self.ev(f"started {a.label} ({a.kind}) as '{a.name}'")
 
     def settings_changed(self, a: Agent) -> str:
-        """What Settings now give this agent's role that it wasn't started with (another CLI, or another model or
-        effort), or ''. Planner and team roles only; the reporter has its own check (ensure_reporter)."""
+        """What Settings now give this agent's role that it wasn't started with (another CLI, model, effort
+        or network permissions), or ''. Planner and team roles only; the reporter has its own check (ensure_reporter)."""
         if a.role != "planner" and a.role not in cfg.TEAM_ROLES:
             return ""
         ast = self.st["agents"].get(a.id) or {}
+        if (a.role == "coder" and a.kind == "codex"
+                and ast.get("started_codex_network", False) != cfg.codex_network_enabled(self.repo)
+                and self.in_project(a.cwd) and cfg.codex_workspace_args(self.running_args(a)) is not None):
+            return "new Codex network permissions"
         if ast.get("args") is not None:  # flags pinned for this agent, not taken from Settings
             return ""
         spec = self.role_spec(a.role)

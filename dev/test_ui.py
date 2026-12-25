@@ -1136,6 +1136,11 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     side = pg.evaluate("""() => ['#settings-dlg', '#settings-body'].map(q => {
       const e = document.querySelector(q); return [getComputedStyle(e).overflowX, e.scrollWidth <= e.clientWidth]; })""")
     check(all(o == "hidden" and fits for o, fits in side), f"Settings never scrolls sideways ({side})")
+    network = pg.locator("#settings-dlg [data-network-repo]")
+    net_url = "/api/config?repo=" + urllib.request.quote(str(toy))
+    check(network.get_attribute("data-network-repo") == str(toy) and not network.is_checked(),
+          "Codex coder network access starts off for the selected project")
+    network.check()
     # Changing a role model in Settings updates its paired effort picker without saving on Cancel
     pg.select_option("#settings-dlg select[data-model-key='CODER_MODEL']", "claude:opus")
     pg.wait_for_selector("#settings-dlg select[data-effort-key='CODER_MODEL']", timeout=5000)
@@ -1143,6 +1148,7 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#settings-cancel")
     pg.wait_for_selector("#settings-dlg", state="hidden", timeout=5000)
     cfg_after_cancel = app.get("/api/config")
+    check(app.get(net_url)["codex_network"]["enabled"] is False, "Cancel leaves Codex networking off")
     check(cfg_after_cancel.get("values", {}).get("CODER_MODEL", "") == "codex:gpt-6.3-astra@high",
           f"Cancelling Settings does not persist role model edits ({cfg_after_cancel.get('values', {}).get('CODER_MODEL')!r})")
     phone_checks(pg, app, out)
@@ -1158,10 +1164,15 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.select_option("#settings-dlg select[data-model-key='SCIENCE_MODEL']", "claude:opus")
     pg.wait_for_selector("#settings-dlg select[data-effort-key='SCIENCE_MODEL']", timeout=5000)
     pg.select_option("#settings-dlg select[data-effort-key='SCIENCE_MODEL']", "max")
+    network.check()
     pg.screenshot(path=str(out / "settings.png"))
     pg.click("#settings-form button[type='submit']")
     pg.wait_for_selector("#settings-dlg", state="hidden", timeout=5000)
     cfg_saved = app.get("/api/config").get("values", {})
+    fresh_url = "/api/config?repo=" + urllib.request.quote(str(fresh))
+    check(app.get(net_url)["codex_network"]["enabled"] is True
+          and app.get(fresh_url)["codex_network"]["enabled"] is False,
+          "Saving Codex networking affects only the selected project")
     check(cfg_saved.get("CODER_MODEL") == "agy:gemini-4-neon@xhigh"
           and cfg_saved.get("BUGS_MODEL") == "codex:gpt-6.3-astra@high"
           and cfg_saved.get("SCIENCE_MODEL") == "claude:opus@max",
@@ -1176,6 +1187,8 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     # Swarm: a picker per explorer the swarm may have (following "Max explorers"), Auto saying what it stands for
     pg.click("#settings-btn")
     pg.wait_for_selector("#settings-dlg[open] select[data-model-key='SWARM_EXPLORER_1_MODEL']", timeout=5000)
+    check(network.is_checked(), "project network access persists across unrelated settings saves")
+    network.uncheck()
     shown = lambda: pg.locator("#settings-dlg [data-swslot]:visible").count()
     n_before = shown()
     pg.fill("#settings-dlg [data-setk='SWARM_MAX_EXPLORERS']", "5")
@@ -1189,6 +1202,10 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#settings-form button[type='submit']")
     pg.wait_for_selector("#settings-dlg", state="hidden", timeout=5000)
     sw_saved = app.get("/api/config").get("values", {})
+    check(app.get(net_url)["codex_network"]["enabled"] is False, "Settings can revoke Codex networking")
+    check(not app.post("/api/config", {"values": {"CODEX_NETWORK_ACCESS": True}}).get("ok")
+          and not app.post("/api/config", {"repo": str(toy), "values": {"CODEX_NETWORK_ACCESS": "false"}}).get("ok"),
+          "Network access needs a project and an explicit boolean")
     check(n_before == 3 and n_after == 5 and auto1.startswith("Auto: ") and "Astra" in auto1
           and sw_saved.get("SWARM_EXPLORER_2_MODEL") == "claude:opus@high" and sw_saved.get("SWARM_EXPLORER_1_MODEL") == ""
           and sw_saved.get("SWARM_MAX_EXPLORERS") == 5,

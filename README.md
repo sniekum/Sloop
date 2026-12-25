@@ -307,6 +307,7 @@ The bank and delivery history live under `.herdr-loop/skills/`. The archive exce
 
 **Settings** (in the header) edits `herdr_loop_config.py` safely. It covers:
 - **Loop agent models:** the tool, model and thinking effort for the planner, the coders, the bug reviewers and the science reviewers. Each applies to every team. A running loop restarts each affected agent with its new model before that agent's next task (or right away when you resume a run). The restarted agent starts with an empty context.
+- **Codex coder network access** is off by default. Select a project, open Settings, enable the switch and save to allow SSH, rsync, API calls and other outbound traffic for its Codex coders across all teams. Enable this only for trusted projects. Changing it restarts affected coders with fresh context before their next task. A running task keeps its current access. This applies to Sloop’s workspace-write sandbox and preserves its file permissions. No changes to `~/.codex/config.toml` are needed.
 - **Swarm exploration:** whether the planner may suggest swarms, their size, and the model and effort for each explorer and for the synthesizer (see [Swarms](#swarms-trying-several-approaches-at-once)).
 - **Loop & automation:** how many teams may run at once (`MAX_TEAMS`), how often to checkpoint, whether to refresh the brief, slides and plain words after checkpoints, how often each agent's context is compacted or cleared, and the storage limits.
 
