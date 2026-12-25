@@ -171,6 +171,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.brief_wake = threading.Event()
         self.brief_trigger = ""
         self.brief_proc = None
+        self.status_thread = threading.Thread(target=self.status_worker, daemon=True, name="current-status")
         self.idea_procs = set()
         self.brief_req_n = self.brief_done_n = 0   # briefing rounds asked for / finished (checkpoint slides wait on them)
         self._last_disk_check = 0.0
@@ -449,10 +450,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         The reporter has its own check (ensure_reporter)."""
         ast = self.st["agents"].get(a.id) or {}
         network = cfg.network_enabled(self.repo, a.role)
-        # Only Codex had launch restrictions before role settings. Refresh older Claude/Antigravity
-        # sessions on their next task so they also receive the default-off session rules.
+        # Only Codex had launch restrictions before role settings. A missing launch record
+        # on a new agent isn't evidence that it started offline.
         previous = ast.get("started_codex_network", False) if a.kind == "codex" else None
-        started = ast.get("started_network", previous if "started_args" in ast else False)
+        launched = "started_args" in ast or ast.get("pane")
+        started = ast.get("started_network", previous if launched else network)
         if network is not None and started != network and self.in_project(a.cwd):
             return "new network permissions"
         if a.role != "planner" and a.role not in cfg.TEAM_ROLES:
@@ -2289,6 +2291,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             self.ev("stopped now. The agents keep running; resume any time.")
             self.exiting.set()
             self.stop_brainstorming()
+            if self.status_thread.is_alive():
+                self.status_thread.join(timeout=2)
             self.save()
             self.stop_server()
             logging.shutdown()
@@ -2319,6 +2323,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             threading.Thread(target=self.console, daemon=True).start()
             threading.Thread(target=self.deck_worker, daemon=True, name="slides").start()
             threading.Thread(target=self.briefing_worker, daemon=True, name="briefing").start()
+            self.status_thread.start()
             threading.Thread(target=self.blocked_watch, daemon=True, name="blocked").start()
             self.deck_wake.set()
             print(f"\nOpen the {cfg.APP_TITLE} app (`sloop` or `{Path(sys.argv[0]).name} app`), "
@@ -2332,6 +2337,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         finally:
             self.exiting.set()
             self.stop_brainstorming()
+            if self.status_thread.is_alive():
+                self.status_thread.join(timeout=2)
             for a in self.agents.values():
                 a.set("idle")
             self.save()

@@ -2995,18 +2995,22 @@ def codex_sandbox(H):
             try:
                 coder = H.Agent("t2.coder", "codex", "coder", "t2", "x-t2-coder", wt)
                 loop.st["agents"][coder.id] = {"name": coder.name, "kind": "codex", "role": "coder", "args": base}
-                with patch.object(cfg, "CODER_NETWORK_PROJECTS", [str(repo.resolve())]):
+                check(not loop.settings_changed(coder), "default-on access does not restart an unlaunched coder")
+                loop.st["agents"][coder.id]["started_network"] = False
+                with patch.object(cfg, "CODER_NETWORK_PROJECTS", {str(wt.resolve()): False}):
                     loop.start_agent(a, "p1")
                     check("permissions.sloop.network.enabled=false" in sent[-1]
-                          and not cfg.network_enabled(wt, "coder"), "network opt-in excludes explorers and other projects")
+                          and not cfg.network_enabled(wt, "coder"), "default coder access excludes explorers and respects project opt-outs")
                     check(loop.settings_changed(coder), "enabling network refreshes even a coder with pinned model flags")
                     loop.start_agent(coder, "p2")
                     check("permissions.sloop.network.enabled=true" in sent[-1] and not loop.settings_changed(coder),
-                          "a team coder in a worktree uses its project's opt-in without repeated restarts")
-                check(loop.settings_changed(coder), "revoking network triggers a coder restart")
+                          "a team coder in a worktree uses its project's default without repeated restarts")
+                with patch.object(cfg, "CODER_NETWORK_PROJECTS", {str(repo.resolve()): False}):
+                    check(loop.settings_changed(coder), "revoking network triggers a coder restart")
+                    loop.start_agent(coder, "p2")
+                    check("permissions.sloop.network.enabled=false" in sent[-1] and not loop.settings_changed(coder),
+                          "coder returns to offline on next launch")
                 loop.start_agent(coder, "p2")
-                check("permissions.sloop.network.enabled=false" in sent[-1] and not loop.settings_changed(coder),
-                      "coder returns to offline on next launch")
                 with patch.object(cfg, "SWARM_NETWORK_PROJECTS", [str(repo.resolve())]):
                     check(loop.settings_changed(a) and not loop.settings_changed(coder),
                           "swarm changes affect pinned explorers independently of the coder")

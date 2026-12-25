@@ -1,6 +1,7 @@
 """Independent read-only Project Brief synthesis (auto-refreshed at checkpoints + on-demand)."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -293,6 +294,85 @@ def run_readonly_turn(
     return text, (sid or session), err
 
 
+STATUS_PROMPT = """# Current status (read-only)
+
+Write only the current takeaway for the researcher. Read .herdr-loop/STATUS.md, the latest entries of
+.herdr-loop/feed.jsonl and the latest team reports or reviews as needed. Use the current milestone and
+plan for context. Distinguish work in progress from verified results. Name the main obstacle or decision
+if there is one. Never change files, run experiments or take actions.
+Return one short paragraph of one or two plain sentences, at most 50 words. No heading, bullets, preamble,
+glossary or other sections. Use plain language that makes sense on its own."""
+
+
+def status_busy(repo: Path) -> bool:
+    return bool(active_busy_marker(Paths(repo).root / "briefing-status.busy", max(cfg.CHAT_TIMEOUT_SEC + 30, 960)))
+
+
+def status_due(repo: Path, started: float) -> bool:
+    """Time from the latest full brief or status attempt. A failed call waits a whole interval too."""
+    key = "BRIEFING_STATUS_MIN"
+    minutes = int(read_live_config_values({key: cfg.BRIEFING_STATUS_MIN})[key])
+    if minutes <= 0:
+        return False
+    brief = load_json(briefing_file(repo), {})
+    status = load_json(Paths(repo).root / "briefing-status.json", {})
+    last = max(brief.get("t", 0) if brief.get("text") else 0, status.get("attempted", 0)) or started
+    return time.time() - last >= minutes * 60
+
+
+def generate_status(repo: Path, trigger: str = "manual", model_override: str = "",
+                    env: dict = None, on_proc=None, is_stopped=None, *, loop_started=None) -> dict:
+    """Refresh only the lead. The dashboard and loop are separate processes sharing this lock."""
+    root = Paths(repo).root
+    root.mkdir(parents=True, exist_ok=True)
+    dest = root / "briefing-status.json"
+    busy = root / "briefing-status.busy"
+    with (root / "briefing-status.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {}
+        if is_briefing_busy(repo) or (loop_started is not None and not status_due(repo, loop_started)):
+            return {}
+        started = time.time()
+        save_json(busy, {"pid": os.getpid(), "t": started, "trigger": trigger})
+        try:
+            try:
+                chosen, _, name, _ = resolve_briefing_model(model_override)
+                if not chosen or not chosen.get("ok"):
+                    raise ValueError(f"Project Brief model '{name}' is unavailable.")
+                text, _, err = run_readonly_turn(chosen, STATUS_PROMPT, repo, env=env, on_proc=on_proc,
+                                                is_stopped=is_stopped, what="Current status")
+                if is_stopped and is_stopped():
+                    return {}
+                text = _strip_preamble(text)
+                if err or not text or re.search(r"(?m)^\s*(?:#|```|[-*] )", text) or len(text.split()) > 80:
+                    raise ValueError(err or "Expected a short status paragraph.")
+                data = {"text": " ".join(text.split()), "model": chosen["name"], "started": started,
+                        "t": time.time(), "trigger": trigger}
+            except (OSError, ValueError) as e:
+                data = load_json(dest, {})
+                data.update(error=str(e)[:300], error_t=started)
+            data["attempted"] = time.time()
+            save_json(dest, data)
+            return data
+        finally:
+            busy.unlink(missing_ok=True)
+
+
+def _current_status(repo: Path, brief: dict) -> dict:
+    """A full brief supersedes older status text, including an earlier refresh that finished late."""
+    status = load_json(Paths(repo).root / "briefing-status.json", {})
+    published = brief.get("t", 0) if brief and brief.get("text") else 0
+    current = {}
+    if status.get("text") and status.get("started", 0) > published:
+        current = {k: status.get(k) for k in ("text", "model", "t")}
+        current["headline"] = _extract_headline(current["text"])
+    if status.get("error_t", 0) > published:
+        current["error"] = status.get("error")
+    return current
+
+
 def generate_briefing(repo: Path, trigger: str = "manual", model_override: str = "",
                       env: dict = None, on_proc=None, is_stopped=None) -> dict:
     """Run a read-only headless model synthesis and save .herdr-loop/briefing.json."""
@@ -437,6 +517,8 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
     out = dict(delta)
     out.update({
         "brief": brief,
+        "status": _current_status(repo, brief),
+        "status_busy": status_busy(repo),
         "busy": bool(busy),
         "busy_model": busy.get("model", "") if busy else "",
         "has_activity": bool(steps or cps),

@@ -8,7 +8,7 @@ import time
 import traceback
 
 from . import config as cfg
-from .briefing import generate_briefing, is_briefing_busy, read_live_briefing_settings
+from .briefing import generate_briefing, generate_status, is_briefing_busy, read_live_briefing_settings, status_due
 from .herdr import HerdrError, herdr
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings
 from .record import milestones_diff
@@ -185,6 +185,19 @@ class SlidesMixin:
         with self.lock:
             self.brief_done_n = max(self.brief_done_n, n)
         self.deck_wake.set()
+
+    def status_worker(self) -> None:
+        """Run independently so checkpoints, milestone rewrites and slides never wait on a status update."""
+        started = time.time()
+        while not self.exiting.wait(5):
+            if self.stop_req.is_set() or self.st.get("paused"):
+                continue
+            try:
+                if status_due(self.repo, started):
+                    generate_status(self.repo, trigger="timer", loop_started=started, is_stopped=self.exiting.is_set)
+            except Exception as e:
+                self.ev(f"Current status update skipped ({e})")
+                self.exiting.wait(60)
 
     def briefing_worker(self) -> None:
         """Background daemon thread: after checkpoints, refreshes the read-only Project Brief, then the Explorer's

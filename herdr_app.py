@@ -271,7 +271,8 @@ def project_fingerprint(repo: Path) -> dict:
             rec / "progress.json", root / "record-pending.json", repo / H.RESULTS_FILE,
         )),
         "feed": sig(root / "feed.jsonl"),
-        "briefing": f"{sig(root / 'briefing.json')}:{sig(root / 'briefing.busy')}",
+        "briefing": ":".join(sig(root / name) for name in (
+            "briefing.json", "briefing.busy", "briefing-status.json", "briefing-status.busy")),
         "glossary": sig(root / "glossary.json"),
         "plain": f"{sig(root / 'plain.json')}:{sig(root / 'plain.busy')}",
         "slides": ":".join(sig(p) for p in (
@@ -790,7 +791,8 @@ BRIEF_RUNS: dict = {}  # loop_key -> {"proc": Popen|None, "stopped": bool, "mode
 def briefing_post(repo: Path, body: dict) -> dict:
     """Start or stop an on-demand read-only Project Brief synthesis."""
     op = str(body.get("op") or "refresh")
-    key = H.loop_key(repo)
+    status_only = op == "status"
+    key = H.loop_key(repo) + (":status" if status_only else "")
     if op == "stop":
         with BRIEF_LOCK:
             run = BRIEF_RUNS.get(key)
@@ -802,20 +804,21 @@ def briefing_post(repo: Path, body: dict) -> dict:
         if p and p.poll() is None:
             kill_group(p, signal.SIGTERM)
         return {"ok": True}
-    if op != "refresh":
+    if op not in ("refresh", "status"):
         return {"ok": False, "msg": "unknown briefing op"}
     model_override = str(body.get("model") or "").strip()
     chosen, _, eff_name, _ = H.resolve_briefing_model(model_override)
     if not chosen or not chosen.get("ok"):
         return {"ok": False, "msg": f"Briefing model '{eff_name}' isn't available on PATH."}
     with BRIEF_LOCK:
-        if key in BRIEF_RUNS or H.is_briefing_busy(repo):
+        if key in BRIEF_RUNS or H.is_briefing_busy(repo) or (status_only and H.status_busy(repo)):
             return {"ok": True, "busy": True, "model": eff_name}
         BRIEF_RUNS[key] = {"proc": None, "stopped": False, "model": chosen["name"]}
 
     def worker() -> None:
         try:
-            H.generate_briefing(
+            generate = H.generate_status if status_only else H.generate_briefing
+            generate(
                 repo, trigger="manual", model_override=model_override, env=child_env(),
                 on_proc=lambda p: BRIEF_RUNS.get(key, {}).update(proc=p),
                 is_stopped=lambda: bool(BRIEF_RUNS.get(key, {}).get("stopped")),
@@ -1394,6 +1397,8 @@ def make_handler(conf: dict):
                     res = H.briefing_view(repo, float(q.get("since") or 0))
                     with BRIEF_LOCK:
                         run = BRIEF_RUNS.get(H.loop_key(repo))
+                        if H.loop_key(repo) + ":status" in BRIEF_RUNS:
+                            res["status_busy"] = True
                     if run:
                         res["busy"] = True
                         res["busy_model"] = run.get("model") or res.get("busy_model") or ""

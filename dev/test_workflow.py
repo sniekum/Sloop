@@ -58,6 +58,27 @@ def _make_loop(repo: Path, teams: int = 1, every: int = 3) -> Loop:
 
 
 class NetworkAccessTests(unittest.TestCase):
+    def test_project_network_defaults_and_opt_out_survive_reload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder).resolve()
+            defaults = {"coder": True, "planner": True, "reviewer": False, "swarm": False}
+
+            def switches(path):
+                return {role: cfg.network_enabled(path, role) for role in defaults}
+
+            try:
+                with patch.object(cfg, "config_file", return_value=repo / "settings.py"):
+                    cfg._load_user_config()
+                    self.assertEqual(switches(repo), defaults)
+                    cfg.update_user_config({"NETWORK_ACCESS": {"coder": False, "planner": False}}, repo=repo)
+                    cfg._load_user_config()
+                    self.assertEqual(switches(repo), dict(defaults, coder=False, planner=False))
+                    self.assertEqual(switches(repo.parent), defaults)
+                    cfg.update_user_config({"NETWORK_ACCESS": {"coder": True}}, repo=repo)
+                    self.assertEqual(switches(repo), dict(defaults, planner=False))
+            finally:
+                cfg._load_user_config()
+
     def test_legacy_grant_follows_coder_only_and_can_be_revoked(self):
         with tempfile.TemporaryDirectory() as folder:
             repo = Path(folder).resolve()
@@ -67,7 +88,9 @@ class NetworkAccessTests(unittest.TestCase):
                 with patch.object(cfg, "config_file", return_value=config):
                     cfg._load_user_config()
                     self.assertTrue(cfg.network_enabled(repo, "coder"))
-                    for role in ("planner", "science", "bugs", "explorer", "synthesizer"):
+                    self.assertTrue(cfg.network_enabled(repo.parent, "coder"))
+                    self.assertTrue(cfg.network_enabled(repo, "planner"))
+                    for role in ("science", "bugs", "explorer", "synthesizer"):
                         self.assertFalse(cfg.network_enabled(repo, role))
                     cfg.update_user_config({"NETWORK_ACCESS": {"planner": True, "reviewer": True}}, repo=repo)
                     self.assertTrue(all(cfg.network_enabled(repo, r) for r in ("coder", "planner", "bugs", "science")))
@@ -75,8 +98,14 @@ class NetworkAccessTests(unittest.TestCase):
                     cfg._load_user_config()
                     self.assertFalse(cfg.network_enabled(repo, "coder"))
                     self.assertTrue(all(cfg.network_enabled(repo, r) for r in ("explorer", "synthesizer", "planner")))
-                    self.assertFalse(cfg.network_enabled(repo.parent, "planner"))
+                    self.assertTrue(cfg.network_enabled(repo.parent, "planner"))
                     self.assertIsNone(cfg.network_enabled(repo, "reporter"))
+                    config.write_text(f"CODEX_NETWORK_PROJECTS = {[str(repo)]!r}\nCODER_NETWORK_PROJECTS = []\n")
+                    cfg._load_user_config()
+                    self.assertFalse(cfg.network_enabled(repo, "coder"))
+                    cfg.update_user_config({"NETWORK_ACCESS": {"coder": True}}, repo=repo)
+                    self.assertTrue(cfg.network_enabled(repo, "coder"))
+                    self.assertFalse(cfg.network_enabled(repo.parent, "coder"))
             finally:
                 cfg._load_user_config()
 
@@ -137,7 +166,7 @@ class NetworkAccessTests(unittest.TestCase):
                 loop.prompt_and_wait(planner, "plan")
                 self.assertIn("Network access is allowed", send.call_args.args[-1])
                 self.assertFalse(loop.settings_changed(planner))
-            self.assertTrue(loop.settings_changed(planner))
+            self.assertFalse(loop.settings_changed(planner))
             spec = {"kind": "codex", "args": base}
             with patch("sloop.loop.run_headless_turn") as run:
                 loop._headless_review(reviewer, spec, "review")

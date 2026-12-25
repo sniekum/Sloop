@@ -37,6 +37,7 @@ SLIDES_PLAIN_WAIT_SEC = 900        # after a checkpoint, the slides wait this lo
 SLIDES_STORY = True                # plan Overview Slides from a story contract (story.md) and storyline (storyline.json)
 SLIDES_COLD_READ = True            # review Overview Slides with a separate cold read (deck text only) before accuracy check
 BRIEFING_AFTER_CHECKPOINT = True   # auto-refresh the independent Project Brief after every checkpoint
+BRIEFING_STATUS_MIN = 15           # refresh only Current status during a run (0 = manual only)
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
 ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)
 DATAVIZ_MODEL = "claude:opus@high"         # model for DataViz generation (empty = first installed)
@@ -73,11 +74,11 @@ TRIGGER_BOTH_CHANGES_STEPS = 3     # early checkpoint: both reviewers asked for 
 TRIGGER_SINGLE_REVIEWER_CHANGES = 3  # early checkpoint: either reviewer asked for changes this many steps in a row
 TRIGGER_MALFORMED_STREAK = 3       # early checkpoint: an agent wrote unusable files this many turns in a row
 FAST_CRASH_SEC = 15                # turn finishing faster than this without output triggers outage diagnostics
-# Project paths opted in to outbound network use, independent of the model chosen for each role.
-CODER_NETWORK_PROJECTS = []
-PLANNER_NETWORK_PROJECTS = []
-REVIEWER_NETWORK_PROJECTS = []
-SWARM_NETWORK_PROJECTS = []
+# Per-project network overrides (absolute folder -> bool). Existing lists remain explicit allowlists.
+CODER_NETWORK_PROJECTS = {}
+PLANNER_NETWORK_PROJECTS = {}
+REVIEWER_NETWORK_PROJECTS = {}
+SWARM_NETWORK_PROJECTS = {}
 HEADLESS_REVIEWERS = False         # run step/checkpoint reviews headless (codex exec / claude -p) instead of in panes
 ISOLATE_LEAD_TEAM = False          # run team t1 in its own git worktree instead of the main checkout
 TEAM_LOCAL_REPLAN = True           # replan a finished team locally when another team is mid-long-turn
@@ -213,7 +214,10 @@ def network_enabled(repo, role: str) -> bool | None:
     if group not in _NETWORK_KEYS:
         return None
     projects = globals()[_NETWORK_KEYS[group]]
-    return isinstance(projects, list) and str(Path(repo).resolve()) in projects
+    path = str(Path(repo).resolve())
+    if isinstance(projects, dict):
+        return projects.get(path, group in ("coder", "planner")) is True
+    return isinstance(projects, list) and path in projects
 
 
 def network_prompt(text: str, enabled: bool | None) -> str:
@@ -427,6 +431,7 @@ EDITABLE_KEYS = (
     "SLIDES_STORY",
     "SLIDES_COLD_READ",
     "BRIEFING_AFTER_CHECKPOINT",
+    "BRIEFING_STATUS_MIN",
     "BRIEFING_MODEL",
     "ADVISOR_MODEL",
     "DATAVIZ_MODEL",
@@ -499,9 +504,11 @@ def _load_user_config() -> None:
     if cfg.exists():
         ns: dict = {}
         exec(compile(cfg.read_text(), str(cfg), "exec"), ns)
-        # Carry forward the old project opt-in for coders only. An explicit empty list revokes it.
-        if "CODEX_NETWORK_PROJECTS" in ns:
-            ns.setdefault("CODER_NETWORK_PROJECTS", ns["CODEX_NETWORK_PROJECTS"])
+        # The original Codex switch recorded grants only. Import them without overriding role settings
+        # or changing the default for new projects.
+        grants = ns.get("CODEX_NETWORK_PROJECTS")
+        if isinstance(grants, list):
+            ns.setdefault("CODER_NETWORK_PROJECTS", {p: True for p in grants if isinstance(p, str)})
         _EXPLICIT_USER_KEYS = {k for k in ns if k.isupper() and k in _DEFAULT_SETTINGS}
         for k, v in ns.items():
             if k.isupper() and k in _DEFAULT_SETTINGS:
@@ -1120,6 +1127,10 @@ def _coerce_setting(key: str, val):
         return bool(val)
     if isinstance(default, int):
         n = int(val)
+        if key == "BRIEFING_STATUS_MIN":
+            if n < 0:
+                raise ValueError("Current status interval must be zero or more minutes")
+            return n
         bounds = {
             "MAX_TEAMS": (1, 8),
             "SWARM_MAX_EXPLORERS": (2, 6),
@@ -1201,8 +1212,13 @@ def update_user_config(updates: dict, *, repo: Path = None) -> dict:
             if group not in _NETWORK_KEYS or not isinstance(enabled, bool):
                 raise ValueError("Network access needs a known role and a boolean")
             key = _NETWORK_KEYS[group]
-            projects = [p for p in globals()[key] if p != path]
-            clean[key] = projects + ([path] if enabled else [])
+            projects = globals()[key]
+            if isinstance(projects, dict):
+                clean[key] = {**projects, path: enabled}
+            elif isinstance(projects, list):
+                clean[key] = [p for p in projects if p != path] + ([path] if enabled else [])
+            else:
+                raise ValueError(f"{key} must be a project map or list")
     if not clean:
         raise ValueError("no editable settings in request")
     cfg = config_file()

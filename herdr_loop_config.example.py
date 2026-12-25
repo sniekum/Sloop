@@ -44,6 +44,7 @@ AGENT_ARGS = {
 # Models for Sloop's read-only surfaces (editable inline on each surface; built-in defaults fall back automatically
 # to an installed CLI if their default CLI isn't installed):
 # BRIEFING_AFTER_CHECKPOINT = True
+# BRIEFING_STATUS_MIN = 15          # minutes between Current status updates during a run (0 disables the timer)
 # BRIEFING_MODEL = ""              # Project Brief on Command Center (empty = first installed)
 # HISTORY_REVIEW_TIMEOUT_SEC = 7200  # per call for Learn from history
 # ADVISOR_MODEL = ""               # Research Advisor & objective/milestone drafting (empty = first installed)
@@ -117,11 +118,13 @@ SHARE_INTO_TEAMS = ["data", "datasets", ".venv*", "venv*", "models"]
 # instead of persistent herdr terminal panes.
 # HEADLESS_REVIEWERS = False
 
-# Settings → Network access. Each role is off by default. Only list absolute paths to trusted projects.
-# CODER_NETWORK_PROJECTS = []  # e.g. ["/Users/me/research"]
-# PLANNER_NETWORK_PROJECTS = []
-# REVIEWER_NETWORK_PROJECTS = []  # bug and science reviewers, including headless reviews
-# SWARM_NETWORK_PROJECTS = []     # explorers and synthesizers
+# Settings → Network access. Coders and planners default to on. Reviewers and swarms default to off.
+# Override by absolute project path, e.g. CODER_NETWORK_PROJECTS = {"/Users/me/private": False}.
+# A legacy list still restricts access to the listed projects.
+# CODER_NETWORK_PROJECTS = {}
+# PLANNER_NETWORK_PROJECTS = {}
+# REVIEWER_NETWORK_PROJECTS = {}  # bug and science reviewers, including headless reviews
+# SWARM_NETWORK_PROJECTS = {}     # explorers and synthesizers
 
 # An agent you type to in the app gets no loop tasks until this many seconds after your last key.
 TYPING_HOLD_SEC = 60

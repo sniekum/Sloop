@@ -34,9 +34,14 @@ async function loadBriefing(force = false) {
     const briefUpdated = bt && bt !== brLastT;
     if (briefUpdated) brLastT = bt;
     const sig = JSON.stringify(r);
-    if (force || sig !== brSig) { brSig = sig; BR = r; renderBriefing(); }
+    if (force || sig !== brSig) {
+      // Keep the other panels, selections and model picker in place during a status-only refresh.
+      const onlyStatus = BR && sig !== brSig && JSON.stringify({...BR, status: r.status, status_busy: r.status_busy}) === sig;
+      brSig = sig; BR = r;
+      if (!onlyStatus || !updateStatusPanel()) renderBriefing();
+    }
     if (briefUpdated) ensureGlossary(SEL, true);
-    if (r.busy && VIEW === "overview") brPoll = setTimeout(() => loadBriefing(false), 1500);
+    if ((r.busy || r.status_busy) && VIEW === "overview") brPoll = setTimeout(() => loadBriefing(false), 1500);
   } catch (e) {} finally {
     brLoading = false;
     if (brPendingForce && SEL && VIEW === "overview") { brPendingForce = false; loadBriefing(true); }
@@ -94,11 +99,32 @@ function bigPicHtml(cols, note = "") {
   const inner = `<div class="br-cols">${cols.map(c => `<div class="br-col"><div class="br-k">${esc(c.label)}</div><div class="prose br-md">${c.html}</div></div>`).join("")}</div>`;
   return briefSecHtml("big", "Big picture", inner + note);
 }
+function statusPanelHtml(lead) {
+  const s = BR.status || {}, t = s.t || (lead && BR.brief?.t);
+  const when = t ? new Date(t * 1000) : null;
+  const stamp = when ? `<time title="${esc(when.toLocaleString())}">${esc(when.toDateString() === new Date().toDateString() ? clock(t) : when.toLocaleDateString())}</time>` : "";
+  const action = SNAP ? "" : BR.status_busy ? `<span role="status">Updating…</span>`
+    : `<button type="button" data-status-refresh title="Refresh current status" aria-label="Refresh current status"${BR.busy || !BR.model_ok ? " disabled" : ""}>↻</button>`;
+  const text = s.text || lead;
+  const summary = text ? `<div class="prose br-md br-lead">${md(text)}</div>`
+    : `<p class="br-dig">${esc(BR.latest_digest || "No status yet.")}</p>`;
+  return `<div class="br-sec br-now"><div class="br-now-head"><h4 class="br-h">Current status</h4>${stamp}${action}</div>
+    ${summary}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</div>`;
+}
+function updateStatusPanel() {
+  const panel = $("#briefing-slot .br-now");
+  if (!panel) return false;
+  panel.outerHTML = statusPanelHtml(briefSections(BR.brief?.text).lead);
+  const preview = $("#briefing-slot .br-preview");
+  if (preview) preview.textContent = BR.status?.headline || BR.brief?.headline || "";
+  markTerms($("#briefing-slot .br-now"));
+  return true;
+}
 function renderBriefing() {
   const slot = $("#briefing-slot"); if (!slot) return;
   const b = BR && BR.brief;
   const hasText = !!(b && b.text);
-  if (!BR || (!BR.has_activity && !hasText && !BR.busy)) { slot.innerHTML = ""; return; }
+  if (!BR || (!BR.has_activity && !hasText && !BR.busy && !BR.status?.text && !BR.status_busy)) { slot.innerHTML = ""; return; }
   const open = store.get("briefOpen:" + SEL, true);
   const modelLbl = BR.busy ? (BR.busy_model || BR.model_effective || "model")
     : (hasText ? (b.model || BR.model_effective || "") : (BR.model_effective || ""));
@@ -124,7 +150,7 @@ function renderBriefing() {
   let bodyHtml;
   if (hasText) {
     const {lead, secs} = briefSections(b.text);
-    const tiles = [];
+    const tiles = [statusPanelHtml(lead)];
     const big = secs.find(x => briefKind(x.title) === "big");
     const structured = big && /current milestone/i.test(big.body);
     const cols = structured && bigPicCols(big.body, ctx);
@@ -132,7 +158,6 @@ function renderBriefing() {
     else if (structured) tiles.push(briefSecHtml("big", "Big picture", `<div class="prose br-md">${md(big.body)}</div>`));
     else tiles.push(bigPicHtml(contextCols(ctx), SNAP ? ""   // an older brief's isn't structured yet: the record's, for now
       : `<p class="hint">Click <strong>Refresh</strong> to have these described in plain words.</p>`));
-    if (lead) tiles.push(briefSecHtml("now", "Current status", `<div class="prose br-md br-lead">${md(lead)}</div>`));
     const rest = secs.filter(x => x !== big);
     const pair = rest.some(x => briefKind(x.title) === "done") && rest.some(x => briefKind(x.title) === "stuck");
     for (const x of rest) {
@@ -144,10 +169,10 @@ function renderBriefing() {
   } else if (BR.busy) {
     bodyHtml = `<p class="hint">Synthesizing recent progress, sticking points, overruled reviewer concerns, and next steps with <strong>${esc(modelLbl)}</strong>…</p>`;
   } else {
-    bodyHtml = `<div class="br-grid">${bigPicHtml(contextCols(ctx))}${BR.latest_digest ? briefSecHtml("now", "Current status", `<p class="br-dig">${esc(BR.latest_digest)}</p>`) : ""}</div>
+    bodyHtml = `<div class="br-grid">${statusPanelHtml("")}${bigPicHtml(contextCols(ctx))}</div>
       ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for a candid summary of recent progress, sticking points, overruled reviewer concerns, and what's coming next${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
   }
-  const preview = (hasText && b.headline) ? `<div class="br-preview">${esc(b.headline)}</div>` : "";
+  const preview = `<div class="br-preview">${esc(BR.status?.headline || b?.headline || "")}</div>`;
   slot.innerHTML = `<section class="briefing${open ? " br-open" : ""}">
     <div class="br-head">
       <button type="button" class="br-toggle" id="br-toggle" aria-expanded="${open}">
@@ -897,7 +922,7 @@ $("#watch-form")?.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-sched],[data-ack],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
+  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-sched],[data-ack],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
   const d = b.dataset;
   if (d.cmore) {
     convoOpen.has(d.cmore) ? convoOpen.delete(d.cmore) : convoOpen.add(d.cmore);
@@ -907,6 +932,16 @@ document.addEventListener("click", async (e) => {
   if (d.convoDismiss) {
     store.set("convoDismiss:" + SEL, d.convoDismiss);
     if (ST && ST.running) { delete $("#convo").dataset.sig; renderInstructions(ST.state); }
+    return;
+  }
+  if (d.statusRefresh !== undefined) {
+    const repo = SEL;
+    b.disabled = true;
+    const r = await post("/api/briefing", {repo, op: "status"});
+    if (repo !== SEL) return;
+    b.disabled = false;
+    if (!r.ok) tell("Couldn't refresh current status", `<p>${esc(r.msg || "Failed.")}</p>`);
+    else loadBriefing(true);
     return;
   }
   if (d.briefRefresh) {

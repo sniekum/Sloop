@@ -137,8 +137,10 @@ function aboutItem(kind, id) {
     return {kind: "checkpoint", id: cid, label: `checkpoint ${cid}`, detail: L.join("\n")};
   }
   if (kind === "briefing" && BR && BR.brief && BR.brief.text) {
+    const full = BR.brief.text;
+    const text = BR.status?.text ? BR.status.text + "\n\n" + full.slice(briefSections(full).lead.length).trim() : full;
     return {kind: "other", label: "the Project Brief",
-            detail: `The current Project Brief (written by ${BR.brief.model || "the briefing model"}):\n\n${clip(BR.brief.text, 6000)}`};
+            detail: `The current Project Brief (written by ${BR.brief.model || "the briefing model"}):\n\n${clip(text, 6000)}`};
   }
   if (kind === "viz" && typeof vzAboutDetail === "function") {
     return vzAboutDetail(id);

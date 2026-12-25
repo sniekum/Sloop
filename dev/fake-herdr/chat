@@ -307,8 +307,9 @@ if "# Overview Slides (read-only generation)" in prompt:
     else:
         print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
     sys.exit(0)
-if "# Project Brief" in prompt:
-    with open(fd / "briefing-calls.jsonl", "a") as f:
+if "# Project Brief" in prompt or "# Current status (read-only)" in prompt:
+    status_only = "# Current status (read-only)" in prompt
+    with open(fd / ("status-calls.jsonl" if status_only else "briefing-calls.jsonl"), "a") as f:
         f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "cwd": os.getcwd()}) + "\n")
     reply = (
         f"Baseline accuracy cleared its target on held-out data, though [M1](#M1) still awaits final replication "
@@ -332,6 +333,8 @@ if "# Project Brief" in prompt:
         f'{{"term": "benchmark choice", "definition": "The agreed test dataset used to compare the baseline against the new loss."}}]\n'
         f"```"
     )
+    if status_only:
+        reply = "Replication is under way. The baseline still needs an independent check."
     sid = str(uuid.uuid4())
     if kind == "claude":
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))

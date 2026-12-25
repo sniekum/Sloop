@@ -1139,13 +1139,17 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     network = pg.locator("#settings-dlg [data-network-role='coder']")
     swarm_net = pg.locator("#settings-dlg [data-network-role='swarm']")
     net_url = "/api/config?repo=" + urllib.request.quote(str(toy))
-    offline = dict.fromkeys(("coder", "planner", "reviewer", "swarm"), False)
+    defaults = {"coder": True, "planner": True, "reviewer": False, "swarm": False}
+    planner_net = pg.locator("#settings-dlg [data-network-role='planner']")
+    minutes = pg.locator("#settings-dlg [data-setk='BRIEFING_STATUS_MIN']")
+    check(minutes.input_value() == "15", "Current status defaults to a 15-minute refresh interval")
     check(network.get_attribute("data-network-repo") == str(toy)
           and pg.locator("#settings-dlg [data-network-role]").count() == 4
-          and not pg.locator("#settings-dlg [data-network-role]:checked").count()
+          and network.is_checked() and planner_net.is_checked()
+          and pg.locator("#settings-dlg [data-network-role]:checked").count() == 2
           and "may still connect when off" in pg.inner_text("#settings-dlg"),
-          "Settings starts all four project network switches off and explains provider limits")
-    network.check()
+          "Settings enables only coder and planner networking by default and explains provider limits")
+    network.uncheck()
     # Changing a role model in Settings updates its paired effort picker without saving on Cancel
     pg.select_option("#settings-dlg select[data-model-key='CODER_MODEL']", "claude:opus")
     pg.wait_for_selector("#settings-dlg select[data-effort-key='CODER_MODEL']", timeout=5000)
@@ -1153,7 +1157,7 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#settings-cancel")
     pg.wait_for_selector("#settings-dlg", state="hidden", timeout=5000)
     cfg_after_cancel = app.get("/api/config")
-    check(app.get(net_url)["network"]["enabled"] == offline, "Cancel leaves project networking off")
+    check(app.get(net_url)["network"]["enabled"] == defaults, "Cancel keeps the network defaults")
     check(cfg_after_cancel.get("values", {}).get("CODER_MODEL", "") == "codex:gpt-6.3-astra@high",
           f"Cancelling Settings does not persist role model edits ({cfg_after_cancel.get('values', {}).get('CODER_MODEL')!r})")
     phone_checks(pg, app, out)
@@ -1169,15 +1173,17 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.select_option("#settings-dlg select[data-model-key='SCIENCE_MODEL']", "claude:opus")
     pg.wait_for_selector("#settings-dlg select[data-effort-key='SCIENCE_MODEL']", timeout=5000)
     pg.select_option("#settings-dlg select[data-effort-key='SCIENCE_MODEL']", "max")
-    network.check()
+    planner_net.uncheck()
     swarm_net.check()
+    minutes.fill("45")
     pg.screenshot(path=str(out / "settings.png"))
     pg.click("#settings-form button[type='submit']")
     pg.wait_for_selector("#settings-dlg", state="hidden", timeout=5000)
     cfg_saved = app.get("/api/config").get("values", {})
+    check(cfg_saved.get("BRIEFING_STATUS_MIN") == 45, "Settings saves the separate status interval")
     fresh_url = "/api/config?repo=" + urllib.request.quote(str(fresh))
-    check(app.get(net_url)["network"]["enabled"] == dict(offline, coder=True, swarm=True)
-          and app.get(fresh_url)["network"]["enabled"] == offline,
+    check(app.get(net_url)["network"]["enabled"] == dict(defaults, planner=False, swarm=True)
+          and app.get(fresh_url)["network"]["enabled"] == defaults,
           "Saving network permissions affects only the selected roles and project")
     check(cfg_saved.get("CODER_MODEL") == "agy:gemini-4-neon@xhigh"
           and cfg_saved.get("BUGS_MODEL") == "codex:gpt-6.3-astra@high"
@@ -1193,7 +1199,8 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     # Swarm: a picker per explorer the swarm may have (following "Max explorers"), Auto saying what it stands for
     pg.click("#settings-btn")
     pg.wait_for_selector("#settings-dlg[open] select[data-model-key='SWARM_EXPLORER_1_MODEL']", timeout=5000)
-    check(network.is_checked() and swarm_net.is_checked(), "network settings survive model and provider changes")
+    check(network.is_checked() and not planner_net.is_checked() and swarm_net.is_checked(),
+          "network settings survive model and provider changes")
     network.uncheck()
     shown = lambda: pg.locator("#settings-dlg [data-swslot]:visible").count()
     n_before = shown()
@@ -1208,13 +1215,13 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#settings-form button[type='submit']")
     pg.wait_for_selector("#settings-dlg", state="hidden", timeout=5000)
     sw_saved = app.get("/api/config").get("values", {})
-    check(app.get(net_url)["network"]["enabled"] == dict(offline, swarm=True),
-          "Revoking coder access preserves the swarm preference")
+    check(app.get(net_url)["network"]["enabled"] == dict(defaults, coder=False, planner=False, swarm=True),
+          "Revoking coder access preserves the planner and swarm preferences")
     check(not app.post("/api/config", {"values": {"NETWORK_ACCESS": {"coder": True}}}).get("ok")
           and not app.post("/api/config", {"repo": str(toy), "values": {"NETWORK_ACCESS": {"coder": "false"}}}).get("ok")
           and not app.post("/api/config", {"repo": str(toy), "values": {"NETWORK_ACCESS": {"other": True}}}).get("ok"),
           "Network access needs a selected project, valid roles and explicit booleans")
-    app.post("/api/config", {"repo": str(toy), "values": {"NETWORK_ACCESS": {"swarm": False}}})
+    app.post("/api/config", {"repo": str(toy), "values": {"NETWORK_ACCESS": defaults}})
     check(n_before == 3 and n_after == 5 and auto1.startswith("Auto: ") and "Astra" in auto1
           and sw_saved.get("SWARM_EXPLORER_2_MODEL") == "claude:opus@high" and sw_saved.get("SWARM_EXPLORER_1_MODEL") == ""
           and sw_saved.get("SWARM_MAX_EXPLORERS") == 5,
@@ -2085,12 +2092,12 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check("accuracy" in pg.locator("#term-pop").inner_text().lower(),
           "clicking floating Explain explains the selected phrase in project context and caches it")
     pg.keyboard.press("Escape")
-    # Each part is its own panel: Big picture (always shown) first, then Current status, Recent progress beside
+    # Each part is its own panel: Current status first, then Big picture, Recent progress beside
     # Sticking points, and Coming next across the width
     tiles = pg.evaluate("""() => [...document.querySelectorAll('#briefing-slot .br-sec')].map(t => {
       const r = t.getBoundingClientRect();
       return {cls: t.className, title: t.querySelector('.br-h').textContent, x: r.x, y: r.y, w: r.width, bg: getComputedStyle(t).backgroundColor}; })""")
-    check([t["title"] for t in tiles] == ["Big picture", "Current status", "Recent progress", "Sticking points & tensions", "Coming next"],
+    check([t["title"] for t in tiles] == ["Current status", "Big picture", "Recent progress", "Sticking points & tensions", "Coming next"],
           f"the brief's parts come in order, each under its title ({[t['title'] for t in tiles]})")
     done, stuck = tiles[2], tiles[3]
     check(abs(done["y"] - stuck["y"]) < 1 and stuck["x"] > done["x"] + done["w"] - 1 and tiles[4]["w"] > done["w"] * 1.8,
@@ -2130,6 +2137,18 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     at = [fb.find(x) for x in ("Scientific goal", "Current milestone")]
     check(-1 not in at and at == sorted(at) and re.search(r"milestone \d of \d", fb) and "Refresh" in fb and "subgoal" not in fb.lower(),
           f"until the brief's model writes it, the record fallback gives the goal and the milestone ({fb!r})")
+    brief_file = toy / ".herdr-loop" / "briefing.json"
+    before = brief_file.read_bytes()
+    calls_file = app.tmp / "f" / "briefing-calls.jsonl"
+    full_calls = calls_file.read_bytes()
+    pg.evaluate("() => {window.originalBig = document.querySelector('#briefing-slot .br-big')}")
+    pg.click("#briefing-slot [data-status-refresh]")
+    pg.wait_for_function("() => document.querySelector('#briefing-slot .br-lead')?.textContent.includes('Replication is under way')",
+                         timeout=15000)
+    check(brief_file.read_bytes() == before and full_calls == calls_file.read_bytes()
+          and pg.evaluate("() => window.originalBig === document.querySelector('#briefing-slot .br-big')")
+          and "Replication is under way" in pg.locator("#briefing-slot .br-preview").text_content(),
+          "Current status refresh updates the lead and preview and leaves the full brief and Big picture untouched")
     pg.click("#briefing-slot [data-ask='briefing']")
     check("About the Project Brief" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
           "Ask Advisor on Project Brief attaches the brief to the Advisor")
@@ -2208,6 +2227,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_timeout(300)
     pg.click("#briefing-slot [data-brief-refresh]")
     pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).innerText?.includes('synthesized by codex')", timeout=30000)
+    check("Replication is under way" not in pg.locator("#briefing-slot .br-lead").inner_text(),
+          "A later full brief supersedes the interim status")
     check("Codex" in pg.locator("#briefing-slot .br-meta").inner_text(),
           "switching Project Brief model inline updates manual Refresh to use Codex and shows it clearly")
     app.post("/api/config", {"values": {"BRIEFING_MODEL": ""}})

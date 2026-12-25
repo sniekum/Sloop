@@ -133,7 +133,7 @@ def snapshot_data(repo: Path) -> tuple:
     rec = record_payload(repo)
     if rec.get("plain"):
         rec["plain"].update(busy=None, stale=0, last_error="")  # nothing is being written in a snapshot
-    data = _snap_scrub({"record": rec, "feed": feed, "briefing": dict(briefing_view(repo, 0.0), busy=False),
+    data = _snap_scrub({"record": rec, "feed": feed, "briefing": dict(briefing_view(repo, 0.0), busy=False, status_busy=False),
                         "glossary": glossary_view(repo),
                         "slides": slides, "slidesLatest": s0["v"], "viz": viz, "vizItems": items, "frames": frames}, subs)
 

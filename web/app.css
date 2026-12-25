@@ -644,7 +644,10 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .br-sec .br-md > :first-child{margin-top:0}.br-sec .br-md > :last-child{margin-bottom:0}
 .br-sec .br-md ul{padding-left:18px}
 .br-now{background:color-mix(in srgb,var(--work) 9%,var(--sheet))}
-.br-now .br-h{color:var(--work)}
+.br-now-head{display:flex;align-items:center;gap:8px;margin-bottom:5px;color:var(--soft);font-size:12px}
+.br-now .br-h{color:var(--work);margin:0 auto 0 0}
+.br-now-head button{background:transparent;border:0;min-width:26px;padding:1px 4px;line-height:22px;font-size:19px;color:var(--work)}
+.br-now-head button:hover:not(:disabled){background:var(--sheet)}
 .br-lead{font-size:15.5px;line-height:1.5;color:var(--ink)}
 .br-done{background:color-mix(in srgb,var(--good) 8%,var(--sheet))}
 .br-done .br-h{color:var(--good)}

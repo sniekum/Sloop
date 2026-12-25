@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import herdr_app as app
 from sloop import briefing, loop, slides_feed as slides, viz
-from sloop.util import Agent, Paths, communicate_generation
+from sloop.util import Agent, Paths, communicate_generation, save_json
 
 MODEL = {"name": "stand-in", "ok": True, "kind": "codex"}
 SLIDE = '<section class="slide"><h2>Published</h2></section>'
@@ -35,6 +35,67 @@ class GenerationTests(unittest.TestCase):
         shutdown = patch.object(app, "APP_SHUTTING_DOWN", threading.Event())
         shutdown.start()
         self.addCleanup(shutdown.stop)
+
+    def test_status_timer_uses_live_interval_and_keeps_full_brief_unchanged(self):
+        bf = briefing.briefing_file(self.repo)
+        save_json(bf, {"text": "Old.\n\n### Big picture\nGoal.", "t": 100})
+        before = bf.read_bytes()
+        live = {"BRIEFING_STATUS_MIN": 15}
+        with patch.object(briefing, "read_live_config_values", return_value=live), \
+                patch.object(briefing, "resolve_briefing_model", return_value=(MODEL, "", "", [])), \
+                patch.object(briefing, "run_readonly_turn", return_value=("Updated.", "", "")) as run, \
+                patch.object(briefing.time, "time", return_value=999) as clock:
+            self.assertFalse(briefing.status_due(self.repo, 1))
+            clock.return_value = 1000
+            self.assertTrue(briefing.status_due(self.repo, 1))
+            briefing.generate_status(self.repo, trigger="timer", loop_started=1)
+            self.assertEqual(bf.read_bytes(), before)
+            self.assertIn("# Current status", run.call_args.args[1])
+            self.assertNotIn("### Big picture", run.call_args.args[1])
+            self.assertFalse(briefing.status_busy(self.repo))
+            clock.return_value = 1060
+            self.assertFalse(briefing.status_due(self.repo, 1))
+            live["BRIEFING_STATUS_MIN"] = 1
+            self.assertTrue(briefing.status_due(self.repo, 1))
+            live["BRIEFING_STATUS_MIN"] = 0
+            self.assertFalse(briefing.status_due(self.repo, 1))
+            self.assertEqual(briefing.generate_status(self.repo, trigger="timer", loop_started=1), {})
+            run.assert_called_once()
+            run.return_value = ("", "", "offline")
+            briefing.generate_status(self.repo)
+            status = briefing._current_status(self.repo, {"t": 100, "text": "Old."})
+            self.assertEqual((status["text"], status["error"]), ("Updated.", "offline"))
+            live["BRIEFING_STATUS_MIN"] = 1
+            self.assertFalse(briefing.status_due(self.repo, 1))
+            self.assertEqual(bf.read_bytes(), before)
+
+    def test_status_before_first_brief_and_late_status(self):
+        def writer(*args, **kw):
+            self.assertTrue(briefing.status_busy(self.repo))
+            self.assertEqual(briefing.generate_status(self.repo), {})  # a concurrent manual refresh
+            save_json(briefing.briefing_file(self.repo), {"text": "Full.", "t": time.time() + 1})
+            return "Late status.", "", ""
+
+        with patch.object(briefing, "resolve_briefing_model", return_value=(MODEL, "", "", [])), \
+                patch.object(briefing, "run_readonly_turn", side_effect=writer) as run:
+            briefing.generate_status(self.repo)
+            run.assert_called_once()
+            self.assertFalse(briefing.status_busy(self.repo))
+            self.assertEqual(briefing._current_status(self.repo, None)["text"], "Late status.")
+            view = briefing.briefing_view(self.repo)
+            self.assertEqual(view["status"], {})
+            self.assertEqual(view["brief"]["text"], "Full.")
+
+    def test_status_worker_skips_paused_and_stopping_runs(self):
+        with patch.object(self.loop.exiting, "wait", side_effect=[False, False, False, True]), \
+                patch.object(self.loop.stop_req, "is_set", side_effect=[True, False, False]), \
+                patch.object(self.loop, "st") as state, \
+                patch("sloop.loop_slides.status_due", return_value=True), \
+                patch("sloop.loop_slides.generate_status") as generate:
+            state.get.side_effect = [True, False]
+            self.loop.status_worker()
+            generate.assert_called_once()
+            self.assertEqual(generate.call_args.kwargs["trigger"], "timer")
 
     def test_standalone_quit_resume_then_cancel(self):
         writing = threading.Event()
