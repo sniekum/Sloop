@@ -50,7 +50,7 @@ else:
 
 from sloop.render_assets import IMAGE_TYPES, project_image, inline_katex_css  # noqa: E402
 from sloop.refactor import enrich_refactor_progress  # noqa: E402
-from sloop import learning  # noqa: E402
+from sloop import learning, memory_words  # noqa: E402
 
 STATIC_TYPES = {".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2",
                 ".png": "image/png", ".svg": "image/svg+xml"}  # what /web/ and /vendor/ serve
@@ -281,6 +281,10 @@ def project_fingerprint(repo: Path) -> dict:
         )),
         "chat": sig(chat_file(repo)),
         "viz": sig(H.viz_index_file(repo)),
+        "memory": ":".join(sig(p) for p in (
+            root / "NOTEBOOK.md", root / "NOTES.md", root / "state.json", memory_words.cache_file(repo),
+            root / "skills" / "settings.json", root / "skills" / "learned.json", root / "skills" / "learning.json",
+        )),
         "storage": f"{sig(root / 'storage.json')}:{sig(root / 'storage-config.json')}",
     }
 
@@ -1104,7 +1108,7 @@ def shutdown_background_jobs() -> None:
     if APP_SHUTTING_DOWN.is_set():
         return
     APP_SHUTTING_DOWN.set()
-    procs, threads = [], learning.stop()
+    procs, threads = [], learning.stop() + memory_words.stop()
     with PLAIN_LOCK:
         for run in PLAIN_RUNS.values():
             procs.extend(p for p in (run.get("procs") or ()) if p)
@@ -1406,7 +1410,13 @@ def make_handler(conf: dict):
                 if u.path == "/api/skills":
                     from sloop.skills import view
                     repo = known_project(q.get("repo", ""))
-                    return self._json(dict(view(repo), learning=learning.status(repo)))
+                    default, label = learning.memory_model()
+                    data = view(repo, include_drafts=False)
+                    words = memory_words.view(repo, data)
+                    if words["missing"]:
+                        words["writer"] = learning.memory_model(setting="MEMORY_MODEL")[1]
+                    return self._json(dict(data, learning=learning.status(repo), words=words,
+                                           default_model=(default or {}).get("spec", ""), default_label=label))
                 if u.path == "/api/skills/learn":
                     return self._json(learning.status(known_project(q.get("repo", ""))))
                 if u.path == "/api/search":  # search within the selected project (Cmd-K)
@@ -1552,7 +1562,13 @@ def make_handler(conf: dict):
                     result = configure(repo, body)
                     if body.get("op") == "mode" and body.get("mode") == "off":
                         learning.stop(repo)
+                        memory_words.stop(repo)
                     return self._json(result)
+                if path == "/api/skills/words":
+                    if body.get("op") == "stop":
+                        memory_words.stop(repo)
+                        return self._json({"ok": True})
+                    return self._json(memory_words.refresh(repo, body.get("stamp"), child_env(), APP_SHUTTING_DOWN.is_set))
                 if path == "/api/skills/invite":
                     return self._json(learning.invitation(repo, body.get("op")))
                 if path == "/api/skills/learn":

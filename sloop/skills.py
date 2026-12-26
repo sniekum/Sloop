@@ -9,13 +9,21 @@ from collections import Counter
 
 from . import research_sources
 from .history import reviewed_history
-from .util import Paths, clip_words, jsonl_dicts, load_json, read_text, save_json
+from .util import Paths, clip_words, jsonl_dicts, load_json, mtime, read_text, save_json, section
 
 LEARNING_MODES = ("auto", "inspect", "pilot")
 _WRITE_LOCK = threading.Lock()
 _ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,39}")
 _VERSION = re.compile(r"[\w-]+/c\d+")
 _FIELDS = ("id", "type", "scope", "trigger", "action", "exception", "reason")
+LESSON_WRITING = (
+    "The Memory tab shows these lessons to a researcher who missed the run. "
+    "Write one short sentence per field in everyday language. In trigger, name the situation. "
+    "In action, give a concrete check a person could perform. In reason, say what went wrong or worked "
+    "and why it matters. In exception, say exactly when the advice would mislead. "
+    "Keep important caveats, uncertainty and thresholds. Explain necessary terms with an example. "
+    "Keep workstream names, file paths, IDs and hashes in scope, sources or comparison only."
+)
 _BEGIN = "<!-- Sloop private advice -->"
 _END = "<!-- end private advice -->"
 
@@ -50,6 +58,10 @@ def configure(repo, body):
             blocked = set(spec.get("suspended", []))
             (blocked.add if body["op"] == "suspend" else blocked.discard)(body["id"])
             spec["suspended"] = sorted(blocked)
+        elif body.get("op") in ("reject_draft", "restore_draft") and re.fullmatch(r"[0-9a-f]{12}", str(body.get("key", ""))):
+            rejected = set(spec.get("rejected_drafts", []))
+            (rejected.add if body["op"] == "reject_draft" else rejected.discard)(body["key"])
+            spec["rejected_drafts"] = sorted(rejected)
         else:
             raise ValueError("Unknown memory setting")
         root = _root(p)
@@ -160,7 +172,13 @@ def source_stamp(row):
     return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
 
 
-def history_drafts(p, rows, seen=None):
+def draft_key(item: dict) -> str:
+    """Stable short key for a staged history draft so the human can reject or restore individual drafts."""
+    payload = "|".join(str(item.get(k) or "").strip() for k in ("type", "scope", "trigger", "action"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
+
+
+def history_drafts(p, rows, seen=None, *, include_rejected=False):
     """Only completed passes are visible. Never give a draft with missing evidence to the planner."""
     path = _root(p) / "learned.json"
     if path.is_symlink() or path.parent.is_symlink() or p.root.is_symlink():
@@ -168,6 +186,7 @@ def history_drafts(p, rows, seen=None):
     saved = load_json(path, {})
     if not saved.get("id") or saved["id"] == seen or not isinstance(saved.get("drafts"), list):
         return {}
+    rejected_keys = set(settings(p).get("rejected_drafts", []))
     valid = []
     try:
         repository = saved.get("repository")
@@ -179,8 +198,15 @@ def history_drafts(p, rows, seen=None):
                     and all(isinstance(item.get(k), str) and 0 < len(item[k]) <= 800 for k in _FIELDS if k != "id")
                     and (repository or _valid(item, rows)) and item["sources"]
                     and all(s in rows and saved["sources"].get(s) == stamp(rows[s]) for s in item["sources"])):
-                valid.append(item)
-        return dict(saved, drafts=valid, stale=len(saved.get("drafts", [])) - len(valid))
+                dk = draft_key(item)
+                is_rej = dk in rejected_keys
+                if is_rej and not include_rejected:
+                    continue
+                valid.append(dict(item, draft_key=dk, rejected=is_rej))
+        stale = len(saved.get("drafts", [])) - len(valid) - (0 if include_rejected else sum(
+            1 for item in saved["drafts"][:12] if isinstance(item, dict) and draft_key(item) in rejected_keys
+        ))
+        return dict(saved, drafts=valid, stale=max(0, stale))
     except (TypeError, KeyError, AttributeError, OSError, RuntimeError, ValueError):
         return {}
 
@@ -210,6 +236,7 @@ def planner_lines(loop, proposal, local=False):
         lines.append("Skipped last time. Correct only with evidence or omit: " +
                      json.dumps(previous[-1]["skill_skipped"]))
     lines += [
+        LESSON_WRITING,
         "Seed or revise up to 12 project entries, including strategies from successful tests and warnings from "
         "verified flaws. Check sources and later corrections. Count distinct recurrences in your reason, "
         "grouping a repeated repair as one case. Name the assumption that limits transfer. "
@@ -233,7 +260,7 @@ def planner_lines(loop, proposal, local=False):
             *(["Unverified repository leads only. File and Git references cannot support publication. "
                "Consider how to test each lead. Publish only with separate reviewed run/team/step evidence."]
               if seed.get("repository") else []),
-            json.dumps(seed["drafts"], ensure_ascii=False)]
+            json.dumps([{k: v for k, v in d.items() if k not in ("draft_key", "rejected")} for d in seed["drafts"]], ensure_ascii=False)]
         # Supply at least one cited case per draft before its additional corroborating cases.
         if not seed.get("repository"):
             priority = [s for d in seed["drafts"] for s in d["sources"][:1]]
@@ -453,7 +480,7 @@ def check_resume(loop, tid, n, card):
     card.write_text(before + rest.partition(_END)[2])
 
 
-def view(repo):
+def view(repo, *, include_drafts=True):
     p = Paths(repo)
     spec = settings(p)
     st = load_json(p.state, {})
@@ -476,14 +503,23 @@ def view(repo):
         offers.append(dict(offer, verdicts=event.get("verdicts") if event else {},
                            objections=event.get("objections") if event else {},
                            summary=event.get("summary") if event else ""))
-    seed = history_drafts(p, rows)
+    seed = history_drafts(p, rows, include_rejected=True) if include_drafts else {}
     seed.pop("sources", None)
+    nb_ok = not p.root.is_symlink() and not p.notebook.is_symlink() and p.notebook.is_file()
+    notebook = read_text(p.notebook) if nb_ok else ""
+    nb_mtime = mtime(p.notebook) if nb_ok else 0.0
+    human_constraints = section(notebook, "Human constraints") if notebook else ""
+    legacy_ok = not p.root.is_symlink() and not p.notes.is_symlink() and p.notes.is_file()
+    legacy_notes = read_text(p.notes).strip() if legacy_ok else ""
     return {"ok": True, "learned": seed, "reviewed": len(rows),
             "sources": {} if rows else research_sources.catalog(repo),
             "seen": bool(seed.get("id") and seed["id"] == st.get("history_seen")),
             "mode": spec.get("mode", "off"), "team": spec.get("team", "t1"),
-            "suspended": spec.get("suspended", []), "eligible": list(active), "version": version,
+            "suspended": spec.get("suspended", []), "rejected_drafts": spec.get("rejected_drafts", []),
+            "eligible": list(active), "version": version,
             "history": history, "entries": bank.get("entries", {}), "offers": offers,
+            "notebook": notebook, "notebook_mtime": nb_mtime,
+            "human_constraints": human_constraints, "legacy_notes": legacy_notes,
             "skipped": [{"checkpoint": cp["id"], "reason": cp.get("skill_error"), "lessons": cp.get("skill_skipped", {})}
                         for cp in st.get("checkpoints", []) if cp.get("skill_error") or cp.get("skill_skipped")][-6:],
             "teams": sorted(st.get("teams", {})) or ["t1"]}

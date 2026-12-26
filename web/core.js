@@ -182,6 +182,8 @@ function markVisibleTerms() {
     const el = $(sel);
     if (el && !el.hidden) markTerms(el);
   }
+  const memory = $("#memory-body");
+  if (memory && !$("#v-memory").hidden) markTerms(memory);
   const xd = $("#explorer .xdetail");
   if (xd && !$("#v-explorer").hidden && (typeof xpSel === "undefined" || xpSel !== "goals")) markTerms(xd);
 }
@@ -238,7 +240,7 @@ function hideExplainPill() {
   const el = $("#explain-pill"); if (el) el.hidden = true;
 }
 function selectionContext(node, term) {
-  const host = (node && node.nodeType === 3 ? node.parentElement : node)?.closest?.("p, li, td, .prose, .oc-d, .ctx, .br-lead");
+  const host = (node && node.nodeType === 3 ? node.parentElement : node)?.closest?.("p, li, td, .prose, .oc-d, .ctx, .br-lead, .mem-kv, .mem-card-title");
   const raw = ((host && host.textContent) || "").replace(/\s+/g, " ").trim();
   if (!raw) return "";
   if (raw.length <= 300) return raw;
@@ -253,7 +255,7 @@ function showExplainPillForSelection() {
   const range = sel.getRangeAt(0), anc = range.commonAncestorContainer;
   const el = anc.nodeType === 3 ? anc.parentElement : anc;
   if (!el || el.closest("input, textarea, select, code, pre, #term-pop, #explain-pill, dialog, .side")) { hideExplainPill(); return; }
-  if (!el.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-code, #chat-msgs")) { hideExplainPill(); return; }
+  if (!el.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #chat-msgs")) { hideExplainPill(); return; }
   const raw = sel.toString().trim();
   const termEl = el.closest(".term");
   if (termEl && raw.toLowerCase() === termEl.textContent.trim().toLowerCase()) { hideExplainPill(); return; }
@@ -334,7 +336,7 @@ document.addEventListener("click", e => {
   const t = e.target.closest(".term, [data-tip]");
   if (t && !t.matches("button, a")) { showTermPop(t); return; }
   if (e.altKey && !e.target.closest("a, button, input, textarea, select, code, pre, #term-pop, .side")
-      && e.target.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-code, #chat-msgs")) {
+      && e.target.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #chat-msgs")) {
     const hit = wordAtPoint(e.clientX, e.clientY);
     if (hit) { e.preventDefault(); explainTermAt(hit.term, hit.context, hit.rect); return; }
   }
@@ -384,7 +386,7 @@ async function openPreview(kind, ref) {
 }
 
 // ── inline Model + Thinking Effort pickers (per-surface, synced via /api/models & /api/config) ──
-let MODEL_CAT = null, modelCatLoading = false, modelSaveSeq = 0;
+let MODEL_CAT = null, modelCatLoading = null, modelSaveSeq = 0;
 const EFFORT_LABELS_FALLBACK = {persistent: "Persistent", ultra: "Ultra", max: "Max", xhigh: "XHigh", high: "High", medium: "Medium", low: "Low"};
 function effortLabel(e) {
   const k = String(e || "").toLowerCase();
@@ -418,16 +420,17 @@ function refreshModelPickers() {
   if (typeof renderSlides === "function" && VIEW === "slides" && typeof SL !== "undefined" && SL) renderSlides();
 }
 async function ensureModels(force = false) {
-  if (SNAP || modelCatLoading || (MODEL_CAT && !force)) return MODEL_CAT;
-  modelCatLoading = true;
-  try {
-    const r = await get("/api/models" + (force ? "?refresh=1" : ""));
+  if (SNAP || (MODEL_CAT && !force)) return MODEL_CAT;
+  // The import prompt can arrive during startup. Wait for the catalog so effort choices are available.
+  if (modelCatLoading) return modelCatLoading;
+  modelCatLoading = get("/api/models" + (force ? "?refresh=1" : "")).then(r => {
     if (r && Array.isArray(r.groups)) {
       MODEL_CAT = r;
       refreshModelPickers();
     }
-  } catch (e) {} finally { modelCatLoading = false; }
-  return MODEL_CAT;
+    return MODEL_CAT;
+  }).catch(() => MODEL_CAT).finally(() => { modelCatLoading = null; });
+  return modelCatLoading;
 }
 function modelSelectHtml(settingKey, currentVal, {ariaLabel = "Model", autoLabel = "", cls = "", deferSave = false} = {}) {
   if (SNAP) return "";
@@ -534,7 +537,7 @@ document.addEventListener("change", async (e) => {
 });
 
 // ── state ──
-const VALID_VIEWS = new Set(["overview", "explorer", "slides", "viz", "code", "agents"]);
+const VALID_VIEWS = new Set(["overview", "explorer", "slides", "viz", "memory", "code", "agents"]);
 let OV = null, SEL = SNAP ? SNAP.repo : store.get("sel", null), ST = null, startSig = "", seenQ = new Set(), firstLoad = true;
 function savedView(repo = SEL) {
   const v = repo ? store.get("view:" + repo, "overview") : "overview";

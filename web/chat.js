@@ -22,6 +22,7 @@ function chatLooking() {
     return `the DataViz tab, visualization “${v.title}”`;
   }
   if (VIEW === "viz") return "the DataViz tab";
+  if (VIEW === "memory") return "the Memory tab (approved lessons, standing instructions, and the planner's notebook)";
   if (VIEW === "code" && typeof cdCurrent === "function" && cdCurrent()) {
     const c = cdCurrent();
     return `the File Explorer, ${c.title}${c.lines ? ` (${c.lines})` : ""}`;

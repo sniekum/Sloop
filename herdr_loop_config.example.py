@@ -41,11 +41,14 @@ AGENT_ARGS = {
 # SLIDES_STORY = True               # keep a story contract (story.md) and storyline (storyline.json) before writing HTML
 # SLIDES_COLD_READ = True           # run a deck-only cold read before the accuracy check during slide review
 
-# Models for Sloop's read-only surfaces (editable inline on each surface; built-in defaults fall back automatically
+# Models for Sloop's read-only surfaces (built-in defaults fall back automatically
 # to an installed CLI if their default CLI isn't installed):
 # BRIEFING_AFTER_CHECKPOINT = True
 # BRIEFING_STATUS_MIN = 15          # minutes between Current status updates during a run (0 disables the timer)
 # BRIEFING_MODEL = ""              # Project Brief on Command Center (empty = first installed)
+# MEMORY_MODEL = "claude:opus@high"              # Settings → Memory summary writer
+# MEMORY_REVIEW_MODEL = "agy:gemini-4-neon@high"  # Settings → Memory summary reviewer
+# HISTORY_MODEL = "claude:opus@high" # defaults for import and reanalysis only
 # HISTORY_REVIEW_TIMEOUT_SEC = 7200  # per call for Learn from history
 # ADVISOR_MODEL = ""               # Research Advisor & objective/milestone drafting (empty = first installed)
 # DATAVIZ_MODEL = "claude:opus@high"               # DataViz charts and visual explainers

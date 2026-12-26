@@ -380,6 +380,125 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         b.close()
 
 
+def memory_model_checks(pg, app, prior, out, log):
+    writer = "#settings-memory [data-model-key=MEMORY_MODEL]"
+    reviewer = "#settings-memory [data-model-key=MEMORY_REVIEW_MODEL]"
+    def select_models():
+        pg.select_option(writer, "codex:gpt-6.3-astra")
+        pg.select_option("#settings-memory [data-effort-key=MEMORY_MODEL]", "medium")
+        pg.select_option(reviewer, "claude:opus")
+        pg.select_option("#settings-memory [data-effort-key=MEMORY_REVIEW_MODEL]", "max")
+
+    before = app.get("/api/config")["values"]
+    pg.click("#settings-btn")
+    pg.wait_for_selector(writer)
+    check(pg.input_value(writer) == "claude:opus" and pg.input_value(reviewer) == "agy:gemini-4-neon"
+          and pg.input_value("#settings-memory [data-effort-key=MEMORY_MODEL]") == "high"
+          and pg.input_value("#settings-memory [data-effort-key=MEMORY_REVIEW_MODEL]") == "high",
+          "Memory shows separate Opus High and Gemini High defaults for summaries")
+    pg.screenshot(path=str(out / "memory-models.png"))
+    select_models()
+    pg.click("#settings-cancel")
+    check(app.get("/api/config")["values"] == before, "Cancel discards both Memory model and effort changes")
+    pg.click("#settings-btn")
+    select_models()
+    pg.click("#settings-memory > details > summary")
+    pg.select_option("#settings-memory .history-preview [data-model-key]", "Codex")
+    pg.click("#settings-save")
+    pg.wait_for_selector("#settings-dlg", state="hidden")
+    saved = app.get("/api/config")["values"]
+    check(saved["MEMORY_MODEL"] == "codex:gpt-6.3-astra@medium" and saved["MEMORY_REVIEW_MODEL"] == "claude:opus@max"
+          and saved["PLAIN_REVIEW_MODEL"] == before["PLAIN_REVIEW_MODEL"],
+          "Saving Memory choices preserves the Milestones reviewer")
+    pg.click("#settings-btn")
+    pg.click("#settings-memory > details > summary")
+    pg.wait_for_selector("#history-start")
+    check(pg.input_value(writer) == "codex:gpt-6.3-astra" and pg.input_value(reviewer) == "claude:opus"
+          and pg.input_value("#settings-memory .history-preview [data-model-key]") == "claude:opus",
+          "Saved summary choices survive reopening while the one-time history choice stays separate")
+    pg.click("#settings-cancel")
+    count = len(log.read_text().splitlines())
+    with (prior / ".herdr-loop" / "NOTEBOOK.md").open("a") as f:
+        f.write("\nCheck the baseline again.\n")
+    pg.evaluate("() => loadMemory(true)")
+    pg.wait_for_function("""() => document.querySelector("#mem-exact-notes")?.textContent.includes("Check the baseline again.")
+                              && !wordingJobs.get(SEL)?.busy && document.querySelector("#mem-words-note").hidden""")
+    calls = [json.loads(line) for line in log.read_text().splitlines()[count:]]
+    check([(c["kind"], c["model"], c["effort"]) for c in calls] ==
+          [("codex", "gpt-6.3-astra", "medium"), ("claude", "opus", "max")],
+          "The next updated notebook uses the saved summary writer and reviewer with their selected efforts")
+
+
+def memory_wording_checks(pg, prior, out):
+    # Hold the request open while the reader compares both views, then let the fake models finish.
+    pg.evaluate("""() => {
+        const realPost = post, requests = [];
+        const gate = new Promise(resolve => {
+            window.releaseWords = () => {
+                post = realPost;
+                delete window.releaseWords;
+                resolve();
+                return requests;
+            };
+        });
+        post = async (url, body) => {
+            if (url === "/api/skills/words") {
+                requests.push(body);
+                await gate;
+            }
+            return realPost(url, body);
+        };
+    }""")
+    root = prior / ".herdr-loop"
+    lesson = dict(id="W1", type="warning", scope="project", sources=["run/t1/3"],
+                  action="Match the administered dose across cohorts. Check the amount each group actually received "
+                         "before comparing outcomes, even when the planned doses were identical.",
+                  reason="Dose confounds the outcome.",
+                  trigger="Before the comparison.", exception="When varying the dose.")
+    bank = root / "skills/run/c1.json"
+    bank.parent.mkdir(exist_ok=True)
+    strategy = dict(lesson, id="S1", type="strategy", action="Compare a second sample.")
+    entries = {"S1": strategy, "W1": lesson, "S2": dict(strategy, id="S2"), "W2": dict(lesson, id="W2")}
+    bank.write_text(json.dumps(dict(version="run/c1", changes={}, entries=entries)))
+    (root / "state.json").write_text(json.dumps(dict(skill_version="run/c1")))
+    pg.click("#memory-refresh")
+    def lesson_order():
+        return pg.locator("#memory-bank .mem-card").evaluate_all("els => els.map(el => el.dataset.lesson)")
+    expected = ["lesson/W1", "lesson/W2", "lesson/S1", "lesson/S2"]
+    title = pg.locator("#memory-bank .mem-card-title").first
+    title.wait_for()
+    check(lesson_order() == expected, "Plain groups mistakes before methods and preserves order within each group")
+    check("0 of 4 lessons" in pg.inner_text("#mem-words-note")
+          and "Read exact lesson" not in pg.inner_text("#memory-bank")
+          and all(lesson[k] in pg.inner_text("#memory-bank") for k in ("action", "trigger", "reason", "exception")),
+          "Plain shows the entire lesson inline until a checked summary is available")
+    check(title.evaluate("""el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
+                         && el.clientHeight > parseFloat(getComputedStyle(el).lineHeight)"""),
+          "Long lesson text wraps onto multiple lines without clipping")
+    pg.click("#mem-original")
+    pg.wait_for_selector("#mem-original[aria-pressed=true]")
+    check(lesson_order() == expected, "Original keeps the same mistakes-first order")
+    check(lesson["action"] in pg.inner_text("#memory-bank") and lesson["reason"] in pg.inner_text("#memory-bank"),
+          "Original shows the unabridged approved lesson")
+    pg.click("#mem-plain")
+    pg.wait_for_selector("#mem-plain[aria-pressed=true]")
+    pg.screenshot(path=str(out / "memory-pending.png"))
+    pending = pg.evaluate("() => window.releaseWords()")
+    check(len(pending) == 1 and pending[0].get("op") != "stop",
+          "Switching views does not cancel or duplicate the summary request")
+    pg.wait_for_selector("#memory-bank .mem-card-title:has-text('Check that the two groups')")
+    pg.wait_for_function("() => !wordingJobs.get(SEL)?.busy")
+    check(lesson_order() == expected and list(json.loads(bank.read_text())["entries"]) == list(entries),
+          "Summary completion preserves the display order and leaves the saved bank unchanged")
+    check(lesson["action"] not in pg.inner_text("#memory-bank") and pg.is_hidden("#mem-words-note")
+          and "When the amount itself is what you are testing." in pg.inner_text("#memory-bank"),
+          "Plain replaces the full lesson with the complete checked explanation")
+    pg.click("#mem-original")
+    pg.wait_for_selector("#memory-bank .mem-card-title:has-text('Match the administered dose')")
+    pg.click("#mem-plain")
+    pg.wait_for_selector("#memory-bank .mem-card-title:has-text('Check that the two groups')")
+
+
 def history_invitation_checks(pg, app, out):
     prior = app.tmp / "p" / "prior"
     make_repo(prior, {"reports/trial.md": "One dose was unmatched.", "results/metrics.json": '{"n":3}',
@@ -393,16 +512,128 @@ def history_invitation_checks(pg, app, out):
     text = pg.inner_text("#learn-invite")
     check("trial.md" in text and "metrics.json" in text and "sealed" not in text and
           not (prior / ".herdr-loop" / "skills").exists(), "Import previews eligible project sources before consent")
-    check("all matching teams" in text, "The invitation discloses automatic delivery before opt-in")
+    check("all matching teams" in text and pg.input_value("#learn-invite [data-model-key]") == "claude:opus"
+          and pg.input_value("#learn-invite [data-effort-key]") == "high",
+          "Import previews automatic delivery and defaults to Claude Opus High")
     pg.screenshot(path=str(out / "history-invitation.png"))
+    pg.select_option("#learn-invite [data-model-key]", "Codex")
     pg.click("#learn-invite [data-history=start]")
-    pg.wait_for_selector("#learn-drafts > details > summary", timeout=15000)
-    pg.click("#learn-drafts > details > summary")
-    check(pg.input_value("#memory-mode") == "auto" and pg.is_hidden("#memory-target")
-          and "Unverified" in pg.inner_text("#learn-drafts")
-          and "Check control matching" in pg.inner_text("#learn-drafts")
-          and "No published" in pg.inner_text("#memory-bank"), "Import opts into automatic delivery but unverified drafts remain unpublished")
-    pg.click("#memory-dlg button[value=close]")
+    pg.wait_for_selector("#v-memory[data-ready='1']:not([hidden])", timeout=15000)
+    pg.wait_for_function("""async () => (await get('/api/skills/learn?repo=' + encodeURIComponent(SEL))).phase === 'complete'""")
+    pg.wait_for_selector("#mem-history", state="hidden", timeout=15000)
+    learned = prior / ".herdr-loop" / "skills" / "learned.json"
+    check(json.loads(learned.read_text())["drafts"] and pg.input_value("#memory-mode") == "auto"
+          and "No approved lessons" in pg.inner_text("#memory-bank") and not pg.locator("#learn-drafts").count(),
+          "After import, suggestions are saved for the planner and only approved lessons appear in Memory")
+    call_log = app.tmp / "f" / "memory-calls.jsonl"
+    calls = [json.loads(line) for line in call_log.read_text().splitlines()]
+    check(calls[-1]["kind"] == "codex" and "history review" in calls[-1]["task"],
+          "The selected model runs the import without extra summaries for hidden drafts")
+    # The optional Settings action preserves a project’s learning mode and starts only on request.
+    pg.click("#settings-btn")
+    pg.click("#settings-memory > details > summary")
+    pg.wait_for_selector("#history-start")
+    pg.click("#settings-memory .history-preview summary")
+    check("trial.md" in pg.inner_text("#settings-memory") and "sealed" not in pg.inner_text("#settings-memory")
+          and pg.input_value("#settings-memory .history-preview [data-model-key]") == "claude:opus",
+          "Settings previews the eligible sources again and keeps the default independent of the import override")
+    pg.screenshot(path=str(out / "history-settings.png"))
+    prior_drafts = learned.read_bytes()
+    slow = app.tmp / "f" / "slow-history"
+    slow.touch()
+    pg.click("#history-start")
+    pg.wait_for_selector("#settings-memory:has-text('Review started')")
+    pg.click("#settings-cancel")
+    pg.click("#learn-run:has-text('Cancel review')")
+    pg.wait_for_selector("#learn-run:has-text('Resume review')")
+    slow.unlink()
+    pg.click("#learn-dismiss")
+    pg.evaluate("() => loadMemory(true)")
+    check(pg.is_hidden("#mem-history") and learned.read_bytes() == prior_drafts,
+          "Dismissing a stopped reanalysis keeps the previous review and hides the reminder across refreshes")
+    pg.click("#settings-btn")
+    pg.click("#settings-memory > details > summary")
+    pg.wait_for_selector("#history-start:has-text('Resume review')")
+    pg.click("#history-start")
+    pg.wait_for_selector("#settings-memory:has-text('Review started')")
+    pg.click("#settings-cancel")
+    pg.wait_for_function("""async () => (await get('/api/skills/learn?repo=' + encodeURIComponent(SEL))).phase === 'complete'""")
+    pg.wait_for_selector("#mem-history", state="hidden", timeout=15000)
+    check(pg.input_value("#memory-mode") == "auto" and not pg.is_visible("#learn-run"),
+          "A completed reanalysis leaves sharing unchanged and removes progress controls")
+    # Planner notebook & Human constraints render in the Memory tab
+    (prior / ".herdr-loop" / "NOTEBOOK.md").write_text(
+        "# Notebook\n\n## Human constraints\n- Never touch held-out split Z before the final test.\n"
+        "- **Compute costs (`q42` — COPY INTO EVERY ACTIVE DIRECTIVE):**\n"
+        "  - Cumulative overnight cap across all teams: $25.\n\n## Notes\nTesting notebook render.\n"
+    )
+    pg.click("#memory-refresh")
+    pg.click("#mem-original")
+    pg.wait_for_function("() => document.querySelector('#mem-constraints').innerText.includes('Never touch held-out split Z')")
+    check("Testing notebook render" in pg.inner_text("#mem-notebook"),
+          "Memory tab surfaces Human constraints and renders NOTEBOOK.md")
+    pg.click("#mem-plain")
+    pg.wait_for_selector("#mem-notebook:has-text('The team is checking the baseline')", timeout=20000)
+    check("Spend at most $25" in pg.inner_text("#mem-constraints")
+          and "Keep split Z untouched" in pg.inner_text("#mem-constraints")
+          and "COPY INTO" not in pg.inner_text("#mem-constraints")
+          and "What’s next" in pg.inner_text("#mem-notebook")
+          and "Testing notebook render" not in pg.inner_text("#mem-notebook")
+          and not pg.is_visible("#learn-run"),
+          "Plain shows readable instructions and notebook answers without a completed history panel")
+    pg.click("#mem-exact-rules > summary")
+    pg.click("#mem-exact-notes > summary")
+    pg.evaluate("() => loadMemory(true)")
+    check("Cumulative overnight cap" in pg.inner_text("#mem-constraints")
+          and "Testing notebook render" in pg.inner_text("#mem-notebook")
+          and "Never touch held-out split Z" in (prior / ".herdr-loop" / "NOTEBOOK.md").read_text(),
+          "The exact wording stays available across updates without changing the planner’s source")
+    pg.click("#mem-exact-rules > summary")
+    pg.click("#mem-exact-notes > summary")
+    pg.evaluate("""async () => {
+        const data = await get('/api/skills?repo=' + encodeURIComponent(SEL));
+        renderNotebookPanel({...data, words: {items: {}}});
+    }""")
+    check("COPY INTO" not in pg.inner_text("#mem-constraints")
+          and "Testing notebook render" not in pg.inner_text("#mem-notebook")
+          and "Testing notebook render" in pg.text_content("#mem-exact-notes"),
+          "A missing summary keeps the original accessible without dumping raw notes into Plain")
+    pg.evaluate("() => loadMemory(true)")
+    calls = [json.loads(line) for line in call_log.read_text().splitlines()]
+    check(all(any(task in c["task"] and c["model"] == "opus" and c["effort"] == "high" for c in calls)
+              for task in ("history review", "plain words")) and any("wording review" in c["task"] for c in calls),
+          "The default review and notebook summaries use Opus High with independent wording review")
+    memory_model_checks(pg, app, prior, out, call_log)
+    memory_wording_checks(pg, prior, out)
+    # Exercise two adjacent approved lessons without promoting any of the import drafts.
+    separated = pg.evaluate("""() => {
+        const rows = document.querySelector("#memory-bank .mem-cards");
+        const first = {id:"W1", type:"warning", action:"Give both groups the same amount.",
+          reason:"Different amounts can change the result.", trigger:"Before comparing two methods.",
+          exception:"When you are testing the amount itself.", scope:"project", sources:["run/t1/3"]};
+        const second = {...first, id:"S2", type:"strategy", action:"Repeat the test with a second sample.",
+          reason:"The original sample may be unusual.", trigger:"Before choosing the better method.",
+          exception:"When you are still checking the test code."};
+        const opts = {words:{items:{"lesson/W1":first, "lesson/S2":second}}};
+        rows.innerHTML = memoryCardHtml(first, opts) + memoryCardHtml(second, opts);
+        const [a,b] = rows.children;
+        const tint = el => getComputedStyle(el).backgroundColor;
+        const warning = tint(a), strategy = tint(b), sheet = tint(rows.closest(".mem-panel"));
+        rows.append(a);
+        const stable = tint(a) === warning && tint(b) === strategy;
+        rows.prepend(a);
+        return stable && warning !== strategy && [a,b].every(el =>
+            ![sheet, "rgba(0, 0, 0, 0)"].includes(tint(el)) && parseFloat(getComputedStyle(el).borderTopWidth) > 0)
+            && b.getBoundingClientRect().top - a.getBoundingClientRect().bottom >= 8
+            && a.innerText.includes("Mistake to avoid") && b.innerText.includes("Method to reuse");
+    }""")
+    check(separated and not pg.is_visible(".mem-card .mem-source ul") and "When to skip it" in pg.inner_text("#memory-bank"),
+          "Lesson colors follow their labels in either order, with contrasting gaps and borders")
+    pg.screenshot(path=str(out / "memory-plain.png"))
+    pg.locator(".mem-card .mem-source summary").first.click()
+    check("Step 3" in pg.inner_text(".mem-card .mem-source") and "Entire project" in pg.inner_text(".mem-card .mem-source"),
+          "Approved lesson evidence and scope are available on demand")
+    pg.click("#tab-overview")
     check(pg.is_hidden("#learn-invite") and not app.post("/api/skills/invite",
           {"repo": str(prior), "op": "check"}).get("offer"), "Processed projects keep their choices")
 
@@ -497,7 +728,7 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     sp.screenshot(path=str(out / "snapshot-overview.png"))
     check(sp.locator("#pname").inner_text() == "toy" and sp.locator("#state").inner_text() == "Read-only snapshot"
           and sp.locator("#sub").inner_text().startswith("taken "), "the snapshot opens on its own, saying what it is")
-    hidden = ["aside #projects", "#tab-agents", "#tab-code", "#chat-toggle", "#controls-off", "#dash", "#start", "#snapshot-btn"]
+    hidden = ["aside #projects", "#tab-memory", "#tab-agents", "#tab-code", "#chat-toggle", "#controls-off", "#dash", "#start", "#snapshot-btn"]
     check(not [h for h in hidden if sp.locator(h).first.is_visible()] and sp.locator("#tab-explorer").is_visible()
           and sp.locator("#tab-slides").is_visible() and sp.locator("#tab-viz").is_visible(),
           f"it shows the brief, the feed, the Explorer, the slides and the charts, and none of the app's controls "
@@ -1117,13 +1348,13 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and agy_vals == ["agy:gemini-4-neon", "agy:gemini-4-carbon"]
           and not any("claude" in v for v in agy_vals) and not any("orchestrator" in v for v in agy_vals),
           f"Model picker groups base models cleanly with Gemini-only Antigravity models ({opt_vals})")
-    # Settings dialog exposes Loop agent models (shared across teams) + disk guardrails + Storage Inspector,
-    # while keeping single-surface models (including Overview Slides REPORTER_MODEL) inline on their own tabs
+    # Settings contains Memory, loop and swarm pickers. Other tab-specific controls stay inline.
     pg.click("#settings-btn")
     pg.wait_for_selector("#settings-dlg[open] .set-role-row select[data-model-key='CODER_MODEL']", timeout=5000)
     role_keys = pg.locator("#settings-dlg .set-role-row select[data-model-key]").evaluate_all("els => els.map(e => e.dataset.modelKey)")
     swarm_keys = [f"SWARM_EXPLORER_{i}_MODEL" for i in range(1, 7)] + ["SWARM_SYNTH_MODEL"]
-    check(role_keys == ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"] + swarm_keys
+    memory_keys = ["MEMORY_MODEL", "MEMORY_REVIEW_MODEL"]
+    check(role_keys == memory_keys + ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"] + swarm_keys
           and pg.locator("#settings-dlg [data-setk$='_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='REPORTER_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='SLIDES_REVIEW_MODEL']").count() == 0
@@ -1138,7 +1369,7 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and pg.locator("#settings-dlg [data-setk='DISK_WARN_FREE_GB']").count() == 1
           and pg.locator("#settings-dlg [data-setk='DISK_PAUSE_FREE_GB']").count() == 1
           and pg.locator("#settings-storage-btn").count() == 0,
-          f"Settings dialog includes the 4 shared Loop agent role pickers + disk guardrails and omits single-surface models ({role_keys})")
+          f"Settings includes Memory, loop and swarm models and disk guardrails, with no duplicate inline models ({role_keys})")
     # Verify boolean settings stack their bold title cleanly above the description text (never smashed inline)
     bool_ok = pg.evaluate("""() => {
       const rows = [...document.querySelectorAll('#settings-dlg .set-bool')];
@@ -2159,6 +2390,10 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     status.locator("[data-status-refresh]").click()
     pg.wait_for_function("() => document.querySelector('#briefing-slot .br-lead')?.textContent.includes('Replication is under way')",
                          timeout=15000)
+    check(status.locator(".br-lead strong").evaluate("el => getComputedStyle(el).fontWeight") == "400"
+          and status.locator(".br-lead").evaluate("el => getComputedStyle(el).fontWeight") == "400"
+          and status.locator(".br-title").evaluate("el => Number(getComputedStyle(el).fontWeight) >= 600"),
+          "Current Status keeps its heading and uses regular weight even for Markdown emphasis")
     check(brief_file.read_bytes() == before and full_calls == calls_file.read_bytes()
           and pg.evaluate("() => window.originalBig === document.querySelector('#briefing-slot .br-big')")
           and pg.locator("#br-body").is_hidden() and "Replication is under way" in status.inner_text()
@@ -2181,19 +2416,30 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#search-btn")
     pg.wait_for_selector("#search-dlg[open]", timeout=5000)
     pg.click("#memory-open")
-    pg.wait_for_selector("#memory-dlg[open]")
-    check(pg.input_value("#memory-mode") == "off" and pg.is_disabled("#learn-run"),
+    pg.wait_for_selector("#v-memory[data-ready='1']:not([hidden])", timeout=10000)
+    check(pg.input_value("#memory-mode") == "off" and pg.is_hidden("#mem-history"),
           "Research memory defaults off and cannot run a history review")
     pg.select_option("#memory-mode", "inspect")
     pg.click("#memory-save")
     pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")
-    pg.click("#memory-dlg button[value=close]")
-    pg.click("#memory-open")
-    pg.wait_for_selector("#memory-dlg[open]")
+    pg.click("#tab-overview")
+    pg.click("#tab-memory")
+    pg.wait_for_selector("#v-memory[data-ready='1']:not([hidden])", timeout=10000)
     check(pg.input_value("#memory-mode") == "inspect", "Inspection setting persists without enabling delivery")
+    check(not pg.is_visible("#mem-history"), "Normal learning needs no history controls in Memory")
+    pg.click("#settings-btn")
+    pg.click("#settings-memory > details > summary")
+    pg.wait_for_selector("#history-start")
+    check("reviewed step" in pg.inner_text("#settings-memory")
+          and pg.input_value("#settings-memory .history-preview [data-model-key]") == "claude:opus"
+          and pg.input_value("#settings-memory .history-preview [data-effort-key]") == "high",
+          "Settings shows the reviewed work and starts on Claude Opus at high effort")
+    pg.select_option("#settings-memory .history-preview [data-model-key]", "Codex")
     slow = app.tmp / "f" / "slow-history"
     slow.touch()
-    pg.click("#learn-run")
+    pg.click("#history-start")
+    pg.wait_for_selector("#settings-memory:has-text('Review started')")
+    pg.click("#settings-cancel")
     pg.wait_for_function("() => document.querySelector('#learn-status').textContent.includes('Batch 1 of')")
     check("Reviewing" in pg.inner_text("#learn-status") and "0 of" in pg.inner_text("#learn-status"),
           "The active batch is visible even before the first step count changes")
@@ -2207,18 +2453,20 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#learn-run")
     pg.wait_for_function("() => document.querySelector('#learn-run').textContent === 'Resume review'", timeout=10000)
     slow.unlink()
-    check("same model and effort" in pg.inner_text("#learn-status"), "Resume explains how to reuse matching batches")
+    stopped_spec = json.loads((toy / ".herdr-loop/skills/learning.json").read_text())["spec"]
+    check(stopped_spec.split("@")[0] == "Codex" and "reuse matching batches" in pg.inner_text("#learn-status"),
+          "Memory offers to resume with the same model after cancellation")
     check(not (toy / ".herdr-loop" / "skills" / "learned.json").exists(),
           "Cancelling history review leaves no partial drafts")
     pg.click("#learn-run")
     pg.wait_for_function("() => document.querySelector('#learn-run').textContent === 'Cancel review'")
-    pg.click("#memory-dlg button[value=close]")
-    pg.click("#memory-open")
-    pg.wait_for_selector("#learn-drafts > details > summary", timeout=15000)
-    pg.click("#learn-drafts > details > summary")
-    check("steps" in pg.inner_text("#learn-drafts") and pg.input_value("#memory-mode") == "inspect"
-          and pg.inner_text("#learn-run") == "Review history again",
-          "History review continues in the background and shows coverage without enabling delivery")
+    pg.click("#tab-overview")
+    pg.click("#tab-memory")
+    pg.wait_for_function("""async () => (await get('/api/skills/learn?repo=' + encodeURIComponent(SEL))).phase === 'complete'""")
+    pg.wait_for_selector("#mem-history", state="hidden", timeout=15000)
+    check(pg.input_value("#memory-mode") == "inspect" and not pg.is_visible("#learn-run")
+          and json.loads((toy / ".herdr-loop/skills/learned.json").read_text())["spec"] == stopped_spec,
+          "Resuming preserves the model and sharing choice, then hides history controls")
     pg.screenshot(path=str(out / "project-memory.png"))
     pg.select_option("#memory-mode", "pilot")
     check(pg.is_visible("#memory-target"), "One team mode offers a target selector")
@@ -2226,12 +2474,14 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#memory-save")
     pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")
     check(pg.is_hidden("#memory-target") and pg.input_value("#memory-mode") == "auto"
-          and "Each team" in pg.inner_text("#memory-note") and "automatically" in pg.inner_text("#learn-status"),
-          "Automatic mode applies to all teams and explains when history reaches the planner")
+          and "Each team" in pg.inner_text("#memory-note"),
+          "Automatic mode applies to all teams")
     pg.select_option("#memory-mode", "off")
     pg.click("#memory-save")
     pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")
-    pg.click("#memory-dlg button[value=close]")
+    pg.click("#tab-overview")
+    pg.click("#search-btn")
+    pg.wait_for_selector("#search-dlg[open]", timeout=5000)
     pg.fill("#search-q", "baseline")
     pg.wait_for_selector("#search-res .s-hit", timeout=10000)
     check(pg.locator("#search-res .s-hit").count() >= 2, "Global Search finds hits across milestones, claims, and slides")

@@ -208,6 +208,8 @@ class HistoryPass:
         task = _MERGE if merging else _MAP
         if prior is not None and not self.sources:
             task += "\nFinal ranking. Drop strategies without corroboration or an exact comparison."
+        if prior is not None:
+            task += "\n" + skills.LESSON_WRITING
         # Keep reviewed prompts byte-stable so interrupted passes reuse their saved batches.
         rules = _REVIEWED + _FORMAT
         if self.sources:
@@ -369,6 +371,12 @@ def _choice(repo):
     return state_dir() / "memory-invitations" / (loop_key(repo) + ".json")
 
 
+def memory_model(override="", *, setting="HISTORY_MODEL"):
+    """Resolve the history or summary writer, respecting explicit provider choices."""
+    chosen, _, label, _ = cfg.resolve_model_setting(setting, override)
+    return chosen, label
+
+
 def invitation(repo, op="check"):
     """Remember a decline outside the project. Merely opening a folder never changes its files."""
     p = Paths(repo)
@@ -398,20 +406,21 @@ def invitation(repo, op="check"):
                 path.parent.mkdir(exist_ok=True)
                 save_json(path, {"fresh": True})
         return dict(ok=True, fresh=not mode and not p.state.exists())
-    _, _, model, _ = cfg.resolve_model_setting("BRIEFING_MODEL")
-    return dict(ok=True, reviewed=count, sources=sources, offer=True, model=model, opt_in=mode or "auto")
+    chosen, model = memory_model()
+    return dict(ok=True, reviewed=count, sources=sources, offer=True, model=model,
+                default_model=(chosen or {}).get("spec", ""), opt_in=mode or "auto")
 
 
 def start(repo, model, env, *, digest="", opt_in=""):
     if opt_in not in ("", "auto", "inspect"):
         raise ValueError("Invalid project memory setting.")
-    chosen, _, label, _ = cfg.resolve_model_setting("BRIEFING_MODEL", model)
+    chosen, label = memory_model(model)
     if not chosen or not chosen.get("ok"):
         raise ValueError(f"History review model '{label}' is unavailable.")
     p = Paths(repo)
     sources = research_sources.catalog(repo) if digest else None
     if digest and sources.get("digest") != digest:
-        raise ValueError("The project sources changed. Reopen Project memory to review the new list.")
+        raise ValueError("The project sources changed. Reopen the source preview in Settings → Memory before starting.")
     with _LOCK:
         if not opt_in and skills.settings(p).get("mode") not in skills.LEARNING_MODES:
             raise ValueError("Enable learning in Project memory before reviewing history.")

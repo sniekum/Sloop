@@ -1,4 +1,5 @@
 """Research memory integration checks. All projects are disposable and offline."""
+import fcntl
 import io
 import json
 import subprocess
@@ -12,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sloop import config as cfg, history, learning, skills, storage
+from sloop import config as cfg, history, learning, memory_words, skills, storage
 from sloop.cards import review_objection_keys
 from sloop.record import search_project
 from sloop.util import Paths, jsonl_dicts, save_json
@@ -224,6 +225,235 @@ class SkillTests(unittest.TestCase):
             job.run()
         return learning.status(self.p.repo)
 
+    def test_memory_default_is_independent_of_brief_and_respects_choices(self):
+        models = [dict(name="Codex", kind="codex", args=[], ok=True),
+                  dict(name="Claude Code", kind="claude", args=[], ok=True)]
+        with patch.object(cfg, "available_chat_models", return_value=models), \
+                patch.object(cfg, "config_file", return_value=self.p.repo / "config.py"), \
+                patch.object(cfg, "model_catalog", return_value={"labels": {}}), \
+                patch.object(cfg, "BRIEFING_MODEL", "Codex"):
+            chosen, _ = learning.memory_model()
+            self.assertEqual(chosen["spec"], "claude:opus@high")
+            self.assertEqual(chosen["args"], ["--model", "opus", "--effort", "high"])
+            self.assertEqual(learning.memory_model("Codex")[0]["kind"], "codex")
+            models[1]["ok"] = False
+            self.assertEqual(learning.memory_model()[0]["kind"], "codex")
+            self.assertFalse(learning.memory_model("claude:opus")[0]["ok"])
+            models.pop()
+            self.assertEqual(learning.memory_model()[0]["kind"], "codex")
+
+    def test_memory_model_preferences_are_independent(self):
+        models = [dict(name="Codex", kind="codex", args=[], ok=True),
+                  dict(name="Claude Code", kind="claude", args=[], ok=True)]
+        path = self.p.repo / "config.py"
+        path.write_text("MEMORY_MODEL = 'codex:example@medium'\nMEMORY_REVIEW_MODEL = ''\n"
+                        "PLAIN_REVIEW_MODEL = 'Codex'\nHISTORY_MODEL = 'claude:opus@high'\n")
+        with patch.object(cfg, "available_chat_models", return_value=models), \
+                patch.object(cfg, "config_file", return_value=path), \
+                patch.object(cfg, "model_catalog", return_value={"labels": {}}):
+            writer, _ = learning.memory_model(setting="MEMORY_MODEL")
+            reviewer, _, _ = memory_words.resolve_cross_provider_reviewer("MEMORY_REVIEW_MODEL", writer["kind"], reload=False)
+            self.assertEqual(writer["spec"], "codex:example@medium")
+            self.assertEqual(reviewer["kind"], "claude")
+            self.assertEqual(learning.memory_model()[0]["spec"], "claude:opus@high")
+            path.unlink()
+            # The implicit Gemini reviewer falls back when CHAT_MODELS omits Antigravity.
+            reviewer, _, _ = memory_words.resolve_cross_provider_reviewer("MEMORY_REVIEW_MODEL", "claude", reload=False)
+            self.assertEqual(reviewer["kind"], "codex")
+            path.write_text("MEMORY_REVIEW_MODEL = 'agy:gemini-4-neon@high'\n")
+            self.assertIsNone(memory_words.resolve_cross_provider_reviewer("MEMORY_REVIEW_MODEL", "claude", reload=False)[0])
+
+    def test_memory_words_check_cache_and_keep_agent_evidence_intact(self):
+        self.mode("inspect")
+        self.apply(1, [self.warning])
+        self.p.notebook.write_text("## Human constraints\nDo not exceed $20.\n## Decisions\nTest again.")
+        repo = self.p.repo
+        calls = []
+        simple = dict(action="Check the two groups.", trigger="Before you compare them.",
+                      reason="They may differ.", exception="Skip if the groups are identical.")
+        approved = {"accurate": True, "answerable": 5, "clarity": 5, "pass": True}
+
+        def model(repo, model, task, context, items, env, stopped):
+            calls.append(list(items))
+            if task == memory_words._CHECK:
+                return {key: approved for key in items}
+            out = {}
+            for k, v in items.items():
+                if v["type"] == "notebook":
+                    self.assertNotIn("Do not exceed", v["text"])
+                    out[k] = dict(progress="Testing.", decisions="", next="Repeat.")
+                elif v["type"] == "instructions":
+                    self.assertNotIn("Test again", v["text"])
+                    out[k] = dict(rules=[dict(topic="Budget", text="Spend at most $20.")])
+                else:
+                    out[k] = simple
+            return out
+
+        def view():
+            return memory_words.view(repo, skills.view(repo))
+
+        def refresh(stamp):
+            memory_words.refresh(repo, stamp, {}, lambda: False)
+
+        with patch.object(memory_words, "state_dir", return_value=repo.parent), \
+                patch.object(learning, "memory_model", return_value=({"ok": True, "kind": "claude"}, "Opus")), \
+                patch.object(memory_words, "resolve_cross_provider_reviewer", return_value=({"kind": "codex"}, "", "")), \
+                patch.object(memory_words, "_call", side_effect=model):
+            first = view()
+            self.assertEqual(first["missing"], 3)
+            refresh(first["stamp"])
+            self.assertEqual(view()["items"]["lesson/W1"], simple)
+            self.assertEqual(view()["items"]["notebook"]["next"], "Repeat.")
+            with patch.object(cfg, "MEMORY_MODEL", "Codex"), patch.object(cfg, "MEMORY_REVIEW_MODEL", ""):
+                updated = view()
+                self.assertNotEqual(updated["stamp"], first["stamp"])
+                self.assertEqual(updated["missing"], 0)
+                refresh(updated["stamp"])
+            refresh(first["stamp"])
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(skills.view(repo)["entries"]["W1"]["action"], self.warning["action"])
+            self.assertIn("Do not exceed $20.", self.p.notebook.read_text())
+            self.assertEqual(view()["items"]["instructions"]["rules"][0]["text"], "Spend at most $20.")
+            self.p.notebook.write_text("## Human constraints\nDo not exceed $20.\n## Decisions\nWork stopped.")
+            self.assertIn("instructions", view()["items"])
+            self.assertNotIn("notebook", view()["items"])
+            refresh(first["stamp"])
+            self.assertEqual(len(calls), 2)
+            approved["accurate"] = False
+            refresh(view()["stamp"])
+            self.assertEqual(calls[-2:], [["0"], ["0"]])
+            self.assertEqual(view()["missing"], 1)
+            self.mode("off")
+            refresh(view()["stamp"])
+            self.assertEqual(len(calls), 2 + 2 * (1 + memory_words._MAX_REVISIONS))
+            self.p.notebook.write_text("## Human constraints\nDo not exceed $10.")
+            self.assertNotIn("instructions", view()["items"])
+            self.assertEqual(view()["missing"], 1)
+            self.mode("inspect")
+            refresh(view()["stamp"])
+            self.assertNotIn("instructions", view()["items"])  # reviewer rejected a changed limit
+
+    def test_memory_repeated_revisions_resume_with_feedback_and_publish_only_after_review(self):
+        repo = self.p.repo
+        self.mode("inspect")
+        self.apply(1, [self.warning, self.strategy])
+        data = skills.view(repo)
+        requests = []
+        accepted = {"accurate": True, "answerable": 5, "clarity": 5, "pass": True}
+        approve = False
+
+        def model(repo, model, task, context, items, env, stopped):
+            if task == memory_words._WRITE:
+                requests.append(items)
+                return {k: dict(action=f"Check group {len(requests)}.", trigger="Before the test.",
+                                reason="The groups may differ.", exception="Skip identical groups.") for k in items}
+            return {k: accepted if approve or x["original"]["type"] == "strategy"
+                    else {"pass": False, "notes": f"Check rule {len(requests)}."} for k, x in items.items()}
+
+        with patch.object(memory_words, "state_dir", return_value=repo.parent), \
+                patch.object(learning, "memory_model", return_value=({"ok": True, "kind": "claude"}, "Opus")), \
+                patch.object(memory_words, "resolve_cross_provider_reviewer", return_value=({"kind": "codex"}, "", "")), \
+                patch.object(memory_words, "_call", side_effect=model):
+            stamp = memory_words.view(repo, data)["stamp"]
+            memory_words.refresh(repo, stamp, {}, lambda: False)
+            self.assertEqual(len(requests), 4)
+            self.assertEqual(len(requests[0]), 2)
+            for i, batch in enumerate(requests[1:], 1):
+                self.assertEqual(len(batch), 1)
+                request = next(iter(batch.values()))
+                self.assertEqual(request["type"], "warning")
+                self.assertEqual(request["notes"], f"Check rule {i}.")
+                self.assertEqual(request["previous"]["action"], f"Check group {i}.")
+            partial = memory_words.view(repo, data)
+            self.assertEqual(list(partial["items"]), ["lesson/S1"])
+            self.assertEqual(partial["revising"], 1)
+            self.assertNotIn("Check rule", json.dumps(partial))
+            approve = True
+            memory_words.refresh(repo, stamp, {}, lambda: False)
+            retry, = requests[-1].values()
+            self.assertEqual(retry["notes"], "Check rule 4.")
+            self.assertEqual(retry["previous"]["action"], "Check group 4.")
+            final = memory_words.view(repo, data)
+            self.assertEqual((final["missing"], final["revising"]), (0, 0))
+            self.assertEqual(final["items"]["lesson/W1"]["action"], "Check group 5.")
+            self.assertEqual(final["items"]["lesson/S1"], partial["items"]["lesson/S1"])
+            self.assertNotIn("Check rule", memory_words.cache_file(repo).read_text())
+
+    def test_memory_avoids_overlapping_summary_passes_in_separate_apps(self):
+        repo = self.p.repo
+        with patch.object(memory_words, "state_dir", return_value=repo.parent):
+            path = memory_words.cache_file(repo)
+            path.parent.mkdir(exist_ok=True)
+            with path.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertFalse(memory_words.refresh(repo, "stale", {}, lambda: False)["ok"])
+            self.assertTrue(memory_words.refresh(repo, "stale", {}, lambda: False)["ok"])
+
+    def test_memory_summary_cancellation_is_not_a_model_error(self):
+        model = {"kind": "claude", "args": []}
+        with patch.object(memory_words.briefing, "run_readonly", return_value=("", "Stopped.")):
+            self.assertEqual(memory_words._call(self.p.repo, model, "", "", {}, {}, lambda: True), {})
+            with self.assertRaisesRegex(ValueError, "Stopped"):
+                memory_words._call(self.p.repo, model, "", "", {}, {}, lambda: False)
+
+    def test_memory_words_revise_only_the_rejected_instructions(self):
+        repo = self.p.repo
+        terms = memory_words.plain._repo_term_context(repo)
+        inputs = {"0": dict(type="instructions", text="Do not spend over $20 across teams."),
+                  "1": dict(type="notebook", text="We finished testing.")}
+        bad = dict(rules=[dict(topic="Budget", text="Spend up to $20 per team.")])
+        good = dict(rules=[dict(topic="Budget", text="Spend at most $20 across all teams.")])
+        notebook = dict(progress="We finished testing.", decisions="", next="")
+        ok = {"accurate": True, "answerable": 5, "clarity": 5, "pass": True}
+        replies = [{"0": bad, "1": notebook}, {"0": {"notes": "Keep the shared limit."}, "1": ok},
+                   {"0": good}, {"0": ok}]
+        cache = {}
+        with patch.object(memory_words, "state_dir", return_value=repo.parent), \
+                patch.object(memory_words, "_call", side_effect=replies) as call:
+            memory_words._summarize(repo, inputs, {}, {}, "", terms, {}, lambda: False, cache)
+        retry = call.call_args_list[2].args[4]
+        self.assertEqual(list(retry), ["0"])
+        self.assertIn("shared limit", retry["0"]["notes"])
+        self.assertEqual(retry["0"]["previous"], bad)
+        self.assertEqual(cache[memory_words.plain._hash(inputs["0"])], good)
+        self.assertEqual(cache[memory_words.plain._hash(inputs["1"])], notebook)
+
+    def test_memory_words_let_the_reader_judge_compounds_and_retry_specific_problems(self):
+        repo = self.p.repo
+        terms = ({}, set(), set())
+        item = dict(trigger="Before combining results.", action="Check the table row-by-row.",
+                    reason="A mismatch can hide an error.", exception="Skip identical copies.")
+        # Other plain-language surfaces retain their existing glossary policy.
+        self.assertTrue(memory_words.plain.lint_plain_text(item["action"], set(), set(), {})[0])
+        self.assertEqual(memory_words._clean(self.warning, item, terms), item)
+        invalid = dict(item, reason="Check the XYZZY.")
+        cache = {}
+        with patch.object(memory_words, "state_dir", return_value=repo.parent), \
+                patch.object(memory_words, "_MAX_REVISIONS", 1), \
+                patch.object(memory_words, "_call", side_effect=[{"0": invalid}, {"0": item},
+                                                                  {"0": {"pass": False}}]) as call:
+            memory_words._summarize(repo, {"0": self.warning}, {}, {}, "", terms, {}, lambda: False, cache)
+        retry = call.call_args_list[1].args[4]["0"]
+        self.assertIn("reason", retry["notes"])
+        self.assertIn("XYZZY", retry["notes"])
+        self.assertEqual(retry["previous"], invalid)
+        self.assertEqual(call.call_args_list[2].args[4]["0"]["explanation"], item)
+        self.assertNotIn(memory_words.plain._hash(self.warning), cache)  # never publish a rejected draft
+
+    def test_memory_words_discard_incomplete_or_jargon_filled_explanations(self):
+        terms = memory_words.plain._repo_term_context(self.p.repo)
+        sample = dict(trigger="Test the result.", action="Read .herdr-loop/steps/0001/report.md",
+                      reason="A prior error.", exception="Only once.")
+        self.assertIsNone(memory_words._clean(self.warning, sample, terms))
+        self.assertIsNone(memory_words._clean(self.warning, dict(sample, action="Test it.", exception=""), terms))
+
+        src = {"type": "instructions"}
+        rule = dict(topic="Budget", text="Spend up to $10.")
+        for invalid in ([], [None], [rule, dict(rule, text="")], "text", [dict(rule, text=sample["action"])]):
+            self.assertIsNone(memory_words._clean(src, {"rules": invalid}, terms))
+        notes = dict(progress="This is too long. " * 12, decisions="", next="")
+        self.assertIsNone(memory_words._clean({"type": "notebook"}, notes, terms))
+
     def test_first_open_and_upgrade(self):
         repo = self.p.repo
         state = repo.parent / "app-state"
@@ -355,11 +585,15 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Informative negative", prompts[0])
         self.assertIn("win", prompts[0])
         self.assertIn("Existing tactic", prompts[1])
+        self.assertIn(skills.LESSON_WRITING, prompts[1])
+        self.assertNotIn(skills.LESSON_WRITING, prompts[0])  # retain saved history batches
         self.assertNotRegex(" ".join(prompts), "private pending|private message|in flight|rolled back|hidden")
         self.assertEqual(self.p.feed.read_bytes(), before)
         view = skills.view(self.p.repo)
         self.assertFalse(view["entries"])
         self.assertEqual(len(view["learned"]["drafts"]), 2)
+        self.assertFalse(skills.view(self.p.repo, include_drafts=False)["learned"])
+        self.assertFalse(any(key.startswith("draft/") for key in memory_words._sources(view)))
         self.assertFalse(view["seen"])
         loop.st["checkpoint"] = {"id": 1, "reason": "scheduled"}
         self.assertNotIn("Verify nuisance", "\n".join(skills.planner_lines(loop, self.p.plan, local=True)))
@@ -738,6 +972,29 @@ class SkillTests(unittest.TestCase):
         self.assertIn("WAITING", card)
         self.apply(4, [dict(self.strategy, sources=[key + "/t1/4"], comparison="r4")])
         self.assertFalse(skills.view(self.p.repo)["entries"])
+
+    def test_reject_draft_and_notebook_view(self):
+        self.mode("auto")
+        self.learn(lambda *a, **kw: (json.dumps({"lessons": [self.warning]}), ""))
+        v0 = skills.view(self.p.repo)
+        self.assertEqual(len(v0["learned"]["drafts"]), 1)
+        dk = v0["learned"]["drafts"][0]["draft_key"]
+        # Rejecting a draft hides it from planner_card while keeping it restorable in view()
+        skills.configure(self.p.repo, {"op": "reject_draft", "key": dk})
+        self.loop.st["checkpoint"] = {"id": 1, "reason": "scheduled"}
+        self.assertNotIn("Ranked drafts", self.loop.planner_card(1, False))
+        v1 = skills.view(self.p.repo)
+        self.assertTrue(v1["learned"]["drafts"][0]["rejected"])
+        # Restoring makes it visible to the planner again (without leaking internal keys)
+        skills.configure(self.p.repo, {"op": "restore_draft", "key": dk})
+        pcard = self.loop.planner_card(1, False)
+        self.assertIn("Ranked drafts", pcard)
+        self.assertNotIn("draft_key", pcard)
+        # Notebook and Human constraints are exposed cleanly in view()
+        self.p.notebook.write_text("# Notebook\n\n## Human constraints\n- Never touch split B.\n\n## Summary\nGood.\n")
+        v2 = skills.view(self.p.repo)
+        self.assertIn("Never touch split B.", v2["human_constraints"])
+        self.assertIn("Good.", v2["notebook"])
 
 
 if __name__ == "__main__":

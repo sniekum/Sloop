@@ -52,6 +52,9 @@ CHAT_MODELS = [                    # the app's chat about a project: command-lin
     {"name": "Antigravity", "kind": "agy", "args": []},
 ]
 CHAT_TIMEOUT_SEC = 900             # longest a chat reply may take
+MEMORY_MODEL = "claude:opus@high"  # writes plain-language summaries in Memory
+MEMORY_REVIEW_MODEL = "agy:gemini-4-neon@high"  # checks Memory summaries (empty = auto other provider)
+HISTORY_MODEL = "claude:opus@high"  # scans project history for possible lessons
 HISTORY_REVIEW_TIMEOUT_SEC = 7200  # limit for one Project memory model call
 MAX_TEAMS = 3                      # most workstreams the planner may run in parallel
 AUTONOMY_MODE = "high"             # "high" (act on best judgment; strategic check-ins only) or "standard"
@@ -150,6 +153,8 @@ MODEL_SETTING_KEYS = (
     "DATAVIZ_REVIEW_MODEL",
     "PLAIN_MODEL",
     "PLAIN_REVIEW_MODEL",
+    "MEMORY_MODEL",
+    "MEMORY_REVIEW_MODEL",
     "SLIDES_REVIEW_MODEL",
 )
 ROLE_MODEL_KEYS = (
@@ -440,6 +445,8 @@ EDITABLE_KEYS = (
     "PLAIN_COLD_READ",
     "PLAIN_MODEL",
     "PLAIN_REVIEW_MODEL",
+    "MEMORY_MODEL",
+    "MEMORY_REVIEW_MODEL",
     "SLIDES_REVIEW_MODEL",
     "HEADLESS_REVIEWERS",
     "ISOLATE_LEAD_TEAM",
@@ -951,6 +958,10 @@ def editable_config(path: str = None, *, repo: Path = None) -> dict:
     for key, role in _ROLE_SETTING_MAP:
         if key in vals and key not in _EXPLICIT_USER_KEYS and (pf["roles"].get(role) or {}).get("fallback"):
             vals[key] = ""
+    providers = {m.get("kind") for m in g["CHAT_MODELS"] or []} & set(avail)
+    for key in ("MEMORY_MODEL", "MEMORY_REVIEW_MODEL"):
+        if key not in _EXPLICIT_USER_KEYS and vals[key].partition(":")[0] not in providers:
+            vals[key] = ""
     return {
         "file": str(config_file()),
         "exists": config_file().exists(),
@@ -982,6 +993,8 @@ def editable_config(path: str = None, *, repo: Path = None) -> dict:
             "ADVISOR_MODEL": flat_choices,
             "DATAVIZ_MODEL": flat_choices,
             "DATAVIZ_REVIEW_MODEL": [dict(flat_choices[0], label="Auto (other provider)")] + flat_choices[1:],
+            "MEMORY_MODEL": flat_choices,
+            "MEMORY_REVIEW_MODEL": [dict(flat_choices[0], label="Auto (other provider)")] + flat_choices[1:],
             "PLAIN_MODEL": flat_choices,
             "PLAIN_REVIEW_MODEL": [dict(flat_choices[0], label="Auto (other provider)")] + flat_choices[1:],
             "SLIDES_REVIEW_MODEL": [dict(flat_choices[0], label="Auto (other provider)")] + flat_choices[1:],
@@ -1086,8 +1099,8 @@ def resolve_model_setting(key: str, override: str = "") -> tuple:
                     chosen["cli_name"] = m["name"]
                     chosen["name"] = model_display_name(chosen["spec"], fallback=m["name"])
                     break
-    # Built-in default whose CLI isn't installed auto-falls back cleanly to an installed CLI
-    if chosen is not None and not chosen.get("ok") and not override and not explicit_in_file:
+    # A built-in provider can be missing from PATH or omitted from a custom CHAT_MODELS.
+    if not override and not explicit_in_file and (chosen is None or not chosen.get("ok")):
         chosen = None
         configured = ""
         want = ""

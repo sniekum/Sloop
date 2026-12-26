@@ -195,6 +195,7 @@ def lint_plain_text(
     word_cap: int = 0,
     numbers_max: int = 4,
     check_terms: bool = True,
+    check_compounds: bool = True,
 ) -> tuple:
     """Run deterministic plain-language checks on a text snippet. Returns (failures, warnings)."""
     raw = str(text or "").strip()
@@ -219,7 +220,7 @@ def lint_plain_text(
                 continue
             if a not in bad_terms:
                 bad_terms.append(a)
-        for h in _HYPHEN_RE.findall(clean):
+        for h in _HYPHEN_RE.findall(clean) if check_compounds else ():
             hl = h.lower()
             if hl in known_hy or hl.rstrip("s") in known_hy:
                 continue

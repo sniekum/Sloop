@@ -58,6 +58,32 @@ elif kind == "codex":
     prompt, session = args[-1], (args[-2] if "resume" in args else "")   # ... [resume ... SESSION] PROMPT
 else:
     prompt, session = opt("-p"), opt("--conversation")
+if prompt.startswith("# Project memory"):
+    with open(fd / "memory-calls.jsonl", "a") as log:
+        log.write(json.dumps(dict(kind=kind, model=model_arg, effort=effort_arg, task=prompt.splitlines()[0])) + "\n")
+if prompt.startswith(("# Project memory plain words", "# Project memory wording review")):
+    batch = json.loads(prompt.splitlines()[-1])
+    items = {}
+    for key, piece in batch.items():
+        if "original" in piece:
+            items[key] = {"pass": True, "accurate": True, "answerable": 5, "clarity": 5}
+        elif piece.get("type") == "instructions":
+            items[key] = dict(rules=[dict(topic="Final test", text="Keep split Z untouched until the final test."),
+                                     dict(topic="Spending limit", text="Spend at most $25 overnight across all teams.")])
+        elif piece.get("type") == "notebook":
+            items[key] = dict(progress="The team is checking the baseline.", decisions="Use the simpler method for comparison.", next="Repeat the comparison.")
+        else:
+            items[key] = dict(action="Check that the two groups get the same amount.",
+                              trigger="Before comparing the groups.", reason="Unequal amounts could explain the difference.",
+                              exception="When the amount itself is what you are testing.")
+    reply = json.dumps({"items": items})
+    if kind == "claude":
+        print(json.dumps({"result": reply}))
+    elif kind == "codex":
+        print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": reply}}))
+    else:
+        print(json.dumps({"response": reply}))
+    sys.exit(0)
 if prompt.startswith("# Project memory history review (read-only)"):
     payload = json.loads(prompt.splitlines()[-1])
     first = payload["items"][0]
@@ -334,7 +360,7 @@ if "# Project Brief" in prompt or "# Current status (read-only)" in prompt:
         f"```"
     )
     if status_only:
-        reply = "Replication is under way. The baseline still needs an independent check."
+        reply = "**Replication is under way**. The baseline still needs an independent check."
     sid = str(uuid.uuid4())
     if kind == "claude":
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))
