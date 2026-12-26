@@ -477,6 +477,9 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     sp.goto(saved[0].as_uri())
     sp.wait_for_selector("#feed .fe", timeout=20000)
     sp.wait_for_selector("#briefing-slot .briefing", timeout=10000)
+    check(sp.locator("#briefing-slot > .br-now + .briefing").is_visible()
+          and sp.locator(".br-now .br-lead").is_visible() and not sp.locator("[data-status-refresh]").count(),
+          "Current Status appears above Project Brief without a refresh control in snapshots")
     sp.screenshot(path=str(out / "snapshot-overview.png"))
     check(sp.locator("#pname").inner_text() == "toy" and sp.locator("#state").inner_text() == "Read-only snapshot"
           and sp.locator("#sub").inner_text().startswith("taken "), "the snapshot opens on its own, saying what it is")
@@ -2051,11 +2054,14 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_selector("#briefing-slot .briefing", timeout=10000)
     pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).textContent?.includes('Recent progress')", timeout=30000)
     req_box = pg.locator("#requests").bounding_box()
-    brief_box = pg.locator("#briefing-slot").bounding_box()
-    check(req_box and brief_box and req_box["y"] < brief_box["y"],
-          f"Requests panel appears above Project Brief (req y={req_box and req_box['y']}, brief y={brief_box and brief_box['y']})")
-    br_txt = pg.locator("#briefing-slot").text_content() or ""
-    check("Project Brief" in br_txt and "Current status" in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
+    status = pg.get_by_role("region", name="Current Status")
+    status_box = status.bounding_box()
+    brief_box = pg.locator("#briefing-slot > .briefing").bounding_box()
+    check(req_box and status_box and brief_box and req_box["y"] < status_box["y"]
+          and status_box["y"] + status_box["height"] < brief_box["y"],
+          "Current Status has its own panel between Requests and Project Brief")
+    br_txt = pg.locator("#briefing-slot .briefing").text_content() or ""
+    check("Project Brief" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
           and "Coming next" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
           f"Project Brief auto-refreshes after checkpoints with structured sections, clear model badge, and stripped glossary fence ({br_txt[:140]!r})")
     # Hover glossary: terms auto-harvested from Project Brief + core terms work immediately without reload race
@@ -2065,7 +2071,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
     pop_txt = pg.locator("#term-pop").inner_text()
     check(bool(pop_txt.strip()) and "Ask Advisor" in pop_txt,
-          f"hovering a technical term in Project Brief shows instant glossary popover ({pop_txt[:90]!r})")
+          f"hovering a technical term in Current Status shows instant glossary popover ({pop_txt[:90]!r})")
     pg.mouse.move(0, 0)
     pg.keyboard.press("Escape")
     # On-demand Explain: selecting an un-underlined phrase shows floating Explain pill, explains, and caches to glossary
@@ -2085,22 +2091,21 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
       }
       return false;
     }""")
-    check(sel_ok, "selected an un-underlined phrase in Project Brief")
+    check(sel_ok, "selected an un-underlined phrase in Current Status")
     pg.wait_for_selector("#explain-pill:not([hidden])", timeout=5000)
     pg.click("#explain-pill")
     pg.wait_for_function("() => { const p = document.querySelector('#term-pop'); return p && !p.hidden && p.innerText.includes('plain words'); }", timeout=20000)
     check("accuracy" in pg.locator("#term-pop").inner_text().lower(),
           "clicking floating Explain explains the selected phrase in project context and caches it")
     pg.keyboard.press("Escape")
-    # Each part is its own panel: Current status first, then Big picture, Recent progress beside
-    # Sticking points, and Coming next across the width
+    # Big picture opens the brief, then Recent progress beside Sticking points and Coming next across the width.
     tiles = pg.evaluate("""() => [...document.querySelectorAll('#briefing-slot .br-sec')].map(t => {
       const r = t.getBoundingClientRect();
       return {cls: t.className, title: t.querySelector('.br-h').textContent, x: r.x, y: r.y, w: r.width, bg: getComputedStyle(t).backgroundColor}; })""")
-    check([t["title"] for t in tiles] == ["Current status", "Big picture", "Recent progress", "Sticking points & tensions", "Coming next"],
+    check([t["title"] for t in tiles] == ["Big picture", "Recent progress", "Sticking points & tensions", "Coming next"],
           f"the brief's parts come in order, each under its title ({[t['title'] for t in tiles]})")
-    done, stuck = tiles[2], tiles[3]
-    check(abs(done["y"] - stuck["y"]) < 1 and stuck["x"] > done["x"] + done["w"] - 1 and tiles[4]["w"] > done["w"] * 1.8,
+    done, stuck = tiles[1], tiles[2]
+    check(abs(done["y"] - stuck["y"]) < 1 and stuck["x"] > done["x"] + done["w"] - 1 and tiles[3]["w"] > done["w"] * 1.8,
           "Recent progress sits beside Sticking points, with Coming next across the width below")
     check(len({t["bg"] for t in tiles}) >= 3, f"the panels are told apart by gentle tints ({[t['bg'] for t in tiles]})")
     lead_w = pg.evaluate("() => getComputedStyle(document.querySelector('#briefing-slot .br-lead p')).fontWeight")
@@ -2114,7 +2119,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           f"Big picture gives the Scientific goal, then the Current milestone, and nothing about the teams ({labels}, {ctx_txt[:120]!r})")
     nx_txt = pg.locator("#briefing-slot .br-next").inner_text()
     check("Team 1" in nx_txt and "Team 2" in nx_txt, f"Coming next says what each team does now and next ({nx_txt[-160:]!r})")
-    pg.locator("#briefing-slot .briefing").screenshot(path=str(out / "project-brief.png"))
+    pg.locator("#briefing-slot").screenshot(path=str(out / "project-brief.png"))
     # Briefs saved before the Big picture was cut down still list each team's work there
     legacy = pg.evaluate("""() => {
       const saved = BR.brief.text;
@@ -2142,13 +2147,18 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     calls_file = app.tmp / "f" / "briefing-calls.jsonl"
     full_calls = calls_file.read_bytes()
     pg.evaluate("() => {window.originalBig = document.querySelector('#briefing-slot .br-big')}")
-    pg.click("#briefing-slot [data-status-refresh]")
+    pg.click("#br-toggle")
+    check(pg.locator("#br-body").is_hidden() and status.locator("time").is_visible()
+          and status.locator(".br-lead").is_visible(), "Collapsing Project Brief leaves Current Status visible")
+    status.locator("[data-status-refresh]").click()
     pg.wait_for_function("() => document.querySelector('#briefing-slot .br-lead')?.textContent.includes('Replication is under way')",
                          timeout=15000)
     check(brief_file.read_bytes() == before and full_calls == calls_file.read_bytes()
           and pg.evaluate("() => window.originalBig === document.querySelector('#briefing-slot .br-big')")
-          and "Replication is under way" in pg.locator("#briefing-slot .br-preview").text_content(),
-          "Current status refresh updates the lead and preview and leaves the full brief and Big picture untouched")
+          and pg.locator("#br-body").is_hidden() and "Replication is under way" in status.inner_text()
+          and "Replication is under way" not in pg.locator(".briefing").text_content(),
+          "Refreshing Current Status leaves the full brief collapsed, unchanged and free of duplicate status text")
+    pg.click("#br-toggle")
     pg.click("#briefing-slot [data-ask='briefing']")
     check("About the Project Brief" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
           "Ask Advisor on Project Brief attaches the brief to the Advisor")

@@ -238,7 +238,7 @@ function hideExplainPill() {
   const el = $("#explain-pill"); if (el) el.hidden = true;
 }
 function selectionContext(node, term) {
-  const host = (node && node.nodeType === 3 ? node.parentElement : node)?.closest?.("p, li, td, .prose, .oc-d, .ctx, .br-lead, .br-preview");
+  const host = (node && node.nodeType === 3 ? node.parentElement : node)?.closest?.("p, li, td, .prose, .oc-d, .ctx, .br-lead");
   const raw = ((host && host.textContent) || "").replace(/\s+/g, " ").trim();
   if (!raw) return "";
   if (raw.length <= 300) return raw;

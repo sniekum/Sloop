@@ -108,15 +108,14 @@ function statusPanelHtml(lead) {
   const text = s.text || lead;
   const summary = text ? `<div class="prose br-md br-lead">${md(text)}</div>`
     : `<p class="br-dig">${esc(BR.latest_digest || "No status yet.")}</p>`;
-  return `<div class="br-sec br-now"><div class="br-now-head"><h4 class="br-h">Current status</h4>${stamp}${action}</div>
-    ${summary}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</div>`;
+  return `<section class="br-now" aria-labelledby="status-title">
+    <div class="br-now-head"><h2 class="br-title" id="status-title">Current Status</h2>${stamp}${action}</div>
+    ${summary}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
 }
 function updateStatusPanel() {
   const panel = $("#briefing-slot .br-now");
   if (!panel) return false;
   panel.outerHTML = statusPanelHtml(briefSections(BR.brief?.text).lead);
-  const preview = $("#briefing-slot .br-preview");
-  if (preview) preview.textContent = BR.status?.headline || BR.brief?.headline || "";
   markTerms($("#briefing-slot .br-now"));
   return true;
 }
@@ -147,10 +146,10 @@ function renderBriefing() {
       + (hasText ? `<button type="button" class="tool" data-ask="briefing" data-askid="briefing">Ask Advisor</button>` : "");
   const errNote = (b && (b.last_error || b.error)) ? `<div class="hint br-err">Last update issue: ${esc(b.last_error || b.error)}</div>` : "";
   const ctx = BR.context || {};
+  const {lead, secs} = briefSections(b?.text);
   let bodyHtml;
   if (hasText) {
-    const {lead, secs} = briefSections(b.text);
-    const tiles = [statusPanelHtml(lead)];
+    const tiles = [];
     const big = secs.find(x => briefKind(x.title) === "big");
     const structured = big && /current milestone/i.test(big.body);
     const cols = structured && bigPicCols(big.body, ctx);
@@ -169,27 +168,26 @@ function renderBriefing() {
   } else if (BR.busy) {
     bodyHtml = `<p class="hint">Synthesizing recent progress, sticking points, overruled reviewer concerns, and next steps with <strong>${esc(modelLbl)}</strong>…</p>`;
   } else {
-    bodyHtml = `<div class="br-grid">${statusPanelHtml("")}${bigPicHtml(contextCols(ctx))}</div>
+    bodyHtml = `<div class="br-grid">${bigPicHtml(contextCols(ctx))}</div>
       ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for a candid summary of recent progress, sticking points, overruled reviewer concerns, and what's coming next${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
   }
-  const preview = `<div class="br-preview">${esc(BR.status?.headline || b?.headline || "")}</div>`;
-  slot.innerHTML = `<section class="briefing${open ? " br-open" : ""}">
+  slot.innerHTML = `${statusPanelHtml(lead)}
+  <section class="briefing">
     <div class="br-head">
-      <button type="button" class="br-toggle" id="br-toggle" aria-expanded="${open}">
+      <button type="button" class="br-toggle" id="br-toggle" aria-controls="br-body" aria-expanded="${open}">
         <span class="br-caret" aria-hidden="true">${open ? "▾" : "▸"}</span>
         <span class="br-title">Project Brief</span>
         <span class="br-meta">${metaBits.join('<span class="br-sep">·</span>')}</span>
       </button>
       <span class="br-acts">${actions}</span>
     </div>
-    <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div>${preview}</section>`;
-  const tog = $("#br-toggle"), body = $("#br-body"), sec = slot.querySelector(".briefing");
-  if (tog && body && sec) {
+    <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div></section>`;
+  const tog = $("#br-toggle"), body = $("#br-body");
+  if (tog && body) {
     if (open) body.dataset.termsMarked = "1";
     tog.onclick = () => {
       const nowOpen = body.hidden;
       body.hidden = !nowOpen;
-      sec.classList.toggle("br-open", nowOpen);
       tog.setAttribute("aria-expanded", String(nowOpen));
       const caret = tog.querySelector(".br-caret");
       if (caret) caret.textContent = nowOpen ? "▾" : "▸";
