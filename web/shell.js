@@ -1273,6 +1273,7 @@ function connectEvents(repo) {
       if (fp.plain !== ssePrev.plain && VIEW === "explorer") loadExplorer();
       if (fp.record !== ssePrev.record) { glossRepo = null; ensureGlossary(SEL, true); if (VIEW === "explorer") loadExplorer(); if (VIEW === "overview") loadBriefing(); }
       if (fp.slides !== ssePrev.slides && VIEW === "slides") { loadSlides(); refreshProject(); }
+      else if (VIEW === "slides" && ["record", "feed", "briefing", "plain", "glossary"].some(k => fp[k] !== ssePrev[k])) loadSlides();
       if (fp.viz !== ssePrev.viz && VIEW === "viz" && typeof loadViz === "function") loadViz(false);
       if (fp.memory !== ssePrev.memory && VIEW === "memory") loadMemory(true);
       if ((fp.record !== ssePrev.record || fp.feed !== ssePrev.feed) && VIEW === "code" && typeof loadCodeTree === "function") loadCodeTree(true);

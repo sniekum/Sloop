@@ -824,7 +824,7 @@ def deck_headlines(deck_html: str) -> str:
     return "\n".join(L)
 
 
-def deck_text(deck_html: str) -> str:
+def deck_text(deck_html: str, pages=None) -> str:
     """The deck as text, slide by slide: number, category, kind, title, subtitle, body lines, drawing labels,
     images and a count of claim links. The cold reader and reviewer read this instead of raw HTML."""
     slides = parse_slides(deck_html)
@@ -836,6 +836,8 @@ def deck_text(deck_html: str) -> str:
         L.append(f"Title: {s['title']}" if s["has_title"] else "Title: (none)")
         if s["sub"]:
             L.append(f"Subtitle: {s['sub']}")
+        if pages is not None and s["n"] not in pages:
+            continue
         L += [f"[Steps strip: {x}]" for x in s["steps"]]
         L += s["lines"]
         if s["labels"]:

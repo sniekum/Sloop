@@ -103,6 +103,12 @@ class ChromeTests(unittest.TestCase):
         self.assertEqual(result["entry"]["review"]["visual"]["images"], 1)
         self.assertEqual(len(self.shots), 3)
 
+    def test_incremental_review_keeps_original_page_numbers(self):
+        with visual.visual_review(self.repo, deck=SLIDE * 10, pages=[6]) as review:
+            self.assertFalse(review.error)
+            self.assertEqual(review.labels, ["Slides 5–8 of 10"])
+            self.check_images(review.images)
+
     def test_hybrid_figure_scroll_control_and_script(self):
         raw = """<div style="width:900px;height:3300px">Top<input type="range"
                  oninput="throw Error('test')"></div>Bottom

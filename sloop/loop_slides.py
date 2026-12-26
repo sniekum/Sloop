@@ -7,14 +7,14 @@ import threading
 import time
 import traceback
 
-from . import config as cfg
+from . import config as cfg, slides_update
 from .briefing import generate_briefing, generate_status, is_briefing_busy, read_live_briefing_settings, status_due
 from .herdr import HerdrError, herdr
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings
 from .record import milestones_diff
-from .slides import run_slides_pipeline, slides_reviewer_model
+from .slides import run_slides_pipeline, slides_err_file, slides_reviewer_model
 from .slides_lint import lint_summary
-from .util import Agent, jsonl_dicts, read_text, section, strip_markers
+from .util import Agent, read_text, save_json, section, strip_markers
 
 
 class _DeckCanceled(Exception):
@@ -145,32 +145,6 @@ class SlidesMixin:
                     self.deck_progress = {}
                     self.save()
 
-    def deck_changes(self, since: float) -> str:
-        if not since:
-            return "# What changed\n\nThis is the first version of the deck: build it from the project record.\n"
-        L, steps = ["# What changed since the last version of the deck", ""], {}
-        for e in jsonl_dicts(self.p.feed):
-            if e.get("t", 0) <= since:
-                continue
-            k = e.get("kind")
-            if k == "step":
-                steps.setdefault(e.get("milestone") or "no milestone", []).append(e)
-            elif k == "checkpoint":
-                L += [f"## Checkpoint c{e['id']:02d}", strip_markers(e.get("digest") or "").strip() or "(no summary)"]
-                if e.get("record"):
-                    L += ["", "Changes to the record:"] + [f"- {x}" for x in e["record"]]
-                L.append("")
-            elif k == "answer":
-                L += [f"- The human answered {e.get('agent')}'s question {e.get('id')}: {e.get('answer', '')[:500]}"]
-            elif k in ("proposal_decided", "human_change"):
-                L += [f"- The human {'approved' if e.get('approved') else 'rejected'} milestone proposal {e.get('id')}"
-                      if k == "proposal_decided" else f"- The human changed the record: {e.get('line')}"]
-        if steps:
-            L += ["", "## Steps since then, by milestone"]
-            for m, es in sorted(steps.items()):
-                L.append(f"- {m}: {len(es)} step(s), by team(s) " + ", ".join(sorted({x.get('team', '?') for x in es})))
-        return "\n".join(L) + "\n"
-
     def request_briefing(self, reason: str) -> None:
         auto, _ = read_live_briefing_settings()
         if not auto and not read_live_plain_settings():
@@ -251,10 +225,13 @@ class SlidesMixin:
 
     def update_slides(self, reqs: list) -> None:
         self._check_deck_cancel()
+        incremental = any(r.get("human") for r in reqs) and not any(
+            r.get("request") or r.get("fresh") for r in reqs)
+        if incremental and slides_update.current(self.repo):
+            self.ev("The slides are up to date.")
+            return
         a = self.ensure_reporter()
         self._check_deck_cancel()
-        vs = jsonl_dicts(self.p.deck_versions)
-        changes_text = self.deck_changes(vs[-1]["t"] if vs else 0)
         with self.lock:
             self.st["deck_seq"] = self.st.get("deck_seq", 0) + 1
             n = self.st["deck_seq"]
@@ -292,7 +269,6 @@ class SlidesMixin:
 
         def html_step(ctx: dict) -> tuple:
             draft = ctx["draft_file"]
-            draft.write_text(ctx["draft"] or ctx["before"])
             rnd = ctx["round"]
             if ctx.get("lint_fix"):
                 card, out = self.p.slides / f"u{n:03d}-lint.task.md", self.p.slides / f"u{n:03d}-lint.report.md"
@@ -303,6 +279,14 @@ class SlidesMixin:
             else:
                 card, out = self.p.slides / f"u{n:03d}-r{rnd}.task.md", self.p.slides / f"u{n:03d}-r{rnd}.report.md"
                 lbl = "revising the slides"
+            if ctx.get("update_prompt"):
+                _, _, bad = self.marker_turn(
+                    a, card, lambda f: ctx["update_prompt"] + "\n\n" + "\n".join(self.write_block(
+                        a, out, "DECK", ["Only the fenced change list and edited slides described above."])),
+                    out, "DECK", "UNCHANGED", lbl,
+                )
+                return read_text(out), "", "Missing slide update report." if bad else ""
+            draft.write_text(ctx["draft"] or ctx["before"])
             self.marker_turn(
                 a, card,
                 lambda f: self.reporter_card(
@@ -329,13 +313,20 @@ class SlidesMixin:
             on_stage=on_stage,
             on_feed=self.feed_add,
             is_stopped=lambda: self.exiting.is_set() or self.stop_req.is_set() or self.deck_cancel.is_set(),
-            changes_text=changes_text,
+            incremental=incremental,
             write_draft_for_review=True,
             draft_path=self.p.slides / f"u{n:03d}.draft.html",
         )
         if not res.get("ok"):
-            if res.get("unchanged"):
+            if res.get("error"):
+                save_json(slides_err_file(self.repo), {"t": time.time(), "error": res["error"]})
+                self.ev(res["error"])
+            elif res.get("unchanged"):
                 self.ev("the reporter left the slides as they were")
+            return
+        slides_err_file(self.repo).unlink(missing_ok=True)
+        if res.get("unchanged"):
+            self.ev("The slides are up to date.")
             return
         entry = res["entry"]
         ver = res["v"]

@@ -40,7 +40,7 @@ class VisualReview:
         source = "Attached images in order" if kind == "codex" else "Open every image below with your image viewing tool"
         shots = [f"- {i + 1}. {label}" + ("" if kind == "codex" else f" ({path})")
                  for i, (label, path) in enumerate(zip(self.labels, self.images))]
-        focus = ("Check all slides in reading order. Look for clipped or crowded text, tiny math, confusing arrows, "
+        focus = ("Check the slides shown in reading order. Look for clipped or crowded text, tiny math, confusing arrows, "
                  "overlaps and unreadable figures." if self.deck else
                  "Compare the wide and narrow views. Check labels, scales, legends, marks, controls, scrolling and "
                  "whether the displayed values match the evidence.")
@@ -73,7 +73,7 @@ class VisualReview:
             review["issues"] = self.findings + review["issues"]
 
 
-def _slides(tab, review, repo, html):
+def _slides(tab, review, repo, html, pages=None):
     css = inline_katex_css() + "\n" + "\n".join((BASE_DIR / "web" / name).read_text()
                                                for name in ("app.css", "deck.css"))
     tab.js("document.head.append(Object.assign(document.createElement('style'),{textContent:"
@@ -96,8 +96,12 @@ def _slides(tab, review, repo, html):
             continue  # the broken image will be reported on the corresponding slide
     tab.size(1816, 1072)
     for start in range(0, total, 4):
+        if pages is not None and not any(start < n <= start + 4 for n in pages):
+            continue
         checks = tab.js(f"showSlides({start}, {json.dumps(repo.name)})")
         for i, check in enumerate(checks, start + 1):
+            if pages is not None and i not in pages:
+                continue
             if check["clipped"]:
                 review.issue(f"Slide {i}", "Content overflows the slide after fitting.", "Trim or split the slide.")
             if check["broken"]:
@@ -146,7 +150,7 @@ def _inspect(inside, review, where):
 
 
 @contextlib.contextmanager
-def visual_review(repo, *, deck=None, frame=None, is_stopped=None):
+def visual_review(repo, *, deck=None, frame=None, is_stopped=None, pages=None):
     with tempfile.TemporaryDirectory(prefix="sloop-review-") as temp:
         review = VisualReview(Path(temp), deck is not None)
         try:
@@ -156,7 +160,7 @@ def visual_review(repo, *, deck=None, frame=None, is_stopped=None):
                 tab.js(probe)
                 tab.js(host)
                 if deck is not None:
-                    _slides(tab, review, repo, deck)
+                    _slides(tab, review, repo, deck, pages)
                 else:
                     _figure(tab, review, frame, probe)
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:

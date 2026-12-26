@@ -50,7 +50,7 @@ else:
 
 from sloop.render_assets import IMAGE_TYPES, project_image, inline_katex_css  # noqa: E402
 from sloop.refactor import enrich_refactor_progress  # noqa: E402
-from sloop import learning, memory_words  # noqa: E402
+from sloop import learning, memory_words, slides_update  # noqa: E402
 
 STATIC_TYPES = {".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2",
                 ".png": "image/png", ".svg": "image/svg+xml"}  # what /web/ and /vendor/ serve
@@ -278,6 +278,7 @@ def project_fingerprint(repo: Path) -> dict:
         "slides": ":".join(sig(p) for p in (
             root / "slides" / "versions.jsonl", root / "slides" / "deck.html",
             root / "slides" / "busy.json", root / "slides" / "last-error.json",
+            root / "slides" / "update-state.json", root / "slides" / "story.md", root / "NOTEBOOK.md",
         )),
         "chat": sig(chat_file(repo)),
         "viz": sig(H.viz_index_file(repo)),
@@ -980,6 +981,8 @@ def slides_post(repo: Path, body: dict) -> dict:
         return {"ok": False, "msg": "unknown slides op"}
     if not (repo / H.RECORD_DIR / "MILESTONES.md").exists():
         return {"ok": False, "msg": "Overview Slides need a project record (research/MILESTONES.md)."}
+    if op == "update" and slides_update.current(repo):
+        return {"ok": True, "unchanged": True, "msg": "The slides are up to date."}
     is_resume = op == "resume"
     job = H.resumable_slides_job(repo) if is_resume else {}
     if is_resume and not job:

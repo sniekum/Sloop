@@ -171,7 +171,13 @@ A project with a record gets a slide deck that explains it. Where Milestones and
 - **A two-part review by another model** (`SLIDES_COLD_READ`, `rules/slides-review.md`). First a **cold read**: from an empty folder, the reviewer sees only the deck's text and answers the questions a newcomer would ask. Then an **accuracy check** against the record: are the numbers, statuses and caveats right, and is anything jargon-heavy or too thin? With Chrome installed, the reviewer also gets a picture of every slide and a list of slides that overflow or show broken images. A deck that fails gets a revision.
 - **Fit.** A slide that's too full gets smaller text, and the app records which slides overflowed or shrank a lot so the next update can split or trim them.
 
-**When it updates:** after every checkpoint (`SLIDES_AFTER_CHECKPOINT`), and when you *Ask for a change…* ("add a slide comparing the two ablations"). An update changes only the slides whose content changed. *Regenerate* (*Generate slides* the first time) rebuilds the deck, rechecking its story.
+Use **Generate slides** for the first deck. After that, choose the action that fits your goal.
+
+- **Update** brings the latest deck up to date with new work, even when the loop is stopped. The reporter returns only the slides to replace, add or remove. Sloop keeps the rest intact, checks the overall story and focuses the visual review on the affected pages. **Up to date** means there is nothing new to check. A check that finds no relevant change creates no version.
+- **Regenerate** rebuilds the whole deck and rechecks its story. Use this once for old Markdown decks or decks with duplicate slide IDs.
+- **Ask for a change…** gives the reporter a specific request, such as “add a slide comparing the two ablations.”
+
+Automatic checkpoint updates still follow `SLIDES_AFTER_CHECKPOINT`.
 
 **Reading it:**
 - **What changed in version …** lists new slides, changed takeaways (*was → now*) and new evidence. **Compare with v{N-1}** shows a changed slide beside its previous version, with a text diff.

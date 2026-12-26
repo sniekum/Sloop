@@ -1061,6 +1061,26 @@ def fake_calls(app: App) -> list:
     return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
 
 
+def check_slide_update(pg, repo, mode):
+    root = Path(repo) / ".herdr-loop"
+    deck = root / "slides" / "deck.html"
+    def sections():
+        return re.findall(r"<section\b.*?</section>", deck.read_text(), re.S)
+    before = sections()
+    count = pg.locator("#sl-ver option").count()
+    with (root / "NOTEBOOK.md").open("a") as f:
+        f.write("\nA new benchmark result is ready for the slides.\n")
+    pg.wait_for_selector("#slides [data-slupdate].primary:enabled", timeout=12000)
+    pg.click("#slides [data-slupdate]")
+    pg.wait_for_function(f"() => document.querySelectorAll('#sl-ver option').length > {count}", timeout=60000)
+    pg.wait_for_selector("#slides [data-slupdate]:disabled", timeout=10000)
+    after = sections()
+    changed = [a for a, b in zip(after, before) if a != b]
+    check(len(before) == len(after) and len(changed) == 1 and "where-things-stand" in changed[0]
+          and pg.locator("#slides [data-slupdate]").inner_text() == "Up to date",
+          f"Update ({mode}) picks up new work, changes just the progress slide and disables itself")
+
+
 def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-slides")
@@ -1190,6 +1210,7 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
           and pg.locator("#slides .slchg > summary").is_visible()
           and pg.locator("#sl-ver option").count() > 1,
           "Slides keeps version details available without the last-seen banner or dots")
+    check_slide_update(pg, toy, "running loop")
     # Phase 4: Storyline ghost-deck view + clickable headline jump + Edit story modal
     pg.click('[data-slview="storyline"]')
     pg.wait_for_selector(".sl-storyline", timeout=5000)
@@ -2125,6 +2146,7 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and bool(srevs) and srevs[-1]["kind"] == "claude" and srevs[-1]["pass"] is True
           and pg.locator("#slides [data-slregen]").inner_text() == "Regenerate",
           f"Overview Slides regenerates standalone resuming story_step session and auto-reviews with another provider ({scalls}, {srevs[-1:]})")
+    check_slide_update(pg, fresh, "standalone")
     # Verify Overview Slides progress bar renders cleanly while busy and hides when finished
     sl_busy_f = Path(fresh) / ".herdr-loop" / "slides" / "busy.json"
     sl_busy_f.write_text(json.dumps({

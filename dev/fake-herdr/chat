@@ -266,7 +266,7 @@ if "# Slides review (read-only)" in prompt:
     else:
         print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
     sys.exit(0)
-if "# Overview Slides (read-only generation)" in prompt:
+if "# Overview Slides (read-only generation)" in prompt or "# Incremental slide update" in prompt:
     revised = "## Reviewer feedback to address" in prompt
     with open(fd / "slides-calls.jsonl", "a") as f:
         f.write(json.dumps({
@@ -322,6 +322,10 @@ if "# Overview Slides (read-only generation)" in prompt:
             f'</section>{extra_sec}\n\n'
             f'## Note\n- [where-things-stand] Regenerated the deck from scratch with {kind}.\n'
         )
+    if "# Incremental slide update" in prompt:
+        reply = ('```json\n{"edits":[{"id":"where-things-stand"}],"remove":[],"note":"Updated progress."}\n```\n'
+                 '```html\n<section class="slide" data-section="progress" data-slide-id="where-things-stand">'
+                 '<h2>Where things stand</h2><p>Updated from new work.</p></section>\n```')
     sid = session or str(uuid.uuid4())
     if kind == "claude":
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": reply, "session_id": sid}))

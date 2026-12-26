@@ -541,6 +541,13 @@ if m:
         out(agent())
     if role == "reporter":  # write or update the deck; a request from the human becomes its own slide
         n = bump("deck")
+        if "# Incremental slide update" in card:
+            data = {"edits": [{"id": "where-things-stand"}], "remove": [], "note": "Updated progress."}
+            body = next(s for s in re.findall(r"<section\b.*?</section>", DECK, re.S) if "where-things-stand" in s)
+            write(outrel, "```json\n" + json.dumps(data) + "\n```\n```html\n" +
+                  body.replace("{n}", str(n)) + "\n```\nDECK: UPDATED\n")
+            logcall({"event": "deck", "n": n, "asks": [], "patch": True})
+            out(agent())
         deckp = re.search(r"One HTML file: `([^`]+)`", card).group(1)
         deck = DECK.replace("{n}", str(n))
         asks = re.findall(r"^> (.*)$", card.split("## The human asked for these changes", 1)[1], re.M) \

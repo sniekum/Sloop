@@ -276,9 +276,12 @@ function renderSlides() {
     : loopStage === "reviewing" ? `Reviewing slides${rndTag(loopRnd, loopStage)}${live.reviewer ? ` (${esc(live.reviewer)})` : ""}…`
     : loopStage === "revising" ? `Revising slides${rndTag(loopRnd, loopStage)}…`
     : loopBusy ? "Writing slides…" : "Update queued…";
+  const updateAct = n ? (SL.up_to_date
+    ? '<button type="button" class="tool" data-slupdate disabled title="The latest deck covers the current project record">Up to date</button>'
+    : '<button type="button" class="tool primary" data-slupdate title="Bring the latest deck up to date with new work and keep unaffected slides">Update</button>') : "";
   const genActs = anyBusy
     ? `<span class="dot working"></span><span class="hint">${saBusy ? saStageTxt : loopStageTxt}</span><button type="button" class="tool" data-slstop>Cancel generation</button>`
-    : `<button type="button" class="tool" data-slregen>${n ? "Regenerate" : "Generate slides"}</button><button type="button" class="tool" data-slask>Ask for a change…</button>`;
+    : `${updateAct}<button type="button" class="tool${n ? "" : " primary"}" data-slregen title="${n ? "Rebuild the entire deck from scratch" : "Create the first deck"}">${n ? "Regenerate" : "Generate slides"}</button><button type="button" class="tool" data-slask>Ask for a change…</button>`;
   const slProg = anyBusy && busyObj ? progressBarHtml({
     pct: busyObj.pct != null ? busyObj.pct : (stageFallbackPct[busyObj.stage] || 15),
     ariaLabel: "Overview Slides generation progress",
@@ -479,9 +482,9 @@ document.addEventListener("click", async (e) => {
     const op = d.slregen !== undefined ? "regenerate" : "update";
     b.disabled = true;
     const r = await post("/api/slides", {repo: SEL, op});
-    toast(r.ok ? (op === "regenerate" ? "Regenerating the slides" : "Updating the slides") : "Couldn't start slide update");
+    toast(r.unchanged ? "The slides are up to date" : r.ok ? (op === "regenerate" ? "Regenerating the slides" : "Updating the slides") : "Couldn't start slide update");
     if (!r.ok) { b.disabled = false; tell("Couldn't update the slides", `<p>${esc(r.msg || "Unknown error.")}</p>`); }
-    else { loadSlides(true); refreshProject(); }
+    else { slVer = 0; slCompare = false; loadSlides(true); refreshProject(); }
     return;
   }
   if (d.slask !== undefined) {

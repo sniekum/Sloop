@@ -482,6 +482,9 @@ button.link:hover{text-decoration:underline}
 .sltool{display:flex;gap:8px;align-items:center;flex-wrap:wrap;max-width:1200px}.sltool .grow{flex:1;min-width:160px}.sltool select{font-size:12.5px;padding:3px 7px}
 .slgen{display:flex;align-items:center;gap:8px;flex-wrap:wrap;max-width:1200px;padding:7px 11px;border:1px solid var(--rule);border-radius:8px;background:var(--sheet);font-size:13px}
 .slgen.slgen-busy{border-style:dashed}
+.slgen .msel{field-sizing:content}
+.slgen .msel:not(.msel-eff){min-width:106px}
+.slgen .msel-eff{min-width:65px}
 .slgen-acts{margin-left:auto;display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
 .slchg{background:var(--sheet);border:1px dashed var(--wait);border-radius:8px;padding:8px 12px;font-size:14px;max-width:1200px}
 .slchg summary{color:var(--soft)}.slchg summary strong{color:var(--ink)}.slchg p{margin:6px 0}
