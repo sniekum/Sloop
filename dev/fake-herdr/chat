@@ -139,14 +139,14 @@ if "# Overview Slides storyline (read-only)" in prompt:
              "sub": "Measure whether the new loss beats the baseline on held-out data.", "beat": "system:objective",
              "teaches": [], "uses": ["held-out"], "evidence": [], "numbers": [], "layout": "cards"},
         ]
-        for idx_c, (cid, cname) in enumerate(cap_heads, 1):
+        for cid, cname in cap_heads:
             cslug = re.sub(r"[^a-z0-9]+", "-", cname.lower()).strip("-") or cid.lower()
             pieces.append({"id": cslug, "name": cname, "role": f"Capability {cid}", "milestones": ["M1"], "status": "planned"})
             slides_l.append({"id": f"piece-{cslug}-idea", "section": "system", "kind": "content",
-                             "headline": f"Piece {idx_c} (Idea): {cname}", "sub": "Conceptual role of the piece.",
+                             "headline": f"{cid} (Idea): {cname}", "sub": "Conceptual role of the piece.",
                              "beat": f"piece:{cslug}:idea", "teaches": [], "uses": ["held-out"], "evidence": [], "numbers": [], "layout": "cards"})
             slides_l.append({"id": f"piece-{cslug}-method", "section": "system", "kind": "content",
-                             "headline": f"Piece {idx_c} (Method): Implementing {cname}", "sub": "Algorithmic method.",
+                             "headline": f"{cid} (Method): Implementing {cname}", "sub": "Algorithmic method.",
                              "beat": f"piece:{cslug}:method", "teaches": [], "uses": ["held-out"], "evidence": [], "numbers": [], "layout": "flow"})
         slides_l.append({"id": "div-impl", "section": "implementation", "kind": "divider", "headline": "Implementation",
                          "sub": "Milestones in order.", "beat": "impl:divider", "teaches": [], "uses": [], "evidence": [], "numbers": [], "layout": "divider"})
@@ -258,15 +258,15 @@ if "# Overview Slides (read-only generation)" in prompt:
     cap_heads = re.findall(r"^##\s+(C\d+)\s*[:.\-–—]?\s*(.+?)\s*$", cap_f.read_text(), re.M) if cap_f.exists() else []
     if cap_heads:
         piece_secs = []
-        for idx_c, (cid, cname) in enumerate(cap_heads, 1):
+        for cid, cname in cap_heads:
             cslug = re.sub(r"[^a-z0-9]+", "-", cname.lower()).strip("-") or cid.lower()
             piece_secs.append(
                 f'<section class="slide" data-section="system" data-slide-id="piece-{cslug}-idea">'
-                f'<h2>Piece {idx_c} (Idea): {cname}</h2><p>Conceptual role of {cname} in the system.</p></section>'
+                f'<h2>{cid} (Idea): {cname}</h2><p>Conceptual role of {cname} in the system.</p></section>'
             )
             piece_secs.append(
                 f'<section class="slide" data-section="system" data-slide-id="piece-{cslug}-method">'
-                f'<h2>Piece {idx_c} (Method): Implementing {cname}</h2><p>Planned algorithmic method for {cname}.</p></section>'
+                f'<h2>{cid} (Method): Implementing {cname}</h2><p>Planned algorithmic method for {cname}.</p></section>'
             )
         reply = (
             f'<section class="slide cover" data-section="system" data-slide-id="cover">'

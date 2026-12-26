@@ -591,6 +591,7 @@ def lint_deck(
     (`warnings` holds all items sorted failures-first for backward compatibility; `failures` holds blocking items)."""
     from .slides_story import (
         canonical_capabilities_problems,
+        capability_title_problems,
         concept_order_problems,
         objective_opening_problems,
         piece_slides_problems,
@@ -708,6 +709,17 @@ def lint_deck(
             add(None, "structure", prob, "fail")
         for prob in piece_slides_problems(storyline):
             add(None, "structure", prob, "fail")
+
+    # A slide about one technical capability starts its title with the capability's number (C1, C2, ...)
+    beats = {}
+    if isinstance(storyline, dict):
+        for x in storyline.get("slides") or []:
+            if isinstance(x, dict) and x.get("id"):
+                beats[str(x["id"]).strip().lower()] = str(x.get("beat") or "")
+    cap_slides = [{"id": s["id"], "kind": s["kind"], "beat": beats.get(s["id"], ""),
+                   "title": s["title"] if s["has_title"] else ""} for s in slides]
+    for i, prob in capability_title_problems(cap_slides, storyline, rv):
+        add(slides[i], "headline", prob, "fail")
 
     # Phase 3 checks: undefined terms, untraced numbers, status firmness, filler/AI tells
     items.extend(_find_undefined_terms(slides, rules, glossary=glossary, storyline=storyline, story_text=story_text,

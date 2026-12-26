@@ -193,6 +193,7 @@ from sloop.slides_story import (  # noqa: E402, F401
     STORY_HEADINGS,
     build_inputs,
     canonical_capabilities_problems,
+    capability_title_problems,
     check_storyline,
     concept_order_problems,
     critique_storyline,

@@ -704,6 +704,52 @@ def canonical_capabilities_problems(storyline: dict, rv: dict = None) -> list:
     return problems
 
 
+def capability_title_problems(slides: list, storyline: dict = None, rv: dict = None) -> list:
+    """A slide about one technical capability from `research/CAPABILITIES.md` (its Idea or Method slide) starts its
+    title with the capability's number, as the Milestones tab shows it: `C2 (Idea): ...`. `slides` are dicts with
+    id, kind, beat and title. Returns [(index in `slides`, problem)]."""
+    if not isinstance(rv, dict) or not rv.get("on"):
+        return []
+    caps = [c for c in (rv.get("capabilities") or [])
+            if isinstance(c, dict) and c.get("id") and c.get("status") != "dropped"]
+    if not caps:
+        return []
+
+    def slug(x):
+        return re.sub(r"[^a-z0-9]+", "-", str(x or "").strip().lower()).strip("-")
+
+    pairs = []   # (piece id, capability): the storyline's pieces, then each capability's own slug and number
+    pieces = storyline.get("pieces") if isinstance(storyline, dict) else None
+    for p in pieces or []:
+        if not isinstance(p, dict) or not str(p.get("id") or "").strip():
+            continue
+        keys = {slug(p.get(k)) for k in ("id", "capability", "name")} - {""}
+        cap = next((c for c in caps if keys & ({slug(c.get(k)) for k in ("id", "slug", "name")} - {""})), None)
+        if cap:
+            pairs.append((str(p["id"]).strip().lower(), cap))
+    for c in caps:
+        pairs += [(slug(c.get("slug")), c), (c["id"].lower(), c)]
+
+    out = []
+    for i, s in enumerate(slides):
+        title = str((s or {}).get("title") or "").strip()
+        cap = next((c for pid, c in pairs if pid and _piece_slide_role(s, pid)), None) if title else None
+        if not cap:
+            continue
+        m = re.match(r"\s*(C\d+)\b", title)
+        have = m.group(1) if m else ""
+        if have == cap["id"]:
+            continue
+        name = cap.get("name") or cap["id"]
+        if have:
+            out.append((i, f'Its title starts with {have}, but the slide covers technical capability {cap["id"]} '
+                           f'("{name}"): start it with {cap["id"]}, the number the Milestones tab gives it.'))
+        else:
+            out.append((i, f'The slide covers technical capability {cap["id"]} ("{name}"), so start its title with '
+                           f'{cap["id"]}, the number the Milestones tab gives it (for example "{cap["id"]} (Idea): ...").'))
+    return out
+
+
 def _check_evidence_ref(ref: str, live_findings: set, live_claims: set, retracted_claims: set,
                         live_results: set, milestones: set) -> tuple:
     """Validate one evidence reference string. Returns (level, message) where level is '', 'error', or 'warning'."""
@@ -833,6 +879,9 @@ def check_storyline(storyline: dict, rv: dict = None, results: list = None, stor
 
     # Canonical capabilities coverage (when research/CAPABILITIES.md exists)
     errors.extend(canonical_capabilities_problems(storyline, rv))
+    for i, prob in capability_title_problems(
+            [dict(s, title=s.get("headline")) if isinstance(s, dict) else {} for s in slides], storyline, rv):
+        errors.append(f'Slide {i + 1} ("{str(slides[i].get("id") or slides[i].get("headline") or "")[:40]}"): {prob}')
 
     # Act 1 piece pairs: 2 consecutive slides (idea + method/implementation) per outlined piece
     errors.extend(piece_slides_problems(storyline))
@@ -1149,7 +1198,10 @@ def _build(repo: Path, since: float) -> Path:
               "_Use these canonical capabilities as the exact `pieces` in `storyline.json` (same names, slugs, and order). "
               "For each capability, write **2 consecutive Conceptual System slides**: Slide 1 from its **Idea** (what it "
               "accomplishes and why), and Slide 2 from its **Approach** (how it is or will be implemented algorithmically, "
-              "plus its success bar). Return to these exact pieces on Act 3's System Status Board._", ""]
+              "plus its success bar). Return to these exact pieces on Act 3's System Status Board._", "",
+              "_Number them as the Milestones tab does: start each of a capability's slide titles (and its "
+              "`headline`s in `storyline.json`) with its number, as in `C1 (Idea): ...` and `C1 (Method): ...`, and "
+              "label each piece with the same number on the Full System Overview and the System Status Board._", ""]
         for cap in live_caps:
             ms_str = ", ".join(cap.get("milestones") or [])
             meta = "; ".join(x for x in (

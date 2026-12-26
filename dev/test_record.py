@@ -2210,6 +2210,28 @@ def unit(code: Path) -> None:
                           and "Isolate a compact linear subspace" in caps_after_cp[1]["idea"]
                           and not (st_repo / "research" / "CAPABILITIES.md").exists(),
                           f"CAPABILITIES.md integrates end-to-end across record_view, search, loop checkpoints, slides inputs, and canonical piece validation ({cc_ok}, {cc_miss}, {caps_after_cp})")
+                    # A capability's slides start their titles with its number from the Milestones tab (C1, C2, ...)
+                    def cap_deck(t1, t2):
+                        return ('<section class="slide cover" data-section="system" data-slide-id="cover"><h1>Finding Circuits</h1></section>'
+                                f'<section class="slide" data-section="system" data-slide-id="piece-site-screening-idea"><h2>{t1}</h2><p>Why.</p></section>'
+                                f'<section class="slide" data-section="system" data-slide-id="piece-direction-finder-method"><h2>{t2}</h2><p>How.</p></section>')
+
+                    def cap_fails(lint):
+                        return [w for w in lint["failures"] if w["check"] == "headline" and "technical capability" in w["detail"]]
+                    cap_bad = cap_fails(H.lint_deck(cap_deck("Piece 1 (Idea): Site Screening", "C1 (Method): Orthogonal Basis"), rv=rv_cap))
+                    cap_good = cap_fails(H.lint_deck(cap_deck("C1 (Idea): Site Screening", "C2 (Method): Orthogonal Basis"), rv=rv_cap))
+                    cap_none = cap_fails(H.lint_deck(cap_deck("Piece 1 (Idea): Site Screening", "Piece 2 (Method): Orthogonal Basis"),
+                                                     rv={"on": True, "capabilities": []}))
+                    sl_cap_num = dict(sl_cap_ok, slides=[dict(x, headline=re.sub(r"^Piece (\d)", r"C\1", x["headline"])) for x in sl_cap_ok["slides"]])
+                    st_cap_bad = [e for e in H.check_storyline(sl_cap_ok, rv=rv_cap)["errors"] if "technical capability" in e]
+                    st_cap_good = [e for e in H.check_storyline(sl_cap_num, rv=rv_cap)["errors"] if "technical capability" in e]
+                    check(len(cap_bad) == 2 and cap_bad[0]["n"] == 2 and "start its title with C1" in cap_bad[0]["detail"]
+                          and cap_bad[1]["n"] == 3 and "starts with C1" in cap_bad[1]["detail"] and "C2" in cap_bad[1]["detail"]
+                          and not cap_good and not cap_none
+                          and len(st_cap_bad) == 4 and not st_cap_good
+                          and "C1 (Idea)" in inp_cap_txt,
+                          f"a capability's slides must start their titles with its number, in the deck and the storyline "
+                          f"({cap_bad}, {cap_good}, {st_cap_bad}, {st_cap_good})")
                     (st_repo / "research" / "claims.jsonl").write_text(
                         json.dumps({"id": "c-good", "milestone": "M1", "statement": "X reaches 90% on 50k held-out pairs.", "status": "supported",
                                     "evidence": [{"source": "exp-1", "shows": "0.90 accuracy across 50k pairs"}], "history": []}) + "\n"
