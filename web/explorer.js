@@ -119,7 +119,7 @@ function renderExplorer() {
       <button class="xi${xpSel === "experiments" ? " sel" : ""}" data-xsel="experiments"><span class="xt">Experiments</span><span class="xs">${nExp ? nExp + " run" + (nExp === 1 ? "" : "s") : "none yet"}</span></button>
       ${showUnlinked ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Not tied to a milestone</span><span class="xs">${nUn ? nUn + " item" + (nUn === 1 ? "" : "s") : "nothing"}</span></button>` : ""}
       <button class="xi${xpSel === "decisions" ? " sel" : ""}" data-xsel="decisions"><span class="xt">Your decisions</span><span class="xs">${XP.decisions.length || "none yet"}</span></button>
-    </div>${footBtns}</nav><div class="xdetail">${showPlainBar ? plainBar() : ""}${proposalsHtml()}${pendingHtml()}${detailHtml()}</div></div>`;
+    </div>${footBtns}</nav><div class="xdetail">${showPlainBar ? plainBar() : ""}${proposalsHtml()}${detailHtml()}</div></div>`;
   if (xpSel !== "goals") markTerms(box.querySelector(".xdetail"));
   box.querySelector(".xdetail").scrollTop = scroll;
   box.querySelector(".xlist-nav").scrollTop = navScroll;
@@ -225,93 +225,6 @@ function proposalsHtml() {
       <span class="hint">Approved milestones take effect at the next checkpoint.</span>` : SNAP ? "" : `<span class="hint">Resume the run to approve or reject it.</span>`}</div></section>`;
   }).join("");
 }
-function pendingHtml() {
-  const n = XP.pending.length;
-  if (!n) return "";
-  const groups = [], byKey = {};
-  for (const c of XP.pending) {
-    const key = ["claim_new", "claim_status", "claim_evidence"].includes(c.do) && c.claim ? "c:" + c.claim
-      : c.do.startsWith("finding_") && c.finding ? "f:" + c.finding
-      : ["milestone_status", "milestone_note", "milestone_check"].includes(c.do) && c.milestone ? "m:" + c.milestone
-      : ["capability_status", "capability_approach"].includes(c.do) && c.capability ? "k:" + c.capability : "x:" + groups.length;
-    if (!byKey[key]) groups.push(byKey[key] = {key, items: []});
-    byKey[key].items.push(c);
-  }
-  return `<details class="pendingbar" data-open="pending"${xpOpen.has("pending") ? " open" : ""}><summary>${n} change${n === 1 ? " is" : "s are"} waiting for the next checkpoint</summary>
-    <ul class="plain pgroups">${groups.map(pendingGroup).join("")}</ul>
-    <div class="hint">The record changes only at checkpoints, while every team is paused, so a step never sees it half-changed.</div></details>`;
-}
-const pendWho = (cs) => `<span class="hint">${esc([...new Set(cs.map(c => whoName(c.by)))].join(", "))}</span>`;
-const pendRow = (html, cs) => `<li><span class="grow">${html}</span>${pendWho(cs)}</li>`;
-function pendingGroup(g) {
-  const c0 = g.items[0], kind = g.key.slice(0, 2);
-  if (kind === "c:") {
-    const id = c0.claim, cl = XP.claims[id], nw = g.items.find(c => c.do === "claim_new");
-    const head = cl ? `<button class="plink" data-xclaim="${esc(id)}">${pill("cs-" + cl.status, CL_STATUS[cl.status] || cl.status)}<span class="ptext">${mdInline(cl.statement)}</span></button>`
-      : `<div class="plink">${pill("cs-proposed", "New")}<span class="ptext">${nw ? mdInline(nw.text || id) : `A claim not yet in the record (<code>${esc(id)}</code>)`}</span></div>`;
-    const lines = [];
-    if (nw) lines.push(pendRow(`A new claim for ${esc(nw.milestone || "a milestone")}, proposed`, [nw]));
-    for (const c of g.items.filter(c => c.do === "claim_status"))
-      lines.push(pendRow(`Mark it <strong>${esc((CL_STATUS[c.status] || c.status).toLowerCase())}</strong>${c.why ? ". " + esc(c.why) : ""}`, [c]));
-    const ev = g.items.filter(c => c.do === "claim_evidence");
-    if (ev.length) lines.push(pendRow(`${ev.length === 1 ? "A new source" : ev.length + " new sources"}: ${pendingEvidence(ev)}`, ev));
-    return `<li class="pgroup">${head}<ul class="plain">${lines.join("")}</ul></li>`;
-  }
-  if (kind === "f:") {
-    const id = c0.finding, f = XP.findings[id], set = g.items.find(c => c.do === "finding_set");
-    const head = `<button class="plink" data-xsel="${esc(f ? f.milestone : set.milestone)}">${f ? pill("fs-" + f.status, FS[f.status] || f.status) : pill("fs-new", "New finding")}<span class="ptext">${mdInline(f ? f.statement : set.text)}</span></button>`;
-    const said = (cid) => { const c = XP.claims[cid], n = XP.pending.find(x => x.do === "claim_new" && x.claim === cid); return clipText(c ? c.statement : n ? n.text : cid, 110); };
-    return `<li class="pgroup">${head}<ul class="plain">${g.items.map(c => pendRow(
-      c.do === "finding_set" ? (f ? `Reword it: “${esc(c.text)}”${c.milestone !== f.milestone ? `, under ${esc(c.milestone)}` : ""}` : `A new finding for ${esc(c.milestone)}`)
-      : c.do === "finding_why" ? `Why it matters: ${esc(c.text)}`
-      : c.do === "finding_claims" ? `It rests on ${c.claims.length === 1 ? "one claim" : c.claims.length + " claims"}: ${c.claims.map(x => `“${esc(said(x))}”`).join("; ")}`
-      : `Drop it. ${esc(c.why || "")}`, [c])).join("")}</ul></li>`;
-  }
-  if (kind === "m:") {
-    const m = XP.milestones.find(x => x.id === c0.milestone);
-    return `<li class="pgroup"><button class="plink" data-xsel="${esc(c0.milestone)}"><span class="ptext"><strong>${esc(c0.milestone)}</strong> ${esc(m ? m.title : "")}</span></button>
-      <ul class="plain">${g.items.map(c => pendRow(c.do === "milestone_note" ? `Where it stands: ${esc(c.text)}`
-        : c.do === "milestone_check" ? `“${esc(clipText((m && m.done_when[+c.n - 1]) || "criterion " + c.n, 90))}”: <strong>${esc((CHECK[c.state] || c.state).toLowerCase())}</strong>${c.why ? ". " + esc(c.why) : ""}`
-        : `Set it to <strong>${esc((MS_STATUS[c.status] || c.status).toLowerCase())}</strong>${c.why ? ". " + esc(c.why) : ""}`, [c])).join("")}</ul></li>`;
-  }
-  if (kind === "k:") {
-    const cap = (XP.capabilities || []).find(x => x.id === c0.capability);
-    return `<li class="pgroup"><button class="plink" data-xsel="capabilities"><span class="ptext"><strong>${esc(c0.capability)}</strong> ${esc(cap ? cap.name : "")}</span></button>
-      <ul class="plain">${g.items.map(c => pendRow(c.do === "capability_approach" ? `Updated approach: ${esc(c.text)}`
-        : `Set to <strong>${esc((CAP_STATUS[c.status] || c.status).toLowerCase())}</strong>${c.why ? ". " + esc(c.why) : ""}`, [c])).join("")}</ul></li>`;
-  }
-  return `<li class="pgroup prow"><span class="grow">${esc(pendingText(c0))}</span>${pendWho([c0])}</li>`;
-}
-const pendTag = (c) => `<button class="src" data-psrc="${XP.pending.indexOf(c)}" title="${esc(c.ref)}">${esc(srcKind(c))}</button>`;
-function pendingEvidence(ev) {
-  const said = ev.filter(c => c.shows), bare = ev.filter(c => !c.shows);
-  return [...said.map(c => `${mdInline(c.shows)} <span class="srcs">${pendTag(c)}</span>`),
-          ...(bare.length ? [`<span class="srcs">${bare.map(pendTag).join("")}</span>`] : [])].join("; ");
-}
-function pendingText(c) {
-  const why = c.why ? `: ${c.why}` : "";
-  switch (c.do) {
-    case "claim_new": return `New claim for ${c.milestone}: ${c.text}`;
-    case "claim_evidence": return `New evidence for ${c.claim}: ${c.kind === "result" ? "experiment " : c.kind === "commit" ? "commit " : ""}${c.ref}`;
-    case "claim_status": return `Mark ${c.claim} ${(CL_STATUS[c.status] || c.status).toLowerCase()}${why}`;
-    case "milestone_status": return `Set ${c.milestone} to ${(MS_STATUS[c.status] || c.status).toLowerCase()}${why}`;
-    case "milestone_note": return `Where ${c.milestone} stands: ${c.text}`;
-    case "milestone_check": return `${c.milestone}, criterion ${c.n}: ${(CHECK[c.state] || c.state).toLowerCase()}${why}`;
-    case "finding_set": return `Finding ${c.finding} for ${c.milestone}: ${c.text}`;
-    case "finding_why": return `Why finding ${c.finding} matters: ${c.text}`;
-    case "finding_claims": return `Finding ${c.finding} rests on ${(c.claims || []).join(", ")}`;
-    case "finding_drop": return `Drop finding ${c.finding}${why}`;
-    case "milestones_replace": return c.proposal ? `Replace the milestones with proposal ${c.proposal} (approved)` : `Your edit of the milestones${why}`;
-    case "capabilities_replace": return `Your edit of the technical capabilities${why}`;
-    case "capability_status": return `Set ${c.capability} to ${(CAP_STATUS[c.status] || c.status).toLowerCase()}${why}`;
-    case "capability_approach": return `Update ${c.capability} approach: ${c.text}`;
-    case "goals_replace": return `Your edit of the scientific objective${why}`;
-  }
-  if (c.kind === "answer") return `Record your answer to ${c.qid || "a question"}`;
-  if (c.kind === "proposal_rejected") return `Record that proposal ${c.proposal} was rejected`;
-  return c.line || c.do.replace(/_/g, " ");
-}
-
 const CHECK = {met: "Met", partly: "Partly met", open: "Not yet", moot: "No longer needed"};
 const CHECK_GLYPH = {met: "✓", partly: "◐", open: "○", moot: "—"};
 const CHECK_TIP = {met: "Criterion met", partly: "Partly met — in progress", open: "Not yet met", moot: "No longer needed"};
@@ -600,7 +513,7 @@ document.addEventListener("click", async (e) => {   // write/rewrite summaries n
   loadExplorer(true);
 });
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-xsel],[data-xclaim],[data-xexp],[data-expf],[data-jump-crit],[data-src],[data-psrc],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
+  const b = e.target.closest("[data-xsel],[data-xclaim],[data-xexp],[data-expf],[data-jump-crit],[data-src],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
   const d = b.dataset;
   if (d.jumpCrit) {
     const li = $("#explorer")?.querySelector(`.crit li[data-crit="${CSS.escape(d.jumpCrit)}"]`);
@@ -610,7 +523,6 @@ document.addEventListener("click", async (e) => {
   if (d.expf) { xpExpFilter = d.expf; renderExplorer(); return; }
   if (d.xexp) { if ($("#dlg").open) $("#dlg").close(); openExperiment(d.xexp); return; }
   if (d.work) { const s = XP && XP.subgoals[d.work]; if (s) tell(workTitle(s), workHtml(s)); return; }
-  if (d.psrc) { const ev = XP && XP.pending[+d.psrc]; if (ev) tell(`The ${srcKind(ev)} behind it (waiting for the next checkpoint)`, sourceHtml(ev)); return; }
   if (d.src) { const ev = XP && XP.claims[d.src] && XP.claims[d.src].evidence[+d.srci]; if (ev) tell(`The ${srcKind(ev)} behind it`, sourceHtml(ev, d.src, +d.srci)); return; }
   if (d.xclaim) { xpFocus = d.xclaim; renderExplorer(); return; }
   if (d.xsel) { xpSel = d.xsel; store.set("xp:" + SEL, xpSel); renderExplorer(); $("#explorer .xdetail").scrollTop = 0; return; }

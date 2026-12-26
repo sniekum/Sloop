@@ -34,6 +34,20 @@ def check(cond, what):
         FAILS.append(what)
 
 
+def held_events(repo: Path, pred, timeout: float = 10) -> bool:
+    """Whether the loop holds, for the next checkpoint, a record change that `pred` accepts (waits up to `timeout`)."""
+    f, end = Path(repo) / ".herdr-loop" / "record-pending.json", time.time() + timeout
+    while True:
+        try:
+            if any(pred(e) for e in json.loads(f.read_text()).get("events") or []):
+                return True
+        except (OSError, ValueError):
+            pass
+        if time.time() > end:
+            return False
+        time.sleep(0.2)
+
+
 def copy_code(dest: Path, ref):
     dest.mkdir(parents=True)
     if ref:
@@ -1845,21 +1859,14 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
          "eid": "e"}]}))
     pg.click("#tab-overview")
     pg.click("#tab-explorer")
-    pg.wait_for_selector(".pendingbar", timeout=10000)
-    pg.click(".pendingbar summary")
-    txt = pg.locator(".pendingbar").inner_text()
-    check(pg.locator(".pendingbar .pgroup").count() == 2 and "The new loss beats the baseline by 3 points." in txt
-          and "Three seeds agree within half a point." in txt and "A new claim for M1, proposed" in txt
-          and "not yet in the record" not in txt
-          and "Mark it supported. Three seeds agree." in txt and "2 new sources: The new loss, as run commit; data" in txt
-          and "loss-beats-baseline" not in txt and "results/acc.csv" not in txt,
-          "waiting changes are grouped by the claim they change (a new one with its evidence), shown by its statement, "
-          "with what each source shows and a tag for it")
-    pg.locator(".pendingbar [data-psrc]").first.click()
-    pg.wait_for_selector("#dlg[open]", timeout=5000)
-    check(sha in pg.locator("#dlg-body").inner_text() and "The new loss, as run" in pg.locator("#dlg-body").inner_text(),
-          "a waiting source's tag opens the source itself, with its commit")
-    pg.click("#dlg-ok")
+    pg.click("#explorer .xi[data-xsel='M1']")
+    pg.wait_for_function("() => (document.querySelector('#explorer .xdetail') || {}).textContent?.includes("
+                         "'Three seeds agree within half a point.')", timeout=10000)
+    txt = pg.locator("#explorer .xdetail").inner_text()
+    check(pg.locator("#explorer .pendingbar").count() == 0 and "changes are waiting" not in txt
+          and "waiting: Supported" in txt and "joins the record at the next checkpoint" in txt,
+          "waiting changes show only on what they change (a claim's waiting status, a new claim), "
+          "with no list of them above the page")
     pend_f.unlink()
     if claims_before is None:
         claims_f.unlink()
@@ -1926,10 +1933,9 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#re-save")
     pg.fill("#dlg-input", "We need to check the numbers by hand.")
     pg.click("#dlg-ok")
-    pg.wait_for_function("() => !document.querySelector('#explorer').hidden && (document.querySelector('#explorer .pendingbar') || {})"
-                         ".textContent?.includes('Your edit of the milestones')", timeout=10000)
-    check("Replication by hand" not in (toy / "research" / "MILESTONES.md").read_text(),
-          "with the loop running, the edit waits for the next checkpoint, shown in the Explorer")
+    check(held_events(toy, lambda e: e.get("do") == "milestones_replace" and not e.get("proposal"))
+          and "Replication by hand" not in (toy / "research" / "MILESTONES.md").read_text(),
+          "with the loop running, the edit waits for the next checkpoint")
 
 
 def refactor_wait_checks(pg):
@@ -2561,10 +2567,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.screenshot(path=str(out / "explorer.png"))
     pg.click("[data-approve]")
     pg.click("#dlg-ok")
-    pg.wait_for_selector(".pendingbar", timeout=10000)
     pg.wait_for_function("() => !document.querySelector('[data-approve]')", timeout=10000)
-    pg.click(".pendingbar summary")
-    check("Replace the milestones with proposal mp1" in pg.locator(".pendingbar").inner_text(),
+    check(held_events(toy, lambda e: e.get("do") == "milestones_replace" and e.get("proposal") == "mp1"),
           "approving the proposal holds it for the next checkpoint")
     check(claim.locator("details").get_attribute("open") is not None, "an opened claim stays open as the view refreshes")
     claim.locator("[data-challenge]").click()
