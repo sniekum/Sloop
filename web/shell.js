@@ -58,6 +58,7 @@ function headerState() {
     if (s.stopping) return ["Stopping", "stopping"];
     const c = s.cleanup?.now;
     if (s.paused && c?.mode === "refactor" && c.error) return ["Refactor paused", "failed"];
+    if (s.waiting_checkin) return ["Ready for your next task", "paused"];
     if (s.paused) return ["Paused", "paused"];
     if ((s.review_errors || []).length) return ["Review outage", "failed"];
     if (s.pending.length) return ["Waiting for you", "you"];
@@ -80,6 +81,14 @@ function headerState() {
   if (u.run) return ["Stopped", "stopped"];
   return ["No run yet", "stopped"];
 }
+function setRecordLayout(simple) {
+  $("#tab-explorer").textContent = simple ? "Results" : "Milestones";
+  const filter = $("#f-ms");
+  if (filter) {
+    filter.hidden = !!simple;
+    if (simple) filter.value = "";
+  }
+}
 function renderHeader() {
   const p = OV.projects.find(x => x.path === SEL);
   $("#pname").textContent = p ? p.name : SEL.split("/").pop();
@@ -95,6 +104,7 @@ function renderHeader() {
   const s = ST.running ? ST.state : null, u = ST.setup || {};
   $("#sub").textContent = s && s.starting ? "Setting up agents…" : "";
   const noAsk = $("#no-ask"), mode = (s || u).no_ask;
+  setRecordLayout(s ? s.record?.open_ended : u.open_ended);
   if (!noAsk.dataset.saving) noAsk.checked = !!mode;
   noAsk.disabled = !!noAsk.dataset.saving || u.old_loop || (!s && (!u.exists || u.starting)) || typeof mode !== "boolean";
   noAsk.parentElement.title = s && mode == null ? "Stop and resume the loop to use No-ask." :
@@ -205,7 +215,8 @@ $("#no-ask").onchange = async ({target}) => {
     const r = await runCmd("no-ask", [on ? "on" : "off"]);
     if (repo === SEL) {
       if (!r.ok) target.checked = !on;
-      toast(r.msg || "Couldn’t change No-ask.");
+      toast(on && r.ok && ($("#live-cadence") || $("#start-cadence"))?.value === "on"
+        ? "No-ask skips questions. Choose Keep iterating to continue across tasks." : r.msg || "Couldn’t change No-ask.");
     }
   } finally {
     delete target.dataset.saving;
@@ -597,6 +608,11 @@ function renderNotebookPanel(data) {
   $("#mem-notebook").innerHTML = memoryNote("mem-exact-notes", data.notebook.trim(), notes,
     "The planner records progress, decisions and open questions here after the first checkpoint.", "Read full notebook");
 
+  if (memoryPlain && data.hypotheses) {
+    const panel = $("#mem-notebook");
+    if (!notes.some(([, text]) => text)) panel.querySelector(".hint")?.remove();
+    panel.insertAdjacentHTML("afterbegin", `<h4>Working hypotheses</h4><div class="prose mem-nb">${md(data.hypotheses)}</div>`);
+  }
   const legBox = $("#mem-legacy-box"), legEl = $("#mem-legacy-notes");
   const leg = (data.legacy_notes || "").trim();
   legBox.hidden = !leg;

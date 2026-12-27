@@ -776,7 +776,9 @@ class RefactorMixin:
             self.st["code_cleanup"] = None
             if (self.st.get("checkpoint") or {}).get("stage") == "refactor":
                 self.st["checkpoint"] = None
-            self.st["paused"] = False
+            self.st["paused"] = bool(cl.get("return_handoff"))
+            if cl.get("return_handoff"):
+                self.st["waiting_checkin"] = cl.pop("return_handoff")
             self.save()
         for wd, branch in worktrees:
             try:

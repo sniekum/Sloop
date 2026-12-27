@@ -7,11 +7,13 @@ from . import config as cfg
 from .cleanup import is_cleanup
 
 GUIDANCE = (
-    "**Exploration:** Ask one falsifiable question. What is the cheapest authorized observation that "
+    "**Exploration:** Ask one focused question. What is the cheapest authorized observation that "
     "could change the decision? Run it in step one if feasible. Allow one preparation step by default. "
     "Only for a concrete blocker or a genuinely new component, explain extra preparation on a line "
     "`PREP_EXCEPTION: <reason and next measurement>`. Never add confirmation chores by habit. "
-    "Cut unnecessary work when replanning. Consolidate brief step notes in the notebook at full checkpoints."
+    "For explanations, include competing predictions, comparator and next decision under "
+    "`### Hypotheses & test` or Objective. Initial observations and bounded searches are welcome. "
+    "Cut unnecessary work when replanning."
 )
 
 CONSTRAINTS = (

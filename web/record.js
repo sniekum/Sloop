@@ -46,6 +46,7 @@ function msText() {
   const out = [(RE.preamble || "# Milestones").trim(), ""];
   for (const m of RE.ms) {
     out.push(`## ${m.id}: ${m.title.trim().replace(/\s+/g, " ")}`, `- Status: ${m.status || "planned"}`);
+    if (m.kind) out.push(`- Kind: ${m.kind}`);
     if (m.objective.trim()) out.push(`- Objective: ${m.objective.trim().replace(/\s+/g, " ")}`);
     const dw = lines(m.done_when); if (dw.length) out.push("- Done when:", ...dw.map(x => "  - " + x));
     if (m.depends_on.trim()) out.push(`- Depends on: ${m.depends_on.trim()}`);
@@ -59,7 +60,7 @@ function msText() {
 async function reFromText(text) {   // Markdown -> the form (parsed by the app, with the same rules as the loop)
   const r = await post("/api/record/parse", {repo: RE.repo, text});
   RE.preamble = r.preamble || "# Milestones";
-  RE.ms = (r.milestones || []).map(m => ({id: m.id, title: m.title, status: m.status || "planned", objective: m.objective,
+  RE.ms = (r.milestones || []).map(m => ({id: m.id, kind: m.kind, title: m.title, status: m.status || "planned", objective: m.objective,
     done_when: m.done_when.join("\n"), depends_on: m.depends_on, source: m.source, stands: m.stands || "", notes: m.notes.join("\n")}));
   return r;
 }
@@ -78,7 +79,22 @@ function setupChoicesHtml(cands = []) {
 }
 
 // ── opening and closing ──
-async function openRecordEditor(task, {files = [], start = "", returnTo = ""} = {}) {
+async function editTaskGoal() {
+  const repo = SEL;
+  const rec = await get("/api/record?repo=" + encodeURIComponent(repo));
+  if (repo !== SEL || !rec.open_ended) return;
+  const current = rec.goals.replace(/^# Objective\s*/i, "").trim();
+  const task = await ask({title: "Edit goal", rows: 6, input: current, ok: "Continue",
+    body: "<p>Refine this project’s goal. Existing evidence stays with it. For a follow-up task, use Direct the Planner.</p>"});
+  if (!task?.trim() || current === task.trim()) return;
+  const why = await ask({title: "Save this goal?", input: "", ok: "Save goal",
+    body: "<p>Update the objective and its milestone together. The previous goal stays in the decision history. A running project applies this change at its next checkpoint.</p><p>Reason for the change (optional)</p>"});
+  if (why === null) return;
+  const r = await post("/api/record/save", {repo, task_goal: task, prior_goal: rec.goals, why});
+  if (!r.ok) return tell("Couldn’t save the goal", esc(r.msg));
+  if (repo === SEL) { toast(r.msg); startSig = ""; refreshProject(); loadExplorer(true); }
+}
+async function openRecordEditor(task, {splitGoal = false, files = [], start = "", returnTo = ""} = {}) {
   if (RE && RE.repo === SEL && RE.touched && !await ask({title: "Discard your unsaved changes?", body: "<p>The editor is already open with changes you haven't saved.</p>", ok: "Discard", danger: true})) return;
   const fromView = returnTo || (VIEW === "overview" ? "overview" : "");
   if (fromView === "overview") setView("explorer");
@@ -86,19 +102,24 @@ async function openRecordEditor(task, {files = [], start = "", returnTo = ""} = 
     try { const r = await get("/api/record?repo=" + encodeURIComponent(SEL)); if (r && r.ok !== false) { XP = r; xpRepo = SEL; } } catch (e) {}
   }
   const saved = {
-    goals: XP && XP.on ? XP.goals : "",
-    capabilities: XP && XP.on ? (XP.capabilities_text || "") : "",
+    goals: XP?.goals || "",
+    capabilities: XP?.capabilities_text || "",
     milestones: XP && XP.on ? XP.milestones_text : "",
   };
   RE = {
-    repo: SEL, task, goals: saved.goals,
+    repo: SEL, task, splitGoal, goals: saved.goals,
     capPreamble: "# Technical capabilities", caps: [], capRaw: null,
     preamble: "# Milestones", ms: [], raw: null,
     touched: false, problem: null, saved, returnTo: fromView,
   };
   if (saved.capabilities) await reCapsFromText(saved.capabilities);
   if (saved.milestones) await reFromText(saved.milestones);
-  else if (task === "write") { RE.ms = [blankMs(1)]; RE.goals = "# Scientific objective\n\n## The question\n\n## Why it matters\n\n## What success looks like\n\n## Out of scope\n"; }
+  else if (task === "write") { RE.ms = [blankMs(1)]; RE.goals ||= "# Scientific objective\n\n## The question\n\n## Why it matters\n\n## What success looks like\n\n## Out of scope\n"; }
+  if (splitGoal && RE.ms.length === 1) {
+    RE.ms[0].kind = "";
+    RE.ms.push(blankMs(2));
+    RE.touched = true;
+  }
   RC = null; rcSig = "";
   renderRecordEditor(); reSync();
   if (task !== "write") {
@@ -227,6 +248,14 @@ function reCheck() {   // is it saveable? (debounced; the app parses it with the
 async function reSave() {
   if (RE.problem) return;
   const repo = RE.repo; let why = "";
+  if (RE.splitGoal) {
+    const preview = await post("/api/record/parse", {repo, text: msText()});
+    const ms = preview.milestones || [];
+    if (!ms.some(m => m.id === "M1") || ms.length < 2 || ms.some(m => !m.title.trim())) {
+      tell("Keep the original goal", "<p>Retain M1 and name each new milestone before saving.</p>"); return;
+    }
+    if (!await ask({title: "Break this goal into milestones?", body: `<p>Existing claims, findings, experiments and skills stay linked to their current IDs. Keep the meaning of M1 intact.</p><ul>${ms.map(m => `<li>${esc(m.id)} · ${esc(m.title)}</li>`).join("")}</ul>`, ok: "Continue"})) return;
+  }
   if (ST && ST.running) {
     why = await ask({title: "Save the objective and milestones?", body: "<p>The loop is running, so your changes go into the record at its next checkpoint. The planner is told about them, with your reason if you give one (optional).</p>", input: "", ok: "Save"});
     if (why === null) return;
@@ -304,6 +333,8 @@ document.addEventListener("click", async (e) => {
     }
     return openRecordEditor(task, task === "setup" ? {returnTo: ret, start: "Please read the project, then help me set up its scientific objective and milestones."} : {returnTo: ret});
   }
+  if (b.dataset.taskGoal !== undefined) return editTaskGoal();
+  if (b.dataset.splitGoal !== undefined) return openRecordEditor("edit", {splitGoal: true});
   if (b.dataset.reedit !== undefined) return openRecordEditor("edit", {returnTo: b.closest("#start") ? "overview" : ""});
   if (b.dataset.gosetup !== undefined) { setView("explorer"); return; }
   if (!RE || !b.closest("#record-ed")) return;

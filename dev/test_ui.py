@@ -300,8 +300,24 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         check(pg.locator("#start [data-resetup='setup']").count() == 1
               and pg.locator("#start [data-resetup='import']").count() == 1
               and pg.locator("#start [data-gosetup]").count() == 0
-              and pg.locator("#start .skip-setup").count() == 1,
-              "a new project without milestones shows Step 1 setup choices directly in Command Center (no tiny link or duplicate form)")
+              and pg.locator("#start .quick-start").count() == 1
+              and pg.input_value("#start-cadence") == "on" and pg.locator("#kick").is_visible(),
+              "Quick Start defaults to one task and keeps structured setup available")
+        pg.fill("#kick", "Understand this dataset")
+        pg.select_option("#start-cadence", "off")
+        check(pg.input_value("#kick") == "Understand this dataset" and "Continue across tasks" in pg.inner_text("#start-pace"),
+              "Changing cadence keeps the Quick Start prompt")
+        pg.select_option("#start-cadence", "on")
+        pg.fill("#kick", "")
+        check(pg.evaluate("""() => {
+          const hand = {id: "r:c2", kind: "checkin", text: "Long answer. ".repeat(40) + "Last result."};
+          const state = {checkin:true, waiting_checkin: hand, suggested_task:"Measure overhead",
+            convo: [{kind:"msg", who:"planner", text:"obsolete"}, hand]};
+          renderInstructions(state);
+          const ok = $("#handoff").textContent.includes("Last result.") && !!$("#handoff [data-start-task]") &&
+            !$("#convo").textContent.includes("obsolete") && $("#live-cadence").value === "on";
+          renderInstructions({convo:[]}); return ok;
+        }"""), "The active answer is never clamped or dismissed and offers to start the pending task")
         check(pg.locator("#controls").is_visible() and pg.locator("#pause").is_disabled() and pg.locator("#resume").is_disabled()
               and pg.locator("#schedmenu.off").count() == 1 and pg.locator("#stopmenu.off").count() == 1,
               "with no run, Pause, Resume, Schedule and Stop stay in the header, greyed out")
@@ -371,6 +387,7 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             print("  (this version has no content renderer; skipped its checks)")
         if pg.locator("#learn-invite").count():
             history_invitation_checks(pg, app, out)
+        task_record_checks(pg, app, fresh.parent / "one-goal")
         if pg.locator("#recent").count():
             close_checks(pg, app, toy, fresh, out)   # last: it stops the toy's run
         check(not errors, "no errors in the page" + (": " + " | ".join(errors[:5]) if errors else ""))
@@ -420,7 +437,7 @@ def memory_model_checks(pg, app, prior, out, log):
     pg.click("#settings-cancel")
     count = len(log.read_text().splitlines())
     with (prior / ".herdr-loop" / "NOTEBOOK.md").open("a") as f:
-        f.write("\nCheck the baseline again.\n")
+        f.write("\n## Next step\nCheck the baseline again.\n")
     pg.evaluate("() => loadMemory(true)")
     pg.wait_for_function("""() => document.querySelector("#mem-exact-notes")?.textContent.includes("Check the baseline again.")
                               && !wordingJobs.get(SEL)?.busy && document.querySelector("#mem-words-note").hidden""")
@@ -608,11 +625,12 @@ def history_invitation_checks(pg, app, out):
         "# Notebook\n\n## Human constraints\n- Never touch held-out split Z before the final test.\n"
         "- **Compute costs (`q42` — COPY INTO EVERY ACTIVE DIRECTIVE):**\n"
         "  - Cumulative overnight cap across all teams: $25.\n\n## Notes\nTesting notebook render.\n"
+        "## Working hypotheses\nH1: input overhead. Test on cached inputs.\n"
     )
     pg.click("#memory-refresh")
     pg.click("#mem-original")
     pg.wait_for_function("() => document.querySelector('#mem-constraints').innerText.includes('Never touch held-out split Z')")
-    check("Testing notebook render" in pg.inner_text("#mem-notebook"),
+    check("Testing notebook render" in pg.inner_text("#mem-notebook") and pg.inner_text("#mem-notebook").count("H1: input overhead") == 1,
           "Memory tab surfaces Human constraints and renders NOTEBOOK.md")
     pg.click("#mem-plain")
     pg.wait_for_selector("#mem-notebook:has-text('The team is checking the baseline')", timeout=20000)
@@ -620,6 +638,7 @@ def history_invitation_checks(pg, app, out):
           and "Keep split Z untouched" in pg.inner_text("#mem-constraints")
           and "COPY INTO" not in pg.inner_text("#mem-constraints")
           and "What’s next" in pg.inner_text("#mem-notebook")
+          and pg.inner_text("#mem-notebook").count("H1: input overhead") == 1
           and "Testing notebook render" not in pg.inner_text("#mem-notebook")
           and not pg.is_visible("#learn-run"),
           "Plain shows readable instructions and notebook answers without a completed history panel")
@@ -680,6 +699,39 @@ def history_invitation_checks(pg, app, out):
     pg.click("#tab-overview")
     check(pg.is_hidden("#learn-invite") and not app.post("/api/skills/invite",
           {"repo": str(prior), "op": "check"}).get("offer"), "Processed projects keep their choices")
+
+
+def task_record_checks(pg, app, repo):
+    make_repo(repo, {"research/OBJECTIVE.md": "# Objective\n\nFind a faster configuration\n",
+                     "research/MILESTONES.md": "# Goal\n\n## M1: Faster\n- Status: active\n- Kind: open-ended\n- Objective: Faster\n"})
+    repo = Path(app.post("/api/projects/add", {"path": str(repo)})["path"])
+    pg.evaluate("() => refreshAll()")
+    pg.click(f'button.proj[data-proj="{repo}"]')
+    pg.click("#tab-explorer")
+    pg.wait_for_selector("#explorer [data-task-goal]")
+    check(pg.text_content("#tab-explorer") == "Results" and not pg.locator("#explorer .xlist [data-xsel=capabilities]").count(),
+          "One open-ended goal uses Results without empty capability navigation")
+    check(pg.evaluate("""() => {
+        const html = '<section data-section="status"><h2>A result</h2></section>';
+        return deckSlides(html, true)[0].section.label === 'Best Result & Next'
+          && deckSlides(html, false)[0].section.label === 'System Status';
+    }"""), "Goal and structured decks use separate labels with the same section keys")
+    pg.click("#explorer [data-task-goal]")
+    pg.fill("#dlg-input", "Cut latency on CPU")
+    pg.click("#dlg-ok")
+    pg.wait_for_selector("#dlg[open]:has-text('Save this goal')")
+    pg.fill("#dlg-input", "CPU only")
+    pg.click("#dlg-ok")
+    pg.wait_for_function("() => XP?.goals?.includes('Cut latency on CPU')")
+    old = (repo / "research" / "MILESTONES.md").read_text()
+    check("- Objective: Cut latency on CPU" in old and "CPU only" in (repo / "research" / "decisions.jsonl").read_text(),
+          "Edit goal updates both files and saves the reason")
+    pg.click("#explorer [data-split-goal]")
+    pg.wait_for_function("() => RE?.ms?.length === 2")
+    pg.click("#re-cancel")
+    pg.click("#dlg-ok")
+    pg.wait_for_function("() => !RE")
+    check((repo / "research" / "MILESTONES.md").read_text() == old, "Cancel leaves the open-ended record alone")
 
 
 def close_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:

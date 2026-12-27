@@ -67,6 +67,7 @@ from .record import (
     parse_record_lines,
     directive_mode,
     plan_milestone,
+    with_default_milestone,
     plan_mode,
     rename_objective,
     render_claims_md,
@@ -161,7 +162,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.agents: dict = {}
         self.server = None
         self.holds: dict = {}               # agent id -> hold expiry (0 = until released): the human is typing to it
-        self.rules_sig = (rules_signature(), self.record_on(), self.p.no_ask)
+        self.rules_sig = (rules_signature(), self.record_on(), self.is_open_ended(), self.p.no_ask)
         self.rules = load_rules(no_ask=self.rules_sig[-1])
         self.sock_ino = None
         self.starting = False
@@ -351,7 +352,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
     def refresh_rules(self) -> None:
         """Pick up edits to rules/*.md, or a project record appearing: rewrite PROTOCOL.md; header() tells each agent to
         re-read it."""
-        sig = (rules_signature(), self.record_on(), self.p.no_ask)
+        sig = (rules_signature(), self.record_on(), self.is_open_ended(), self.p.no_ask)
         if sig == self.rules_sig:
             return
         with self.lock:
@@ -1818,6 +1819,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         if len(ws) != 1:
             return False
         slug, name, body = ws[0]
+        if self.is_open_ended() and not is_cleanup(slug):
+            body = with_default_milestone(body, True)
+            if plan_milestone(body) != "M1":
+                return False
         try:
             mode, body = directive_mode(body)
         except ValueError as exc:
@@ -2155,7 +2160,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                         actual = "exploration"
                     if not owned or row.get("mode") not in (None, mode):
                         warnings.append(f"{str(row['id'])[:80]} recorded as {actual} after checking step ownership")
-                    if row.get("mode") != actual or row.get("team") != tid:
+                    default_goal = owned and not row.get("milestone") and self.is_open_ended()
+                    if default_goal:
+                        row["milestone"] = "M1"
+                    if default_goal or row.get("mode") != actual or row.get("team") != tid:
                         row.update(mode=actual, team=tid)
                         lines[i] = (json.dumps(row) + "\n").encode()
                 if isolated:

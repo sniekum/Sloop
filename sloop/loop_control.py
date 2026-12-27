@@ -11,6 +11,7 @@ import time
 import traceback
 
 from . import config as cfg, exploration
+from .gitops import dirty, git_head
 from .feed import checkpoint_list_view, question_for_display
 from .slides_story import story_problems, write_story
 from .storage import storage_alerts_fast
@@ -44,6 +45,7 @@ class ControlMixin:
     def converse(self, a: Agent, text: str, qid: str = ""):
         q = None
         with self.lock:
+            waiting = self.st.get("waiting_checkin")
             if qid:
                 q = next((x for x in self.st["pending"] if x["id"] == qid), None)
                 if not q:
@@ -93,10 +95,52 @@ class ControlMixin:
                         break
                     self.followup(a, f"`{self.R(a, actions)}` isn't valid JSON ({e}). Rewrite it as "
                                      '{"actions": [...]} and stop.')
-            done = self.apply_actions(acts or [])
+            if waiting:
+                with self.lock:
+                    if waiting is not self.st.get("waiting_checkin"):
+                        done = ["The assignment has already changed. No new action taken."]
+                    else:
+                        allowed = [act for act in (acts or []) if isinstance(act, dict)]
+                        types = {str(act.get("do", "")).lower() for act in allowed}
+                        self.st.pop("suggested_task", None)
+                        if "resume" in types and not (types & {"stop", "pause"}):
+                            done = [self.resume_assignment(text)]
+                        elif "stop" in types:
+                            done = self.apply_actions([{"do": "stop"}])
+                        else:
+                            if types & {"swarm", "checkpoint"}:
+                                self.st["suggested_task"] = text
+                            done = ["Still paused. No task started."]
+                        self.save()
+            else:
+                done = self.apply_actions(acts or [])
         self.say_convo(a.label, answer + (("\n\nDone: " + "; ".join(done)) if done else ""), kind="msg", done=done,
                        reply=answer[:4000])
         yield {"ok": True, "msg": f"{a.label}: {answer}" + (("\n\nDone: " + "; ".join(done)) if done else "")}
+
+    def resume_assignment(self, request=""):
+        """The caller holds the controller lock. Install the barrier before releasing any team."""
+        handoff = self.st["waiting_checkin"]
+        if self.stop_req.is_set() or self.st.get("review_errors") or self.st.get("pending"):
+            raise ValueError("Resolve outstanding requests or stop first.")
+        cp = self.st.get("checkpoint")
+        if cp and cp.get("stage") not in ("merge", "rollback"):
+            raise ValueError("Resolve the pending checkpoint before starting another task.")
+        if not cp:
+            unchanged = (not self.active_teams() and not self.pending_record()
+                         and handoff.get("commit") == git_head(self.repo)
+                         and not dirty(self.repo, untracked=False))
+            cp = {"id": len(self.st["checkpoints"]), "reason": "next assignment after check-in",
+                  "stage": "planner" if unchanged else "merge", "planner_only": unchanged,
+                  "at": time.time(), "stage_started": time.time()}
+            self.st["checkpoint"] = cp
+        if cp.get("stage") != "rollback":
+            cp.update(handoff=handoff, request=request or self.st.get("suggested_task", ""))
+        self.st.pop("waiting_checkin")
+        self.st.pop("suggested_task", None)
+        self.st.update(paused=False, assignment_start=cp["id"])
+        self.save()
+        return "Replanning before starting the next assignment."
 
     def apply_actions(self, acts: list) -> list:
         done = []
@@ -105,6 +149,9 @@ class ControlMixin:
                 continue
             do = str(act.get("do", "")).lower()
             try:
+                if self.st.get("waiting_checkin") and do in ("tell", "swarm", "checkpoint", "resume"):
+                    done.append("Still paused. Start the next task from the current check-in.")
+                    continue
                 if do in ("pause", "resume"):
                     with self.lock:
                         self.st["paused"] = do == "pause"
@@ -411,10 +458,12 @@ class ControlMixin:
                 + open_proposals
                 + fired_orders
                 + team_errors
-                + cleanup_err
+                + cleanup_err + int(bool(st.get("waiting_checkin")))
             )
             return {
                 "repo": str(self.repo), "run": st["run_id"], "phase": st.get("phase"), "no_ask": self.p.no_ask,
+                "checkin": bool(st.get("checkin")), "waiting_checkin": st.get("waiting_checkin"),
+                "suggested_task": st.get("suggested_task", ""),
                 "paused": bool(st.get("paused")), "stopping": self.stop_req.is_set(), "starting": self.starting,
                 "plan": f"P{st.get('plan_no', 0):03d}",
                 "last_checkpoint": f"c{last['id']:02d}" if last else None,
@@ -553,6 +602,27 @@ class ControlMixin:
                 yield ok(f"{a.label} is back with the loop.")
             elif cmd == "brief":
                 yield ok(self.brief())
+            elif cmd == "checkin":
+                if not args or args[0] not in ("on", "off", "finish"):
+                    raise ValueError("Use checkin on or checkin off.")
+                with self.lock:
+                    if args[0] == "finish":
+                        if not self.st.get("waiting_checkin") or not self.is_open_ended() or self.active_teams():
+                            raise ValueError("Conclude an open-ended goal at check-in after all jobs finish.")
+                        if self.pending_record() or self.unfinished_milestones():
+                            raise ValueError("M1 is still open. You can stop the run without marking it complete.")
+                        ms, checks, claims = self.projected_record_state([])
+                        problem = self.milestone_done_problem("M1", ms, checks, claims)
+                        if problem:
+                            raise ValueError(problem)
+                        self.st.pop("waiting_checkin")
+                        self.st.update(phase="done", paused=False)
+                        msg = "Project concluded."
+                    else:
+                        self.st["checkin"] = args[0] == "on"
+                        msg = "One task at a time" if self.st["checkin"] else "Keep iterating"
+                    self.save()
+                yield ok(msg)
             elif cmd == "no-ask":
                 with self.lock:
                     msg = self.p.set_no_ask(args)
@@ -562,8 +632,13 @@ class ControlMixin:
             elif cmd in ("pause", "resume", "toggle"):
                 new = {"pause": True, "resume": False}.get(cmd, not self.st.get("paused"))
                 with self.lock:
-                    self.st["paused"] = new
-                    if not new:
+                    handoff = self.st.get("waiting_checkin")
+                    if not new and handoff:
+                        msg = self.resume_assignment(" ".join(args))
+                    else:
+                        self.st["paused"] = new
+                        msg = "Pausing after the current turns. You can still talk to everyone." if new else "Resumed."
+                    if not new and not handoff:
                         (self.st.get("code_cleanup") or {}).pop("error", None)
                         for t in self.st["teams"].values():
                             t["error"] = None
@@ -571,7 +646,7 @@ class ControlMixin:
                 if not new:
                     self.recheck.set()
                 self.ev("pause requested: holding after the current turns" if new else "resumed")
-                yield ok("Pausing after the current turns. You can still talk to everyone." if new else "Resumed.")
+                yield ok(msg)
             elif cmd == "stop":
                 self.stop_req.set()
                 if args and args[0].lstrip("-") == "now":

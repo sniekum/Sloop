@@ -71,7 +71,7 @@ def _sources(data):
     # Separate instructions so changes to the notebook don't invalidate them or duplicate them.
     if data["human_constraints"]:
         sources["instructions"] = {"type": "instructions", "text": data["human_constraints"]}
-    notes = re.sub(r"(?ims)^##[ \t]+Human constraints.*?(?=^##[ \t]+|\Z)", "", data["notebook"]).strip()
+    notes = re.sub(r"(?ims)^##[ \t]+(?:Human constraints|Working hypotheses).*?(?=^##[ \t]+|\Z)", "", data["notebook"]).strip()
     if notes and re.search(r"(?m)^[^#\s]", notes):
         sources["notebook"] = {"type": "notebook", "text": notes, "format": 2}
     for item in data["entries"].values():

@@ -14,6 +14,7 @@ from .history import corrected_steps, review_excerpts
 from .plain import rewrite_request_plain
 from .record import (
     RESEARCH_MODES,
+    is_open_ended_record,
     capabilities_diff,
     capabilities_problem,
     milestones_diff,
@@ -77,6 +78,9 @@ class RecordMixin:
 
     def record_on(self) -> bool:
         return self.p.milestones.exists()
+
+    def is_open_ended(self):
+        return self.record_on() and is_open_ended_record(self.milestones(), self.capabilities())
 
     def milestones(self) -> list:
         return parse_milestones(read_text(self.p.milestones))
@@ -420,9 +424,9 @@ class RecordMixin:
                     if problem:
                         raise ValueError(problem)
                 if c.get("do") == "goals_replace":
+                    decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()),
+                                      "kind": "goals_changed", "previous": goals, "why": c.get("why", "")})
                     goals = c["text"]
-                    decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()), "kind": "goals_changed",
-                                      "why": c.get("why", "")})
                     continue
                 if c.get("do") == "capabilities_replace":
                     cprob = capabilities_problem(c.get("text", ""))

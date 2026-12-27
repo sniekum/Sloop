@@ -14,7 +14,7 @@ Coding agents can now run experiments for hours at a time. Left alone, a few thi
 - **You find out late.** A wrong turn or a crashed reviewer can go unnoticed until hours of work rest on it.
 
 Sloop is built around those problems:
-- **Structured research workflow.** You define the scientific objective and milestones (with concrete acceptance criteria), while a planner automatically derives subgoals and experimental designs at regular checkpoints.
+- **Start with a question or a research plan.** Ask for one result, explore a dataset, optimize a method within a budget, or define milestones with explicit acceptance criteria. The planner chooses experiments and revisits the evidence at checkpoints.
 - **Evidence-backed scientific record.** Results become *claims* connected to clear evidence chains that roll up into *findings* and *milestones*, while the objective and milestones stay yours to approve or reject.
 - **Independent dual review.** Every step gets a bug review and a science review (by default from different model families than the coder), and only a reviewer can mark a claim supported, never the agent that proposed it.
 - **Code-enforced data contracts.** Structured handoffs between agents are enforced in code to prevent communication breakdown.
@@ -33,7 +33,7 @@ Sloop is built around those problems:
 - **Shows where things stand** in six tabs. Each one goes a level deeper than the one to its left:
   - **Command Center:** what needs you, a project brief, the teams, and the controls for steering.
   - **Overview Slides:** a deck that tells the project's story, kept up to date after checkpoints.
-  - **Milestones:** the record in plain words, milestone by milestone.
+  - **Results** for a single goal, or **Milestones** for a structured project. Both link conclusions to their supporting experiments.
   - **DataViz:** charts and visual explainers built from the project's data, with their sources shown.
   - **File Explorer:** a read-only browser for the code and commits, linked to the claims and experiments. It's also where you ask for a code cleanup or free up disk space.
   - **Agents:** a live terminal into every agent.
@@ -88,15 +88,24 @@ herdr is young and changes often, so Sloop keeps track of which version it works
 
 When you first open an existing project, **Learn from previous research?** in Command Center offers a one-time review. Preview the sources, choose a model and thinking effort, then click **Learn from history**. This enables automatic sharing of approved lessons with all matching teams unless the project already has a different setting. **Remind me later** postpones the invitation for 24 hours. **Skip** dismisses it. You can still start a review later in **Settings → Memory → Reanalyze project history**.
 
-A project with no run yet shows two steps in **Command Center**:
-1. **Set up your scientific objective and milestones.** You can draft them with a model, import your own planning documents, or write them yourself. See [Setting up the record](#setting-up-the-record).
-2. **Start the run.** Everything here is optional: extra reference files, a starting note for the planner, whether to work on a new `loop/…` branch (on by default), how often to checkpoint, and a prefix for the agents' names in herdr.
+In a fresh folder, enter a request in **Command Center** and press **Start**. For example, “Find a faster configuration on this GPU. Keep validation accuracy within one percentage point of baseline and spend at most four GPU-hours.” An open question like “Which examples does this model get wrong most often?” works too. Include permissions and limits. **More options** has branch, reference files, memory, checkpoint interval and agent names.
 
-To skip the first step, open *Or start an exploratory run without milestones* and say what the run should focus on. Overview Slides and Milestones stay off until the project has an objective and milestones.
+Quick Start saves the full request in `research/OBJECTIVE.md` and creates a single open-ended M1 in `research/MILESTONES.md`. When you select a new branch, Sloop creates it before committing those files. Keep secrets out of the prompt. Existing records stay intact. To start with several milestones, choose **Set up a structured research project** to draft, import or write the record. See [Setting up the record](#setting-up-the-record).
+
+Choose when Sloop hands control back. You can change this later in **Direct the Planner**.
+
+- **One task at a time** is the Quick Start default. An assignment can span several checkpoints. When the planner has an answer, including an inconclusive result, Sloop pauses and shows the evidence and next options. Ask a question to stay paused, give an explicit new task, or use **Resume** to replan from the suggested next step. If your message left work paused, **Start this task** confirms the proposed request. Already launched jobs can keep running and incurring costs during a pause.
+- **Keep iterating** is the default for structured projects. Sloop can pursue follow-ups within the authorized goal and limits. It still checks in when it runs out of authorized work. Changing cadence by itself leaves a paused run paused.
+
+Open **Results** for findings, claims, experiments and decisions. **Edit goal** updates the lasting objective and keeps the previous wording and reason in the decision history. **Break into milestones…** opens a draft with M1 and its evidence intact. Save to convert the project, or cancel to leave it alone.
+
+From a terminal, run `python3 herdr_loop.py run --quick-task --prompt "Investigate validation errors"` in the Sloop checkout with `--repo /path/to/project`. Use `--no-checkin` to keep iterating or `--checkin` to pause after each assignment. In a running loop’s console, use `/checkin on` or `/checkin off`.
 
 Every run begins with **checkpoint c00**. The reviewers assess what already exists: your planning documents, the code, `git log` and earlier runs. If they find earlier work, they go through its commits and results and add the claims, findings and experiments it supports to the record. Then the planner writes its notebook and the first plan. That's how Sloop picks up a project that's partway done.
 
 ### No-ask mode
+
+No-ask suppresses mid-task questions. **One task at a time** still pauses to give you an answer. Choose **Keep iterating** for unattended follow-ups within your limits.
 
 Turn on **No-ask** beside **Pause** in the project header before starting a run or while it is running. This applies to every team in that project and stays on across restarts and new runs. Turn it off to restore your usual autonomy setting. In a running loop's console, use `/no-ask on` or `/no-ask off`.
 
@@ -259,6 +268,8 @@ A read-only chat, opened with **Advisor** at the right of the tabs, for understa
 - **Conversations are kept** per project in the app's state folder, not in the project. If you switch models partway, the new one gets the conversation so far. *New conversation* starts afresh, and the drop-down at the top goes back to an earlier one.
 
 ### Exploration and confirmation
+
+The planner keeps the current assignment and a short list of working hypotheses in its notebook, visible in **Memory**. Before a meaningful comparison the coder records what would change the decision. Afterward it compares the outcome with that expectation and diagnoses surprises before trying more variants. A single prediction can cover a sweep. Initial observations can help form a hypothesis. The Feed and experiment details show any informal prediction beside the observation.
 
 Each research team starts in **exploration**. Reuse authorized development data, sanity-check the measurement before sweeping, and log the full trial table behind one development result. Both reviewers check each step, including background launches. A useful negative can finish a directive. Pre-registration is optional for routine probes. Project instructions in `.herdr-loop/NOTES.md` and existing data restrictions still apply.
 

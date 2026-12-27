@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import config as cfg
 from .slides_lint import section_key, section_label
+from .record import open_ended_project
 from .util import Paths, clip_words, heading_body, jsonl_dicts, load_json, objective_file, read_text, save_json, section, strip_markers
 
 STATUS_USE = [
@@ -75,6 +76,60 @@ Reply with ONLY one fenced ```json block:
 }
 ```
 Set `"decision": "revise"` if there is any high-severity problem (clunky/verbose 12+ word titles, Slide 1's cover title or Slide 2 focuses on specific implementation details or results instead of summarizing the project's scientific objectives, missing 3-act flow or System Status Board, any outlined piece missing its 2-slide idea + method/implementation pair, completed vs. planned blurred, missing key finding, out-of-scope plumbing, broken transitions, or score below 4.0); otherwise `"pass"` (`fixes` may be `[]`)."""
+
+
+# Share the format with milestone decks, including stable section keys, evidence and visual checks.
+TASK_FLOW = (
+    "Single-goal overview. Use the existing section keys. system (Goal & Setup): cover title states "
+    "the goal, slide 2 (beat system:objective) explains the goal, constraints and evaluation. "
+    "implementation (Experiments & Findings): approaches tried, surprises, negative results and trade-offs. "
+    "status (Best Result & Next): best feasible result vs baseline or why none qualifies, what remains uncertain "
+    "and next test. For discovery distinguish observations from competing explanations. Separate development "
+    "from confirmation. Omit milestone jargon. Use pieces: [] and no capability pairs or status board. "
+    "Use matching data-section and stable data-slide-id attributes with dividers between acts. Cite live evidence."
+)
+
+
+def deck_rules(rules, simple):
+    if not simple:
+        return rules
+    # Keep general visual and stability guidance without the capability-specific narrative.
+    style = rules.get("reporter", "").partition("### 3. ")[2]
+    style = "\n".join(line for line in style.splitlines()
+                      if not re.search(r"(?i)milestones?|technical (?:piece|capabilit)|status board|idea slide", line))
+    style += "\nUse concise slides. Give each claim a source and keep titles and subtitles connected."
+    story = ("Use these exact ## headings in story.md: " + ", ".join(STORY_HEADINGS) +
+             ". Include running examples, definitions and a concise spine. Use valid storyline.json "
+             "with main_point, pieces (empty), concepts (id, label, needs, assumed, policy) and slides. "
+             "Each slide needs id, section, kind, headline (3–9 words), sub, beat, teaches, uses, evidence "
+             "(finding:id, claim:id, result:id), numbers (text, vs, src), layout. Teach before use, "
+             "cover key findings and distinguish planned tests from results.")
+    return dict(rules, reporter=TASK_FLOW + ("\n### 3. " + style if style else ""), slides_story=story)
+
+
+def task_review(prompt, cold=False):
+    # Keep the same machine-readable review fields. The blind reader receives no project data.
+    if cold:
+        questions = ("### Step 2 — Newcomer probes\n1. What is the goal?\n2. What makes a candidate feasible?\n"
+                     "3. What was compared?\n4. What worked or failed?\n5. What changed the next test?\n"
+                     "6. Which evidence is preliminary?\n7. What is still unknown?\n"
+                     "### Step 3 — Operator probes\n1. What improved over baseline?\n2. What are the trade-offs?\n"
+                     "3. What remains blocked or disputed?\n4. What is the next decision?\n### Step 4 — Where you got stuck\n"
+                     "Identify unclear titles, missing comparisons and unexplained jargon.\n\n")
+        intro, _, schema = prompt.partition("Reply with ONLY")
+        return intro.partition("### Step 2")[0] + questions + "Reply with ONLY" + schema
+    if "narrative critic" not in prompt.lower():
+        intro = prompt.partition("Check the deck strictly")[0]
+        schema = re.split("Reply with only", prompt, flags=re.I)[-1].partition("\nSet ")[0]
+        return (intro + TASK_FLOW + "\nGrade every cold-read answer against evidence as right, partly right, "
+                "wrong or can't tell. Score probes, clarity and narrative from 1 to 5. Check claim status, "
+                "caveats, baseline, completed versus planned work, short titles, transitions, jargon, "
+                "substance, requested edits, automatic checks and visual fit at 1280×720.\nReply with ONLY"
+                + schema + "\nSet `pass: false` for any inaccuracy, dangerous misunderstanding, missing section, "
+                "unresolved serious issue or score below 4.")
+    prompt = re.sub(r"(?ms)^2\. \*\*.*?(?=^3\. \*\*)", "2. " + TASK_FLOW + "\n", prompt)
+    return re.sub(r'(?m)^Set (.+?) if .+$', r'Set \1 if any high-severity problem remains or evidence, accuracy, comprehension, flow or visual checks fail '
+                  'or any score is below 4. Otherwise pass.', prompt)
 
 
 def inputs_file(repo: Path) -> Path:
@@ -189,7 +244,7 @@ def story_record_fingerprint(repo: Path) -> dict:
         for fid, f in sorted((rv.get("findings") or {}).items())
         if isinstance(f, dict) and not f.get("dropped")
     }
-    return {"objective": obj_hash, "capabilities": caps, "milestones": ms, "findings": fds}
+    return {"open_ended": bool(rv.get("open_ended")), "objective": obj_hash, "capabilities": caps, "milestones": ms, "findings": fds}
 
 
 def story_needs_revision(repo: Path, rebuild: bool = False) -> tuple:
@@ -208,6 +263,8 @@ def story_needs_revision(repo: Path, rebuild: bool = False) -> tuple:
             return False, "keeping the human-edited story contract"
         return True, "story contract hasn't been synced to the record yet"
     changed = []
+    if bool(prev_fp.get("open_ended")) != fp["open_ended"]:
+        changed.append("project structure changed")
     if prev_fp.get("objective") != fp["objective"]:
         changed.append("scientific objective changed")
     if (prev_fp.get("capabilities") or {}) != fp["capabilities"]:
@@ -300,11 +357,11 @@ def story_template(repo: Path) -> str:
         "",
         "## The spine",
         "- Scientific objective: the overarching scientific goal, why it matters, why obvious approaches fall short, and what counts as proof (Slide 1 cover title & Slide 2).",
-        sys_idea_line,
+        *([TASK_FLOW] if rv.get("open_ended") else [sys_idea_line,
         "- Early validation: what early milestones established or exposed.",
         "- Crucial test / twist: what real-world completed runs showed and how we interpret them.",
         "- Planned next: what unrun experiments come next and what they will test.",
-        "- System status: which pieces are validated today and what remains.",
+        "- System status: which pieces are validated today and what remains."]),
         "",
         "## Running examples",
         "- Name 1–2 concrete running examples used across the deck.",
@@ -316,6 +373,7 @@ def story_template(repo: Path) -> str:
         "- Internal run IDs, file paths, and engineering-only plumbing (restart fixes, folder tooling).",
         "",
         "## Slide budget",
+        "- Goal and evaluation, experiments and findings, best result and next test." if rv.get("open_ended") else
         "- Act 1 Conceptual System: 2–3 intro/overview + 2 slides per technical piece (idea + implementation/method) · Act 2 Implementation & Milestones: 1 map + milestones M1..Mn in order · Act 3 System Status: 1–2.",
         "",
     ])
@@ -1009,7 +1067,7 @@ def critique_storyline(
         if story_checks.get("warnings"):
             checks_lines += ["## Automatic storyline warnings", *(f"- {w}" for w in story_checks["warnings"][:10]), ""]
     prompt = "\n".join([
-        CRITIC_PROMPT,
+        task_review(CRITIC_PROMPT) if open_ended_project(root) else CRITIC_PROMPT,
         "",
         "## Story contract (`story.md`)",
         (story_text or "(no story contract yet)").strip()[:12000],
@@ -1185,6 +1243,9 @@ def _build(repo: Path, since: float) -> Path:
 
     obj_raw = read_text(objective_file(repo / cfg.RECORD_DIR)).strip()
     obj_body = re.sub(r"(?im)^##\s+Terms\b[\s\S]*$", "", obj_raw).strip()
+    if rv.get("open_ended"):
+        L += [TASK_FLOW, "", "## Current assignment", section(read_text(p.notebook), "Current assignment"),
+              "", "## Working hypotheses (tentative)", section(read_text(p.notebook), "Working hypotheses"), ""]
     if obj_body:
         L += ["## The scientific objective (from research/OBJECTIVE.md)", "",
               "_Use this for **Slide 1's cover title** (the project's overarching scientific objective) and "

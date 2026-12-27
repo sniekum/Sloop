@@ -478,9 +478,11 @@ def setup_info(repo: Path) -> dict:
         d["dirty"] = H.dirty(repo)
     d["goal_files"] = H.discover_goal_files(repo)
     d["record"] = (repo / H.RECORD_DIR / "MILESTONES.md").exists()
+    d["open_ended"] = H.open_ended_project(repo)
+    d["quick_available"] = not H.has_record_files(repo) and not H.Paths(repo).state.exists()
     pf = H._config.preflight_roles(
         path=child_env().get("PATH"),
-        include_reporter=bool(H.SLIDES_AFTER_CHECKPOINT and d["record"]),
+        include_reporter=bool(H.SLIDES_AFTER_CHECKPOINT and (d["record"] or d["quick_available"])),
     )
     d["preflight"] = {k: pf[k] for k in ("ok", "installed_clis", "missing", "fallbacks", "message", "fallback_note")}
     d["prior_work"] = H.repo_prior_work(repo)
@@ -493,7 +495,7 @@ def setup_info(repo: Path) -> dict:
                or re.search(r"^(?!#)(\S[\s\S]*?)(?=\n[ \t]*\n|\n#|$)", t_clean, re.M))
         gist = H.clip_words(re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", m_q.group(1).strip()), 240) if m_q else ""
         d["record_summary"] = {
-            "objective_gist": gist,
+            "objective_gist": gist, "open_ended": d["open_ended"],
             "capabilities": len(H.parse_capabilities(H.read_text(repo / H.RECORD_DIR / H._config.CAPABILITIES_FILE))),
             "total": len(ms_list),
             "done": sum(1 for m in ms_list if m.get("status") == "done"),
@@ -534,10 +536,20 @@ def start_run(repo: Path, body: dict) -> dict:
                 prev.wait(15)
             except subprocess.TimeoutExpired:
                 raise ValueError("The last loop is still shutting down. Try again in a moment.")
+        quick = body.get("quick_task") is True
+        if quick:
+            if body.get("mode") != "new" or H.has_record_files(repo) or H.Paths(repo).state.exists():
+                raise ValueError("Existing project files found. Resume or finish setup in the editor.")
+            if not str(body.get("prompt") or "").strip():
+                raise ValueError("Enter a task to start.")
+            for ref in body.get("goal_files") or []:
+                path = (repo / str(ref)).resolve()
+                if not path.is_file() or repo.resolve() not in path.parents:
+                    raise ValueError(f"Invalid project reference: {ref}")
         ensure_herdr()
         pf = H._config.preflight_roles(
             path=child_env().get("PATH"),
-            include_reporter=bool(H.SLIDES_AFTER_CHECKPOINT and (repo / H.RECORD_DIR / "MILESTONES.md").exists()),
+            include_reporter=bool(H.SLIDES_AFTER_CHECKPOINT and (quick or (repo / H.RECORD_DIR / "MILESTONES.md").exists())),
         )
         if not pf["ok"]:
             raise ValueError(pf["message"])
@@ -545,6 +557,10 @@ def start_run(repo: Path, body: dict) -> dict:
         cmd = [sys.executable, "-u", str(HERE / "herdr_loop.py"), "run", "--repo", str(repo), "--yes"]
         kick = None
         if mode == "new":
+            if quick:
+                cmd.append("--quick-task")
+            if "checkin" in body:
+                cmd.append("--checkin" if body["checkin"] else "--no-checkin")
             if (repo / H.LOOP / "state.json").exists():  # an earlier run (even an unreadable one) gets archived
                 cmd.append("--fresh")
             prompt = str(body.get("prompt") or "").strip()
@@ -563,7 +579,7 @@ def start_run(repo: Path, body: dict) -> dict:
                 ok = []
                 for g in goals:
                     gp = (repo / str(g)).resolve()
-                    if str(gp).startswith(str(repo.resolve())) and gp.is_file():
+                    if repo.resolve() in gp.parents and gp.is_file():
                         ok.append(H.rel(gp, repo.resolve()))
                 cmd += ["--goal-files"] + ok
         elif mode != "resume":
@@ -663,6 +679,9 @@ def record_save(repo: Path, body: dict) -> dict:
     otherwise written and committed now."""
     goals, ms, why = str(body.get("goals") or ""), str(body.get("milestones") or ""), str(body.get("why") or "")
     caps = str(body["capabilities"]) if "capabilities" in body and body.get("capabilities") is not None else None
+    if "task_goal" in body:
+        goals, ms = H.edited_goal(repo, body.get("prior_goal"), str(body["task_goal"]))
+        caps = None
     if live_info(repo):
         out = []
         payload = {"goals": goals, "milestones": ms, "why": why}
@@ -672,7 +691,7 @@ def record_save(repo: Path, body: dict) -> dict:
         last = out[-1] if out else {"ok": False, "msg": "no answer from the loop"}
         return {"ok": bool(last.get("ok")), "msg": last.get("msg", ""), "held": True}
     r = H.write_record(repo, goals, ms, "Set the project's scientific objective and milestones (from the Sloop app)",
-                       capabilities=caps)
+                       capabilities=caps, why=why)
     if not r["changed"]:
         return {"ok": True, "msg": "Nothing changed."}
     return {"ok": True, "msg": "Saved" + (" and committed to git." if r["commit"] == "committed"

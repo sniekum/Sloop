@@ -1567,7 +1567,8 @@ def unit(code: Path) -> None:
                 return 1
 
         for name in (
-            "record_on", "milestones", "load_claims", "load_findings", "pending_record", "hold_record",
+            "record_on", "milestones", "capabilities", "is_open_ended", "goal_edit_ids",
+            "load_claims", "load_findings", "pending_record", "hold_record",
             "evidence_kind", "record_problem", "projected_record_state", "milestone_done_problem",
             "unfinished_milestones", "check_record", "team", "team_dir", "is_isolated", "loop_dir", "step_dir",
             "agent_of",
@@ -2731,7 +2732,8 @@ def unit(code: Path) -> None:
                 return ""
 
         for mname in (
-            "record_on", "milestones", "team", "team_dir", "is_isolated", "loop_dir", "step_dir", "cp_dir",
+            "record_on", "milestones", "is_open_ended", "capabilities", "goal_edit_ids", "pending_record",
+            "team", "team_dir", "is_isolated", "loop_dir", "step_dir", "cp_dir",
             "agent_of", "active_teams", "R", "header", "directive_label", "record_lines", "record_part",
             "rule_lines", "orders_block", "write_block", "coder_card", "turn", "cp_apply", "cp_planner",
             "local_replan_team", "local_replan_card", "new_team_state", "add_team", "role_spec",
@@ -3904,6 +3906,36 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
           "the coder's task card names its milestone and the Record section")
 
 
+def run_quick_task(tmp: Path, code: Path, py: str) -> None:
+    print("Quick Start and two interactive assignments", flush=True)
+    rules = {"planner:c0": "PLAN:baseline=none", "planner:c1": "CHECK_IN",
+             "planner:c2": "PLAN:diagnose=none", "planner:c3": "CHECK_IN"}
+    r = Run(tmp, code, "quick", py, rules, record=False)
+    r.start(every=1, extra=("--quick-task",))
+    try:
+        if not r.wait("c01 done: planner -> CHECK_IN", 70):
+            check(False, "quick assignment reached a handoff")
+            return
+        s = r.state()
+        check(s["checkin"] and s["paused"] and s["waiting_checkin"]["text"] and s["needs_human"],
+              "the answer is delivered and the controller is paused")
+        check(s["record"]["open_ended"] and "research/MILESTONES.md" not in r.git("ls-tree", "-r", "main"),
+              "Quick Start creates the goal on the new branch only")
+        check("### Milestone\nM1" in (r.proj / ".herdr-loop/DIRECTIVE.md").read_text(),
+              "a missing milestone in the plan defaults to M1")
+        r.send("no-ask", "on")
+        check(r.state()["checkin"], "No-ask doesn't change cadence")
+        r.send("resume")
+        check(r.wait("c03 done: planner -> CHECK_IN", 70), "resume replans before dispatching the next task")
+        events = jsonl(r.proj / ".herdr-loop/feed.jsonl")
+        check([e["workstream"] for e in events if e["kind"] == "step"] == ["baseline", "diagnose"],
+              "one step per assignment with no replay")
+        check(not (r.proj / ".herdr-loop/checkpoints/c02/review-science.md").exists(),
+              "replanning unchanged work skips repeat checkpoint reviews")
+    finally:
+        r.stop()
+
+
 def run_no_ask(tmp: Path, code: Path, py: str) -> None:
     print("turning on No-ask while an agent is waiting", flush=True)
     rules = {"t1-coder:1": "NEEDS_HUMAN: Which metric?", "t1-science:1": "NEEDS_HUMAN: Is this adequate?",
@@ -4395,6 +4427,7 @@ def main() -> int:
     try:
         code = setup_code(tmp)
         unit(code)
+        run_quick_task(tmp, code, args.python)
         run_no_ask(tmp, code, args.python)
         run_with_record(tmp, code, args.python)
         run_without_record(tmp, code, args.python)

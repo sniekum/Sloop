@@ -795,6 +795,7 @@ def view(repo, *, include_drafts=True):
             "history": history, "entries": bank.get("entries", {}), "offers": offers,
             "notebook": notebook, "notebook_mtime": nb_mtime,
             "human_constraints": human_constraints, "legacy_notes": legacy_notes,
+            "hypotheses": section(notebook, "Working hypotheses"),
             "skipped": [{"checkpoint": cp["id"], "reason": cp.get("skill_error"), "lessons": cp.get("skill_skipped", {})}
                         for cp in st.get("checkpoints", []) if cp.get("skill_error") or cp.get("skill_skipped")][-6:],
             "teams": sorted(st.get("teams", {})) or ["t1"]}

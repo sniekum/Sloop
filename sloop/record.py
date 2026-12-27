@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -45,7 +46,7 @@ def parse_milestones(text: str) -> list:
     for line in text.splitlines():
         m = re.match(MS_HEAD, line, re.I)
         if m:
-            cur = {"id": m.group(1).upper(), "title": m.group(2).strip(), "status": "", "objective": "",
+            cur = {"id": m.group(1).upper(), "title": m.group(2).strip(), "status": "", "kind": "", "objective": "",
                    "done_when": [], "depends_on": "", "source": "", "stands": "", "notes": []}
             out.append(cur)
             field = None
@@ -55,7 +56,7 @@ def parse_milestones(text: str) -> list:
             continue
         if cur is None:
             continue
-        f = re.match(r"^\s*[-*]\s*(Status|Objective|Done when|Depends on|Source|Where it stands)\s*:\s*(.*)$", line,
+        f = re.match(r"^\s*[-*]\s*(Status|Kind|Objective|Done when|Depends on|Source|Where it stands)\s*:\s*(.*)$", line,
                      re.I)
         sub = re.match(r"^\s{2,}[-*]\s+(.*)$", line)
         if f:
@@ -72,6 +73,53 @@ def parse_milestones(text: str) -> list:
             field = None
             cur["notes"].append(line.strip())
     return out
+
+
+def is_open_ended_record(ms, caps):
+    return (len(ms) == 1 and ms[0]["id"] == "M1" and ms[0].get("kind", "").lower() == "open-ended"
+            and all(c.get("status") == "dropped" for c in caps))
+
+
+def open_ended_project(repo):
+    p = Paths(repo)
+    return is_open_ended_record(parse_milestones(read_text(p.milestones)), parse_capabilities(read_text(p.capabilities)))
+
+
+def has_record_files(repo):
+    d = repo / cfg.RECORD_DIR
+    return d.is_symlink() or (d.exists() and (not d.is_dir() or any(d.iterdir())))
+
+
+def quick_record(prompt):
+    text = prompt.strip()
+    if not text:
+        raise ValueError("Enter a task to start.")
+    goal = " ".join(text.split())
+    title = clip_words(goal.lstrip("# ") or goal, 76)
+    ms = (f"# Goal\n\n## M1: {title}\n- Status: active\n- Kind: open-ended\n- Objective: {clip_words(goal, 320)}\n")
+    if milestones_problem(ms) or not is_open_ended_record(parse_milestones(ms), []):
+        raise ValueError("Could not create a single goal from the task.")
+    return "# Objective\n\n" + text + "\n", ms
+
+
+def edited_goal(repo, prior, task):
+    p = Paths(repo)
+    if not open_ended_project(repo) or read_text(p.objective) != prior:
+        raise ValueError("The goal changed. Refresh and edit the latest version.")
+    if any(c.get("do") in ("goals_replace", "milestones_replace", "capabilities_replace")
+           for c in load_json(p.pending, {}).get("events", [])):
+        raise ValueError("A record edit is waiting for the next checkpoint. Apply it before editing the goal again.")
+    goal, ms = quick_record(task)
+    new = parse_milestones(ms)[0]
+    text = re.sub(MS_HEAD, lambda _: "## M1: " + new["title"], read_text(p.milestones),
+                  count=1, flags=re.M | re.I)
+    return goal, set_milestone_field(text, "M1", "Objective", new["objective"])
+
+
+def with_default_milestone(body, enabled):
+    if enabled and not re.search(r"(?im)^#+\s*Milestone\b", body):
+        return "### Milestone\nM1\n" + body
+    return body
 
 
 def milestones_problem(text: str):
@@ -257,7 +305,7 @@ def capabilities_diff(old_text: str, new_text: str) -> list:
     return out
 
 
-def write_record(repo: Path, objective: str, milestones: str, msg: str, capabilities=None) -> dict:
+def write_record(repo: Path, objective: str, milestones: str, msg: str, capabilities=None, why="") -> dict:
     """The scientific objective, optional technical capabilities, and milestones from the app, with no loop running:
     written to research/ and committed (those files only). With a loop running, they go through Loop.record_edit
     instead, so research/ changes only at checkpoints."""
@@ -271,6 +319,7 @@ def write_record(repo: Path, objective: str, milestones: str, msg: str, capabili
     d = repo / cfg.RECORD_DIR
     d.mkdir(exist_ok=True)
     changed = rename_objective(d)
+    previous = read_text(d / cfg.OBJECTIVE_FILE) if open_ended_project(repo) else ""
     for name, text in ((cfg.OBJECTIVE_FILE, objective), ("MILESTONES.md", milestones)):
         text = text.strip() + "\n" if text.strip() else ""
         if text and read_text(d / name) != text:
@@ -290,6 +339,11 @@ def write_record(repo: Path, objective: str, milestones: str, msg: str, capabili
             if f"{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}" not in changed:
                 changed.append(f"{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}")
     note = ""
+    if previous and previous != read_text(d / cfg.OBJECTIVE_FILE):
+        decisions = Paths(repo).decisions
+        with decisions.open("a") as f:
+            f.write(json.dumps(dict(by="human", t=time.time(), kind="goals_changed", previous=previous, why=why)) + "\n")
+        changed.append(str(decisions.relative_to(repo)))
     if changed and is_git(repo):
         try:
             commit_paths(repo, changed, msg)
@@ -695,7 +749,7 @@ def milestones_diff(old: str, new: str) -> list:
         elif mid not in b:
             out.append({"id": mid, "change": "removed", "title": a[mid]["title"], "fields": []})
         else:
-            fields = [k for k in ("title", "status", "objective", "done_when", "depends_on") if a[mid][k] != b[mid][k]]
+            fields = [k for k in ("title", "status", "kind", "objective", "done_when", "depends_on") if a[mid][k] != b[mid][k]]
             if fields:
                 out.append({"id": mid, "change": "changed", "title": b[mid]["title"], "fields": fields})
     return out
@@ -785,7 +839,9 @@ def record_view(repo: Path) -> dict:
             held = any(e.get("do") == "milestones_replace" for e in json.loads(p.pending.read_text()).get("events", []))
         except (OSError, json.JSONDecodeError, AttributeError):
             held = False
-        return {"on": False, "candidates": discover_goal_files(repo), **({"held": True} if held else {})}
+        partial = {"goals": read_text(p.objective) or read_text(p.record / "GOALS.md"),
+                   "capabilities_text": read_text(p.capabilities), "held": held}
+        return {"on": False, "candidates": discover_goal_files(repo), **{k: v for k, v in partial.items() if v}}
     ms = parse_milestones(read_text(p.milestones))
     ids = {m["id"] for m in ms}
     claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("milestone")}
@@ -944,7 +1000,7 @@ def record_view(repo: Path) -> dict:
     goals_text = read_text(p.objective)
     exps = experiments_view(repo, claims)
     return {
-        "on": True, "goals": goals_text, "terms": parse_terms(goals_text),
+        "on": True, "open_ended": is_open_ended_record(ms, caps), "goals": goals_text, "terms": parse_terms(goals_text),
         "capabilities_text": caps_text, "capabilities": caps,
         "milestones_text": read_text(p.milestones), "milestones": ms,
         "claims": claims, "findings": findings, "subgoals": subs, "experiments": exps,

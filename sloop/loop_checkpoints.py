@@ -21,7 +21,7 @@ from .cleanup import (
 from .gitops import dirty, fetch_team_branch, git, git_head, git_ok, is_git, is_worktree
 from .herdr import HerdrError, StopLoop
 from .prompts import NO_ASK, NoAskBlocked
-from .record import directive_mode, plan_milestone, plan_mode
+from .record import directive_mode, plan_milestone, plan_mode, with_default_milestone
 from .storage import (
     check_volume_free,
     cleanup_retired_teams,
@@ -72,6 +72,10 @@ class CheckpointsMixin:
                 "status": "queued", "size": spec.get("size") if spec.get("size") in CLEANUP_SIZES else "light",
                 "others": "keep" if spec.get("others") == "keep" else "pause",
                 "note": str(spec.get("note") or "").strip()[:2000], "asked": time.time(), "repause": repause}
+            if self.st.get("waiting_checkin"):
+                repause = True
+                self.st["code_cleanup"].update(return_handoff=self.st.pop("waiting_checkin"),
+                                               repause=True, others="pause")
             self.st["cleanup_suggest"] = None
             self.st["paused"] = False
             self.queue_refactor()
@@ -91,6 +95,8 @@ class CheckpointsMixin:
                 raise ValueError("no code cleanup or refactor is active")
             if cl.get("status") == "queued" or (cl.get("mode") == "refactor" and cl.get("stage") == "drain"):
                 self.st["code_cleanup"] = None
+                if cl.get("return_handoff"):
+                    self.st.update(paused=True, waiting_checkin=cl["return_handoff"])
                 cp = self.st.get("checkpoint")
                 if (cp and cp.get("stage", "merge") == "merge" and not cp.get("announced")
                         and cp.get("reason") in ("you asked for a code cleanup", "finish the current step before refactoring")):
@@ -285,11 +291,32 @@ class CheckpointsMixin:
         if not previous.exists():
             previous.parent.mkdir(parents=True, exist_ok=True)
             previous.write_text(read_text(self.p.plan))
+        cp = self.st["checkpoint"]
+        cp["goal_edits"] = self.goal_edit_ids()
+        cp["goal_shape"] = self.is_open_ended()
+        if cp.get("handoff") and "previous_plan_time" not in cp:
+            cp["previous_plan_time"] = mtime(self.p.plan)
+            self.save()
         v, det, _ = self.marker_turn(a, card, lambda f: self.planner_card(k, f), out, "PLAN", "CONTINUE",
                                      f"checkpoint c{k:02d} plan")
         v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
         self.scan_record(a, out, {"checkpoint": k})
-        self.check_proposal(a, k, started)
+        if not self.is_open_ended():
+            self.check_proposal(a, k, started)
+        cleanup = self.st.get("code_cleanup") or {}
+        if cleanup.get("return_handoff") and cleanup.get("status") == "running" and cleanup.get("cp") != k:
+            return "CHECK_IN"
+        if v == "COMPLETE" and self.is_open_ended():
+            # Only a human can end an open-ended project. Offer closure when the normal checks pass.
+            v = "CHECK_IN"
+        if v == "CHECK_IN":
+            if self.st.get("code_cleanup"):
+                raise NoAskBlocked("Finish the cleanup before handing back control. Resume to retry planning.")
+            if not strip_markers(section(read_text(out), "For the human")).strip():
+                self.followup(a, "Write your answer and remaining limits in ## For the human. End with PLAN: CHECK_IN.")
+                if not strip_markers(section(read_text(out), "For the human")).strip():
+                    raise NoAskBlocked("Missing check-in answer. Resume to retry planning.")
+            return v
         if v == "COMPLETE":
             open_ms = self.unfinished_milestones()
             if open_ms:
@@ -342,7 +369,8 @@ class CheckpointsMixin:
                 return v
 
         def plan_problem():
-            if mtime(self.p.plan) < started - 1:
+            written = mtime(self.p.plan)
+            if written < started - 1 or written == cp.get("previous_plan_time"):
                 return f"you didn't write plan P{k + 1:03d} to `{self.R(a, self.p.plan)}`"
             ws = parse_plan(read_text(self.p.plan))
             if not ws:
@@ -370,6 +398,8 @@ class CheckpointsMixin:
                 self.followup(a, f"Problem with your plan: {prob}. Fix `{self.R(a, self.p.plan)}` (format in "
                                  "PROTOCOL.md), then stop.")
                 continue
+            if cp.get("handoff") or self.is_open_ended():
+                raise NoAskBlocked(f"No usable new plan ({prob}). Resume to retry without running old work.")
             if k > 0 and self.active_teams() and self.team(cfg.LEAD).get("workstream"):
                 # Local replans can be newer than the last global plan. Retain the actual assignments.
                 self.st["checkpoint"]["keep_assignments"] = True
@@ -384,11 +414,16 @@ class CheckpointsMixin:
                 self.followup(a, f"The human says: {reply} Now write a valid plan to `{self.R(a, self.p.plan)}`.")
             started = 0.0
 
+    def goal_edit_ids(self):
+        return [c.get("eid") for c in self.pending_record()
+                if c.get("do") in ("goals_replace", "milestones_replace", "capabilities_replace")]
+
     def plan_milestones_problem(self):
         known = {m["id"] for m in self.milestones()}
         cleaning = bool(self.st.get("code_cleanup"))  # the cleanup workstream advances no milestone
+        opened = self.is_open_ended()
         bad = [name for slug, name, body in parse_plan(read_text(self.p.plan))
-               if plan_milestone(body) not in known and not (cleaning and is_cleanup(slug))]
+               if plan_milestone(with_default_milestone(body, opened)) not in known and not (cleaning and is_cleanup(slug))]
         return (f"these workstreams don't name one of the milestones ({', '.join(sorted(known))}): "
                 + ", ".join(bad)) if bad else None
 
@@ -401,13 +436,22 @@ class CheckpointsMixin:
                              "with the id of the milestone it advances, then stop.")
             prob = self.plan_milestones_problem()
             if prob:
+                if self.is_open_ended():
+                    raise NoAskBlocked(f"Invalid goal assignment ({prob}). Resume to retry.")
                 self.ev(f"the plan doesn't tie every workstream to a milestone ({prob})")
 
     def cp_apply(self, k: int) -> None:
         cp = self.st["checkpoint"]
         v = cp.get("plan_value", "CONTINUE")
         ws = []
-        if v != "COMPLETE" and not cp.get("keep_assignments"):
+        checking = v == "CHECK_IN"
+        if "goal_edits" in cp and cp["goal_edits"] != self.goal_edit_ids():
+            cp.update(stage="planner", stage_started=time.time())
+            cp.pop("keep_assignments", None)
+            cp.pop("previous_plan_time", None)
+            self.save()
+            return
+        if v == "CONTINUE" and not cp.get("keep_assignments"):
             plan = read_text(self.p.plan)
             if cp.get("validated_plan", plan) != plan:
                 raise RuntimeError("PLAN.md changed after validation. Restore the validated plan before applying it.")
@@ -416,6 +460,19 @@ class CheckpointsMixin:
                 plan_mode(body)  # Validate even on resume directly into apply.
         self.done_now = []
         applied = self.apply_record(k)
+        if "goal_shape" in cp and cp["goal_shape"] != self.is_open_ended():
+            # A conversion changes assignment validation and the prompts used to write the plan.
+            cp.update(stage="planner", stage_started=time.time())
+            cp.pop("keep_assignments", None)
+            cp.pop("previous_plan_time", None)
+            self.save()
+            return
+        if self.is_open_ended():
+            ws = [(slug, name, with_default_milestone(body, not is_cleanup(slug))) for slug, name, body in ws]
+            if any(not is_cleanup(slug) and plan_milestone(body) != "M1" for slug, _, body in ws):
+                cp.update(stage="planner", stage_started=time.time())
+                self.save()
+                return
         memory = skills.prepare(self, self.p.cp(k) / "skills-proposal.json", k)
         tag = None
         commit = None
@@ -436,7 +493,7 @@ class CheckpointsMixin:
         starting = bool(cl and cl.get("status") == "queued" and cl.get("planned_at") == k and v != "COMPLETE"
                         and not cp.get("keep_assignments") and cfg.LEAD not in waiting)
         assigned = {}
-        if v != "COMPLETE":
+        if v == "CONTINUE":
             if starting:
                 swarming = {t.get("workstream") for t in self.st["teams"].values() if t.get("active") and t.get("swarm")}
                 ws, note = cleanup_workstreams(ws, cl.get("others"), swarming)
@@ -475,6 +532,10 @@ class CheckpointsMixin:
                 starting = False
                 for t in waiting.values():
                     t["replan_after_wait"] = True
+        if checking:
+            # Preserve job ownership, never fall through to "keep current assignments".
+            assigned = {tid: (t["workstream"], t["title"], None) for tid, t in waiting.items()}
+        digest = strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")).strip()
         old_milestones = {self.team(tid).get("milestone") for tid in self.active_teams()}
         label = f"D{k + 1:03d}"
         summary = {tid: (w[0], first_line_of(w[2] or "", "Objective")) for tid, w in assigned.items()}
@@ -577,6 +638,14 @@ class CheckpointsMixin:
                     and (not memory.get("skipped") or memory.get("published"))):
                 self.st["history_seen"] = cp["history_offered"]
             cp_entry["skill_version"] = self.st.get("skill_version", "")
+            if ending and cl.get("return_handoff"):
+                self.st.update(paused=True, waiting_checkin=cl.pop("return_handoff"))
+            elif checking or (k == 0 and self.p.kickoff.exists() and digest):
+                msg = dict(t=time.time(), who="planner", text=digest, kind="checkin" if checking else "msg",
+                           id=f"{self.st['run_id']}:c{k}")
+                self.st["convo"] = (self.st["convo"] + [msg])[-60:]
+                if checking:
+                    self.st.update(paused=True, waiting_checkin=dict(msg, commit=commit))
             self.st["checkpoints"].append(cp_entry)
             self.st["plan_no"] = k + 1
             # The planner has just updated the notebook. Rotate only when the whole
@@ -637,9 +706,10 @@ class CheckpointsMixin:
                        **({"assessments": cp.get("assessments")} if cp.get("assessments") else {}),
                        "digest": strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")),
                        "record": [c.get("line") or c["do"].replace("_", " ") for c in applied]})
-        if cfg.SLIDES_AFTER_CHECKPOINT and self.record_on():
-            self.request_slides(f"checkpoint c{k:02d}", after_plain=True)
-        self.request_briefing(f"checkpoint c{k:02d}")
+        if not cp.get("planner_only"):
+            if cfg.SLIDES_AFTER_CHECKPOINT and self.record_on():
+                self.request_slides(f"checkpoint c{k:02d}", after_plain=True)
+            self.request_briefing(f"checkpoint c{k:02d}")
         for tid in self.active_teams():
             try:
                 self.ensure_team_agents(tid)

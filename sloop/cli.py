@@ -18,6 +18,7 @@ from pathlib import Path
 from . import config as cfg
 from .gitops import discover_goal_files, find_repo, git, is_git
 from .loop import Loop
+from .record import has_record_files, quick_record, write_record
 from .storage import cleanup_retired_teams, compress_uncompressed_runs
 from .util import Paths, load_json, new_health, notify_os, read_text, rel, save_json, sock_path, state_dir
 
@@ -40,7 +41,7 @@ Or from a terminal:
     python3 herdr_loop.py run [--prompt "..."] [--yes] [--fresh]     start or resume in this repo
     <plain text>         answers a waiting question if there is one, otherwise goes to the planner
     @<agent> <text>      talk to one agent, e.g. @t2-coder why did you switch optimizers?
-    /no-ask on|off
+    /no-ask on|off    /checkin on|off
     /status /brief /pause /resume /stop [now] /checkpoint [reason] /orders /cancel O2
     /restart <agent> /respawn <agent> /wake <team> /rollback cNN /log /help
   From another terminal:  python3 herdr_loop.py say "..." | msg <agent> "..." | status | pause | ...
@@ -54,6 +55,7 @@ Settings: herdr_loop_config.py next to herdr_loop.py overrides defaults (start f
 HELP_TEXT = """Plain text: answers the waiting question if there is one, otherwise goes to the planner
             (e.g. "stop once the new model beats the baseline", "what is team 2 doing?")
 #q3 <text>  answer a specific question        @<agent> <text>  talk to one agent (e.g. @t2-science ...)
+/checkin on|off  pause at assignment handoffs or keep iterating within limits
 /no-ask on|off  let agents resolve questions themselves within existing permissions
 /status /brief /pause /resume /stop [now] /checkpoint [reason] /orders /cancel O2
 /tell <agent|group> <msg> /note <text> /restart <agent> /respawn <agent> /wake [team] /rollback cNN --yes /log [n]
@@ -148,9 +150,9 @@ def wizard(p: Paths, args) -> dict:
     run_id = time.strftime("%Y%m%d-%H%M")
     print(f"\nherdr loop: new run in {repo}\n")
     previous = load_json(p.state, {})
-    prior = archive_previous(p)
-    if prior:
-        print("Earlier loop material (the planner will read it): " + ", ".join(prior))
+    quick = getattr(args, "quick_task", False)
+    if quick and (has_record_files(repo) or p.state.exists()):
+        sys.exit("Existing project files found. Resume or use the record editor to finish setup.")
     goals = discover_goal_files(repo)
     if args.goal_files is not None:
         goals = list(args.goal_files)
@@ -173,15 +175,22 @@ def wizard(p: Paths, args) -> dict:
                 break
             lines.append(line)
         kickoff = "\n".join(lines)
-    p.root.mkdir(parents=True, exist_ok=True)
-    if kickoff.strip():
-        p.kickoff.write_text("# Kickoff prompt from the human\n\n" + kickoff.strip() + "\n")
+    if quick:
+        if not kickoff.strip():
+            sys.exit("Enter a task to start.")
+        for goal in goals:
+            path = (repo / goal).resolve()
+            if not path.is_file() or repo.resolve() not in path.parents:
+                sys.exit(f"Invalid project reference: {goal}")
+        objective, milestones = quick_record(kickoff)
     branch = None
     if is_git(repo):
         try:
             cur = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
         except RuntimeError:
             cur = None
+        if quick and not cur and not args.no_branch:
+            sys.exit("No Git commit to branch from. Create one first or start without a new branch.")
         branch = cur
         if cur and not args.no_branch and ask_yes(f"You're on '{cur}'. Do the loop's work on a new branch "
                                                   f"'loop/{run_id}'?", args.yes):
@@ -189,9 +198,26 @@ def wizard(p: Paths, args) -> dict:
                 git(repo, "checkout", "-b", f"loop/{run_id}")
                 branch = f"loop/{run_id}"
             except RuntimeError as e:
+                if quick:
+                    sys.exit(f"Could not create the requested branch: {e}")
                 print(f"  couldn't create the branch ({e}); staying on '{cur}'")
+    if quick:
+        if has_record_files(repo):
+            sys.exit("Project files appeared during setup. Review them before starting.")
+        saved = write_record(repo, objective, milestones, "Sloop: start an open-ended task")
+        if saved["commit"].startswith("not committed"):
+            sys.exit("Goal saved but " + saved["commit"] + ". Resolve the Git error and start from the saved goal.")
+    prior = archive_previous(p)
+    if prior:
+        print("Earlier loop material (the planner will read it): " + ", ".join(prior))
+    p.root.mkdir(parents=True, exist_ok=True)
+    if kickoff.strip():
+        p.kickoff.write_text("# Kickoff prompt from the human\n\n" + kickoff.strip() + "\n")
     prefix = re.sub(r"[^a-z0-9]+", "-", (args.name or repo.name).lower()).strip("-")[:20] or "loop"
     st = base_state(run_id, repo, prefix, branch, goals, prior, args.checkpoint_every or cfg.CHECKPOINT_EVERY)
+    st["checkin"] = quick if getattr(args, "checkin", None) is None else args.checkin
+    if kickoff.strip():
+        st["convo"].append({"kind": "msg", "who": "you", "text": kickoff.strip(), "t": time.time()})
     st["skill_version"] = previous.get("skill_version", "")
     if previous.get("history_seen"):
         st["history_seen"] = previous["history_seen"]
@@ -259,7 +285,7 @@ def cmd_run(args) -> int:
         sys.exit("herdr not found on PATH")
     repo = find_repo(args.repo)
     p = Paths(repo)
-    pf = cfg.preflight_roles(include_reporter=bool(cfg.SLIDES_AFTER_CHECKPOINT and p.milestones.exists()))
+    pf = cfg.preflight_roles(include_reporter=bool(cfg.SLIDES_AFTER_CHECKPOINT and (p.milestones.exists() or args.quick_task)))
     if not pf["ok"]:
         sys.exit(pf["message"])
     sp = sock_path(repo)
@@ -271,6 +297,8 @@ def cmd_run(args) -> int:
             sys.exit(f"a loop is already running for {repo} (try `status`)")
         except OSError:
             sp.unlink(missing_ok=True)
+    if args.quick_task and p.state.exists():
+        sys.exit("Quick Start is for new projects. Resume this project instead.")
     if p.state.exists() and not args.fresh:
         st = json.loads(p.state.read_text())
         if st.get("version", 2) < 3:
@@ -378,6 +406,9 @@ def format_status(s: dict, plain: bool = False) -> str:
              else "RUNNING")
     out = [f"herdr loop · {Path(s['repo']).name} · run {s['run']} · {state}",
            f"plan {s['plan']} · last checkpoint {s['last_checkpoint'] or '-'} · checkpoints every {s['every']} steps"]
+    if s.get("waiting_checkin"):
+        out.append("Ready for your next task. Send a new assignment or use /resume to replan.")
+        out.append(s["waiting_checkin"]["text"])
     if s.get("no_ask"):
         out.append("No-ask is on. Use /no-ask off to allow questions again.")
     if s["checkpoint"]:
@@ -528,6 +559,8 @@ def main() -> int:
         ap.add_argument("--prompt-file", help="read the kickoff prompt from a file")
         ap.add_argument("--goal-files", nargs="*", help="planning documents (default: README/MILESTONES/ROADMAP/GOALS)")
         ap.add_argument("--yes", action="store_true", help="accept defaults, don't ask")
+        ap.add_argument("--quick-task", action="store_true", help="create a single open-ended goal for a new project")
+        ap.add_argument("--checkin", action=argparse.BooleanOptionalAction, help="pause after each assignment")
         ap.add_argument("--fresh", action="store_true", help="start a new run; the previous one is archived")
         ap.add_argument("--no-branch", action="store_true", help="work on the current branch")
         ap.add_argument("--name", help="prefix for the herdr agent names (default: repo folder name)")
@@ -538,7 +571,7 @@ def main() -> int:
     if cmd.startswith("@"):
         return cmd_client("msg", [cmd[1:]] + argv[1:])
     aliases = {"reply": "say", "ask": "msg", "toggle-pause": "toggle"}
-    if cmd in {"status", "brief", "say", "msg", "no-ask", "pause", "resume", "toggle", "stop", "checkpoint", "orders",
+    if cmd in {"status", "brief", "say", "msg", "no-ask", "checkin", "pause", "resume", "toggle", "stop", "checkpoint", "orders",
                "cancel", "restart", "respawn", "review_retry", "review_respawn", "review_skip",
                "wake", "rollback", "log", "tell", "note", "proposals", "approve",
                "reject"} | set(aliases):

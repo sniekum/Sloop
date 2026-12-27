@@ -38,7 +38,8 @@ const SLIDE_SECTION_ALIAS = {
   future: "upcoming", roadmap: "upcoming", next: "upcoming", plan: "upcoming",
   extra: "appendix", backup: "appendix",
 };
-function parseSlideSection(raw) {
+const GOAL_SECTIONS = {system: "Goal & Setup", implementation: "Experiments & Findings", status: "Best Result & Next"};
+function parseSlideSection(raw, simple = false) {
   const s = String(raw || "").trim();
   if (!s) return null;
   const colon = s.indexOf(":");
@@ -46,6 +47,7 @@ function parseSlideSection(raw) {
   const customLabel = colon >= 0 ? s.slice(colon + 1).trim() : "";
   const slug = head.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   const canon = SLIDE_SECTIONS[slug] || SLIDE_SECTIONS[SLIDE_SECTION_ALIAS[slug]];
+  if (simple && canon && GOAL_SECTIONS[canon.key]) return {...canon, label: GOAL_SECTIONS[canon.key]};
   if (canon) return customLabel ? {...canon, label: customLabel} : canon;
   return {key: slug || "other", label: customLabel || head, color: "plum"};
 }
@@ -59,8 +61,8 @@ function deckAttr(data) {   // called from render.js's attribute hook while a de
 }
 
 let deckCache = {html: null, slides: []};
-function deckSlides(html) {   // [{title, sec, section, divider}]: the deck's slides, sanitized; titles as split_slides() gives them
-  if (deckCache.html === html) return deckCache.slides;
+function deckSlides(html, simple = false) {   // [{title, sec, section, divider}]: the deck's slides, sanitized; titles as split_slides() gives them
+  if (deckCache.html === html && deckCache.simple === simple) return deckCache.slides;
   DECK_SANITIZING = true;
   let frag;
   try { frag = DOMPurify.sanitize(String(html || ""), DECK_PURIFY); } finally { DECK_SANITIZING = false; }
@@ -71,11 +73,11 @@ function deckSlides(html) {   // [{title, sec, section, divider}]: the deck's sl
         id: sec.getAttribute("data-slide-id") || "",
         title: (h && h.textContent.replace(/\s+/g, " ").trim()) || `Slide ${i + 1}`,
         sec,
-        section: parseSlideSection(sec.getAttribute("data-section")),
+        section: parseSlideSection(sec.getAttribute("data-section"), simple),
         divider: sec.classList.contains("k-divider"),
       };
     });
-  deckCache = {html, slides};
+  deckCache = {html, slides, simple};
   return slides;
 }
 

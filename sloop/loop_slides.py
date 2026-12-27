@@ -346,7 +346,7 @@ class SlidesMixin:
         counts: dict = {}
         for c in self.load_claims().values():
             counts[c.get("status", "?")] = counts.get(c.get("status", "?"), 0) + 1
-        return {"on": True, "milestones": [{k: m[k] for k in ("id", "title", "status")} for m in self.milestones()],
+        return {"on": True, "open_ended": self.is_open_ended(), "milestones": [{k: m[k] for k in ("id", "title", "status")} for m in self.milestones()],
                 "claims": counts, "pending": len(self.pending_record()),
                 "proposals": [dict({k: p[k] for k in ("id", "checkpoint", "why", "plain_why") if k in p},
                                    changes=milestones_diff(p.get("base", ""), p.get("text", "")))

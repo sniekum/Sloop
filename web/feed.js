@@ -93,7 +93,8 @@ function poeMiniHtml(poe) {
   return `<div class="poe-strip">${poe.map(p => `<div class="poe-card">
     <div class="poe-id"><button class="link" data-xexp="${esc(p.id)}"><code>${esc(p.id)}</code></button></div>
     <div class="poe-cols">
-      ${p.hypothesis || p.expected ? `<div><span class="poe-lbl">${p.mode === "exploration" ? "Working hypothesis" : "Predicted"}</span><div>${esc(p.expected || p.hypothesis)}</div></div>` : ""}
+      ${p.hypothesis ? `<div><span class="poe-lbl">Working hypothesis</span><div>${esc(p.hypothesis)}</div></div>` : ""}
+      ${p.expected ? `<div><span class="poe-lbl">${p.mode === "exploration" ? "Expected (informal)" : "Predicted"}</span><div>${esc(p.expected)}</div></div>` : ""}
       ${p.metrics || p.notes ? `<div><span class="poe-lbl">Observed</span><div>${p.metrics ? `<code>${esc(p.metrics)}</code>` : ""}${p.notes ? ` ${esc(p.notes)}` : ""}</div></div>` : ""}
     </div></div>`).join("")}</div>`;
 }

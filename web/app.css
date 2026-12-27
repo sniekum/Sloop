@@ -1115,3 +1115,13 @@ body.snap [data-brief-stop],body.snap [data-slupdate],body.snap [data-slregen],b
 body.snap [data-slexport-quiz],body.snap [data-slstory-edit],
 body.snap [data-slprint],body.snap [data-plain],body.snap #vz-new,body.snap #vz-refine-btn,body.snap .vz-acts .btn-link,
 body.snap [data-vz-del],body.snap [data-vz-rerun],body.snap [data-vz-regen],body.snap #vz-retry,body.snap #vz-edit-sources,body.snap #vz-warn-edit,body.snap .vz-scope-box,body.snap .vz-genbar,body.snap .selask,body.snap .mpick,body.snap .msel,body.snap .msel-lbl,body.snap .plbar,body.snap .slgen,body.snap [data-open-storage]{display:none !important}
+
+/* Task pacing and the current planner answer */
+.cadence-choice {display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:10px 0 14px}
+.cadence-choice .hint {flex-basis:100%}
+.cadence-choice select {max-width:100%}
+.quick-start label[for=kick] {font-weight:650;font-size:18px;margin-bottom:10px}
+.quick-start #kick {width:100%;min-height:92px;resize:vertical}
+.task-answer {border-left:3px solid var(--accent, #258479);padding:12px 14px;margin-bottom:12px;background:color-mix(in srgb, #258479 8%, transparent);overflow-wrap:anywhere}
+.task-answer .prose {margin-top:8px}
+.mem-nb {overflow-x:auto}

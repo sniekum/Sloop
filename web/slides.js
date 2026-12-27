@@ -13,8 +13,8 @@ function reportSlideFit(repo, v, n, slide, res) {
 const slWhen = (t) => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
 
 const slHtml = (r) => r && r.format === "html";
-const slList = (r) => slHtml(r) ? deckSlides(r.deck) : splitSlides(r.deck);
-const slPrevList = (r) => !r || !r.prev_deck ? [] : (r.prev_format === "html" ? deckSlides(r.prev_deck) : splitSlides(r.prev_deck));
+const slList = (r) => slHtml(r) ? deckSlides(r.deck, r.open_ended) : splitSlides(r.deck);
+const slPrevList = (r) => !r || !r.prev_deck ? [] : (r.prev_format === "html" ? deckSlides(r.prev_deck, r.open_ended) : splitSlides(r.prev_deck));
 
 function splitSlides(text) {   // the same rule as split_slides() in herdr_loop.py (for a Markdown deck)
   const parts = [[]]; let fence = false;
@@ -114,34 +114,7 @@ function renderStorylineHtml(slides) {
   if (sl && Array.isArray(sl.concepts)) {
     for (const c of sl.concepts) if (c && c.id) conceptLabels[c.id] = c.label || c.id;
   }
-  const secMeta = (raw) => {
-    const k = String(raw || "").split(":")[0].trim().toLowerCase();
-    const map = {
-      system: {key: "system", label: "Conceptual System", color: "teal"},
-      architecture: {key: "system", label: "Conceptual System", color: "teal"},
-      conceptual: {key: "system", label: "Conceptual System", color: "teal"},
-      implementation: {key: "implementation", label: "Implementation & Milestones", color: "sage"},
-      milestones: {key: "implementation", label: "Implementation & Milestones", color: "sage"},
-      chronological: {key: "implementation", label: "Implementation & Milestones", color: "sage"},
-      status: {key: "status", label: "System Status", color: "amber"},
-      "status-board": {key: "status", label: "System Status", color: "amber"},
-      board: {key: "status", label: "System Status", color: "amber"},
-      main: {key: "main", label: "Main Story", color: "navy"},
-      story: {key: "main", label: "Main Story", color: "navy"},
-      method: {key: "method", label: "Technical Explanations", color: "teal"},
-      technical: {key: "method", label: "Technical Explanations", color: "teal"},
-      progress: {key: "progress", label: "Progress & Experiments", color: "sage"},
-      experiments: {key: "progress", label: "Progress & Experiments", color: "sage"},
-      upcoming: {key: "upcoming", label: "Upcoming Work", color: "amber"},
-      future: {key: "upcoming", label: "Upcoming Work", color: "amber"},
-      appendix: {key: "appendix", label: "Appendix", color: "slate"},
-    };
-    if (String(raw || "").includes(":")) {
-      const lbl = String(raw).split(":").slice(1).join(":").trim();
-      return {key: k || "other", label: lbl || raw, color: (map[k] && map[k].color) || "slate"};
-    }
-    return map[k] || {key: k || "other", label: raw || "Slides", color: "slate"};
-  };
+  const secMeta = raw => parseSlideSection(raw, SL?.open_ended) || {key: "other", label: "Slides", color: "slate"};
   const items = sl
     ? (() => {
         const covered = new Set();

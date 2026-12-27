@@ -121,6 +121,10 @@ from sloop.prompts import (  # noqa: E402, F401
 from sloop.record import (  # noqa: E402, F401
     CAP_HEAD,
     MS_HEAD,
+    has_record_files,
+    edited_goal,
+    open_ended_project,
+    is_open_ended_record,
     capabilities_diff,
     capabilities_parts,
     capabilities_problem,

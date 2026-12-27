@@ -53,6 +53,7 @@ async function loadExplorer(force = false) {
     const sig = JSON.stringify(r) + running();
     if (!force && sig === xpSig) return;
     xpSig = sig; XP = r;
+    setRecordLayout(XP.open_ended);
     if (XP.on) {
       setGlossary(SEL, XP.goals || "");
       XP.findings = XP.findings || {};
@@ -104,18 +105,21 @@ function renderExplorer() {
   const nExp = (XP.experiments || []).length;
   const caps = XP.capabilities || [], liveCaps = caps.filter(c => c.status !== "dropped");
   const capsDone = liveCaps.filter(c => c.status === "done").length;
-  const showCapsNav = !SNAP || caps.length > 0;
+  const simple = XP.open_ended;
+  if (simple && xpSel === "capabilities") xpSel = "M1";
+  const showCapsNav = !simple && (!SNAP || caps.length > 0);
   const P = XP.plain, showUnlinked = nUn > 0 || xpSel === "unlinked";
   const isMs = ids.includes(xpSel);
   const showPlainBar = (P && P.busy) || isMs;
   const footBtns = SNAP ? "" : `<div class="xlist-foot">
-      <button type="button" class="tool" data-reedit>Edit record</button>
+      <button type="button" class="tool" ${simple ? "data-task-goal" : "data-reedit"}>${simple ? "Edit goal" : "Edit record"}</button>
+      ${simple ? `<button type="button" class="tool" data-split-goal>Break into milestones…</button>` : ""}
     </div>`;
   box.innerHTML = `<div class="xp"><nav class="xlist"><div class="xlist-nav">
-      <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
+      ${simple ? `<button class="xi${isMs ? " sel" : ""}" data-xsel="M1"><span class="xt">Findings &amp; claims</span></button>` : ""}
+      <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">${simple ? "Goal" : "Scientific objective"}</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
       ${showCapsNav ? `<button class="xi${xpSel === "capabilities" ? " sel" : ""}" data-xsel="capabilities"><span class="xt">Technical capabilities</span><span class="xs">${liveCaps.length ? `${liveCaps.length} ${liveCaps.length === 1 ? "piece" : "pieces"} · ${capsDone} validated` : "Optional · not outlined yet"}</span></button>` : ""}
-      <h3>Milestones</h3>${XP.milestones.map(msItem).join("")}
-      <h3>Also</h3>
+      ${simple ? "" : `<h3>Milestones</h3>${XP.milestones.map(msItem).join("")}<h3>Also</h3>`}
       <button class="xi${xpSel === "experiments" ? " sel" : ""}" data-xsel="experiments"><span class="xt">Experiments</span><span class="xs">${nExp ? nExp + " run" + (nExp === 1 ? "" : "s") : "none yet"}</span></button>
       ${showUnlinked ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Not tied to a milestone</span><span class="xs">${nUn ? nUn + " item" + (nUn === 1 ? "" : "s") : "nothing"}</span></button>` : ""}
       <button class="xi${xpSel === "decisions" ? " sel" : ""}" data-xsel="decisions"><span class="xt">Your decisions</span><span class="xs">${XP.decisions.length || "none yet"}</span></button>
@@ -258,7 +262,7 @@ function experimentsHtml() {
       <div class="poe-cols exp-poe">
         <div><span class="poe-lbl">${e.mode === "exploration" ? "Development" : "Predicted"}</span>
           ${e.hypothesis ? `<div><strong>Hypothesis:</strong> ${esc(e.hypothesis)}</div>` : ""}
-          ${e.expected ? `<div><strong>Expected:</strong> ${esc(e.expected)}</div>` : ""}
+          ${e.expected ? `<div><strong>${e.mode === "exploration" ? "Expected (informal)" : "Expected"}</strong> ${esc(e.expected)}</div>` : ""}
           ${e.mode !== "exploration" && !e.hypothesis && !e.expected ? `<div class="hint">Not pre-registered</div>` : ""}
         </div>
         <div><span class="poe-lbl">Observed</span>
@@ -304,7 +308,7 @@ function capabilitiesHtml() {
 function detailHtml() {
   if (xpSel === "goals") {
     const g = XP.goals.replace(/^\s*#\s+[^\n]*\n/, "");
-    return `<h2 class="xh">Scientific objective ${askBtn("goals", "goals")}</h2>` + (g.trim() ? `<div class="prose">${md(g, {base: "research/", soft: true})}</div>`
+    return `<h2 class="xh">${XP.open_ended ? "Goal" : "Scientific objective"} ${askBtn("goals", "goals")}</h2>` + (g.trim() ? `<div class="prose">${md(g, {base: "research/", soft: true})}</div>`
       : `<p class="hint">There's no <code>research/OBJECTIVE.md</code> yet. Add one with the scientific question, why it matters, and what success looks like.</p>`);
   }
   if (xpSel === "capabilities") return capabilitiesHtml();
@@ -315,6 +319,7 @@ function detailHtml() {
   const m = XP.milestones.find(x => x.id === xpSel);
   const ps = m.pending.map(c => `<span class="pend">waiting: ${esc(MS_STATUS[c.status] || c.status)}${c.why ? ", " + esc(c.why) : ""}</span>`).join(" ");
   let h = `<h2 class="xh"><span class="mid">${esc(m.id)}</span> ${esc(m.title)} ${pill("ms-" + (m.status || "planned"), MS_STATUS[m.status] || "No status")} ${ps}<span class="xh-acts">${askBtn("milestone", m.id)}</span></h2>`;
+  if (XP.open_ended) h = `<h2 class="xh">Findings &amp; claims ${ps}<span class="xh-acts">${askBtn("milestone", m.id)}</span></h2>`;
   if (m.depends_on) h += `<p class="ms-dep">Depends on ${msLinks(m.depends_on)}</p>`;
   if ((m.capabilities || []).length) h += `<p class="ms-dep">Capabilities: ${m.capabilities.map(c => `<button class="link" data-xsel="capabilities">${esc(c.id)}: ${esc(c.name)}</button>`).join(" · ")}</p>`;
   const P = plainOf("ms:" + m.id), stands = (P && P.stands) || m.stands;
@@ -334,7 +339,7 @@ function detailHtml() {
       const partlyTag = st === "partly" && !how ? ` <span class="ck-tag">Partly met</span>` : "";
       return `<li data-crit="${i + 1}" class="${st === "moot" ? "crit-moot" : ""}"><span class="ck ck-${esc(st)}" tabindex="0" data-tip="${esc(tip)}" data-tip-title="${esc(lbl)}" aria-label="${esc(lbl)}">${glyph}</span><div><span class="crit-n">#${i + 1}</span> ${mdInline(pc ? pc.what : d)}${partlyTag}${how ? `<div class="ckwhy">${mdInline(how)}</div>` : ""}</div></li>`;
     }).join("")}</ul>`;
-  if (m.done_when.length) h += `<h3>Done when</h3>${critList()}`;
+  if (!XP.open_ended && m.done_when.length) h += `<h3>Done when</h3>${critList()}`;
   if (m.notes.length) h += `<div class="ms-notes">${md(m.notes.join("\n"))}</div>`;
   const fs = m.findings.map(id => XP.findings[id]), fo = {in_question: 0, established: 1, emerging: 2, unsupported: 3};
   const liveF = fs.filter(f => !f.dropped).sort((a, b) => (fo[a.status] ?? 9) - (fo[b.status] ?? 9)), dropped = fs.filter(f => f.dropped);
@@ -478,6 +483,7 @@ function decisionsHtml(ds) {
     : d.kind === "capabilities_changed" ? "You edited the technical capabilities" + (d.why ? ": " + esc(d.why) : "")
     : d.kind === "milestones_changed" ? (d.proposal ? `The milestones changed (proposal ${esc(d.proposal)} approved)` : "You edited the milestones") + (d.why ? ": " + esc(d.why) : "")
     : d.kind === "goals_changed" ? "You edited the scientific objective" + (d.why ? ": " + esc(d.why) : "")
+      + (d.previous ? `<details><summary>Previous goal</summary>${md(d.previous)}</details>` : "")
     : d.kind === "proposal_rejected" ? `You rejected milestone proposal ${esc(d.proposal || "")}${d.why ? ": " + esc(d.why) : ""}`
     : esc(d.kind || "decision");
   return `<ul class="plain decisions">${ds.map(d => `<li><span class="grow">${text(d)}</span><span class="hint">${esc(when(d.t))}</span></li>`).join("")}</ul>`;

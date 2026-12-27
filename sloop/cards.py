@@ -16,7 +16,7 @@ from .prompts import NO_ASK_GUIDANCE, marker_lines, rules_dir
 from .record import placed_claims, step_mode as _step_mode
 from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
-from .slides_story import format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
+from .slides_story import TASK_FLOW, deck_rules, format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
 from .storage import disk_notice_for_agent, repo_prior_work
 from .util import Agent, clip_words, jsonl_dicts, mtime, objective_file, read_marker, read_text, section, strip_markers
 
@@ -113,6 +113,28 @@ def _recent_valid_team_steps(loop, tid: str) -> tuple:
             continue
         out.append(e)
     return out, start > 0
+
+
+def _prior_measurement(loop, tid):
+    """Supply context, leaving the scientific judgment to the reviewer."""
+    t = loop.team(tid)
+    steps, _ = _recent_valid_team_steps(loop, tid)
+    for e in reversed(steps):
+        if (e.get("workstream") != t.get("workstream") or e.get("mode") != "exploration"
+                or e.get("directive") != t.get("step_directive", t.get("directive"))):
+            break
+        if e.get("status") == "WAITING" or not e.get("exploration_progress"):
+            continue
+        if e.get("exploration_progress") != "measurement" or e.get("single_reviewed"):
+            break
+        n = e["step"]
+        report = section(read_text(loop.step_dir(tid, n) / "coder.md"), "For the team")
+        excerpt = " ".join((report or e.get("summary") or "").split())
+        if excerpt:
+            return [f"**Prior reviewed measurement (step {n})** · Compare only if the question still matches.",
+                    "> " + clip_words(excerpt, 480)]
+        break
+    return []
 
 
 def _latest_coder_handoff(loop, tid: str) -> tuple:
@@ -289,8 +311,12 @@ class CardsMixin:
         return lines
 
     def write_block(self, a: Agent, out: Path, key: str, parts: list) -> list:
+        cleanup = self.st.get("code_cleanup") or {}
+        can_hand_back = out.name == "planner.md" and (not cleanup or
+                        (cleanup.get("return_handoff") and cleanup.get("status") == "running"))
         return (["## Write", f"- `{self.R(a, out)}`" + (", with:" if parts else ".")] + [f"  - {p}" for p in parts if p]
-                + ["  Its LAST line must be exactly one of:"] + marker_lines(key, self.p.no_ask)
+                + ["  Its LAST line must be exactly one of:"] + [m for m in marker_lines(key, self.p.no_ask)
+                   if "PLAN: CHECK_IN" not in m or can_hand_back]
                 + ["", "Then stop and wait for your next task card."])
 
     def directive_label(self, tid: str) -> str:
@@ -473,7 +499,7 @@ class CardsMixin:
         )
         handoff_nudge = (
             "Context reset is approaching or a dead end occurred: include a concise `## Handoff` section in your "
-            "report (open question, decisive evidence & paths, failed approaches, next test, live job IDs)."
+            "report (open question, decisive evidence & paths, failed approaches, latest surprise or unresolved prediction, next test, live job IDs)."
             if (reset_soon or dead_end) else ""
         )
         L += ["", "## Do",
@@ -483,7 +509,7 @@ class CardsMixin:
               f"Append completed results to `{cfg.RESULTS_FILE}` with unique id, team `{tid}`, step {n}, "
               f'`"mode": "{mode}"`, commit, command, seed and key metrics. '
               + {"confirmation": "Use one row per registered trial and link the registration and manifest.",
-                 "exploration": "Use one row per experiment or sweep, link the full table and label development outputs.",
+                 "exploration": "Use one row per experiment or sweep, link the full table and label development outputs. Optional hypothesis and expected are informal.",
                  "unknown": "Preserve the launch requirements and original evidence. Do not certify held-out claims."}[mode],
               *([handoff_nudge] if handoff_nudge else []), ""]
         dn = disk_notice_for_agent(self.repo)
@@ -495,7 +521,7 @@ class CardsMixin:
             f"`## For the human`: a short incremental summary (headline + 3-5 bullets, <=120 words). {self.reminder}",
             "`## For the team`: Did · Commits · Ran · Results and evidence scope · Decisions · Next",
             "when closing a directive, approaching a context reset, or hitting a significant dead end: a brief "
-            "free-form `## Handoff` (open question, decisive evidence & paths, failed approaches, next test, live job IDs)",
+            "free-form `## Handoff` (open question, decisive evidence & paths, failed approaches, latest surprise or unresolved prediction, next test, live job IDs)",
             *self.record_part(),
             *([] if self.p.no_ask else [("rare — only for hard external blockers (missing credentials/data/permissions) or truly destructive/irreversible "
              "actions; otherwise make your best call (or escalate to the planner) and continue: `## Question for the human` "
@@ -520,6 +546,8 @@ class CardsMixin:
                       "trust the measurement or running job. Skip unrelated tests, full suites, inventories "
                       "and optional polish. Respect mandatory checks. Flag avoidable tooling drift in Notes. "
                       "Reserve OFF_TRACK for genuine drift requiring immediate replanning.", ""]
+        if light and role == "science":
+            L += _prior_measurement(self, tid)
         L += [f"## Review step {n}",
               f"- The coder's report: `{self.R(a, d / 'coder.md')}`. Review the commits and results it lists "
               f"(`git show`, `git diff`), and check its claims against `{cfg.RESULTS_FILE}` and the artifacts.",
@@ -609,7 +637,7 @@ class CardsMixin:
                    "results, and technical debt that's slowing the team."] if role == "bugs" else
                   ["Answer as the science reviewer: what has actually been learned (with evidence)? Is the workstream "
                    "on track for the milestones and the scientific objective? Any rabbit holes, unproductive loops or "
-                   "shaky results? What should the priority be now?"])
+                   "shaky results? Flag repeated unexplained tweaks and identify the most informative next test."])
             L += ["The planner owns direction and may weigh things differently; give it your evidence and your "
                   "honest read.", ""]
         L += self.orders_block()
@@ -623,6 +651,31 @@ class CardsMixin:
         cp = self.st["checkpoint"]
         L = self.header(a, f"Task card: PLANNER, checkpoint c{k:02d}", fresh)
         L[2:2] = [_PLAN_MODE, exploration.GUIDANCE, exploration.CONSTRAINTS, ""]
+        opened = self.is_open_ended()
+        if not self.st.get("code_cleanup"):
+            L += ["### When to hand back control",
+                  ("**One task at a time.** Use PLAN: CHECK_IN when you can answer the current request. "
+                   "Treat interesting follow-ups as suggestions. After the active directives finish or two full "
+                   "checkpoints, prefer CHECK_IN unless one narrow check is essential. Explain why if continuing. "
+                   f"Checkpoints since assignment started: {max(0, k - self.st.get('assignment_start', 0))}."
+                   if self.st.get("checkin") else
+                   "**Keep iterating.** Pursue authorized follow-ups within the goal and remaining budget."),
+                  "In either cadence CHECK_IN at an agreed limit or when no authorized work remains. Give the answer, "
+                  "evidence, uncertainty and a possible next action in For the human. Do not write a follow-up plan. "
+                  "Never ask a question in a handoff. A checkpoint alone is no reason to stop. Keep working for "
+                  "needed job results. Account for cost and owner of any independently continuing job."]
+            if cp.get("handoff"):
+                L += ["**New assignment after check-in.** Replan before dispatch. Attempt the task before another "
+                      "handoff unless blocked. Resume grants no new budget or permissions.",
+                      "Previous answer:", *_quote_block(cp["handoff"]["text"]),
+                      "Human direction:", *_quote_block(cp.get("request") or "Continue with the suggested next step if authorized.")]
+            if opened:
+                L.append("One open-ended goal. Workstreams default to M1. Do not close M1 or use COMPLETE without "
+                         "explicit human authorization. A finished assignment can leave M1 active.")
+        for edit in self.pending_record():
+            if edit.get("do") in ("milestones_replace", "goals_replace", "capabilities_replace"):
+                L += ["Pending human record edit for this checkpoint. Plan for the revised scope:",
+                      *_quote_block(edit.get("text", ""))]
         nxt = f"P{k + 1:03d}"
         cap = (f"You can run up to {self.max_teams()} workstreams in parallel." if self.max_teams() > 1 else
                "Parallel workstreams aren't available here (they need a git repository with at least one commit on "
@@ -632,7 +685,7 @@ class CardsMixin:
               f"Why now: {cp['reason']}.", "", "### The teams"]
         for tid in teams:
             t = self.team(tid)
-            reviews = ", ".join(f"`{self.R(a, self.cp_dir(tid, k) / f'review-{r}.md')}`" for r in cfg.REVIEW_ROLES)
+            reviews = "no new research since last review" if cp.get("planner_only") else ", ".join(f"`{self.R(a, self.cp_dir(tid, k) / f'review-{r}.md')}`" for r in cfg.REVIEW_ROLES)
             steps = _checkpoint_steps(self, a, tid, t)
             if t.get("prep_streak") and exploration.active(t, self.st.get("code_cleanup")):
                 L.append(f"- {tid} has {t['prep_streak']} preparation steps without measurement. "
@@ -720,7 +773,7 @@ class CardsMixin:
                  "GPU/RAM footprint; defaults safely to `1`). Leave approaches open for independent brainstorming. Only list "
                  "methods explicitly required by the human (`- s1: <name> — <charter>`)."]
                 if (not self.p.no_ask and cfg.SWARM_ALLOW_SUGGESTIONS and self.can_parallel()) else []), ""]
-        if k == 0 and rec and pw.get("needs_backfill"):
+        if k == 0 and rec and not opened and pw.get("needs_backfill"):
             L += ["### Backfill existing repository progress (starting checkpoint)",
                   "This folder already contains prior work. Make sure Sloop's structured views start accurate:",
                   "- Group any claims proposed by the c00 science reviewer (plus any key prior claims you add with "
@@ -744,6 +797,15 @@ class CardsMixin:
         if dn:
             L += [dn, ""]
         L += self.orders_block()
+        L += ["**Current assignment and working hypotheses**",
+              "Read the notebook, including after resets. Keep `## Current assignment` near the top with the "
+              "question, deliverable, limits, stopping point and best feasible result or key finding with evidence. "
+              "Preserve the previous answer and launch conditions when switching tasks.",
+              "Reconcile conflicting observations across teams. Keep a small plain-language `## Working hypotheses` "
+              "table when useful (usually 3–5 rows): stable ID, explanation and scope, active/favored/weakened/falsified, "
+              "evidence ID, next distinguishing test. Leave inconclusive alternatives open. A broken test cannot "
+              "falsify a hypothesis. Summarize surprises, changed decisions and retired ideas with evidence in the digest. "
+              "Separate tentative explanations from claims. Even failed attempts can yield reusable diagnostics.", ""]
         notebook = ("Progress with evidence, Decisions, Open questions; the objective, milestones, findings and claims "
                     f"are in `{cfg.RECORD_DIR}/`, so refer to them by id instead of copying them" if rec else
                     "Objective, Milestone status, Progress with evidence, Findings, Decisions, Open questions")
@@ -754,12 +816,14 @@ class CardsMixin:
               f"{notebook}; under ~200 lines, condensing older history). Preserve the reasons for the current "
               "strategy, failed alternatives, unresolved objections and evidence that would change the plan. "
               "Keep this useful to a fresh planner.",
-              f"2. Write plan **{nxt}** to `{self.R(a, self.p.plan)}` in the format in PROTOCOL.md: one "
+              f"2. Only for CONTINUE, write plan **{nxt}** to `{self.R(a, self.p.plan)}` in the format in PROTOCOL.md: one "
               "`## Workstream: <short-name>` section per team" + (", each with the `### Milestone` it advances."
-                                                                    if rec else "."),
+                                                                    if rec and not opened else "."),
               "3. Write your report (below)." + (" If a milestone's status changed, add a MILESTONE_STATUS line for it."
                                                   if rec else ""), ""]
-        if rec and self.p.no_ask:
+        if opened:
+            L.append("Track meaningful evidence and findings. Skip empty criteria and routine milestone updates.")
+        elif rec and self.p.no_ask:
             L += ["Stay within approved milestones. Note potential changes in the digest for later. "
                   "Do not submit a milestone proposal.", ""]
         elif rec:
@@ -774,7 +838,7 @@ class CardsMixin:
             f"**Key tension / Overruled concern** whenever you overruled a reviewer, and **### Looming decisions** "
             f"for forks likely coming in the next 1-2 checkpoints). {self.reminder}",
             "`## For the team`: your detailed reasoning, including reviewer trade-offs",
-            *(["`## Record`: a MILESTONE_NOTE line, and MILESTONE_CHECK lines for criteria whose progress changed, for "
+            *(["`## Record`: meaningful findings and claims, if any."] if opened else ["`## Record`: a MILESTONE_NOTE line, and MILESTONE_CHECK lines for criteria whose progress changed, for "
                "the active milestone; MILESTONE_STATUS lines for milestones whose status changed; "
                + ("CAPABILITY_APPROACH and CAPABILITY_STATUS lines whenever a capability's implemented/planned method "
                   "or validation status changed; " if self.p.capabilities.exists() else "")
@@ -796,6 +860,9 @@ class CardsMixin:
         other_desc = ", ".join(f"{o} (`{self.team(o).get('workstream')}`, {self.team(o).get('phase')}, {_assignment(self.team(o))})" for o in others)
         rec = self.record_on()
         memory = skills.planner_context(self)
+        if self.st.get("checkin"):
+            L += ["Continue only work essential to the current assignment. Leave the directive empty when it is "
+                  "answered or out of budget. A full checkpoint will handle the handoff."]
         L += skills.planner_lines(self, out.with_suffix(".skills-proposal.json"), local=True, context=memory)
         L += [
             f"Team **{tid}** " + ("needs a course correction" if t.get("prep_streak", 0) >= 3
@@ -814,7 +881,7 @@ class CardsMixin:
             "## Do",
             f"1. If team {tid} can do independent useful work right now (without conflicting with {other_desc}), write "
             f"a single `## Workstream: <short-name>` section (in PLAN.md format"
-            + (", including `### Milestone`" if rec else "") + f") to `{self.R(a, directive_out)}`.",
+            + (", defaulting to M1" if self.is_open_ended() else ", including `### Milestone`" if rec else "") + f") to `{self.R(a, directive_out)}`.",
             *([_CONTINUATION_RULE] if cfg.DEFER_ROUTINE_CHECKPOINT else []),
             *(["A checkpoint is due. If you cannot mark this directive independent, leave the directive file empty."]
               if self.st.get("deferred_checkpoint") else []),
@@ -856,7 +923,7 @@ class CardsMixin:
         ]
         if fresh:
             L += ["**Fresh context.** This is your first task, or your context was just reset.", ""]
-        story_rules = self.rules.get("slides_story") or ""
+        story_rules = deck_rules(self.rules, self.is_open_ended()).get("slides_story") or ""
         if story_rules:
             L += ["## Story & storyline rules", story_rules, ""]
         L += ["## Read"]
@@ -885,11 +952,12 @@ class CardsMixin:
              if story_needed else
              f"1. Keep `{R(sf)}` unchanged ({story_reason or 'story inputs unchanged'})."),
             f"2. Write the complete headlines-only outline to `{R(slf)}` as valid JSON (`main_point`, `pieces`, `concepts`, `slides`) "
+            + (TASK_FLOW if self.is_open_ended() else
             "following the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) starting with **Slide 1 Cover** "
             "(title summarizing the project's overarching scientific objective from `OBJECTIVE.md`, NOT implementation/results) and "
             "**Slide 2 Scientific Objectives** (`beat: \"system:objective\"`, summarizing scientific goals & proof bar without implementation/results), "
             "followed by the system overview and **2 consecutive slides per outlined technical piece** (`piece:<id>:idea` then `piece:<id>:method`), "
-            "pithy 3–9 word conceptual titles (detailed takeaways in `sub`), acyclic taught-before-used concepts, live finding/claim/result evidence, and every key finding covered.",
+            "pithy 3–9 word conceptual titles (detailed takeaways in `sub`), acyclic taught-before-used concepts, live finding/claim/result evidence, and every key finding covered."),
             "3. Change nothing else yet (don't write `deck.html`, don't touch the record or code, and don't commit).",
             "",
         ]
@@ -915,9 +983,10 @@ class CardsMixin:
             L += ["**Fresh context.** This is your first task, or your context was just reset.", ""]
         inputs = inputs_file(self.repo)
         sf, slf = story_file(self.repo), storyline_file(self.repo)
-        L += ["## Your rules", self.rules["reporter"], ""]
+        rules = deck_rules(self.rules, self.is_open_ended())
+        L += ["## Your rules", rules["reporter"], ""]
         if story_on and self.rules.get("slides_story"):
-            L += ["## Story & storyline rules", self.rules["slides_story"], ""]
+            L += ["## Story & storyline rules", rules["slides_story"], ""]
         L += ["## Writing for the human", self.rules["writing"], "", "## Read"]
         if inputs.exists():
             L.append(f"- `{R(inputs)}`: **start here.** The story contract, milestones, findings and claims in plain "
@@ -976,6 +1045,7 @@ class CardsMixin:
               f"- One HTML file: `{R(deck)}`. Write it in place. It holds only `<section class=\"slide\" "
               "data-section=\"...\" data-slide-id=\"...\">` elements, one per slide, not a whole page: no `<html>`, `<head>` or `<style>`.",
               *story_fmt,
+              TASK_FLOW if self.is_open_ended() else
               "- **Required 3-act slide categories (`data-section`):** put `data-section=\"system\"` (Act 1: Conceptual System — "
               "Slide 1 cover whose title summarizes the overarching scientific objective from `OBJECTIVE.md`, Slide 2 summarizing the "
               "project's scientific objectives without implementation details or results, full system overview, and 2 consecutive slides "
@@ -1032,6 +1102,12 @@ class CardsMixin:
         L = self.header(a, "Message from the human", fresh)
         L += ["The human wrote:", "", "> " + text.replace("\n", "\n> "), ""]
         if a.role == "planner":
+            handoff = self.st.get("waiting_checkin")
+            if handoff:
+                L += ["Paused after this answer:", *_quote_block(handoff["text"]),
+                      'For an explicit new task or go-ahead emit {"do":"resume"} alone to replan and start it. '
+                      'Answer questions or update preferences without resuming. If unclear, stay paused. '
+                      'Never claim work started before the action succeeds. Do not queue a swarm or tell an old team.']
             groups = ", ".join(x.label for x in self.agents.values() if x.team and self.team(x.team).get("active"))
             orders = [f"{o['id']} ({self.order_text(o)})" for o in self.st["orders"] if o["active"]]
             L += ["You're the human's point of contact for the whole loop. The current state of the loop is in "
@@ -1049,8 +1125,9 @@ class CardsMixin:
                   f"update the `## Human constraints` section of `{self.R(a, self.p.notebook)}` directly (pruning any "
                   "superseded ones), use `tell` if active teams need to hear it immediately, and propagate active "
                   "constraints into directives at the next checkpoint.",
-                  "4. Then stop. Don't change `PLAN.md` or project code here; if it needs a new plan, use the "
-                  "checkpoint action and handle it at the checkpoint."]
+                  ("4. Then stop. Leave PLAN.md and project code untouched. Only resume starts a new assignment."
+                   if handoff else "4. Then stop. Don't change `PLAN.md` or project code here. Use the checkpoint "
+                   "action for a new plan.")]
         else:
             L += ["This is a side conversation, not a loop task: don't commit, and don't touch your task cards or "
                   "reports. If it's a question, answer it. If it's an instruction, follow it from your next task on.",

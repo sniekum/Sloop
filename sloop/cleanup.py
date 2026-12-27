@@ -164,6 +164,10 @@ def planner_lines(cl: dict, now: dict, base: dict, rules: str) -> list:
 
 def planner_end_lines(cl: dict, now: dict) -> list:
     """The planner's task card at the checkpoint that ends the cleanup."""
+    if cl.get("return_handoff"):
+        return ["### Return to the prior check-in", "The cleanup ended. Report the outcome and remaining work, "
+                "update the notebook and end with PLAN: CHECK_IN. The previous answer stays active. "
+                "Do not assign new research or write PLAN.md.", cl.get("reports", ""), ""]
     if cl.get("mode") == "refactor":
         return ["### The code cleanup has ended",
                 f"The integrated result passed correctness and architecture review. See `{cl['reports']}`. "
