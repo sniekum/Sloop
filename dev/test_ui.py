@@ -467,7 +467,10 @@ def memory_wording_checks(pg, prior, out):
     expected = ["lesson/W1", "lesson/W2", "lesson/S1", "lesson/S2"]
     title = pg.locator("#memory-bank .mem-card-title").first
     title.wait_for()
-    check(lesson_order() == expected, "Plain groups mistakes before methods and preserves order within each group")
+    check(pg.inner_text("#memory-bank .mem-sec-head h3") == "Mistakes and Skills"
+          and pg.locator("#memory-bank .mem-kind").all_inner_texts() == ["Mistake", "Mistake", "Skill", "Skill"],
+          "Memory uses the Mistakes and Skills heading and singular labels")
+    check(lesson_order() == expected, "Plain groups mistakes before skills and preserves order within each group")
     check("0 of 4 lessons" in pg.inner_text("#mem-words-note")
           and "Read exact lesson" not in pg.inner_text("#memory-bank")
           and all(lesson[k] in pg.inner_text("#memory-bank") for k in ("action", "trigger", "reason", "exception")),
@@ -523,7 +526,7 @@ def history_invitation_checks(pg, app, out):
     pg.wait_for_selector("#mem-history", state="hidden", timeout=15000)
     learned = prior / ".herdr-loop" / "skills" / "learned.json"
     check(json.loads(learned.read_text())["drafts"] and pg.input_value("#memory-mode") == "auto"
-          and "No approved lessons" in pg.inner_text("#memory-bank") and not pg.locator("#learn-drafts").count(),
+          and "No mistakes or skills yet." in pg.inner_text("#memory-bank") and not pg.locator("#learn-drafts").count(),
           "After import, suggestions are saved for the planner and only approved lessons appear in Memory")
     call_log = app.tmp / "f" / "memory-calls.jsonl"
     calls = [json.loads(line) for line in call_log.read_text().splitlines()]
@@ -625,7 +628,7 @@ def history_invitation_checks(pg, app, out):
         return stable && warning !== strategy && [a,b].every(el =>
             ![sheet, "rgba(0, 0, 0, 0)"].includes(tint(el)) && parseFloat(getComputedStyle(el).borderTopWidth) > 0)
             && b.getBoundingClientRect().top - a.getBoundingClientRect().bottom >= 8
-            && a.innerText.includes("Mistake to avoid") && b.innerText.includes("Method to reuse");
+            && a.querySelector(".mem-kind").innerText === "Mistake" && b.querySelector(".mem-kind").innerText === "Skill";
     }""")
     check(separated and not pg.is_visible(".mem-card .mem-source ul") and "When to skip it" in pg.inner_text("#memory-bank"),
           "Lesson colors follow their labels in either order, with contrasting gaps and borders")

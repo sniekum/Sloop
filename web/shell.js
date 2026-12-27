@@ -427,7 +427,7 @@ function formatMemorySource(src) {
 function memoryCardHtml(item, opts = {}) {
   const key = "lesson/" + item.id;
   const text = (memoryPlain && opts.words?.items[key]) || item;
-  const kind = item.type === "warning" ? "Mistake to avoid" : "Method to reuse";
+  const kind = item.type === "warning" ? "Mistake" : "Skill";
   const state = opts.suspended ? "Paused. Coders won’t receive this lesson."
     : opts.missingEvidence ? "The supporting evidence is missing. Coders won’t receive this lesson." : "";
   const source = (s) => {
@@ -600,9 +600,9 @@ async function loadMemory(refresh = false) {
     missingEvidence: !data.suspended.includes(e.id) && !data.eligible.includes(e.id),
   }));
   $("#memory-bank").innerHTML = `<section class="mem-panel">
-    <div class="mem-sec-head"><h3>Lessons the planner approved</h3><span class="hint">${allEntries.length ? `${activeCount} available · ${allEntries.length} of 12 saved` : "Up to 12 per project"}</span></div>
+    <div class="mem-sec-head"><h3>Mistakes and Skills</h3><span class="hint">${allEntries.length ? `${activeCount} available · ${allEntries.length} of 12 saved` : "Up to 12 per project"}</span></div>
     ${allEntries.length ? `<p class="mem-explainer">${data.mode === "off" || data.mode === "inspect" ? "Sharing with coders is off." : "Coders only receive lessons that fit their new assignment."}</p>` : ""}
-    <div class="mem-cards">${cards.join("") || '<p class="hint">No approved lessons yet. At each full checkpoint the planner checks which ideas have enough evidence to keep.</p>'}</div>`
+    <div class="mem-cards">${cards.join("") || '<p class="hint">No mistakes or skills yet. At each full checkpoint the planner checks which ideas have enough evidence to keep.</p>'}</div>`
     + (data.offers.length ? '<details class="mem-sub"><summary>Recent assignments (' + data.offers.length + ')</summary><p class="hint">These are the lessons each coder saw, followed by the team’s report and the reviewers’ feedback.</p>'
       + data.offers.map(o => `<p><strong>${esc(teamName(o.team))} · Step ${esc(o.step)}</strong> · ${esc(o.offered.join(", ") || "No advice")} <span class="hint">${esc(o.version)}</span></p>
         <p>${esc(o.summary || "No reviewed summary available.")}</p><p class="hint">${esc(Object.entries(o.verdicts || {}).map(([r, v]) => r + " " + v).join(" · "))}</p>
