@@ -262,6 +262,16 @@ A read-only chat, opened with **Advisor** at the right of the tabs, for understa
 
 Each research team starts in **exploration**. Reuse authorized development data, sanity-check the measurement before sweeping, and log the full trial table behind one development result. Both reviewers check each step, including background launches. A useful negative can finish a directive. Pre-registration is optional for routine probes. Project instructions in `.herdr-loop/NOTES.md` and existing data restrictions still apply.
 
+**Start with a measurement.** The planner gives each team one question and asks for the cheapest real test in the first step when feasible. One preparation step is normal. Keep the registry, trial table and short step report current. Save optional documentation and inventory updates for a checkpoint. The planner checks old notebook constraints against their sources and distinguishes `[always]` from `[confirmation-only]`. Unclassified constraints, explicit instructions and mandatory project checks stay binding.
+
+Both reviewers check the change and the evidence needed to trust it. They skip unrelated suites and optional improvements. Sloop caps higher review effort at medium for exploratory steps where supported, using low if that is the only lighter Antigravity variant. Pinned agents retain their settings. Checkpoint and confirmation reviews use the configured effort. Changing effort can start a fresh reviewer session.
+
+**When preparation keeps repeating**, the science reviewer distinguishes measurements, real experiment launches, preparation and external blockers. A useful negative counts as a measurement. A rehearsal still counts as preparation even if it logs metrics. The Feed shows the classification. Command Center shows measurements and average elapsed review time over up to ten recent exploration steps, counting the two parallel reviews once.
+
+- After one preparation step the next card reminds the team to run a real test. After two, the cards and Command Center warn about the delay.
+- At three, the planner revisits the assignment locally when possible, otherwise at a checkpoint. For a genuine blocker or new component the planner can justify extra preparation with a `PREP_EXCEPTION:` line giving the reason and next measurement.
+- At four, Sloop requires a full checkpoint even with an exception. Existing review objections and scheduled checkpoints can still trigger one earlier. Measurements and real launches clear the count. External blockers and unclassified steps leave it unchanged. Confirmation, cleanup and job objection follow-ups are excluded.
+
 Ask the planner for **confirmation** when a candidate is ready for a formal test. In that workstream of `PLAN.md` it writes
 
 ```markdown
@@ -274,6 +284,24 @@ A new directive without a mode defaults to exploration. Jobs retain their launch
 The project record can support a claim scoped to development. Held-out criteria require confirmation evidence. An optional `[confirmation]` prefix on a milestone title or a “Done when” criterion adds a minimum closure check for one independently supported claim backed by a confirmation result. Reviewers still check each criterion separately. Legacy results without a known mode do not qualify for this check.
 
 After upgrading, stop and resume an existing controller to load the new assignment logic. Interrupted steps retain their original cards.
+
+### Protecting files and data
+
+To opt in, put literal project-relative paths in `.herdr-loop/guards.json` before starting a run. Either list can be omitted.
+
+```json
+{
+  "frozen_paths": ["protocol/baseline.json"],
+  "sealed_paths": ["data/audit"]
+}
+```
+
+- **Frozen paths** must be tracked in Git. Sloop checks for pending changes before dispatching a coder and compares the checkout with the starting commit after the turn. It also checks before merging team branches or promoting a swarm result. If a check fails, inspect the changes and restore the protected version before resuming. Sloop never undoes edits automatically.
+- **Sealed paths** must stay out of Git. Sloop skips the entire shared parent (here `data`) when linking folders into new team or swarm checkouts. An existing isolated team checkout containing the protected path needs attention before its next coder step. Sloop leaves existing links and permissions alone.
+
+These checks catch accidental changes and sharing. They cannot detect every read, transient edit or access through another program or machine. Keep genuinely sealed data under a separate evaluator's control, outside the agents' reach.
+
+**Experiment spending.** Set a budget in the standing instructions and use an independently enforced limit where available. Sloop sees agent launches and reports. A script on another machine can spend money without sending Sloop any usage events. A hard shared limit would require all workers to use a controlled service that holds the credentials, reserves an upper bound before each call, refuses calls when cost or remaining funds are unknown and reconciles actual charges. A local log or a billing alert alone cannot enforce that limit.
 
 ### Search and terms
 
@@ -366,7 +394,7 @@ The Project Brief, the plain words, the reviews of slides and charts, DataViz an
 - **Context and resets.** Compaction condenses a conversation. A hard reset clears it before the next task. Settings specifies when each role becomes due for a reset. A value of 0 disables that scheduled reset. Manual resets, rollback and recovery from repeated unusable reports still apply.
   - Coders and reviewers normally wait for the directive to be accepted or the workstream to change. They can keep working on requested fixes through a routine checkpoint, up to twice their turn threshold. If coder compaction is disabled, unavailable or failing, the coder resets at the ordinary threshold. A milestone switch or a strong drift signal can reset a team earlier. Fresh reviewers get the previous review to check outstanding fixes.
   - The planner keeps strategic decisions in `NOTEBOOK.md`. By default, Sloop requests compaction every 8 full checkpoints where supported. After 16, the planner resets when the project moves entirely to new milestones, or at 32 even if work continues. A local replan does not advance these counts.
-- **Everything written for you** (step summaries, questions, replies) leads with a one-sentence headline and a few plain bullets on what changed: no run names, file paths or strings of numbers, and every technical term is explained or tied to a running example. Experiments follow **Predict → Observe → Explain**: the expected result is written down first. These rules are in `rules/writing.md`.
+- **Everything written for you** (step summaries, questions, replies) leads with a one-sentence headline and a few plain bullets on what changed: no run names, file paths or strings of numbers, and every technical term is explained or tied to a running example. Confirmation follows **Predict → Observe → Explain**, with predictions saved before observation. Routine exploration can start with a probe. These rules are in `rules/writing.md`.
 
 ### Parallel teams and git
 

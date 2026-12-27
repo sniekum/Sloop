@@ -10,7 +10,7 @@ import threading
 import time
 import traceback
 
-from . import config as cfg
+from . import config as cfg, exploration
 from .feed import checkpoint_list_view, question_for_display
 from .slides_story import story_problems, write_story
 from .storage import storage_alerts_fast
@@ -337,7 +337,8 @@ class ControlMixin:
 
     # ── status & telemetry ──
     def health_summary(self) -> dict:
-        steps = [e for e in jsonl_dicts(self.p.feed, 300) if e.get("kind") == "step"]
+        recent = jsonl_dicts(self.p.feed, 300)
+        steps = [e for e in recent if e.get("kind") == "step"]
         total = len(steps)
         single = sum(1 for e in steps if e.get("single_reviewed") or any(
             v in ("SKIPPED", "MISSING", "UNAVAILABLE") for v in (e.get("verdicts") or {}).values()))
@@ -359,6 +360,10 @@ class ControlMixin:
                    if isinstance(dc, dict) else None)
         return {
             "steps_total": total,
+            "exploration": exploration.summary(recent, self.st.get("run_id")),
+            "preparing": {tid: self.team(tid)["prep_streak"] for tid in self.active_teams()
+                          if self.team(tid).get("prep_streak", 0) >= 2 and
+                          exploration.active(self.team(tid), self.st.get("code_cleanup"))},
             "dual_reviewed": dual,
             "single_reviewed": single,
             "dual_rate": round(100 * dual / total) if total else 100,

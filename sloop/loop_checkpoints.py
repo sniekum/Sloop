@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from . import skills
+from . import guards, skills
 from .cleanup import (
     SIZES as CLEANUP_SIZES,
     cited_files,
@@ -173,6 +173,18 @@ class CheckpointsMixin:
                 self.save()
 
     def merge_teams(self, cp: dict) -> None:
+        # Guard errors must stop the checkpoint before any branch is merged or its work accepted.
+        rules = guards.load(self.repo)
+        if rules:
+            for tid in self.st["teams"]:
+                t, wd = self.team(tid), self.team_dir(tid)
+                if not t.get("active") and not (wd / ".git").exists():
+                    continue
+                guards.check(self.repo, wd, rules, t.get("phase_head") if wd == self.repo else None)
+                if wd != self.repo:
+                    # A fallback clone may not know the main checkout's latest commits.
+                    fetch_team_branch(self.repo, wd, t["branch"])
+                    guards.check_branch(self.repo, t["branch"], rules, merging=True)
         notes = []
         if not self.can_parallel():
             cp["merge_notes"] = notes
@@ -185,7 +197,8 @@ class CheckpointsMixin:
             t, wd = self.team(tid), self.team_dir(tid)
             ws = t.get("workstream") or "?"
             try:
-                fetch_team_branch(self.repo, wd, t["branch"])
+                if not rules:
+                    fetch_team_branch(self.repo, wd, t["branch"])
                 if git_ok(self.repo, "merge-base", "--is-ancestor", t["branch"], "HEAD"):
                     n = self.sync_clone(tid)
                     if n:
@@ -499,6 +512,8 @@ class CheckpointsMixin:
                 (self.loop_dir(tid) / "DIRECTIVE.md").write_text(text)
                 (self.p.directives / f"{label}-{tid}.md").write_text(text)
             with self.lock:
+                if changed or t.get("prep_streak", 0) >= 4:
+                    t.update(prep_streak=0, prep_reason="")
                 t.update(active=True, workstream=slug, title=name, steps_since_cp=0, cp_steps=[], cp_modes={},
                          directive_held_back=False, rot_flag=False, directive_completed=False,
                          local_replans_since_cp=0, health=new_health(), error=None)
@@ -697,6 +712,7 @@ class CheckpointsMixin:
                 for key in ("step_mode", "step_directive", "launch_step", "replan_after_wait"):
                     t.pop(key, None)
                 t.update(mode="exploration", wait=None, wait_result=None, wait_review_wake=None,
+                         prep_streak=0, prep_reason="", review_wake_step=False, phase_head=None,
                          cp_steps=[], cp_modes={}, integrate=[], local_replans_since_cp=0,
                          handoff_floor=max(int(t.get("handoff_floor") or 0), int(t.get("last_step") or 0)))
             save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("by") == "human"]})

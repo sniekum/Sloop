@@ -8,7 +8,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from . import config as cfg
+from . import config as cfg, guards
 
 _COMMIT_CACHE: dict = {}
 _COMMIT_LOCK = threading.Lock()
@@ -108,11 +108,14 @@ def shared_entries(repo: Path, patterns=None) -> list:
         children = sorted(repo.iterdir(), key=lambda x: x.name)
     except OSError:
         return []
+    rules = guards.load(repo)
     for child in children:
         name = child.name
         if name in (".git", cfg.LOOP) or name in seen:
             continue
         if not any(fnmatch.fnmatchcase(name, pat) for pat in pats):
+            continue
+        if not guards.share_allowed(repo, child, rules):
             continue
         if is_git(repo) and git_ok(repo, "ls-files", "--error-unmatch", name):
             continue
@@ -138,6 +141,10 @@ def link_shared(repo: Path, wd: Path, patterns=None) -> list:
 def setup_team_checkout(repo: Path, wd: Path, base_branch: str, team_branch: str, patterns=None) -> tuple:
     """Create a team checkout at `wd` (preferring `git worktree`, falling back to `git clone` if needed).
     Returns (mode: 'worktree'|'clone', linked_entries: list)."""
+    rules = guards.load(repo)
+    if rules.get("sealed_paths"):
+        guards.check(repo, repo, rules)
+        guards.check_branch(repo, base_branch, rules)
     wd.parent.mkdir(parents=True, exist_ok=True)
     mode = "worktree"
     try:

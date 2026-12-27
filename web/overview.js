@@ -203,7 +203,19 @@ function renderHealth(s, extraDiskAlerts = null) {
   const bar = $("#health-bar"); if (!bar) return;
   const h = s && s.health;
   const items = [];
+  const progress = $("#exploration-progress"), stats = h && h.exploration;
+  if (progress) {
+    progress.hidden = !stats;
+    if (stats) {
+      progress.textContent = `Exploration · ${stats.measurement} of the last ${plural(stats.total, "step")} tested a question`
+        + (stats.reviews == null ? "" : ` · ${Math.round(stats.reviews / 6) / 10} min per review round`);
+      progress.title = `${stats.measurement} measurements, ${stats.launch} launches, ${stats.preparation} preparation, ${stats.blocked} blocked, ${stats.unclassified} unclassified. Review time counts parallel reviews once.`;
+    }
+  }
   if (h) {
+    for (const [tid, count] of Object.entries(h.preparing || {})) {
+      items.push(`<span class="hpill warn" title="The team has been asked to prioritize a real test. No action needed.">${esc(teamName(tid))} · ${esc(count)} preparation steps without a measurement</span>`);
+    }
     if (h.single_reviewed > 0) {
       items.push(`<span class="hpill bad" title="Steps that proceeded without both bug and science reviewers signing off">${h.single_reviewed} single-reviewed step${h.single_reviewed === 1 ? "" : "s"} (${h.dual_reviewed}/${h.steps_total} dual-reviewed)</span>`);
     }

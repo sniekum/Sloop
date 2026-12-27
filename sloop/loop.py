@@ -22,7 +22,7 @@ from collections import deque
 from pathlib import Path
 
 from . import config as cfg
-from . import skills
+from . import exploration, guards, skills
 from .briefing import generate_briefing, is_briefing_busy, read_live_briefing_settings
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings, rewrite_request_plain
 from .cards import CardsMixin, review_objection_keys
@@ -414,9 +414,22 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
     def role_args(self, role: str) -> list:
         return list(self.role_spec(role).get("args") or [])
 
+    def _task_spec(self, a: Agent) -> dict:
+        spec = self.role_spec(a.role)
+        if a.role in cfg.REVIEW_ROLES and a.team:
+            t = self.team(a.team)
+            if (t.get("phase") == "review" and t.get("step")
+                    and exploration.active(t, self.st.get("code_cleanup"))):
+                return dict(spec, args=exploration.review_args(spec["kind"], spec.get("args") or []))
+        return spec
+
     def start_agent(self, a: Agent, pane: str) -> None:
         ast = self.st["agents"].get(a.id, {})
-        args = list(ast["args"]) if ast.get("args") is not None else self.role_args(a.role)
+        args = list(ast["args"]) if ast.get("args") is not None else list(self._task_spec(a).get("args") or [])
+        if a.kind == "agy":
+            # A replacement process can have its own trust prompt inside the previous one's debounce window.
+            with self.trust_lock:
+                self.trust_answered.pop(a.id, None)
         extra = cfg.unattended_args(a.kind)  # e.g. no update prompt; not part of started_args (settings_changed)
         launch = args + (extra if extra and extra[-1] not in args else [])
         network = None
@@ -461,7 +474,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             return ""
         if ast.get("args") is not None:  # flags pinned for this agent, not taken from Settings
             return ""
-        spec = self.role_spec(a.role)
+        spec = self._task_spec(a)
         if not spec.get("installed"):
             return ""
         if spec["kind"] != a.kind:
@@ -940,6 +953,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             if why:
                 self.ev(f"{a.label}: {why}; restarting it before {label}")
                 self.respawn_agent(a)
+                self.settle(a)  # The new process may have a startup prompt of its own.
             ast = self.st["agents"][a.id]
             # Clear stale compaction failure state if the provider changed.
             if ast.get("compact_kind") and ast.get("compact_kind") != a.kind:
@@ -1063,7 +1077,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             self.ev(f"{a.label}: {label}" + (" [headless]" if headless else ""))
             try:
                 if headless:
-                    hspec = self.role_spec(a.role)
+                    hspec = self._task_spec(a)
                     hkind = hspec.get("kind") or a.kind
                     if hkind != a.kind:
                         a.kind = hkind
@@ -1385,7 +1399,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                       f"{marker_options(key, no_ask=True)}")
             sent = time.time()
             if cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES:
-                spec = self.role_spec(a.role)
+                spec = self._task_spec(a)
                 with a.lock:
                     a.set("deciding without questions")
                     try:
@@ -1525,6 +1539,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         if self.check_disk_guard():
             return
         t, a = self.team(tid), self.agent_of(tid, "coder")
+        rules = t.get("step_guards") if t.get("step") else None
+        if rules is None:
+            rules = guards.load(self.repo)
+        guards.check(self.repo, self.team_dir(tid), rules, t.get("phase_head") if t.get("step") else None)
         with self.lock:
             assigned = bool(t.get("step"))
             if not assigned:
@@ -1539,6 +1557,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 self.st["next_step"] += 1
                 t["phase_started"] = time.time()
                 t["phase_head"] = git_head(self.team_dir(tid))
+                t["step_guards"] = rules
                 t["results_mark"] = len(read_text(self.team_dir(tid) / cfg.RESULTS_FILE).splitlines())
                 dc = self.st.get("deferred_checkpoint")
                 if isinstance(dc, dict) and dc.get("stalled"):
@@ -1622,6 +1641,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                             f"({prev_wait['kind']} {prev_wait['target']}) after review wake; reviewers asked to verify termination")
         if w and w.get("step") == n:
             w.update(mode=t.get("step_mode", "unknown"), directive=t.get("step_directive", t.get("directive")))
+        guards.check(self.repo, self.team_dir(tid), rules, t.get("phase_head"))
         self.ev(f"{tid} step {n}: coder -> {v} {det}".rstrip())
         self.collect_results(tid)
         self.scan_record(a, out, {"team": tid, "step": n})
@@ -1635,6 +1655,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 if not (was_wait_wake and same):
                     h["no_commit_streak"] = h["no_commit_streak"] + 1 if same else 0
             self.set_team_phase(tid, "review", coder_status=v, wait=w, wait_review_wake=None,
+                                review_wake_step=was_wait_wake,
                                 wait_dropped=dropped_wait)
         if prev_head and new_head and new_head != prev_head:
             big = large_commit_files(wd, prev_head, new_head)
@@ -1775,7 +1796,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             return bool(self.st.get("deferred_checkpoint"))
 
     def local_replan_team(self, tid: str) -> bool:
-        """Give a finished team its next directive locally while another team is on a long wait/turn.
+        """Replan a completed or stalled assignment locally while a peer is on a long wait/turn.
         Returns True if a new directive was assigned, False to fall back to a global checkpoint."""
         a = self.agents["planner"]
         with self.lock:
@@ -1830,6 +1851,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             self.loop_dir(tid).mkdir(parents=True, exist_ok=True)
             (self.loop_dir(tid) / "DIRECTIVE.md").write_text(text)
             (self.p.directives / f"{label}-{tid}.md").write_text(text)
+            if slug_changed:
+                t.update(prep_streak=0, prep_reason="")
             t.update(workstream=slug, title=name, mode=mode, directive=label, new_directive=True, directive_held_back=False,
                      rot_flag=False, directive_completed=False, milestone=new_ms,
                      steps_since_cp=0, health=new_health(), error=None, wait_review_wake=None,
@@ -1844,7 +1867,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     ast["fresh"] = True
                     ast["compact"] = False
             else:
-                # A successful local replan follows an accepted directive.
+                # Each local replan starts a new directive, including course corrections.
                 for role in cfg.REVIEW_ROLES:
                     rast = self.st["agents"][f"{tid}.{role}"]
                     if _reviewer_reset_due(rast, boundary=True):
@@ -1876,6 +1899,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         return new_roles, sorted(seen.union(*current.values()))
 
     def phase_review(self, tid: str) -> None:
+        began = time.monotonic()
         t = self.team(tid)
         n = t["step"]
         d = self.step_dir(tid, n)
@@ -1903,6 +1927,13 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         if directive_held_back:
             self.ev(f"{tid} step {n}: DIRECTIVE_DONE held back (reviewers requested CHANGES); coder continues")
         row = self.step_feed(tid, n, verdicts, directive_held_back=directive_held_back)
+        progress = ""
+        if (exploration.active(t, self.st.get("code_cleanup")) and not t.get("review_wake_step")):
+            progress = exploration.classify(
+                read_text(d / "review-science.md") if verdicts.get("science") in ("OK", "CHANGES", "OFF_TRACK") else "",
+                bool(t.get("wait") and t.get("coder_status") == "WAITING"))
+            if isinstance(row, dict):
+                row.update(exploration_progress=progress, review_seconds=round(time.monotonic() - began, 1))
         wait_obj = t.get("wait") if isinstance(t.get("wait"), dict) else None
         wake_mode = ""  # "", "completed", or "early"
         if t.get("coder_status") == "WAITING" and wait_obj and objections:
@@ -1914,6 +1945,13 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 wake_mode = "early"
         with self.lock:
             h = t["health"]
+            intervention = 0
+            if progress:
+                intervention = exploration.record(t, progress, read_text(self.loop_dir(tid) / "DIRECTIVE.md"))
+                if isinstance(row, dict):
+                    row["prep_streak"] = t.get("prep_streak", 0)
+                if progress == "preparation" and t["prep_streak"] >= 2:
+                    self.ev(f"{tid}: {t['prep_streak']} preparation steps without a scientific measurement")
             h["both_changes_streak"] = h["both_changes_streak"] + 1 if all(
                 v == "CHANGES" for v in verdicts.values()) else 0
             cstreak = h.setdefault("changes_streak", {})
@@ -1949,6 +1987,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             if t.get("replan_after_wait") and not t.get("wait"):
                 t.pop("replan_after_wait")
                 reasons.append(f"team {tid} has reviewed the deferred job result")
+            local_check = (intervention == 3 and not reasons and not scheduled and not cl
+                           and not t.get("integrate") and not wait_obj and not t.get("wait_dropped")
+                           and all(v == "OK" for v in verdicts.values()))
+            if intervention:
+                reasons.append(f"{intervention} preparation steps without a scientific measurement")
             # Health and cleanup take precedence over both routine triggers, even when they coincide.
             # Keep a pending merge visible to peers from card creation through both reviews.
             routine = not reasons and not cl and not t.get("integrate")
@@ -1983,6 +2026,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.fire_event("step_done")
         if reasons:
             reason = f"team {tid}: " + "; ".join(reasons)
+            if (local_check and cfg.TEAM_LOCAL_REPLAN and _under_replan_cap(t)
+                    and not self._global_deferral_blocked() and self._other_team_long_busy(tid)
+                    and not self.st.get("paused") and not self.stop_req.is_set()
+                    and self.local_replan_team(tid)):
+                return
             if routine and len(self.active_teams()) > 1:
                 self._routine_checkpoint(tid, reason, scheduled, directive_accepted)
             else:

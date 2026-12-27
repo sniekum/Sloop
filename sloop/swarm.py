@@ -11,7 +11,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import config as cfg
+from . import config as cfg, guards
 from .briefing import _kill_group, run_readonly_turn
 from .gitops import (
     dirty,
@@ -1684,6 +1684,7 @@ class SwarmMixin:
             return git_head(wd) or ""
         if wd != self.repo and not is_worktree(wd):
             git(wd, "fetch", "--quiet", str(self.repo), f"+refs/heads/{branch}:refs/heads/{branch}")
+        guards.check_branch(wd, branch, guards.load(self.repo), merging=True)
         # Check if branch has any commits ahead of team HEAD
         if git_ok(wd, "merge-base", "--is-ancestor", branch, "HEAD"):
             return git_head(wd) or ""

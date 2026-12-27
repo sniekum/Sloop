@@ -111,7 +111,7 @@ def archive_previous(p: Paths) -> list:
             pass
         dest = p.archive / f"run-{old}"
         dest.mkdir(exist_ok=True)
-        keep = {"NOTES.md", "no-ask", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "slides", "storage.json", "storage-config.json",
+        keep = {"NOTES.md", "no-ask", "guards.json", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "slides", "storage.json", "storage-config.json",
                 "glossary.json", p.results.name if p.results.parent == p.root else ""}
         for f in list(p.root.iterdir()):
             if f.name not in keep:

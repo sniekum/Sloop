@@ -650,6 +650,8 @@ if m:
     if rule == "CRASH_ONCE" and n > 1:
         S.setdefault("crash_active", {})[name] = False
         store(S)
+    if key == "VERDICT" and role == "science" and "PROGRESS: MEASUREMENT" in card:
+        body += "PROGRESS: MEASUREMENT\n"
     if rule == "MALFORMED":
         write(outrel, body + "no marker\n")
     elif rule.startswith("OPTIONS_Q:"):

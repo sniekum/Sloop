@@ -206,7 +206,8 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 
 ## Both reviewers
 - Review independently: don't read the other reviewer's review of the same step. Don't edit code or commit.
-- Sections: **MUST FIX** (blocking) · **SHOULD FIX** · **Notes** · optionally **Suggested next**. MUST FIX is for correctness and validity problems, not for scope, ambition or taste.
+- In exploration, limit step review to the diff and targeted verification of the result or launch. No optional assignments, unrelated suites or broad audits. Write **MUST FIX** for blockers and up to three lines of notes. The science reviewer classifies progress as directed on the card. An operational test alone is preparation.
+- In confirmation, use **MUST FIX** (blocking) · **SHOULD FIX** · **Notes** · optionally **Suggested next**. MUST FIX is for correctness and validity problems.
 - Add a `## For the human` section only if something in your review changes the big picture for the human.
 - Marker: `VERDICT: OK | CHANGES | OFF_TRACK{ask_option}`. OK = no MUST FIX; CHANGES = at least one MUST FIX; OFF_TRACK = the work is drifting from the directive or the objective, or going in circles (this calls an early checkpoint).
 
@@ -223,7 +224,7 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 {r.get('swarm', '')}
 {record}
 ## PLAN.md format
-Each workstream may include `### Mode`, followed by `exploration` (the default when omitted) or `confirmation`. Repeat confirmation explicitly on each new assignment that requires it. The same format applies to local replans. Sloop includes the resolved mode in DIRECTIVE.md.
+Each workstream may include `### Mode`, followed by `exploration` (the default when omitted) or `confirmation`. Repeat confirmation explicitly on each new assignment that requires it. The same format applies to local replans. In exploration, aim for one question and an immediate measurement. Only when extra preparation is essential, include a standalone `PREP_EXCEPTION: <reason and next measurement>` line under Guidance. Sloop includes the resolved mode in DIRECTIVE.md.
 ```
 # Plan P###
 ## Workstream: <short-name>

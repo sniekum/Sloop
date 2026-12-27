@@ -2430,6 +2430,14 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     hb_txt = pg.locator("#health-bar").inner_text() if pg.locator("#health-bar").is_visible() else ""
     check("Dual-reviewed" not in hb_txt and "First-pass OK" not in hb_txt,
           f"Run Health stays quiet about routine stats ({hb_txt!r})")
+    trend = pg.evaluate("""() => {
+        renderHealth({health:{preparing:{t1:2}, exploration:{measurement:4, launch:1, preparation:2,
+            blocked:1, unclassified:0, total:8, reviews:90}}});
+        return [document.querySelector('#exploration-progress').textContent,
+                document.querySelector('#health-bar').textContent];
+    }""")
+    check("4 of the last 8 steps" in trend[0] and "1.5 min" in trend[0]
+          and "2 preparation steps" in trend[1], "Command Center separates exploration progress and stall warnings")
     hb_clean = pg.evaluate("() => { renderHealth({health: {steps_total: 10, dual_reviewed: 10, single_reviewed: 0, checkpoint_waiters: [], long_turns: []}}); return document.querySelector('#health-bar').hidden; }")
     hb_warn = pg.evaluate("() => { renderHealth({health: {steps_total: 10, dual_reviewed: 9, single_reviewed: 1, checkpoint_waiters: [], long_turns: []}}); const b = document.querySelector('#health-bar'); return !b.hidden && b.innerText.includes('1 single-reviewed'); }")
     pg.evaluate("() => { if (ST && ST.state) renderHealth(ST.state); }")

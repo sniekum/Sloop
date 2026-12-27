@@ -104,13 +104,15 @@ function entryHtml(e) {
   switch (e.kind) {
     case "step": {
       const st = STEP_STATUS[e.status] || "";
+      const progress = ({measurement: "Measured", preparation: "Preparation", launch: "Experiment launched",
+        blocked: "Blocked", unclassified: "Unclassified"})[e.exploration_progress];
       const v = Object.entries(e.verdicts || {}).filter(([, x]) => x && x !== "OK").map(([r, x]) => {
         const [w, c] = VERDICT[x] || [String(x).toLowerCase(), ""]; return `<span class="vpill ${c}">${esc(nice[r] || r)}: ${esc(w)}</span>`; }).join("");
       const single = e.single_reviewed || Object.values(e.verdicts || {}).some(x => ["SKIPPED", "MISSING", "UNAVAILABLE"].includes(x));
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
       return `<article class="fe step${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-step-key="${esc(e.team)}:${esc(e.step)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Step ${esc(e.step)}</strong>
-          <span class="ws" title="${esc(e.workstream || "")}">${esc(e.plain || e.workstream || "")}</span>${e.mode ? `<span class="hint">${esc(e.mode)}</span>` : ""}${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${single ? `<span class="spill bad">Single-reviewed</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
+          <span class="ws" title="${esc(e.workstream || "")}">${esc(e.plain || e.workstream || "")}</span>${e.mode ? `<span class="hint">${esc(e.mode)}${progress ? " · " + esc(progress) : ""}</span>` : ""}${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${single ? `<span class="spill bad">Single-reviewed</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
         ${longProse(key, e.summary)}
         ${Object.entries(e.objections || {}).filter(([, items]) => items.length).map(([role, items]) =>
             det(key + role, (nice[role] || role) + " review", '<ul class="flist">' + items.map(s => '<li>' + esc(s) + '</li>').join("") + '</ul>')).join("")}

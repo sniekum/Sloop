@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from . import skills
+from . import exploration, guards, skills
 from .history import must_fix_items as _must_fix_items
 from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
@@ -51,7 +51,11 @@ def _mode_banner(t):
     mode = _step_mode(t)
     if mode == "unknown":
         return "**Research mode: legacy step.** Preserve its original instructions and evidence scope."
-    return f"**Research mode: {mode}** · Follow project restrictions and `NOTES.md`."
+    banner = f"**Research mode: {mode}** · Follow project restrictions and `NOTES.md`."
+    if mode == "exploration":
+        banner += (" Keep all safety limits and required controls. Leave confirmation-only checklists, "
+                   "replication runs and broad inventories for confirmation.")
+    return banner
 
 
 def _mode_rules(loop, role, mode):
@@ -87,7 +91,7 @@ def _extract_must_fix(review_md: str, limit: int = 2) -> list:
 
 def review_objection_keys(role: str, report: str, detail: str = "") -> set:
     """Track individual objections across reordered lists and rewrites of the human summary."""
-    items = _must_fix_items(report) or [detail or section(report, "For the team") or strip_markers(report)]
+    items = _must_fix_items(report) or [detail or strip_markers(section(report, "For the team") or report)]
     return {role + ":" + hashlib.sha256(" ".join(item.split()).casefold().encode()).hexdigest()
             for item in items}
 
@@ -227,12 +231,13 @@ class CardsMixin:
         'machine specs and job footprint).',
     ]
 
-    def header(self, a: Agent, title: str, fresh: bool) -> list:
+    def header(self, a: Agent, title: str, fresh: bool, *, brief_review=False) -> list:
         ld = (a.cwd / cfg.LOOP) if a.role in ("explorer", "synthesizer") else self.loop_dir(a.team)
         lines = [f"# {title}", "",
                  f"_Task card from herdr_loop.py, {time.strftime('%Y-%m-%d %H:%M')}. You are the "
                  f"**{cfg.ROLE_TITLE[a.role]}**" + (f" of team {a.team}" if a.team else "") + " in an automated "
                  "research loop._", ""]
+        lines += guards.notice(guards.load(self.repo))
         if self.p.no_ask:
             lines += [NO_ASK_GUIDANCE, ""]
         notes_path = ld / "NOTES.md"
@@ -247,7 +252,7 @@ class CardsMixin:
                       "Before anything else, read:",
                       f"- `{self.R(a, ld / 'PROTOCOL.md')}`: how the loop works and your role"]
             rd = a.cwd / cfg.RECORD_DIR
-            read_list = [
+            read_list = [] if brief_review else [
                 (objective_file(rd), "the project's scientific objective"),
                 (rd / cfg.CAPABILITIES_FILE, "the technical capabilities (stable ideas + evolving approaches)"),
                 (rd / "MILESTONES.md", "the milestones and their status"),
@@ -371,6 +376,8 @@ class CardsMixin:
         ld = self.loop_dir(tid)
         L = self.header(a, f"Task card: CODER (team {tid}), step {n}", fresh)
         L[2:2] = [_mode_banner(t), ""]
+        if exploration.active(t, self.st.get("code_cleanup")):
+            L[3:3] = exploration.notice(t)
         if self.st.get("deferred_checkpoint") and t.get("independent_continuation"):
             L += ["A checkpoint is due. Continue only within the independent scope of this assignment. "
                   "Stop and report any new dependency before using shared resources or making shared writes.", ""]
@@ -508,8 +515,15 @@ class CardsMixin:
     def review_card(self, tid: str, role: str, n: int, fresh: bool) -> str:
         a, t = self.agent_of(tid, role), self.team(tid)
         ld, d = self.loop_dir(tid), self.step_dir(tid, n)
-        L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), step {n}", fresh)
+        light = exploration.active(t, self.st.get("code_cleanup"))
+        L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), step {n}", fresh, brief_review=light)
         L[2:2] = [_mode_banner(t), ""]
+        if light:
+            L[3:3] = [*exploration.notice(t),
+                      "**Quick independent review.** Verify the step diff and only the evidence needed to "
+                      "trust the measurement or running job. Skip unrelated tests, full suites, inventories "
+                      "and optional polish. Respect mandatory checks. Flag avoidable tooling drift in Notes. "
+                      "Reserve OFF_TRACK for genuine drift requiring immediate replanning.", ""]
         L += [f"## Review step {n}",
               f"- The coder's report: `{self.R(a, d / 'coder.md')}`. Review the commits and results it lists "
               f"(`git show`, `git diff`), and check its claims against `{cfg.RESULTS_FILE}` and the artifacts.",
@@ -524,7 +538,7 @@ class CardsMixin:
                 if t.get("coder_status") == "DIRECTIVE_DONE" else []),
               *(["- **The coder launched a background job (`STATUS: WAITING`).** Check whether the launch or setup "
                  "has a flaw that compromises the running job right now (use **MUST FIX** + `VERDICT: CHANGES` if the "
-                 "coder should investigate promptly; use **SHOULD FIX** for issues that can wait until results return). "
+                 "coder should investigate promptly). Defer nonblocking follow-ups. "
                  "Write one blocking issue per bullet and keep its wording stable if unchanged. "
                  "Cancellation requires separate ownership and state verification."]
                 if t.get("coder_status") == "WAITING" else []),
@@ -547,7 +561,9 @@ class CardsMixin:
         L += self.orders_block()
         L += skills.candidate_prompt(self.p)
         L += self.write_block(a, d / f"review-{role}.md", "VERDICT", [
-            "MUST FIX (blocking correctness and validity only) · SHOULD FIX (non-blocking polish) · Notes · optionally Suggested next",
+            ("MUST FIX (blocking correctness and validity only) and at most three lines of Notes. No optional work."
+             if light else "MUST FIX (blocking correctness and validity only) · SHOULD FIX · Notes · optionally Suggested next"),
+            *([exploration.CLASSIFY] if light and role == "science" else []),
             f"`## For the human` only if something here changes the big picture for the human. {self.reminder}",
             *self.record_part()])
         return "\n".join(L) + "\n"
@@ -610,7 +626,7 @@ class CardsMixin:
         a = self.agents["planner"]
         cp = self.st["checkpoint"]
         L = self.header(a, f"Task card: PLANNER, checkpoint c{k:02d}", fresh)
-        L[2:2] = [_PLAN_MODE, ""]
+        L[2:2] = [_PLAN_MODE, exploration.GUIDANCE, exploration.CONSTRAINTS, ""]
         nxt = f"P{k + 1:03d}"
         cap = (f"You can run up to {self.max_teams()} workstreams in parallel." if self.max_teams() > 1 else
                "Parallel workstreams aren't available here (they need a git repository with at least one commit on "
@@ -622,6 +638,9 @@ class CardsMixin:
             t = self.team(tid)
             reviews = ", ".join(f"`{self.R(a, self.cp_dir(tid, k) / f'review-{r}.md')}`" for r in cfg.REVIEW_ROLES)
             steps = _checkpoint_steps(self, a, tid, t)
+            if t.get("prep_streak") and exploration.active(t, self.st.get("code_cleanup")):
+                L.append(f"- {tid} has {t['prep_streak']} preparation steps without measurement. "
+                         f"Reason given: {t.get('prep_reason') or 'none'}. Choose a real probe or change approach.")
             h = t["health"]
             mal = ", ".join(f"{r} {c}" for r, c in h["malformed_since_cp"].items() if c) or "none"
             chg = ", ".join(f"{r} {c}" for r, c in (h.get("changes_streak") or {}).items() if c) or "none"
@@ -640,7 +659,7 @@ class CardsMixin:
         pw = repo_prior_work(self.repo) if k == 0 else {}
         if k == 0 and pw.get("agent_docs"):
             L.append("- Existing repo conventions: " + ", ".join(f"`{f}`" for f in pw["agent_docs"])
-                     + " (carry key repo rules into NOTEBOOK.md)")
+                     + " (preserve binding rules in NOTEBOOK.md and mark confirmation-only procedures separately)")
         rec = self.record_on()
         if rec:
             L += self.record_lines(a) + [f"- The human's decisions so far: `{self.R(a, self.p.decisions)}`"
@@ -771,13 +790,18 @@ class CardsMixin:
         """Fast single-team replan card when `tid` finished its directive while another team is mid-long-turn."""
         a, t = self.agents["planner"], self.team(tid)
         L = self.header(a, f"Task card: PLANNER, local next directive for team {tid}", fresh)
-        L[2:2] = [f"**Team {tid} current {_assignment(t)}**", _PLAN_MODE, ""]
+        L[2:2] = [f"**Team {tid} current {_assignment(t)}**", _PLAN_MODE, exploration.GUIDANCE,
+                  "Apply [always] and unclassified constraints in either mode. Apply [confirmation-only] "
+                  "procedures only in confirmation. Preserve explicit human requirements.",
+                  *(exploration.notice(t) if exploration.active(t) else []), ""]
         others = [o for o in self.active_teams() if o != tid]
         other_desc = ", ".join(f"{o} (`{self.team(o).get('workstream')}`, {self.team(o).get('phase')}, {_assignment(self.team(o))})" for o in others)
         rec = self.record_on()
         L += skills.planner_lines(self, out.with_suffix(".skills-proposal.json"), local=True)
         L += [
-            f"Team **{tid}** just finished its directive (`{self.directive_label(tid)}`, step {t.get('last_step')}), "
+            f"Team **{tid}** " + ("needs a course correction" if t.get("prep_streak", 0) >= 3
+                                   else "just finished its directive") +
+            f" (`{self.directive_label(tid)}`, step {t.get('last_step')}), "
             f"while {other_desc} is still running a long job or long turn. To keep team {tid} productive without "
             "blocking on a global merge checkpoint, assign team {tid} its next independent directive now — OR request "
             "a full checkpoint if it genuinely needs the other team's commits merged first.",

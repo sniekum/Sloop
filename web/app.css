@@ -319,6 +319,7 @@ button.link:hover{text-decoration:underline}
 /* Inline queued messages on team / planner cards */
 .team-queued{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 #planner-queued:not(:empty){margin:-6px 0 10px}
+#exploration-progress{margin-top:10px;padding-top:8px;border-top:1px solid var(--rule)}
 .qchip-tell{display:inline-flex;align-items:center;gap:6px;padding:3px 6px 3px 9px;border-radius:6px;background:var(--paper);border:1px solid var(--rule);font-size:12.5px;color:var(--ink)}
 .qchip-tell .qt-lbl{font-weight:600;color:var(--work)}
 
