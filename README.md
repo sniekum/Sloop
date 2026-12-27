@@ -311,7 +311,7 @@ These checks catch accidental changes and sharing. They cannot detect every read
 
 ### Project memory
 
-Open **Memory** to see lessons, your standing instructions and the planner’s notebook. Amber cards are labeled **Mistake** and green cards are labeled **Skill**. Each lesson starts with what to do and explains when to try it, why it matters and when to skip it. Open **Sources and scope** to see which work the lesson applies to and where the evidence came from.
+Open **Memory** to see lessons, your standing instructions and the planner’s notebook. Amber cards are labeled **Mistake to avoid** and green cards are labeled **Method to reuse**. Each lesson starts with what to do and explains when to try it, why it matters and when to skip it. Open **Sources and scope** to see which work the lesson applies to and where the evidence came from.
 
 **Plain** explains each standing instruction under a short heading. The planner’s notebook tells you where things stand, what the team decided and what comes next. Open **Read exact instructions** or **Read full notebook** to check the source. Agents keep using the original instructions and lessons.
 
@@ -334,7 +334,7 @@ Project memory shows the active batch and elapsed time. After 15 minutes on one 
 
 You can switch tabs or keep researching. **Cancel review** or quitting the app interrupts the review. In **Memory**, click **Resume review** to continue with the same model and effort. Sloop reuses completed batches whose inputs still match. **Dismiss** hides the reminder and keeps the saved work. To resume later or change models, use **Settings → Memory → Reanalyze project history**.
 
-Once the review finishes, its controls disappear. The planner considers up to 12 suggestions at the next full research checkpoint. It can revise, combine, approve or discard them. **Mistakes and Skills** shows the lessons the planner has approved, including those learned from new work. Open **Sources and scope** on any lesson to check its evidence. Only approved lessons with supporting evidence can reach coders.
+Once the review finishes, its controls disappear. The planner considers up to 12 suggestions at the next full research checkpoint. It can revise, combine, approve or discard them. The **Skill Bank** section shows the lessons the planner has approved, including those learned from new work. Open **Sources and scope** on any lesson to check its evidence. Only approved lessons with supporting evidence can reach coders.
 
 Use **Suspend** to prevent future use of an individual lesson. **Recent assignments** shows what was offered, the reviewed summary and any objections. An offer does not prove a method was used or that it helped. **Revision history** explains changes. Disabling delivery cannot retract context an agent has already seen.
 
