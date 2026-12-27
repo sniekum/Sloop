@@ -367,6 +367,67 @@ class ResearchModeTests(unittest.TestCase):
             self.assertNotIn("High autonomy (act on your recommendation)", loop.planner_card(1, False))
             self.assertNotIn("rare — only for hard external blockers", loop.coder_card("t1", 1, False))
 
+    def test_durable_hypothesis_ledger_and_selective_injection(self):
+        import json
+        loop, p = self.loop, self.p
+        p.record.mkdir(exist_ok=True)
+        p.milestones.write_text("# Milestones\n\n## M1: Core\n- Status: active\n\n## M2: Later\n- Status: planned\n")
+        self.team.update(workstream="ws1", milestone="M1")
+        planner = loop.agents["planner"]
+        report = (
+            "## For the human\nOpened competing explanations.\n\n## Record\n"
+            "HYPOTHESIS_SET: H1: M1: Spectral norm regularization fixes drift; Next test: Compare rank vs baseline\n"
+            "HYPOTHESIS_SET: H2: M1: Drift comes from batch-norm statistics\n"
+            "HYPOTHESIS_SET: H3: M2: Unrelated M2 idea\n"
+            "HYPOTHESIS_SET: H4: M1: Heavy search tree helps\n"
+            "```record\n"
+            + json.dumps([
+                {"do": "HYPOTHESIS_STATUS", "id": "H1", "status": "favored",
+                 "prediction": "Spectral norm reduces drift < 0.05",
+                 "observation": "Drift dropped to 0.03 while BN stayed at 0.14",
+                 "interpretation": "Discriminating run separates H1 from H2",
+                 "evidence_ids": ["exp-disc-1"]},
+                {"do": "HYPOTHESIS_STATUS", "id": "H2", "status": "falsified",
+                 "prediction": "Frozen BN removes drift", "observation": "Drift unchanged at 0.14",
+                 "interpretation": "Contradicted by valid controlled ablation",
+                 "evidence_ids": ["exp-disc-1"]},
+                {"do": "HYPOTHESIS_STATUS", "id": "H3", "status": "inconclusive",
+                 "interpretation": "Out-of-scope M2 run was noisy", "evidence_ids": []},
+                {"do": "HYPOTHESIS_STATUS", "id": "H4", "status": "abandoned",
+                 "interpretation": "Exceeded 4h compute budget without finishing", "evidence_ids": []},
+            ]) + "\n```\nPLAN: CONTINUE\n"
+        )
+        out = p.cp(1) / "planner.md"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(report)
+        loop.scan_record(planner, out, {"checkpoint": 1})
+        loop.apply_record(1)
+        # Many-to-many results.jsonl link
+        p.results.write_text(json.dumps({
+            "id": "exp-disc-1", "team": "t1", "step": 2, "mode": "exploration",
+            "hypothesis_ids": ["H1", "H2"], "metrics": {"drift": 0.03},
+        }) + "\n")
+        # Hypotheses survive notebook condensation & planner reset
+        p.notebook.write_text("# Notebook\nCondensed summary without old hypotheses.\n")
+        hyps = {h["id"]: h for h in H.hypotheses_view(loop.repo)}
+        self.assertEqual(hyps["H1"]["status"], "favored")
+        self.assertEqual(hyps["H2"]["status"], "falsified")
+        self.assertEqual(hyps["H3"]["status"], "inconclusive")
+        self.assertEqual(hyps["H4"]["status"], "abandoned")
+        self.assertEqual([e["id"] for e in hyps["H1"]["experiments"]], ["exp-disc-1"])
+        self.assertEqual([e["id"] for e in hyps["H2"]["experiments"]], ["exp-disc-1"])
+        self.assertEqual(hyps["H2"]["latest_transition"]["observation"], "Drift unchanged at 0.14")
+        # Selective injection: active H1 + in-scope ruled-out H2/H4 appear; out-of-scope closed H3 is excluded
+        self.checkpoint(2)
+        pcard = loop.planner_card(2, True)
+        self.assertIn("H1", pcard)
+        self.assertIn("H2", pcard)
+        self.assertIn("H4", pcard)
+        self.assertNotIn("H3", pcard)
+        # Searchable via public search_project
+        hits = H.search_project(loop.repo, "Spectral norm")["hits"]
+        self.assertTrue(any(h["kind"] == "hypothesis" and h["target"] == "hyp:H1" for h in hits), hits)
+
 
 if __name__ == "__main__":
     unittest.main()

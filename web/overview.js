@@ -531,6 +531,7 @@ function renderDash(s) {
       ${swarmBlock}<ul class="agents">${agents}</ul>${tQueued}${notes}</div>`;
   }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;
   renderCheckpoints(s);
+  renderHypothesesSummary(s);
   renderInstructions(s);
   firstLoad = false;
 }
@@ -550,6 +551,18 @@ function cpWhen(t) {
   const d = new Date(t * 1000), now = new Date();
   if (d.toDateString() === now.toDateString()) return clock(t);
   return d.toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
+}
+function renderHypothesesSummary(s) {
+  const sec = $("#hyp-sec"); if (!sec) return;
+  const h = s && s.record && s.record.hypotheses;
+  if (!h || !h.total) { sec.hidden = true; return; }
+  sec.hidden = false;
+  const closed = (h.counts?.falsified || 0) + (h.counts?.inconclusive || 0) + (h.counts?.abandoned || 0);
+  const meta = [`${(h.active || []).length} active`, closed ? `${closed} closed` : ""].filter(Boolean).join(" · ");
+  const items = (h.active || []).map(x => `<li><button type="button" class="link" data-xhyp="${esc(x.id)}"><code>${esc(x.id)}</code></button> <span class="pill hyp-${esc(x.status)}">${esc(x.status)}</span> <span class="hyp-mini-stmt">${esc(x.statement)}</span></li>`).join("");
+  const html = `<div class="sec-head"><strong>Working hypotheses</strong><span class="hint">${esc(meta)}</span><button type="button" class="quiet" data-xhyp="" style="margin-left:auto">Open ledger</button></div>`
+    + (items ? `<ul class="hyp-mini-list">${items}</ul>` : `<p class="hint">All ${h.total} hypotheses are closed — open the ledger to review dead ends.</p>`);
+  if (setHtml(sec, html)) markTerms(sec);
 }
 function renderCheckpoints(s) {
   const box = $("#cps"), cnt = $("#cps-count"), outer = $("#cps-box");

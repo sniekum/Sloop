@@ -459,11 +459,23 @@ function memoryCardHtml(item, opts = {}) {
     : /^M\d+$/.test(item.scope) ? "Milestone " + item.scope : "Workstream “" + item.scope + "”";
   const acts = `<button class="quiet" type="button" data-skill="${esc(item.id)}" data-op="${opts.suspended ? "restore" : "suspend"}">${opts.suspended ? "Restore" : "Suspend"}</button>`
     + `<button class="quiet" type="button" data-steer-lesson="${esc(item.id)}">Ask planner…</button>`;
+  const st = opts.stats || null;
+  const statBits = [];
+  if (st) {
+    if (st.offered) statBits.push(`Offered ${st.offered}×`);
+    for (const [k, lbl] of [["helped", "helped"], ["applied", "applied"], ["declined", "declined"], ["challenged", "challenged"], ["inconclusive", "inconclusive"]]) {
+      if (st[k]) statBits.push(`${st[k]} ${lbl}`);
+    }
+  }
+  const statLine = statBits.length ? `<div class="mem-stats" title="Mechanical offer count plus planner-assessed usefulness">${esc(statBits.join(" · "))}</div>` : "";
+  const assessNotes = (st?.recent || []).length
+    ? `<p><strong>Recent assessments</strong></p><ul>${st.recent.map(a => `<li><code>${esc(a.status)}</code> (${esc(formatMemorySource(a.source))})${a.note ? ` — ${esc(a.note)}` : ""}</li>`).join("")}</ul>` : "";
   return `<article class="mem-card" data-lesson="${esc(key)}" data-kind="${esc(item.type)}">
     <div class="mem-label"><div class="mem-kind">${kind}</div><span>${context.filter(Boolean).join(" · ")}</span></div>
     ${state ? `<p class="mem-state">${state}</p>` : ""}
     ${opts.stale ? '<p class="mem-state">The helper changed or is unavailable. Its usage hint is withheld.</p>' : ""}
     <div class="mem-card-title">${esc(text.action)}</div>
+    ${statLine}
     <dl class="mem-kv">
       <dt>When to use it</dt><dd>${esc(text.trigger)}</dd>
       <dt>Why it matters</dt><dd>${esc(text.reason)}</dd>
@@ -480,6 +492,7 @@ function memoryCardHtml(item, opts = {}) {
         ${item.id ? `<p><strong>Lesson ID</strong> <code>${esc(item.id)}</code></p>` : ""}
         <p><strong>Supporting evidence</strong></p><ul>${(item.sources || []).map(source).join("")}</ul>
         ${item.comparison ? `<p><strong>Comparison result or commit</strong> <code>${esc(item.comparison)}</code></p>` : ""}
+        ${assessNotes}
       </details>
       <div class="mem-acts">${acts}</div>
     </div>
@@ -504,6 +517,7 @@ function memoryGroups(data, allEntries) {
     group.push(memoryCardHtml(e, {
       words: data.words, suspended: data.suspended.includes(e.id), missingEvidence: !available.has(e.id),
       stale: data.stale_tools?.includes(e.id), broken: data.broken_deps?.[e.id], dependents: counts.get(e.id),
+      stats: data.skill_stats?.[e.id],
     }));
   }
   const stack = cards => `<div class="mem-cards">${cards.join("")}</div>`;
@@ -788,7 +802,8 @@ $("#search-res")?.addEventListener("click", async (e) => {
   if (tab === "explorer") {
     if (target.startsWith("claim:")) return openClaim(target.slice(6));
     if (target.startsWith("exp:")) return openExperiment(target.slice(4));
-    if (target === "decisions" || target === "capabilities") { xpSel = target; store.set("xp:" + SEL, xpSel); setView("explorer"); return; }
+    if (target.startsWith("hyp:")) return openHypothesis(target.slice(4));
+    if (target === "decisions" || target === "capabilities" || target === "hypotheses") { xpSel = target; store.set("xp:" + SEL, xpSel); setView("explorer"); return; }
     if (target) return openMilestone(target);
     return setView("explorer");
   }
@@ -841,6 +856,7 @@ const SETTING_META = {
   MAX_TEAMS: ["Max parallel teams", "1–8 workstreams running in parallel worktrees"],
   AUTONOMY_MODE: ["Autonomy & check-in frequency", "High autonomy acts on best judgment and checks in only on major strategic turns, re-scoping, or hard blockers"],
   SWARM_ALLOW_SUGGESTIONS: ["Planner may suggest swarms", "Let the planner propose a swarm via Requests when stuck or at a fork (never auto-launches without your approval)"],
+  SWARM_ALLOW_EARLY_BRANCHING: ["Allow early hypothesis-branching swarms", "Opt-in: allow the planner to propose bounded 2–3 way swarms early to test competing hypotheses (still requires your approval)"],
   SWARM_MAX_EXPLORERS: ["Max explorers per swarm", "2–6 isolated parallel explorers exploring distinct approaches inside a team"],
   SWARM_MAX_ROUNDS: ["Max swarm rounds", "1–4 exploration rounds before forced convergence on a winner or clean stop"],
   SWARM_EXPLORER_MODELS: ["Explorer models", "Round-robin across your installed frontier CLIs (recommended) or use Coder on every explorer"],
@@ -948,7 +964,7 @@ async function openSettings() {
   const pfNote = !pf.ok && pf.message
     ? `<span class="err" style="display:block;font-size:12.5px;margin-top:4px">${esc(pf.message)}</span>`
     : (pf.fallback_note ? `<span class="hint" style="margin-top:2px">${esc(pf.fallback_note)}</span>` : "");
-  const SWARM_KEYS = ["SWARM_ALLOW_SUGGESTIONS", "SWARM_MAX_EXPLORERS", "SWARM_MAX_ROUNDS", "SWARM_EXPLORER_MODELS"];
+  const SWARM_KEYS = ["SWARM_ALLOW_SUGGESTIONS", "SWARM_ALLOW_EARLY_BRANCHING", "SWARM_MAX_EXPLORERS", "SWARM_MAX_ROUNDS", "SWARM_EXPLORER_MODELS"];
   const SWARM_SET = new Set(SWARM_KEYS);
   const renderRow = ([k, v]) => {
     const [lbl, help] = SETTING_META[k] || [k, ""];

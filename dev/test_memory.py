@@ -1316,6 +1316,141 @@ class SkillTests(unittest.TestCase):
         self.assertTrue(exps["cand-B"]["best_feasible"])
         self.assertFalse(exps["cand-B-fix"]["best_feasible"])
 
+    def test_unconfounded_skill_assessments_and_facts_enrichment(self):
+        self.mode("auto")
+        self.apply(1, [self.warning], ids=["W1"])
+        loop = self.loop
+        # Offer W1 on a hard step that still gets CHANGES — must NOT auto-suspend or penalize W1!
+        t = loop.team("t1")
+        t.update(step=4)
+        c_card = loop.coder_card("t1", 4, fresh=False)
+        self.assertIn("Verify nuisance", c_card)
+        skills.card_written(loop, loop.agent_of("t1", "coder"))
+        ev4 = event(4, run=loop.st["run_id"], finalized=True, verdict="CHANGES",
+                    objections={"science": ["nuisance still unbalanced on subgroup"]}, results=["r4"])
+        ev4["exploration_progress"] = "measurement"
+        with self.p.feed.open("a") as f:
+            f.write(json.dumps(ev4) + "\n")
+        self.p.results.write_text(json.dumps({
+            "id": "r4", "hypothesis": "balanced nuisance", "expected": "gap < 0.02",
+            "metrics": {"gap": 0.04}, "notes": "caught residual leak early",
+        }) + "\n")
+        # _facts() shares trial extractor (hypothesis/expected/notes) + offered_skills + exploration_progress
+        facts = list(skills._facts(self.p, skills.evidence(self.p)))
+        f4 = next(x for x in facts if x["source"].endswith("/t1/4"))
+        self.assertEqual(f4["offered_skills"], ["W1"])
+        self.assertEqual(f4["exploration_progress"], "measurement")
+        self.assertIn("balanced nuisance", f4["results"])
+        self.assertIn("caught residual leak early", f4["results"])
+        # Planner records private assessment without modifying the skill bank or penalizing W1
+        loop.st["checkpoint"] = {"id": 2, "reason": "scheduled", "plan_value": "CONTINUE"}
+        self.p.cp(2).mkdir(parents=True, exist_ok=True)
+        self.p.plan.write_text("## Workstream: ws1\n### Milestone\nM1\n### Objective\nTest.\n")
+        save_json(self.p.cp(2) / "skills-proposal.json", {
+            "base_version": loop.st["skill_version"], "changes": [], "nominations": {"ws1": ["W1"]},
+            "assessments": [{"source": f"{loop.st['run_id']}/t1/4", "skill_id": "W1",
+                             "status": "helped", "note": "Warning caught a real subgroup leak on a hard step"}],
+        })
+        loop.cp_apply(2)
+        v = skills.view(self.p.repo)
+        self.assertNotIn("W1", v["suspended"])
+        self.assertIn("W1", v["eligible"])
+        self.assertEqual(v["skill_stats"]["W1"]["offered"], 1)
+        self.assertEqual(v["skill_stats"]["W1"]["helped"], 1)
+        # Private assessments never leak to reviewers, coders, or agent recall search
+        from sloop import record as rec_mod
+        self.assertNotIn("caught a real subgroup leak", loop.review_card("t1", "science", 5, False))
+        self.assertNotIn("caught a real subgroup leak", loop.coder_card("t1", 5, False))
+        self.assertEqual(rec_mod.search_project(self.p.repo, "subgroup leak")["hits"], [])
+
+    def test_swarm_learning_boundaries_and_early_branching(self):
+        from sloop import record as rec_mod
+        self.mode("auto")
+        self.apply(1, [dict(self.warning, audience="planner")], ids=[])
+        loop = self.loop
+        run = loop.st["run_id"]
+        # Emit: (1) unreviewed raw dev swarm win, (2) NO_WINNER swarm with bug disqualification, (3) reviewed PROMOTE swarm
+        sw_unrev = {
+            "kind": "swarm", "run": run, "swarm_id": "sw001", "team": "t1", "workstream": "ws1", "milestone": "M1",
+            "goal": "Compare spectral vs ridge", "round": 1, "decision": "PROMOTE", "winner": "s1",
+            "reviewed": False, "finalized": True, "results": ["sw-r1-s1"],
+            "candidates": [{"slot": "s1", "approach": "Spectral", "status": "ready", "metrics": "acc=0.9", "chosen": True}],
+            "summary": "Unreviewed dev win",
+        }
+        sw_nowin = {
+            "kind": "swarm", "run": run, "swarm_id": "sw002", "team": "t1", "workstream": "ws1", "milestone": "M1",
+            "goal": "Test leaky augmentation", "round": 1, "decision": "NO_WINNER", "winner": None,
+            "reviewed": True, "disqualified": ["s1"], "finalized": True, "results": ["sw-r2-s1"],
+            "candidates": [{"slot": "s1", "approach": "Leaky mixup", "status": "ready",
+                            "bug_note": "DISQUALIFIED — leaked test labels into scaling", "science_note": "invalid"}],
+            "summary": "All candidates disqualified for leakage",
+        }
+        sw_rev = {
+            "kind": "swarm", "run": run, "swarm_id": "sw003", "team": "t1", "workstream": "ws1", "milestone": "M1",
+            "goal": "Compare calibration methods", "round": 1, "decision": "PROMOTE", "winner": "s2",
+            "reviewed": True, "finalized": True, "results": ["sw-r3-s2"], "promoted_commit": "abc1234",
+            "candidates": [{"slot": "s2", "approach": "Platt scaling", "status": "ready",
+                            "bug_note": "VALID — clean", "science_note": "#1 — lower ECE", "chosen": True}],
+            "summary": "Platt scaling won comparative dual review",
+        }
+        with self.p.feed.open("a") as f:
+            for e in (sw_unrev, sw_nowin, sw_rev):
+                f.write(json.dumps(e) + "\n")
+        self.p.results.write_text(
+            json.dumps({"id": "sw-r1-s1", "swarm": "sw001", "metrics": {"acc": 0.9}}) + "\n"
+            + json.dumps({"id": "sw-r2-s1", "swarm": "sw002", "metrics": {"acc": 0.99}}) + "\n"
+            + json.dumps({"id": "sw-r3-s2", "swarm": "sw003", "metrics": {"ece": 0.02}}) + "\n"
+        )
+        # Indexed in history.published(), skills.evidence(), learning._cases(), and search_project()
+        pub_swarms = [e for e in history.published(self.p) if e["kind"] == "swarm"]
+        self.assertEqual({e["swarm_id"] for e in pub_swarms}, {"sw001", "sw002", "sw003"})
+        ev = skills.evidence(self.p)
+        self.assertIn(f"{run}/t1/sw002-r1", ev)
+        cases = list(learning._cases(ev, learning._results(self.p, ev)))
+        self.assertTrue(any(c.get("kind") == "swarm" and c.get("swarm_id") == "sw002" for c in cases))
+        hits = rec_mod.search_project(self.p.repo, "Platt scaling")["hits"]
+        self.assertTrue(any(h["kind"] == "swarm" for h in hits), hits)
+        hits_res = rec_mod.search_project(self.p.repo, "sw-r3-s2")["hits"]
+        self.assertTrue(any(h["kind"] == "experiment" and h["id"] == "sw-r3-s2" for h in hits_res), hits_res)
+        # Raw unreviewed dev swarm win CANNOT publish as a strategy
+        bad_strat = dict(self.strategy, id="S2", sources=[f"{run}/t1/sw001-r1"], comparison="sw-r1-s1")
+        self.assertFalse(skills._valid(bad_strat, ev))
+        # Dual-reviewed swarm win WITH explicit comparison CAN publish as workstream strategy (not project strategy!)
+        good_strat = dict(self.strategy, id="S3", sources=[f"{run}/t1/sw003-r1"], comparison="sw-r3-s2")
+        self.assertTrue(skills._valid(good_strat, ev))
+        proj_strat = dict(good_strat, id="S4", scope="project", scope_kind="project")
+        self.assertFalse(skills._valid(proj_strat, ev))
+        # NO_WINNER with explicit bug disqualification CAN validly seed a warning
+        sw_warn = dict(self.warning, id="W2", sources=[f"{run}/t1/sw002-r1"])
+        self.assertTrue(skills._valid(sw_warn, ev))
+        # Planner receives planner_guidance in swarm_charter_card & swarm_decide_card; blind explorer stays isolated
+        t = loop.team("t1")
+        sw = {
+            "id": "sw004", "goal": "Test branching", "round": 1, "max_rounds": 2, "max_explorers": 2,
+            "contract_file": ".herdr-loop/SWARM.md", "compare_file": ".herdr-loop/compare.md",
+            "explorers": {"s1": {"agent_id": "t1.coder", "branch": "sw-s1", "approach": "Method A", "charter": "Try A"}},
+            "reviews": {},
+        }
+        t["swarm"] = sw
+        ideas = self.p.root / "ideas.md"
+        ideas.write_text("P1: A\n")
+        charter = loop.swarm_charter_card("t1", sw, ideas, self.p.root / "ch.md", False)
+        decide = loop.swarm_decide_card("t1", sw, self.p.root / "dec.md", self.p.root / "next.md", False)
+        explorer = loop.swarm_explorer_card("t1", sw, "s1", self.p.root / "exp.md", False)
+        self.assertIn("Private planning guidance", charter)
+        self.assertIn("Verify nuisance", charter)
+        self.assertIn("Private planning guidance", decide)
+        self.assertNotIn("Private planning guidance", explorer)
+        self.assertNotIn("Verify nuisance", explorer)
+        t["swarm"] = None
+        # Early hypothesis branching setting is opt-in (False default)
+        self.assertFalse(cfg.SWARM_ALLOW_EARLY_BRANCHING)
+        loop.st["checkpoint"] = {"id": 3, "reason": "scheduled"}
+        with patch.object(loop, "can_parallel", return_value=True):
+            self.assertNotIn("early hypothesis branching enabled", loop.planner_card(3, False))
+            with patch.object(cfg, "SWARM_ALLOW_EARLY_BRANCHING", True):
+                self.assertIn("early hypothesis branching enabled", loop.planner_card(3, False))
+
 
 if __name__ == "__main__":
     unittest.main()

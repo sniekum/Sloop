@@ -66,35 +66,28 @@ def _regular(p, path):
 
 def _results(p, rows):
     """Match only unambiguous, reviewed IDs. A correction can come from a different batch."""
-    linked = {key for e in rows.values() for key in e.get("results") or []}
-    results, corrected = {}, {}
-    if _regular(p, p.results):
-        for r in jsonl_dicts(p.results):
-            key = r.get("id")
-            if isinstance(key, str) and key in linked:
-                results[key] = r if key not in results else None
-    for key, r in results.items():
-        if not r:
-            continue
-        old = r.get("corrects_id") or CORRECTION_RE.sub("", key)
-        if isinstance(old, str) and old != key and old in linked:
-            corrected[old] = key
-    trials = {}
-    for key in linked:
-        r = results.get(key) or {}
-        trial = {k: clip_words(r[k] if isinstance(r[k], str) else _json(r[k]), 260)
-                 for k in ("hypothesis", "expected", "metrics", "notes", "corrects_id", "step") if k in r}
-        if not r:
-            trial["unavailable"] = True
-        if key in corrected:
-            trial["superseded_by"] = corrected[key]
-        trials[key] = dict(trial, id=key)
-    return trials
+    return history.extract_trials(p, rows)
 
 
 def _cases(rows, trials):
     """Keep large multi-trial steps together when possible, splitting only between results."""
     for src, e in rows.items():
+        if e.get("kind") == "swarm":
+            cands = [{k: clip_words(str(c.get(k) or ""), 220)
+                      for k in ("slot", "approach", "status", "metrics", "bug_note", "science_note") if c.get(k)}
+                     for c in (e.get("candidates") or [])[:8]]
+            case = {k: e.get(k) for k in ("workstream", "milestone", "swarm_id", "round", "decision",
+                                          "winner", "reviewed", "disqualified") if e.get(k) is not None}
+            case.update(kind="swarm", source=src, goal=clip_words(e.get("goal"), 400),
+                        summary=clip_words(e.get("summary"), 2400), candidates=cands,
+                        objections={k: clip_words(" ".join(v), 2200) for k, v in (e.get("objections") or {}).items()})
+            sw_res = [trials[k] for k in (e.get("results") or []) if k in trials]
+            if not sw_res:
+                yield dict(case, results=[])
+            else:
+                for part in _groups(sw_res, max(1, _BATCH_BYTES - len(_json(case).encode()) - 20)):
+                    yield dict(case, results=part)
+            continue
         case = {k: e.get(k) for k in ("workstream", "milestone", "mode", "directive", "status", "verdicts",
                                       "coder_seconds") if e.get(k) is not None}
         fixes = {}

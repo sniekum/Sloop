@@ -414,6 +414,18 @@ def plan_milestone(body: str):
     return None
 
 
+_HYP_ID_RE = re.compile(r"^H\d+(?:[a-z0-9_-]{0,24})?$", re.I)
+
+
+def norm_hypothesis_id(raw) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if s[0] in ("h", "H") and len(s) > 1 and s[1].isdigit():
+        return "H" + s[1:]
+    return s
+
+
 def _validate_record_change(c: dict):
     """Validate ids, status values and check states on a parsed record change dict; returns error string or None."""
     key = c["key"]
@@ -425,12 +437,18 @@ def _validate_record_change(c: dict):
         return "a milestone is named by its id, like M2"
     if "capability" in c and not re.fullmatch(r"C\d+", c["capability"]):
         return "a capability is named by its id, like C1"
+    if "hypothesis" in c and not _HYP_ID_RE.fullmatch(c["hypothesis"]):
+        return "a hypothesis id starts with H followed by a number, like H1 or H2a"
     if key == "CLAIM_STATUS" and c["status"] not in cfg.CLAIM_STATUSES:
         return f"a claim's status is one of {', '.join(cfg.CLAIM_STATUSES)}"
     if key == "MILESTONE_STATUS" and c["status"] not in cfg.MILESTONE_STATUSES:
         return f"a milestone's status is one of {', '.join(cfg.MILESTONE_STATUSES)}"
     if key == "CAPABILITY_STATUS" and c["status"] not in cfg.CAPABILITY_STATUSES:
         return f"a capability's status is one of {', '.join(cfg.CAPABILITY_STATUSES)}"
+    if key == "HYPOTHESIS_STATUS" and c["status"] not in cfg.HYPOTHESIS_STATUSES:
+        return f"a hypothesis status is one of {', '.join(cfg.HYPOTHESIS_STATUSES)}"
+    if key == "HYPOTHESIS_SET" and c.get("status") and c["status"] not in cfg.HYPOTHESIS_STATUSES:
+        return f"a hypothesis status is one of {', '.join(cfg.HYPOTHESIS_STATUSES)}"
     if key == "MILESTONE_CHECK" and not str(c["n"]).isdigit():
         return "name the criterion by its number in the milestone's \"Done when\" list, from 1"
     if key == "MILESTONE_CHECK" and c["state"] not in cfg.CHECK_STATES:
@@ -509,6 +527,31 @@ def _record_obj_to_change(obj: dict):
         if not (cid and txt):
             return None, (json.dumps(obj)[:140], "CAPABILITY_APPROACH requires capability and text")
         c.update(capability=cid, text=txt, line=f"CAPABILITY_APPROACH: {cid}: {txt}")
+    elif key == "HYPOTHESIS_SET":
+        hid = norm_hypothesis_id(s("hypothesis", "id"))
+        scope = s("scope", "milestone", "workstream") or "project"
+        stmt = s("statement", "text")
+        if not (hid and stmt):
+            return None, (json.dumps(obj)[:140], "HYPOTHESIS_SET requires id and statement")
+        c.update(hypothesis=hid, scope=scope, statement=stmt, next_test=s("next_test", "test"),
+                 line=f"HYPOTHESIS_SET: {hid}: {scope}: {stmt}")
+        if s("status"):
+            c["status"] = s("status").lower()
+    elif key == "HYPOTHESIS_STATUS":
+        hid = norm_hypothesis_id(s("hypothesis", "id"))
+        st = s("status").lower()
+        interp = s("interpretation", "why", "reason", "text")
+        if not (hid and st and interp):
+            return None, (json.dumps(obj)[:140], "HYPOTHESIS_STATUS requires id, status, and interpretation/why")
+        raw_ev = obj.get("evidence_ids") if "evidence_ids" in obj else obj.get("evidence")
+        if isinstance(raw_ev, list):
+            ev_ids = list(dict.fromkeys(str(x).strip() for x in raw_ev if str(x).strip()))
+        else:
+            ev_ids = list(dict.fromkeys(x.strip() for x in re.split(r"[,;\s]+", str(raw_ev or "")) if x.strip()))
+        c.update(hypothesis=hid, status=st, interpretation=interp,
+                 prediction=s("prediction"), observation=s("observation"),
+                 evidence_ids=ev_ids, next_test=s("next_test", "test"),
+                 line=f"HYPOTHESIS_STATUS: {hid}: {st}: {interp}")
     else:  # MILESTONE_STATUS
         ms, st, why = s("milestone").upper(), s("status").lower(), s("why", "reason")
         if not (ms and st and why):
@@ -553,52 +596,20 @@ def parse_record_lines(text: str):
             elif ch:
                 changes.append(ch)
 
-    stripped_lines = []
-    in_fence, fence_lang, fence_buf = False, "", []
-    in_record_section = False
-    for raw in text.splitlines():
-        hm = re.match(r"^##\s+(.*)$", raw)
-        if hm and not in_fence:
-            in_record_section = hm.group(1).strip().lower().startswith("record")
-        fm = re.match(r"^\s*```(\w*)\s*$", raw)
-        if fm:
-            if not in_fence:
-                lang = fm.group(1).lower()
-                if lang == "record" or (lang == "json" and in_record_section):
-                    in_fence, fence_lang, fence_buf = True, lang, []
-                    continue
-                in_fence, fence_lang, fence_buf = True, lang, []
-                stripped_lines.append(raw)
-                continue
-            else:
-                if fence_lang == "record" or (fence_lang == "json" and in_record_section):
-                    parse_json_block("\n".join(fence_buf))
-                else:
-                    stripped_lines.append(raw)
-                in_fence, fence_lang, fence_buf = False, "", []
-                continue
-        if in_fence:
-            if fence_lang == "record" or (fence_lang == "json" and in_record_section):
-                fence_buf.append(raw)
-            else:
-                stripped_lines.append(raw)
-            continue
-        stripped_lines.append(raw)
-
-    # Also support bare colon-delimited lines (skipping lines inside non-record fenced blocks)
-    for raw in stripped_lines:
+    def parse_bare_line(raw: str) -> None:
         line = re.sub(r"^[\s>*\-`]+", "", raw).replace("`", "").replace("**", "").strip()
         m = re.match(r"^(" + "|".join(cfg.RECORD_KEYS) + r")\s*:\s*(.*)$", line)
         if not m:
-            continue
+            return
         key, rest = m.group(1), m.group(2)
         n = {"CLAIM_NEW": 3, "CLAIM_EVIDENCE": 3, "CLAIM_STATUS": 3, "MILESTONE_STATUS": 3, "MILESTONE_NOTE": 2,
              "MILESTONE_CHECK": 4, "FINDING_SET": 3, "FINDING_WHY": 2, "FINDING_CLAIMS": 2, "FINDING_DROP": 2,
-             "CAPABILITY_STATUS": 3, "CAPABILITY_APPROACH": 2}[key]
+             "CAPABILITY_STATUS": 3, "CAPABILITY_APPROACH": 2,
+             "HYPOTHESIS_SET": 3, "HYPOTHESIS_STATUS": 3}[key]
         parts = [x.strip() for x in rest.split(":", n - 1)]
         if len(parts) < n or not all(parts):
             problems.append((line, "it doesn't match the format in PROTOCOL.md (every part is required)"))
-            continue
+            return
         c = {"key": key, "line": line, "do": key.lower()}
         if key == "CLAIM_NEW":
             c.update(milestone=parts[0].upper(), claim=parts[1].lower(), text=parts[2])
@@ -624,6 +635,22 @@ def parse_record_lines(text: str):
             c.update(capability=parts[0].upper(), status=st, why=parts[2])
         elif key == "CAPABILITY_APPROACH":
             c.update(capability=parts[0].upper(), text=parts[1])
+        elif key == "HYPOTHESIS_SET":
+            stmt, next_test = parts[2], ""
+            nt = re.search(r"(?:;\s*|\|\s*)next(?:\s+test)?\s*[:=]\s*(.+)$", stmt, re.I)
+            if nt:
+                next_test = nt.group(1).strip()
+                stmt = stmt[:nt.start()].strip()
+            c.update(hypothesis=norm_hypothesis_id(parts[0]), scope=parts[1], statement=stmt, next_test=next_test)
+        elif key == "HYPOTHESIS_STATUS":
+            interp, ev_ids, pred, obs, next_test = parts[2], [], "", "", ""
+            # Allow optional bracketed/semicolon metadata on plain lines, e.g. "[evidence: e1, e2]"
+            em = re.search(r"\[evidence\s*:\s*([^\]]+)\]", interp, re.I)
+            if em:
+                ev_ids = list(dict.fromkeys(x.strip() for x in re.split(r"[,;\s]+", em.group(1)) if x.strip()))
+                interp = (interp[:em.start()] + interp[em.end():]).strip(" ;|")
+            c.update(hypothesis=norm_hypothesis_id(parts[0]), status=parts[1].lower(), interpretation=interp,
+                     prediction=pred, observation=obs, evidence_ids=ev_ids, next_test=next_test)
         else:
             c.update(milestone=parts[0].upper(), status=parts[1].lower(), why=parts[2])
         err = _validate_record_change(c)
@@ -631,6 +658,28 @@ def parse_record_lines(text: str):
             problems.append((line, err))
         else:
             changes.append(c)
+
+    in_fence, fence_lang, fence_buf = False, "", []
+    in_record_section = False
+    for raw in text.splitlines():
+        hm = re.match(r"^##\s+(.*)$", raw)
+        if hm and not in_fence:
+            in_record_section = hm.group(1).strip().lower().startswith("record")
+        fm = re.match(r"^\s*```(\w*)\s*$", raw)
+        if fm:
+            if not in_fence:
+                lang = fm.group(1).lower()
+                in_fence, fence_lang, fence_buf = True, lang, []
+            else:
+                if fence_lang == "record" or (fence_lang == "json" and in_record_section):
+                    parse_json_block("\n".join(fence_buf))
+                in_fence, fence_lang, fence_buf = False, "", []
+            continue
+        if in_fence:
+            if fence_lang == "record" or (fence_lang == "json" and in_record_section):
+                fence_buf.append(raw)
+            continue
+        parse_bare_line(raw)
     return changes, problems
 
 
@@ -1010,6 +1059,13 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
         ms = r.get("milestone") or (linked[0]["milestone"] if linked else None)
         cid = str(r.get("corrects_id") or "").strip()
         cfg_val = r.get("config")
+        raw_hids = r.get("hypothesis_ids")
+        if isinstance(raw_hids, list):
+            hids = list(dict.fromkeys(norm_hypothesis_id(x) for x in raw_hids if str(x or "").strip()))
+        elif r.get("hypothesis_id"):
+            hids = [norm_hypothesis_id(r.get("hypothesis_id"))]
+        else:
+            hids = []
         out.append({
             "id": rid,
             "team": r.get("team"),
@@ -1020,6 +1076,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "seed": r.get("seed"),
             "config": cfg_val if isinstance(cfg_val, (dict, str)) else None,
             "hypothesis": hyp,
+            "hypothesis_ids": hids,
             "expected": exp,
             "mode": r.get("mode"),
             "registration": str(r.get("registration") or ""),
@@ -1044,6 +1101,53 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
         })
     _mark_best_feasible(out)
     return list(reversed(out))
+
+
+_HYP_ORDER = {"favored": 0, "active": 1, "weakened": 2, "inconclusive": 3, "falsified": 4, "abandoned": 5}
+
+
+def hypotheses_view(repo: Path, experiments: list = None) -> list:
+    """Structured view of research/hypotheses.jsonl joined with many-to-many linked experiments."""
+    p = Paths(repo)
+    raw = [h for h in jsonl_dicts(p.hypotheses) if h.get("id")]
+    if not raw:
+        return []
+    if experiments is None:
+        experiments = experiments_view(repo)
+    exp_by_id = {e["id"]: e for e in experiments}
+    exps_by_hyp: dict = {}
+    for e in experiments:
+        for hid in e.get("hypothesis_ids") or []:
+            exps_by_hyp.setdefault(norm_hypothesis_id(hid), []).append(e["id"])
+    out = []
+    for h in raw:
+        hid = norm_hypothesis_id(h["id"])
+        transitions = [t for t in (h.get("transitions") or []) if isinstance(t, dict)]
+        ev_ids = list(exps_by_hyp.get(hid, []))
+        for tr in transitions:
+            for eid in tr.get("evidence_ids") or []:
+                s = str(eid).strip()
+                if s and s not in ev_ids:
+                    ev_ids.append(s)
+        linked_exps = [{
+            "id": eid,
+            "in_registry": eid in exp_by_id,
+            "mode": exp_by_id[eid].get("mode") if eid in exp_by_id else None,
+            "metrics_text": exp_by_id[eid].get("metrics_text") if eid in exp_by_id else "",
+        } for eid in ev_ids]
+        st = str(h.get("status") or "active").lower()
+        out.append({
+            "id": hid,
+            "statement": str(h.get("statement") or ""),
+            "scope": str(h.get("scope") or "project"),
+            "status": st if st in cfg.HYPOTHESIS_STATUSES else "active",
+            "next_test": str(h.get("next_test") or ""),
+            "transitions": transitions,
+            "latest_transition": transitions[-1] if transitions else None,
+            "experiments": linked_exps,
+        })
+    out.sort(key=lambda h: (_HYP_ORDER.get(h["status"], 9), h["id"]))
+    return out
 
 
 def record_view(repo: Path) -> dict:
@@ -1214,11 +1318,12 @@ def record_view(repo: Path) -> dict:
                  for x in st.get("proposals", []) if x.get("status") == "pending"]
     goals_text = read_text(p.objective)
     exps = experiments_view(repo, claims)
+    hyps = hypotheses_view(repo, exps)
     return {
         "on": True, "open_ended": is_open_ended_record(ms, caps), "goals": goals_text, "terms": parse_terms(goals_text),
         "capabilities_text": caps_text, "capabilities": caps,
         "milestones_text": read_text(p.milestones), "milestones": ms,
-        "claims": claims, "findings": findings, "subgoals": subs, "experiments": exps,
+        "claims": claims, "findings": findings, "subgoals": subs, "experiments": exps, "hypotheses": hyps,
         "pending": [brief(x) for x in pend], "decisions": decisions[-50:], "proposals": proposals,
         "unlinked": {
             "steps": [dict({k: f.get(k) for k in ("team", "step", "workstream", "directive", "t")},
@@ -1297,6 +1402,23 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
                 hits.append({"kind": "claim", "id": c["id"], "title": c["id"], "status": c.get("status"),
                              "milestone": c.get("milestone"), "snippet": clip_words(c.get("statement", ""), 160),
                              "tab": "explorer", "target": f"claim:{c['id']}", "score": sc + 2})
+    for h in jsonl_dicts(p.hypotheses):
+        hid = norm_hypothesis_id(h.get("id"))
+        if not hid:
+            continue
+        tr_txt = " ".join(
+            " ".join(str(tr.get(k) or "") for k in ("status", "prediction", "observation", "interpretation"))
+            + " " + " ".join(str(x) for x in (tr.get("evidence_ids") or []))
+            for tr in (h.get("transitions") or []) if isinstance(tr, dict)
+        )
+        blob = " ".join([hid, str(h.get("scope") or ""), str(h.get("status") or ""),
+                         str(h.get("statement") or ""), str(h.get("next_test") or ""), tr_txt])
+        sc = score(blob, f"{hid} {h.get('statement') or ''}")
+        if sc:
+            hits.append({"kind": "hypothesis", "id": hid, "title": f"{hid}: {clip_words(h.get('statement') or hid, 72)}",
+                         "status": h.get("status") or "active",
+                         "snippet": clip_words(h.get("statement") or tr_txt, 180),
+                         "tab": "explorer", "target": f"hyp:{hid}", "score": sc + 2})
     for d in jsonl_dicts(p.decisions):
         blob = " ".join([str(d.get("qid") or ""), str(d.get("question") or ""), str(d.get("answer") or ""),
                          str(d.get("why") or "")])
@@ -1311,8 +1433,12 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
     from .history import reviewed_history
     rows, missing = reviewed_history(p)
     visible_results.update(str(rid) for e in rows for rid in e.get("results") or [])
+    finalized_swarms = {str(e.get("swarm_id")) for e in rows if e.get("kind") == "swarm" and e.get("swarm_id")}
     steps = {(e.get("run"), e.get("team"), e["step"]): e for e in rows if e["kind"] == "step"}
     experiments = jsonl_dicts(p.results)
+    for r in experiments:
+        if r.get("id") and r.get("swarm") and str(r.get("swarm")) in finalized_swarms:
+            visible_results.add(str(r["id"]))
     occurrences = Counter(str(r.get("id")) for r in experiments)
     for r in experiments:
         rid = str(r.get("id") or "")
@@ -1329,6 +1455,27 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
                          "tab": "explorer", "target": f"exp:{rid}", "score": sc + 1})
 
     for e in reversed(rows):
+        if e["kind"] == "swarm":
+            sw_id = str(e.get("swarm_id") or "")
+            rnd = e.get("round") or 1
+            dec = str(e.get("decision") or "")
+            title = f"Swarm {sw_id} r{rnd}" + (f" ({dec})" if dec else "")
+            c_lines = [
+                " ".join(str(c.get(k) or "") for k in ("slot", "approach", "status", "metrics", "bug_note", "science_note")).strip()
+                for c in (e.get("candidates") or []) if isinstance(c, dict)
+            ]
+            detail = "\n".join(x for x in [e.get("goal") or "", e.get("summary") or "", *c_lines] if x)
+            context = " ".join(str(e.get(k) or "") for k in ("run", "team", "workstream", "milestone", "decision", "winner"))
+            sc = score(" ".join([detail, context]), title)
+            if sc:
+                hits.append({
+                    "kind": "swarm", "id": f"{e.get('run')}:{e.get('team')}:{sw_id}:r{rnd}",
+                    "title": title, "status": dec, "milestone": e.get("milestone"),
+                    "run": e.get("run"), "time": e.get("t"), "detail": detail[:4000],
+                    "snippet": clip_words(e.get("summary") or e.get("goal") or (c_lines[0] if c_lines else ""), 220),
+                    "tab": "feed", "target": f"event:{e['n']}", "score": sc + 1,
+                })
+            continue
         step = e["kind"] == "step"
         team, run = e.get("team"), e.get("run")
         number = e.get("step" if step else "id")

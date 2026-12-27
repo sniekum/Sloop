@@ -60,6 +60,7 @@ MAX_TEAMS = 3                      # most workstreams the planner may run in par
 AUTONOMY_MODE = "high"             # "high" (act on best judgment; strategic check-ins only) or "standard"
 AUTONOMY_MODES = ("high", "standard")
 SWARM_ALLOW_SUGGESTIONS = True     # planner may suggest a swarm via Requests when stuck/at a fork (never auto-launches)
+SWARM_ALLOW_EARLY_BRANCHING = False  # opt-in: allow planner to propose bounded 2-3 way swarms early for competing hypotheses
 SWARM_MAX_EXPLORERS = 3            # max isolated parallel explorers per swarm round (2-6)
 SWARM_MAX_ROUNDS = 2               # max exploration rounds before forced convergence (1-4)
 SWARM_EXPLORER_MODELS = "diverse_frontier"  # "diverse_frontier" (installed frontier CLIs) or "same" (CODER_MODEL)
@@ -421,6 +422,7 @@ EDITABLE_KEYS = (
     "MAX_TEAMS",
     "AUTONOMY_MODE",
     "SWARM_ALLOW_SUGGESTIONS",
+    "SWARM_ALLOW_EARLY_BRANCHING",
     "SWARM_MAX_EXPLORERS",
     "SWARM_MAX_ROUNDS",
     "SWARM_EXPLORER_MODELS",
@@ -1319,14 +1321,17 @@ CAPABILITIES_FILE = "CAPABILITIES.md"  # technical capabilities / system pieces:
 MILESTONE_STATUSES = ("planned", "active", "done", "blocked", "dropped")
 CAPABILITY_STATUSES = ("planned", "partial", "done", "blocked", "dropped")
 CLAIM_STATUSES = ("proposed", "supported", "contested", "refuted", "retracted")
+HYPOTHESIS_STATUSES = ("active", "favored", "weakened", "falsified", "inconclusive", "abandoned")
 RECORD_KEYS = ("CLAIM_NEW", "CLAIM_EVIDENCE", "CLAIM_STATUS", "MILESTONE_STATUS", "MILESTONE_NOTE", "MILESTONE_CHECK",
                "FINDING_SET", "FINDING_WHY", "FINDING_CLAIMS", "FINDING_DROP",
-               "CAPABILITY_STATUS", "CAPABILITY_APPROACH")
+               "CAPABILITY_STATUS", "CAPABILITY_APPROACH",
+               "HYPOTHESIS_SET", "HYPOTHESIS_STATUS")
 RECORD_CAN = {"CLAIM_NEW": ("coder", "science", "planner"), "CLAIM_EVIDENCE": ("coder", "bugs", "science"),
               "MILESTONE_STATUS": ("planner",), "MILESTONE_NOTE": ("planner",),
               "MILESTONE_CHECK": ("planner",), "FINDING_SET": ("planner",), "FINDING_WHY": ("planner",),
               "FINDING_CLAIMS": ("planner",), "FINDING_DROP": ("planner",),
-              "CAPABILITY_STATUS": ("planner",), "CAPABILITY_APPROACH": ("planner",)}
+              "CAPABILITY_STATUS": ("planner",), "CAPABILITY_APPROACH": ("planner",),
+              "HYPOTHESIS_SET": ("planner",), "HYPOTHESIS_STATUS": ("planner",)}
 CHECK_STATES = ("met", "partly", "open", "moot")  # the progress of a milestone's "Done when" criterion
 CLAIM_STATUS_CAN = {"supported": ("science",), "refuted": ("science",), "proposed": ("science",),
                     "contested": ("science", "bugs"), "retracted": ("coder", "science", "planner")}

@@ -126,6 +126,9 @@ class RecordMixin:
     def load_findings(self) -> dict:
         return {f["id"]: f for f in jsonl_dicts(self.p.findings) if f.get("id") and f.get("milestone")}
 
+    def load_hypotheses(self) -> dict:
+        return {h["id"]: h for h in jsonl_dicts(self.p.hypotheses) if h.get("id")}
+
     def pending_record(self) -> list:
         try:
             return json.loads(self.p.pending.read_text()).get("events", [])
@@ -153,7 +156,7 @@ class RecordMixin:
         return None
 
     def record_problem(self, a: Agent, c: dict, milestones: set, claims: set, findings: set = frozenset(),
-                       proposers: dict = None, capabilities: set = frozenset()):
+                       proposers: dict = None, capabilities: set = frozenset(), hypotheses: set = frozenset()):
         key = c["key"]
         if key == "CLAIM_STATUS":
             who = cfg.CLAIM_STATUS_CAN.get(c["status"], ())
@@ -184,6 +187,8 @@ class RecordMixin:
             return f"there's no claim {c['claim']} (a new claim needs a CLAIM_NEW line first)"
         if key in ("FINDING_WHY", "FINDING_CLAIMS", "FINDING_DROP") and c["finding"] not in findings:
             return f"there's no finding {c['finding']} (a new finding needs a FINDING_SET line first)"
+        if key == "HYPOTHESIS_STATUS" and c["hypothesis"] not in hypotheses:
+            return f"there's no hypothesis {c['hypothesis']} (open it with HYPOTHESIS_SET first)"
         if key == "FINDING_CLAIMS":
             unknown = [x for x in c["claims"] if x not in claims]
             if unknown:
@@ -302,9 +307,10 @@ class RecordMixin:
             if e.get("do") == "claim_new" and e.get("claim"):
                 proposers[e["claim"]] = e.get("by", "")
         findings = set(self.load_findings()) | {e["finding"] for e in held if e.get("do") == "finding_set"}
+        hypotheses = set(self.load_hypotheses() if hasattr(self, "load_hypotheses") else {}) | {e["hypothesis"] for e in held if e.get("do") == "hypothesis_set"}
         ok, now = [], time.time()
         for c in changes:
-            why = self.record_problem(a, c, milestones, claims, findings, proposers, capabilities)
+            why = self.record_problem(a, c, milestones, claims, findings, proposers, capabilities, hypotheses)
             if why:
                 problems.append((c["line"], why))
                 continue
@@ -313,6 +319,8 @@ class RecordMixin:
                 proposers[c["claim"]] = a.label
             elif c["do"] == "finding_set":
                 findings.add(c["finding"])
+            elif c["do"] == "hypothesis_set":
+                hypotheses.add(c["hypothesis"])
             ok.append(dict(c, by=a.label, role=a.role, src=src, t=now, eid=secrets.token_hex(6), **where))
         if any(c.get("key") == "MILESTONE_STATUS" and c.get("status") == "done" for c in ok):
             proj_ms, proj_checks, proj_claims = self.projected_record_state(held, ok)
@@ -347,8 +355,9 @@ class RecordMixin:
             self.ev(f"{a.label}: {len(changes)} record change(s) held for the next checkpoint")
 
     def apply_change(self, c: dict, claims: dict, ms_text: str, decisions: list, progress: dict,
-                     findings: dict = None) -> str:
+                     findings: dict = None, hypotheses: dict = None) -> str:
         findings = {} if findings is None else findings
+        hypotheses = {} if hypotheses is None else hypotheses
         do = c["do"]
         stamp = {"by": c.get("by", "human"), "t": c.get("t", time.time())}
         stamp.update({k: c[k] for k in ("team", "step", "checkpoint", "role") if c.get(k) is not None})
@@ -425,6 +434,44 @@ class RecordMixin:
                     new = set_milestone_field(new, m["id"], "Where it stands", m["stands"])
             ms_text = new
             decisions.append(dict(stamp, kind="milestones_changed", proposal=c.get("proposal", ""), why=c.get("why", "")))
+        elif do == "hypothesis_set":
+            hid = c["hypothesis"]
+            h = hypotheses.get(hid)
+            if not h:
+                st = c.get("status") or "active"
+                h = hypotheses[hid] = {
+                    "id": hid, "statement": c["statement"], "scope": c.get("scope") or "project",
+                    "status": st, "next_test": c.get("next_test") or "",
+                    "transitions": [dict(stamp, status=st, prediction="", observation="",
+                                         interpretation="Opened hypothesis", evidence_ids=[])],
+                }
+            else:
+                h["statement"] = c["statement"]
+                if c.get("scope"):
+                    h["scope"] = c["scope"]
+                if c.get("next_test"):
+                    h["next_test"] = c["next_test"]
+                if c.get("status") and c["status"] != h.get("status"):
+                    h["status"] = c["status"]
+                    h.setdefault("transitions", []).append(
+                        dict(stamp, status=c["status"], prediction="", observation="",
+                             interpretation=c["statement"], evidence_ids=[])
+                    )
+        elif do == "hypothesis_status":
+            hid = c["hypothesis"]
+            h = hypotheses.get(hid)
+            if not h:
+                raise ValueError(f"there's no hypothesis {hid}")
+            h["status"] = c["status"]
+            if c.get("next_test"):
+                h["next_test"] = c["next_test"]
+            h.setdefault("transitions", []).append(dict(
+                stamp, status=c["status"],
+                prediction=c.get("prediction") or "",
+                observation=c.get("observation") or "",
+                interpretation=c.get("interpretation") or c.get("why") or "",
+                evidence_ids=list(c.get("evidence_ids") or []),
+            ))
         elif do == "decision":
             decisions.append(dict(stamp, **{k: c[k] for k in ("kind", "qid", "agent", "question", "answer",
                                                                "milestone", "proposal", "why") if k in c}))
@@ -444,6 +491,8 @@ class RecordMixin:
         progress_old = json.dumps(progress, sort_keys=True)
         findings = self.load_findings()
         findings_old = json.dumps(findings, sort_keys=True)
+        hypotheses = self.load_hypotheses() if hasattr(self, "load_hypotheses") else {}
+        hypotheses_old = json.dumps(hypotheses, sort_keys=True)
         if any(c.get("do") == "milestone_status" and c.get("status") == "done" for c in changes):
             projected = self.projected_record_state(changes)
         for c in changes:
@@ -475,7 +524,7 @@ class RecordMixin:
                 if c.get("do") == "capability_approach":
                     caps_text = set_capability_field(caps_text, c["capability"], "Approach", c["text"])
                     continue
-                ms_text = self.apply_change(c, claims, ms_text, decisions, progress, findings)
+                ms_text = self.apply_change(c, claims, ms_text, decisions, progress, findings, hypotheses)
             except (ValueError, KeyError) as e:
                 skipped.append(f"{c.get('line') or c.get('do')}: {e}")
         self.p.record.mkdir(exist_ok=True)
@@ -494,6 +543,8 @@ class RecordMixin:
             save_json(self.p.progress, progress)
         if json.dumps(findings, sort_keys=True) != findings_old:
             self.p.findings.write_text("".join(json.dumps(f) + "\n" for f in findings.values()))
+        if json.dumps(hypotheses, sort_keys=True) != hypotheses_old:
+            self.p.hypotheses.write_text("".join(json.dumps(h) + "\n" for h in hypotheses.values()))
         was = {m["id"]: m.get("status") for m in parse_milestones(ms_old)}
         newly_done = [m["id"] for m in parse_milestones(ms_text) if m.get("status") == "done" and was.get(m["id"]) != "done"]
         self.done_now = newly_done

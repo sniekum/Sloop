@@ -130,6 +130,7 @@ from sloop.record import (  # noqa: E402, F401
     capabilities_problem,
     claim_badges,
     experiments_view,
+    hypotheses_view,
     finding_status,
     milestones_diff,
     milestones_parts,

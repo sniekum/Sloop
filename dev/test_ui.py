@@ -3034,6 +3034,36 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator(".exp-cmp-drawer").count() == 0, "clearing comparison closes the 2-run diff drawer")
     pg.click('[data-expv="cards"]')
     pg.wait_for_selector(".exp-card", timeout=5000)
+    # Priority 4: Durable Hypotheses panel & Ruled out/closed drawer
+    (toy / "research" / "hypotheses.jsonl").write_text(
+        json.dumps({
+            "id": "H1", "scope": "M1", "status": "favored",
+            "statement": "New loss lowers variance across held-out folds.",
+            "next_test": "Run third independent seed.",
+            "transitions": [
+                {"t": 100.0, "checkpoint": 0, "status": "active", "prediction": "", "observation": "", "interpretation": "Opened hypothesis", "evidence_ids": []},
+                {"t": 200.0, "checkpoint": 1, "status": "favored", "prediction": "Acc > 0.85", "observation": "Acc reached 0.90", "interpretation": "Consistent gain on exp-1", "evidence_ids": ["exp-1"]},
+            ],
+        }) + "\n"
+        + json.dumps({
+            "id": "H2", "scope": "M1", "status": "falsified",
+            "statement": "Gain is purely from learning-rate warmup.",
+            "next_test": "",
+            "transitions": [
+                {"t": 210.0, "checkpoint": 1, "status": "falsified", "prediction": "Warmup alone matches", "observation": "Warmup only scored 0.72", "interpretation": "Contradicted by controlled ablation", "evidence_ids": ["exp-2"]},
+            ],
+        }) + "\n"
+    )
+    pg.evaluate("() => loadExplorer(true)")
+    pg.wait_for_selector('[data-xsel="hypotheses"]', timeout=5000)
+    pg.click('[data-xsel="hypotheses"]')
+    pg.wait_for_selector(".hyp-card[data-hyp='H1']", timeout=5000)
+    h1_txt = pg.locator(".hyp-card[data-hyp='H1']").inner_text()
+    closed_sum = pg.locator(".hyp-closed > summary").inner_text()
+    check("Favored" in h1_txt and "exp-1" in h1_txt and "1 falsified" in closed_sum,
+          f"Hypotheses panel renders active hypotheses, evidence chips, and Ruled out drawer ({h1_txt[:120]!r} / {closed_sum!r})")
+    (toy / "research" / "hypotheses.jsonl").unlink()
+    pg.evaluate("() => loadExplorer(true)")
 
     # Explorer summary toolbar: inline Writer/Reviewer model pickers + "Write summaries" before any exist, NO Original mode toggle
     pg.click('[data-xsel="M1"]')

@@ -31,6 +31,7 @@ from .util import (
     clip_words,
     first_line_of,
     heading_body,
+    jsonl_dicts,
     load_json,
     save_json,
     parse_wait_for,
@@ -1781,6 +1782,14 @@ class SwarmMixin:
                 "science_note": (synth_verdicts or {}).get("science", ""),
                 "chosen": True,
             })
+        disq = sorted(s for s, n in bug_notes.items() if "DISQUALIFIED" in str(n or "").upper())
+        both_reviewed = bool(rev.get("bugs") and rev.get("science"))
+        if winner_slot == "synth" and synth_verdicts is not None:
+            both_reviewed = both_reviewed and (
+                synth_verdicts.get("bugs") == "OK" and synth_verdicts.get("science") == "OK"
+            )
+        sw_results = [str(r["id"]) for r in jsonl_dicts(self.p.results)
+                      if r.get("id") and r.get("swarm") == sw["id"]]
         self.feed_add({
             "kind": "swarm",
             "swarm_id": sw["id"],
@@ -1796,6 +1805,10 @@ class SwarmMixin:
             "synthesized_from": list(synth_from or []),
             "promoted_commit": promoted_commit[:12] if promoted_commit else "",
             "candidates": candidates,
+            "reviewed": both_reviewed,
+            "disqualified": disq,
+            "results": sw_results,
+            "finalized": True,
             "summary": summary[:3000],
         })
 

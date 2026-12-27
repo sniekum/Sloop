@@ -349,8 +349,19 @@ class SlidesMixin:
         counts: dict = {}
         for c in self.load_claims().values():
             counts[c.get("status", "?")] = counts.get(c.get("status", "?"), 0) + 1
+        hyps = list(self.load_hypotheses().values()) if hasattr(self, "load_hypotheses") else []
+        h_counts: dict = {}
+        h_live = []
+        for h in hyps:
+            st = str(h.get("status") or "active").lower()
+            h_counts[st] = h_counts.get(st, 0) + 1
+            if st in ("favored", "active", "weakened"):
+                h_live.append({"id": h["id"], "status": st, "scope": h.get("scope", ""), "statement": h.get("statement", "")[:180]})
+        h_order = {"favored": 0, "active": 1, "weakened": 2}
+        h_live.sort(key=lambda x: (h_order.get(x["status"], 9), x["id"]))
         return {"on": True, "open_ended": self.is_open_ended(), "milestones": [{k: m[k] for k in ("id", "title", "status")} for m in self.milestones()],
                 "claims": counts, "pending": len(self.pending_record()),
+                "hypotheses": {"total": len(hyps), "counts": h_counts, "active": h_live[:5]},
                 "proposals": [dict({k: p[k] for k in ("id", "checkpoint", "why", "plain_why") if k in p},
                                    changes=milestones_diff(p.get("base", ""), p.get("text", "")))
                               for p in self.st.get("proposals", [])

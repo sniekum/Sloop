@@ -7,6 +7,7 @@ let XP = null, xpSig = "", xpRepo = null, xpSel = null, xpOpen = new Set(), xpLo
 const MS_STATUS = {planned: "Planned", active: "Active", done: "Done", blocked: "Blocked", dropped: "Dropped"};
 const CAP_STATUS = {planned: "Planned", partial: "Partial", done: "Validated", blocked: "Blocked", dropped: "Dropped"};
 const CL_STATUS = {proposed: "Proposed", supported: "Supported", contested: "Contested", refuted: "Refuted", retracted: "Retracted"};
+const HYP_STATUS = {favored: "Favored", active: "Active", weakened: "Weakened", falsified: "Falsified", inconclusive: "Inconclusive", abandoned: "Abandoned"};
 const SUB_STATUS = {scheduled: "Scheduled", active: "In progress", done: "Done", replaced: "Replaced by newer work", ended: "Ended"};
 const FS = {established: "Established", emerging: "Emerging", in_question: "In question", unsupported: "No support yet", dropped: "Dropped", new: "New"};
 const FS_HELP = {established: "Every claim it rests on is supported.", emerging: "Some of the claims it rests on are still only proposed.",
@@ -67,6 +68,7 @@ async function loadExplorer(force = false) {
       XP.findings = XP.findings || {};
       XP.capabilities = XP.capabilities || [];
       XP.experiments = XP.experiments || [];
+      XP.hypotheses = XP.hypotheses || [];
       for (const m of XP.milestones) for (const k of ["findings", "new_findings", "now"]) m[k] = m[k] || [];
       for (const m of XP.milestones) m.unplaced = m.unplaced || m.claims.filter(id => XP.claims[id].status !== "retracted");
       for (const c of Object.values(XP.claims)) c.origin = c.origin || [];
@@ -78,9 +80,10 @@ async function loadExplorer(force = false) {
   }
 }
 function openMilestone(id) { xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
-let xpFocus = null, xpExpFocus = null;
+let xpFocus = null, xpExpFocus = null, xpHypFocus = null;
 function openClaim(id) { xpFocus = id; setView("explorer"); }
 function openExperiment(id) { xpSel = "experiments"; xpExpFocus = id; store.set("xp:" + SEL, xpSel); setView("explorer"); }
+function openHypothesis(id) { xpSel = "hypotheses"; xpHypFocus = id || null; store.set("xp:" + SEL, xpSel); setView("explorer"); }
 function resetExplorer() { XP = null; xpSig = ""; xpRepo = null; $("#explorer").innerHTML = ""; }
 
 function renderExplorer() {
@@ -105,12 +108,16 @@ function renderExplorer() {
     xpSel = focus.milestone; store.set("xp:" + SEL, xpSel); xpOpen.add("claim:" + xpFocus);
     for (const f of Object.values(XP.findings)) if (f.claims.includes(xpFocus)) xpOpen.add("finding:" + f.id);
   }
-  if (!xpSel || !(["goals", "capabilities", "experiments", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))
+  if (!xpSel || !(["goals", "capabilities", "hypotheses", "experiments", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))
     xpSel = (XP.milestones.find(m => m.status === "active") || XP.milestones[0] || {id: "goals"}).id;
   const detail = box.querySelector(".xdetail"), scroll = detail ? detail.scrollTop : 0;
   const nav = box.querySelector(".xlist-nav"), navScroll = nav ? nav.scrollTop : 0;
   const un = XP.unlinked, nUn = un.steps_total + un.results_total + un.claims.length + un.subgoals.length;
   const nExp = (XP.experiments || []).length;
+  const hyps = XP.hypotheses || [];
+  const nHypLive = hyps.filter(h => ["favored", "active", "weakened"].includes(h.status)).length;
+  const nHypClosed = hyps.length - nHypLive;
+  const hypMeta = hyps.length ? [nHypLive ? `${nHypLive} active` : "", nHypClosed ? `${nHypClosed} closed` : ""].filter(Boolean).join(" · ") : "none yet";
   const caps = XP.capabilities || [], liveCaps = caps.filter(c => c.status !== "dropped");
   const capsDone = liveCaps.filter(c => c.status === "done").length;
   const simple = XP.open_ended;
@@ -128,6 +135,7 @@ function renderExplorer() {
       <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">${simple ? "Goal" : "Scientific objective"}</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
       ${showCapsNav ? `<button class="xi${xpSel === "capabilities" ? " sel" : ""}" data-xsel="capabilities"><span class="xt">Technical capabilities</span><span class="xs">${liveCaps.length ? `${liveCaps.length} ${liveCaps.length === 1 ? "piece" : "pieces"} · ${capsDone} validated` : "Optional · not outlined yet"}</span></button>` : ""}
       ${simple ? "" : `<h3>Milestones</h3>${XP.milestones.map(msItem).join("")}<h3>Also</h3>`}
+      <button class="xi${xpSel === "hypotheses" ? " sel" : ""}" data-xsel="hypotheses"><span class="xt">Hypotheses</span><span class="xs">${esc(hypMeta)}</span></button>
       <button class="xi${xpSel === "experiments" ? " sel" : ""}" data-xsel="experiments"><span class="xt">Experiments</span><span class="xs">${nExp ? nExp + " run" + (nExp === 1 ? "" : "s") : "none yet"}</span></button>
       ${showUnlinked ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Not tied to a milestone</span><span class="xs">${nUn ? nUn + " item" + (nUn === 1 ? "" : "s") : "nothing"}</span></button>` : ""}
       <button class="xi${xpSel === "decisions" ? " sel" : ""}" data-xsel="decisions"><span class="xt">Your decisions</span><span class="xs">${XP.decisions.length || "none yet"}</span></button>
@@ -145,6 +153,14 @@ function renderExplorer() {
   }
   if (focus) { const el = box.querySelector(`[data-open="claim:${CSS.escape(xpFocus)}"]`); if (el) el.closest(".claim").scrollIntoView({block: "center"}); xpFocus = null; }
   if (xpExpFocus && xpSel === "experiments") { const el = box.querySelector(`[data-exp="${CSS.escape(xpExpFocus)}"]`); if (el) { el.classList.add("flash"); el.scrollIntoView({block: "center"}); } xpExpFocus = null; }
+  if (xpHypFocus && xpSel === "hypotheses") {
+    const el = box.querySelector(`[data-hyp="${CSS.escape(xpHypFocus)}"]`);
+    if (el) {
+      const det = el.closest("details"); if (det) det.open = true;
+      el.classList.add("flash"); el.scrollIntoView({block: "center"});
+    }
+    xpHypFocus = null;
+  }
 }
 
 // ── plain words (sloop/plain.py): a model's newcomer-friendly version of each piece, reviewed by a second model ──
@@ -448,6 +464,7 @@ function experimentsHtml() {
           ${!e.metrics_text && !e.notes ? `<div class="hint">No metrics recorded</div>` : ""}
         </div>
       </div>
+      ${(e.hypothesis_ids || []).length ? `<div class="exp-meta"><span class="lbl">Hypotheses:</span> ${e.hypothesis_ids.map(hid => `<button type="button" class="src" data-xhyp="${esc(hid)}">${esc(hid)}</button>`).join(" ")}</div>` : ""}
       ${linked ? `<div class="exp-meta"><span class="lbl">Claims:</span> ${linked}</div>` : ""}
       ${files ? `<div class="exp-meta"><span class="lbl">Artifacts:</span> ${files}</div>` : ""}
       ${imgs ? `<div class="exp-imgs">${imgs}</div>` : ""}
@@ -482,6 +499,67 @@ function capabilitiesHtml() {
   return h;
 }
 
+function hypCardHtml(h) {
+  const scopeEl = /^M\d+$/.test(h.scope) && XP.milestones.some(m => m.id === h.scope)
+    ? `<button type="button" class="link" data-xsel="${esc(h.scope)}">${esc(h.scope)}</button>`
+    : h.scope ? `<span class="hint">${esc(h.scope)}</span>` : "";
+  const trs = h.transitions || [];
+  const last = h.latest_transition;
+  const exps = (h.experiments || []).map(e => e.in_registry
+    ? `<button type="button" class="src" data-xexp="${esc(e.id)}" title="${esc(e.metrics_text || "")}">${esc(e.id)}</button>`
+    : `<code>${esc(e.id)}</code>`).join(" ");
+  const lastHtml = last && (last.prediction || last.observation || (last.interpretation && last.interpretation !== "Opened hypothesis"))
+    ? `<div class="hyp-latest">
+        ${last.prediction ? `<div><span class="lbl">Prediction</span> ${esc(last.prediction)}</div>` : ""}
+        ${last.observation ? `<div><span class="lbl">Observation</span> ${esc(last.observation)}</div>` : ""}
+        ${last.interpretation ? `<div><span class="lbl">Why belief changed</span> ${esc(last.interpretation)}</div>` : ""}
+      </div>` : "";
+  const trKey = "hyp-tr:" + h.id;
+  const histHtml = trs.length > 1 ? `<details class="hyp-hist" data-open="${esc(trKey)}"${xpOpen.has(trKey) ? " open" : ""}>
+    <summary>Belief history (${trs.length} updates)</summary>
+    <ol class="hyp-tr-list">${[...trs].reverse().map(tr => `<li>
+      <div class="hyp-tr-h">${pill("hyp-" + (tr.status || "active"), HYP_STATUS[tr.status] || tr.status)}
+        <span class="hint">${esc([tr.checkpoint != null ? "c" + String(tr.checkpoint).padStart(2, "0") : "", tr.t ? when(tr.t) : ""].filter(Boolean).join(" · "))}</span></div>
+      ${tr.prediction ? `<div class="hyp-tr-line"><strong>Predicted:</strong> ${esc(tr.prediction)}</div>` : ""}
+      ${tr.observation ? `<div class="hyp-tr-line"><strong>Observed:</strong> ${esc(tr.observation)}</div>` : ""}
+      ${tr.interpretation ? `<div class="hyp-tr-line">${esc(tr.interpretation)}</div>` : ""}
+      ${(tr.evidence_ids || []).length ? `<div class="hyp-tr-ev">${tr.evidence_ids.map(eid => `<button type="button" class="src" data-xexp="${esc(eid)}">${esc(eid)}</button>`).join(" ")}</div>` : ""}
+    </li>`).join("")}</ol></details>` : "";
+  return `<article class="hyp-card hyp-st-${esc(h.status)}" data-hyp="${esc(h.id)}">
+    <div class="hyp-h"><code>${esc(h.id)}</code>${pill("hyp-" + h.status, HYP_STATUS[h.status] || h.status)}${scopeEl}</div>
+    <div class="hyp-stmt">${mdInline(h.statement)}</div>
+    ${h.next_test ? `<div class="exp-meta"><span class="lbl">Next distinguishing test:</span> ${mdInline(h.next_test)}</div>` : ""}
+    ${lastHtml}
+    ${exps ? `<div class="exp-meta"><span class="lbl">Linked experiments:</span> ${exps}</div>` : ""}
+    ${histHtml}
+  </article>`;
+}
+function hypothesesHtml() {
+  const all = XP.hypotheses || [];
+  let h = `<h2 class="xh">Hypotheses &amp; dead ends</h2>`;
+  if (!all.length) {
+    return h + `<p class="hint">No durable hypotheses recorded yet. The planner logs competing explanations and belief updates to <code>research/hypotheses.jsonl</code> via <code>HYPOTHESIS_SET</code> and <code>HYPOTHESIS_STATUS</code> at checkpoints.</p>`;
+  }
+  const live = all.filter(x => ["favored", "active", "weakened"].includes(x.status));
+  const closed = all.filter(x => !["favored", "active", "weakened"].includes(x.status));
+  h += `<p class="hint">Authoritative ledger of what the team currently believes, what evidence would change its mind, and why ruled-out ideas were falsified, inconclusive, or abandoned.</p>`;
+  if (live.length) {
+    h += `<h3>Active &amp; contending (${live.length})</h3>` + live.map(hypCardHtml).join("");
+  } else {
+    h += `<p class="hint">No active hypotheses right now.</p>`;
+  }
+  if (closed.length) {
+    const counts = ["falsified", "inconclusive", "abandoned"]
+      .map(st => { const n = closed.filter(x => x.status === st).length; return n ? `${n} ${st}` : ""; })
+      .filter(Boolean).join(" · ");
+    const ck = "hyp-closed";
+    h += `<details class="hyp-closed" data-open="${ck}"${xpOpen.has(ck) ? " open" : ""}>
+      <summary>Ruled out &amp; closed (${closed.length}${counts ? ` — ${counts}` : ""})</summary>
+      ${closed.map(hypCardHtml).join("")}
+    </details>`;
+  }
+  return h;
+}
 function detailHtml() {
   if (xpSel === "goals") {
     const g = XP.goals.replace(/^\s*#\s+[^\n]*\n/, "");
@@ -489,6 +567,7 @@ function detailHtml() {
       : `<p class="hint">There's no <code>research/OBJECTIVE.md</code> yet. Add one with the scientific question, why it matters, and what success looks like.</p>`);
   }
   if (xpSel === "capabilities") return capabilitiesHtml();
+  if (xpSel === "hypotheses") return hypothesesHtml();
   if (xpSel === "experiments") return experimentsHtml();
   if (xpSel === "unlinked") return unlinkedHtml();
   if (xpSel === "decisions") return `<h2 class="xh">Your decisions</h2>` + (XP.decisions.length ? decisionsHtml([...XP.decisions].reverse())
@@ -721,7 +800,7 @@ document.addEventListener("input", (e) => {
   }
 });
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-xsel],[data-xclaim],[data-xexp],[data-expf],[data-expv],[data-expsort],[data-exp-cmp-clear],[data-jump-crit],[data-src],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
+  const b = e.target.closest("[data-xsel],[data-xclaim],[data-xexp],[data-xhyp],[data-expf],[data-expv],[data-expsort],[data-exp-cmp-clear],[data-jump-crit],[data-src],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
   const d = b.dataset;
   if (d.jumpCrit) {
     const li = $("#explorer")?.querySelector(`.crit li[data-crit="${CSS.escape(d.jumpCrit)}"]`);
@@ -735,6 +814,7 @@ document.addEventListener("click", async (e) => {
     renderExplorer(); return;
   }
   if (d.expCmpClear !== undefined) { xpExpCompare = []; renderExplorer(); return; }
+  if (d.xhyp !== undefined) { if ($("#dlg").open) $("#dlg").close(); openHypothesis(d.xhyp); return; }
   if (d.xexp) { if ($("#dlg").open) $("#dlg").close(); openExperiment(d.xexp); return; }
   if (d.work) { const s = XP && XP.subgoals[d.work]; if (s) tell(workTitle(s), workHtml(s)); return; }
   if (d.src) { const ev = XP && XP.claims[d.src] && XP.claims[d.src].evidence[+d.srci]; if (ev) tell(`The ${srcKind(ev)} behind it`, sourceHtml(ev, d.src, +d.srci)); return; }

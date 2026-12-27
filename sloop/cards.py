@@ -229,6 +229,65 @@ def _team_handoff_lines(loop, a: Agent) -> list:
     return out
 
 
+def _hypotheses_context_lines(loop) -> list:
+    """Selective, bounded view of research/hypotheses.jsonl for planner_card(): active/favored/weakened plus
+    only scope-relevant recently ruled-out alternatives (never dumps the full unbounded history)."""
+    if not loop.record_on():
+        return []
+    hyps = [h for h in jsonl_dicts(loop.p.hypotheses) if h.get("id")]
+    if not hyps:
+        return []
+    active_scopes = set()
+    for tid in loop.active_teams():
+        t = loop.team(tid)
+        for k in ("workstream", "milestone"):
+            if t.get(k):
+                active_scopes.add(str(t[k]).strip().lower())
+    active_scopes.add("project")
+    order = {"favored": 0, "active": 1, "weakened": 2}
+    live = [h for h in hyps if str(h.get("status") or "active").lower() in order]
+    live.sort(key=lambda h: (
+        0 if str(h.get("scope") or "").strip().lower() in active_scopes else 1,
+        order.get(str(h.get("status") or "active").lower(), 9),
+        h["id"],
+    ))
+    live = live[:8]
+    closed = [h for h in hyps if str(h.get("status") or "").lower() in ("falsified", "inconclusive", "abandoned")]
+    def _last_t(h):
+        trs = h.get("transitions") or []
+        return float(trs[-1].get("t") or 0) if trs and isinstance(trs[-1], dict) else 0.0
+    scoped_closed = [h for h in closed if str(h.get("scope") or "").strip().lower() in active_scopes]
+    scoped_closed.sort(key=_last_t, reverse=True)
+    ruled_out = scoped_closed[:5]
+    if not live and not ruled_out:
+        return []
+    lines = ["### Durable hypothesis ledger (`research/hypotheses.jsonl` — authoritative across resets)"]
+    for h in live:
+        tr = (h.get("transitions") or [None])[-1] or {}
+        why = clip_words(str(tr.get("interpretation") or ""), 120)
+        evs = ", ".join(str(x) for x in (tr.get("evidence_ids") or [])[:4])
+        nxt = clip_words(str(h.get("next_test") or ""), 100)
+        line = f"- **{h['id']}** [{h.get('status', 'active')} · {h.get('scope', 'project')}]: {clip_words(h.get('statement', ''), 160)}"
+        if nxt:
+            line += f" · Next: {nxt}"
+        if why and why != "Opened hypothesis":
+            line += f" · Latest: {why}" + (f" ({evs})" if evs else "")
+        lines.append(line)
+    if ruled_out:
+        lines.append("- Recently ruled-out / closed (in active scope — don't re-test without a new mechanism):")
+        for h in ruled_out:
+            tr = (h.get("transitions") or [None])[-1] or {}
+            why = clip_words(str(tr.get("interpretation") or ""), 110)
+            evs = ", ".join(str(x) for x in (tr.get("evidence_ids") or [])[:3])
+            lines.append(
+                f"  - **{h['id']}** [{h.get('status')} · {h.get('scope', 'project')}]: "
+                f"{clip_words(h.get('statement', ''), 120)}"
+                + (f" — {why}" if why else "") + (f" ({evs})" if evs else "")
+            )
+    lines.append("")
+    return lines
+
+
 class CardsMixin:
     """Task card generators mixed into Loop."""
 
@@ -521,7 +580,8 @@ class CardsMixin:
               "trials honestly. Yield WAITING for long jobs.",
               *_mode_rules(self, "coder", mode),
               f"Append completed results to `{cfg.RESULTS_FILE}` with unique id, team `{tid}`, step {n}, "
-              f'`"mode": "{mode}"`, commit, command, seed and key metrics. '
+              f'`"mode": "{mode}"`, commit, command, seed and key metrics (optional `"hypothesis_ids": ["H1", "H2"]` '
+              'when a run tests competing hypotheses). '
               + {"confirmation": "Use one row per registered trial and link the registration and manifest.",
                  "exploration": "Use one row per experiment or sweep, link the full table and label development outputs. Optional hypothesis and expected are informal.",
                  "unknown": "Preserve the launch requirements and original evidence. Do not certify held-out claims."}[mode],
@@ -770,11 +830,11 @@ class CardsMixin:
                  "`Eval:`, `Held-out:`, `Local heavy max:`) under the target workstream in `PLAN.md` at this checkpoint, "
                  "or after prerequisite prep at a later checkpoint (approval stays active until a swarm launches)."]
                 if (getattr(self, "swarm_auth_remaining", lambda: 0)() > 0 and self.can_parallel()) else
-                ["- **Swarm exploration (opt-in only):** Never start a swarm unprompted. Only if a major line of inquiry is "
-                 "genuinely deadlocked across serious attempts and 2–" + str(cfg.SWARM_MAX_EXPLORERS) + " diverse parallel "
-                 "approaches to the *same* task would break the impasse, end with `PLAN: NEEDS_HUMAN` proposing a swarm (with "
-                 "concrete option cards describing the fork and shared evaluation vs. continuing single-path). Once approved, "
-                 "authorization persists across checkpoints until a swarm launches (so you may run prep steps first and add "
+                ["- **Swarm exploration (opt-in" + (" · early hypothesis branching enabled" if cfg.SWARM_ALLOW_EARLY_BRANCHING else " only") + "):** Never start a swarm unprompted. "
+                 + ("You may propose a bounded 2–3 way swarm via `PLAN: NEEDS_HUMAN` either when a major line of inquiry is deadlocked OR early when testing genuinely competing scientific hypotheses in parallel would be decisively more informative than sequential trials (still preserving compute limits, `Local heavy max`, and human authorization). "
+                    if cfg.SWARM_ALLOW_EARLY_BRANCHING else
+                    "Only if a major line of inquiry is genuinely deadlocked across serious attempts and 2–" + str(cfg.SWARM_MAX_EXPLORERS) + " diverse parallel approaches to the *same* task would break the impasse, end with `PLAN: NEEDS_HUMAN` proposing a swarm (with concrete option cards describing the fork and shared evaluation vs. continuing single-path). ")
+                 + "Once approved, authorization persists across checkpoints until a swarm launches (so you may run prep steps first and add "
                  "`### Swarm` at a later checkpoint). Add a `### Swarm` subsection with `Explorers:`, `Eval:`, `Held-out:`, "
                  "and `Local heavy max:` (`1`..`K` or `unlimited`, sized for the local machine specs above and the job's "
                  "GPU/RAM footprint; defaults safely to `1`). Leave approaches open for independent brainstorming. Only list "
@@ -804,15 +864,23 @@ class CardsMixin:
         if dn:
             L += [dn, ""]
         L += self.orders_block()
+        L += _hypotheses_context_lines(self)
+        hyp_line = (
+            "Reconcile conflicting observations across teams. Track durable competing explanations in "
+            "`research/hypotheses.jsonl` via `HYPOTHESIS_SET` / `HYPOTHESIS_STATUS` in `## Record` (distinguishing "
+            "`falsified` vs `inconclusive` vs `abandoned`, and recording why beliefs changed with evidence IDs), "
+            "and keep `## Working hypotheses` in `NOTEBOOK.md` as a concise working summary. A broken test cannot "
+            "falsify a hypothesis. Separate tentative explanations from claims."
+            if rec else
+            "Reconcile conflicting observations across teams. Keep a concise `## Working hypotheses` table in "
+            "`NOTEBOOK.md` (stable ID, explanation, status, evidence ID, next distinguishing test). A broken test "
+            "cannot falsify a hypothesis."
+        )
         L += ["**Current assignment and working hypotheses**",
               "Read the notebook, including after resets. Keep `## Current assignment` near the top with the "
               "question, deliverable, limits, stopping point and best feasible result or key finding with evidence. "
               "Preserve the previous answer and launch conditions when switching tasks.",
-              "Reconcile conflicting observations across teams. Keep a small plain-language `## Working hypotheses` "
-              "table when useful (usually 3–5 rows): stable ID, explanation and scope, active/favored/weakened/falsified, "
-              "evidence ID, next distinguishing test. Leave inconclusive alternatives open. A broken test cannot "
-              "falsify a hypothesis. Summarize surprises, changed decisions and retired ideas with evidence in the digest. "
-              "Separate tentative explanations from claims. Even failed attempts can yield reusable diagnostics.", ""]
+              hyp_line, ""]
         notebook = ("Progress with evidence, Decisions, Open questions; the objective, milestones, findings and claims "
                     f"are in `{cfg.RECORD_DIR}/`, so refer to them by id instead of copying them" if rec else
                     "Objective, Milestone status, Progress with evidence, Findings, Decisions, Open questions")
@@ -1199,6 +1267,7 @@ class CardsMixin:
             "Sloop writes SWARM.md from your choices. Respect the existing evaluation and held-out boundary "
             "in the brief. They stay fixed across rounds.", "",
         ]
+        L += skills.planner_guidance(self, tid=tid, allow_swarm_planner=True)
         L += self.write_block(a, out, "PLAN", [
             "`## Frozen dev evaluation` with a common reproducible benchmark, command, baseline and acceptance bar.",
             "`## Locked held-out boundary` listing tests and data reserved for confirmation on the single winner.",
@@ -1347,6 +1416,7 @@ class CardsMixin:
             "- Never promote a candidate the Bug Reviewer disqualified for correctness/leakage unless you explicitly resolve the objection.",
             "",
         ]
+        L += skills.planner_guidance(self, tid=tid, allow_swarm_planner=True)
         L += self.write_block(a, out, "SWARM_DECISION", [
             f"`## For the human`: crisp 3–5 line plain-language comparison explaining why this decision won and what happens next. {self.reminder}",
             "`## Synthesis / Handoff details`: if `SYNTHESIZE`, state exact pieces to take from `<s_i>` and `<s_j>`; if `PROMOTE`, propose a separate confirmation directive if warranted.",

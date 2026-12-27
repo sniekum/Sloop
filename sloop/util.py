@@ -537,6 +537,7 @@ class Paths:
         self.claims = self.record / "claims.jsonl"
         self.claims_md = self.record / "CLAIMS.md"
         self.findings = self.record / "findings.jsonl"  # the planner's findings, each over the claims that support it
+        self.hypotheses = self.record / "hypotheses.jsonl"  # durable competing explanations, transitions & dead ends
         self.decisions = self.record / "decisions.jsonl"
         self.progress = self.record / "progress.json"  # the planner's marks: where each milestone stands, its criteria
         self.pending = self.root / "record-pending.json"  # record changes held for the next checkpoint
