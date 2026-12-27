@@ -214,6 +214,35 @@ function renderHealth(s, extraDiskAlerts = null) {
       progress.title = `${stats.measurement} measurements, ${stats.launch} launches, ${stats.preparation} preparation, ${stats.blocked} blocked, ${stats.unclassified} unclassified. Review time counts parallel reviews once.`;
     }
   }
+  const tStrip = $("#telemetry-strip"), tel = s && s.telemetry;
+  if (tStrip) {
+    const showTel = !!(tel && (tel.has_intervals || tel.steps_total > 0));
+    tStrip.hidden = !showTel;
+    if (showTel) {
+      const fmtDur = (sec) => {
+        if (sec == null) return "";
+        if (sec < 60) return `${Math.round(sec)}s`;
+        const m = Math.round(sec / 60);
+        return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+      };
+      const parts = [];
+      if (tel.has_intervals && tel.wall_sec != null) {
+        const ph = tel.phases || {};
+        const bk = [["coding", "coding"], ["review", "review"], ["checkpoint", "cp"]]
+          .filter(([k]) => (ph[k] || 0) > 0).map(([k, lbl]) => `${lbl} ${fmtDur(ph[k])}`).join(" · ");
+        parts.push(`Wall ${fmtDur(tel.wall_sec)} · Agent ${fmtDur(tel.agent_sec)}` + (bk ? ` (${bk})` : ""));
+        if ((ph.wait || 0) >= 60) parts.push(`wait ${fmtDur(ph.wait)}`);
+      }
+      if (tel.steps_total > 0) {
+        const okTxt = tel.dual_ok_rate != null ? ` (${Math.round(tel.dual_ok_rate * 100)}% dual-OK)` : "";
+        parts.push(`${plural(tel.steps_total, "step")}${okTxt}`);
+      }
+      tStrip.textContent = parts.join(" · ");
+      tStrip.title = tel.has_intervals
+        ? "Elapsed wall time merges overlapping parallel teams; cumulative agent time sums active coding, review, and checkpoint intervals."
+        : "Step counts from this run (phase intervals are recorded going forward).";
+    }
+  }
   if (h) {
     for (const [tid, count] of Object.entries(h.preparing || {})) {
       items.push(`<span class="hpill warn" title="The team has been asked to prioritize a real test. No action needed.">${esc(teamName(tid))} · ${esc(count)} preparation steps without a measurement</span>`);

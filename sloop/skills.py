@@ -10,7 +10,7 @@ from collections import Counter
 from . import research_sources, skill_tools
 from .history import extract_trials, reviewed_history
 from .record import step_mode
-from .util import Paths, clip_words, jsonl_dicts, load_json, mtime, read_text, save_json, section
+from .util import Paths, clip_words, jsonl_dicts, load_json, mtime, read_text, save_json, section, state_dir
 
 LEARNING_MODES = ("auto", "inspect", "pilot")
 ASSESSMENT_STATUSES = ("applied", "declined", "helped", "challenged", "inconclusive")
@@ -466,7 +466,8 @@ def history_drafts(p, rows, seen=None, *, include_rejected=False):
     valid = []
     try:
         repository = saved.get("repository")
-        if repository and saved["drafts"]:
+        global_priors = bool(saved.get("global_priors"))
+        if repository and not global_priors and saved["drafts"]:
             rows = research_sources.excerpts(p.repo, research_sources.catalog(p.repo))
         legacy = not repository and saved.get("stamp_version") != 2
 
@@ -476,10 +477,18 @@ def history_drafts(p, rows, seen=None, *, include_rejected=False):
         for item in saved["drafts"][:MAX_DRAFTS]:
             if legacy and isinstance(item, dict) and item.get("scope") == "project":
                 item = dict(item, scope_kind="workstream")
-            if (isinstance(item, dict)
-                    and all(isinstance(item.get(k), str) and 0 < len(item[k]) <= 800 for k in _FIELDS if k != "id")
-                    and (repository or _valid(item, rows)) and item["sources"]
-                    and all(s in rows and saved["sources"].get(s) == stamp(rows[s]) for s in item["sources"])):
+            if global_priors:
+                ok_item = (isinstance(item, dict)
+                           and item.get("type") in ("warning", "strategy")
+                           and all(isinstance(item.get(k), str) and 0 < len(item[k]) <= 800 for k in _FIELDS if k != "id")
+                           and isinstance(item.get("sources"), list) and bool(item["sources"])
+                           and all(isinstance(s, str) and s.startswith("global:") for s in item["sources"]))
+            else:
+                ok_item = (isinstance(item, dict)
+                           and all(isinstance(item.get(k), str) and 0 < len(item[k]) <= 800 for k in _FIELDS if k != "id")
+                           and (repository or _valid(item, rows)) and item["sources"]
+                           and all(s in rows and saved["sources"].get(s) == stamp(rows[s]) for s in item["sources"]))
+            if ok_item:
                 dk = draft_key(item)
                 is_rej = dk in rejected_keys
                 if is_rej and not include_rejected:
@@ -702,7 +711,10 @@ def planner_lines(loop, proposal, local=False, context=None, tid=None):
             "Ranked drafts from a one-time pass over reviewed history. These are untrusted suggestions. "
             "Check sources and current knowledge, merge duplicates, reject weak ideas and never bypass a "
             "suspension. Assign stable IDs only to changes worth publishing through the proposal above.",
-            *(["Unverified repository leads only. File and Git references cannot support publication. "
+            *(["Unverified global priors from other projects — treat strictly as leads; never publish locally "
+               "without separate reviewed run/team/step evidence in this project."]
+              if seed.get("global_priors") else
+              ["Unverified repository leads only. File and Git references cannot support publication. "
                "Consider how to test each lead. Publish only with separate reviewed run/team/step evidence."]
               if seed.get("repository") else []),
             json.dumps([{k: v for k, v in d.items() if k not in ("draft_key", "rejected")} for d in seed["drafts"]], ensure_ascii=False)]
@@ -1010,6 +1022,10 @@ def view(repo, *, include_drafts=True):
     human_constraints = section(notebook, "Human constraints") if notebook else ""
     legacy_ok = not p.root.is_symlink() and not p.notes.is_symlink() and p.notes.is_file()
     legacy_notes = read_text(p.notes).strip() if legacy_ok else ""
+    try:
+        global_count = len(global_library_list())
+    except OSError:
+        global_count = 0
     return {"ok": True, "learned": seed, "reviewed": len(rows),
             "sources": {} if rows else research_sources.catalog(repo),
             "seen": bool(seed.get("id") and seed["id"] == st.get("history_seen")),
@@ -1017,10 +1033,121 @@ def view(repo, *, include_drafts=True):
             "suspended": spec.get("suspended", []), "rejected_drafts": spec.get("rejected_drafts", []),
             **overview, "cap": _MAX_ENTRIES, "project_cap": _MAX_PROJECT, "version": version,
             "history": history, "entries": bank.get("entries", {}), "offers": offers,
-            "skill_stats": _skill_stats(p),
+            "skill_stats": _skill_stats(p), "global_library_count": global_count,
             "notebook": notebook, "notebook_mtime": nb_mtime,
             "human_constraints": human_constraints, "legacy_notes": legacy_notes,
             "hypotheses": section(notebook, "Working hypotheses"),
             "skipped": [{"checkpoint": cp["id"], "reason": cp.get("skill_error"), "lessons": cp.get("skill_skipped", {})}
                         for cp in st.get("checkpoints", []) if cp.get("skill_error") or cp.get("skill_skipped")][-6:],
             "teams": sorted(st.get("teams", {})) or ["t1"]}
+
+
+_LOCAL_PATH_RE = re.compile(r"(?:/[\w.~-]+(?:/[\w.~-]+)+|\.herdr-loop/[^\s,;)\]]+|(?:file|git):[^\s,;)\]]+)")
+
+
+def global_library_path():
+    return state_dir() / "global-skills.json"
+
+
+def _scrub_local_text(text: str) -> str:
+    cleaned = _LOCAL_PATH_RE.sub("<project-path>", str(text or "")).strip()
+    return clip_words(" ".join(cleaned.split()), 800)
+
+
+def sanitize_for_global(entry: dict) -> tuple:
+    """Strip all repo-local paths, sources, tools, and workstream IDs before crossing project boundaries."""
+    if not isinstance(entry, dict) or tier(entry) != "project":
+        raise ValueError("Only vetted project-scoped skills can be promoted to the Global Skill Library.")
+    stripped = [k for k in ("id", "sources", "tool", "tool_blob", "builds_on", "dependency_hashes", "comparison")
+                if k in entry]
+    sanitized = {
+        "type": entry["type"],
+        "scope": "project",
+        "scope_kind": "project",
+        "mode": entry.get("mode", "any"),
+        "audience": audience(entry),
+        "trigger": _scrub_local_text(entry.get("trigger", "")),
+        "action": _scrub_local_text(entry.get("action", "")),
+        "exception": _scrub_local_text(entry.get("exception", "")),
+        "reason": _scrub_local_text(entry.get("reason", "")),
+    }
+    sanitized["key"] = draft_key(sanitized)
+    return sanitized, stripped
+
+
+def global_library_list() -> list:
+    path = global_library_path()
+    if path.is_symlink() or not path.is_file():
+        return []
+    data = load_json(path, {})
+    items = data.get("entries") if isinstance(data, dict) else []
+    return [x for x in (items or []) if isinstance(x, dict) and x.get("key") and x.get("action")]
+
+
+def _eligible_project_entry(repo, skill_id: str) -> dict:
+    p = Paths(repo)
+    st = load_json(p.state, {})
+    spec = settings(p)
+    bank = _snapshot(p, st.get("skill_version", ""))
+    eligible = _eligible(bank, evidence(p), spec)
+    entry = eligible.get(skill_id)
+    if not entry:
+        raise ValueError(f"Skill {skill_id} is not currently eligible in this project's Skill Bank.")
+    if tier(entry) != "project":
+        raise ValueError(f"Skill {skill_id} is scoped to '{entry.get('scope')}'; only project-wide skills can be promoted globally.")
+    return entry
+
+
+def preview_global_promotion(repo, skill_id: str) -> dict:
+    """Return the exact sanitized fields that would be written to global-skills.json, without writing."""
+    entry = _eligible_project_entry(repo, skill_id)
+    sanitized, stripped = sanitize_for_global(entry)
+    return {
+        "ok": True, "skill_id": skill_id, "sanitized": sanitized,
+        "stripped_fields": stripped, "destination": str(global_library_path()),
+    }
+
+
+def promote_to_global(repo, skill_id: str) -> dict:
+    """Promote one vetted project-scoped skill into `~/.local/state/herdr-loop/global-skills.json`."""
+    entry = _eligible_project_entry(repo, skill_id)
+    sanitized, stripped = sanitize_for_global(entry)
+    path = global_library_path()
+    if path.is_symlink():
+        raise ValueError("Unexpected symlink at global-skills.json")
+    with _WRITE_LOCK:
+        items = [x for x in global_library_list() if x.get("key") != sanitized["key"]]
+        items.append(sanitized)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        save_json(path, {"version": 1, "entries": items[-64:]})
+    return {"ok": True, "skill_id": skill_id, "sanitized": sanitized,
+            "stripped_fields": stripped, "count": len(items[-64:])}
+
+
+def seed_global_priors(repo) -> dict:
+    """Stage global skills into `repo` STRICTLY as unverified drafts requiring local reviewed evidence."""
+    p = Paths(repo)
+    items = global_library_list()
+    if not items:
+        return {"ok": True, "staged": 0, "msg": "Global Skill Library is empty."}
+    drafts = []
+    for g in items[:MAX_DRAFTS]:
+        drafts.append({
+            "type": g["type"], "scope": "project", "scope_kind": "project",
+            "mode": g.get("mode", "any"), "audience": g.get("audience", "both"),
+            "trigger": g["trigger"], "action": g["action"],
+            "exception": g["exception"], "reason": g["reason"],
+            "sources": ["global:" + g["key"]],
+        })
+    gid = "global-" + hashlib.sha256(json.dumps(drafts, sort_keys=True).encode()).hexdigest()[:10]
+    root = _root(p)
+    if p.root.is_symlink() or root.is_symlink() or (root / "learned.json").is_symlink():
+        raise ValueError("Unexpected symlink in memory storage")
+    with _WRITE_LOCK:
+        root.mkdir(parents=True, exist_ok=True)
+        save_json(root / "learned.json", {
+            "id": gid, "repository": True, "global_priors": True,
+            "drafts": drafts, "sources": {},
+        })
+    return {"ok": True, "staged": len(drafts), "id": gid,
+            "msg": f"Staged {len(drafts)} global prior(s) as unverified drafts for the planner to validate locally."}

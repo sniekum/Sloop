@@ -46,6 +46,7 @@ from .slides_lint import (
     load_lint_rules,
 )
 from .slides_story import read_story
+from .summary_util import stable_hash as _hash
 from .util import Paths, heading_body, load_json, objective_file, read_text, save_json, section
 
 CHUNK = 8           # focused pieces per model call (faster UI updates + higher first-pass accuracy)
@@ -513,10 +514,6 @@ def _shown_under_plain(key: str, default_under: str, parent_map: dict, plain_ite
     if pkind == "fd":
         return f"{lead}the finding: {pgist}"
     return f"{lead}milestone {pid}: {pgist}"
-
-
-def _hash(src: dict) -> str:
-    return hashlib.sha1(json.dumps(src, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
 def _json_block(text: str) -> dict:

@@ -205,6 +205,24 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             self.events.append((time.time(), msg))
         cfg.log.info(msg)
 
+    def record_interval(self, kind: str, t0: float, t1: float, **meta) -> None:
+        """Append one exact phase interval [t0, t1] to `.herdr-loop/telemetry.jsonl` for wall vs. agent time."""
+        try:
+            t0f, t1f = float(t0), float(t1)
+            if t0f <= 0 or t1f < t0f:
+                return
+            row = {"kind": str(kind), "t0": round(t0f, 3), "t1": round(t1f, 3),
+                   "dur": round(t1f - t0f, 2), "run": self.st.get("run_id")}
+            for k, v in meta.items():
+                if v is not None:
+                    row[k] = v
+            with self.lock:
+                self.p.telemetry.parent.mkdir(parents=True, exist_ok=True)
+                with self.p.telemetry.open("a") as f:
+                    f.write(json.dumps(row) + "\n")
+        except (OSError, TypeError, ValueError):
+            pass
+
     def alert(self, msg: str, notify: bool = True) -> None:
         """Log it prominently; a system notification only when it needs the human (notify=False otherwise)."""
         self.ev(">>> " + msg)
@@ -1154,11 +1172,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         return v, det, bad
 
     def review_turn(self, a: Agent, card: Path, make_card, out: Path, key: str, label: str, scope: str,
-                    step=None, checkpoint=None):
+                    step=None, checkpoint=None, force_headless: bool = False):
         """Fail-closed review turn. Never defaults a missing/crashed review to OK/ON_TRACK:
         pauses this review, captures terminal/CLI diagnostics, notifies the human, and waits for
         Retry, Restart agent, or explicit Proceed single-reviewed once (or direct fix of `out`)."""
-        headless = bool(cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES)
+        headless = bool((cfg.HEADLESS_REVIEWERS or force_headless) and a.role in cfg.REVIEW_ROLES)
         missing_val = "SKIPPED" if key == "VERDICT" else "UNAVAILABLE"
         resume = scope in ("step", "refactor") and card.is_file()
         while True:
@@ -1582,9 +1600,13 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         prev_wait = t.get("wait") or (t.get("wait_review_wake") or {}).get("wait")
         was_wait_wake = bool(prev_wait)
         began = time.monotonic()
+        wall_t0 = time.time()
         v, det, bad = self.marker_turn(a, card, lambda f: self.coder_card(tid, n, f), out, "STATUS", "STEP_DONE",
                                        f"step {n}", resume=resume, fail_closed=resume or was_wait_wake)
+        wall_t1 = time.time()
         t["coder_seconds"] = None if resume else round(time.monotonic() - began, 1)
+        if hasattr(self, "record_interval"):
+            self.record_interval("coding", wall_t0, wall_t1, team=tid, step=n, mode=t.get("step_mode"), resumed=resume)
         if bad and self.stop_req.is_set():
             raise StopLoop("stopped before the coder finished its report")
         if (resume or was_wait_wake) and bad:
@@ -1929,15 +1951,18 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
 
     def phase_review(self, tid: str) -> None:
         began = time.monotonic()
+        wall_t0 = time.time()
         t = self.team(tid)
         n = t["step"]
         d = self.step_dir(tid, n)
+        exp_headless = bool(cfg.HEADLESS_EXPLORATION_REVIEWS and exploration.active(t, self.st.get("code_cleanup")))
         jobs = []
         for role in cfg.REVIEW_ROLES:
             a = self.agent_of(tid, role)
-            jobs.append((self.review_turn, a, d / f"review-{role}.task.md",
-                         (lambda f, role=role: self.review_card(tid, role, n, f)), d / f"review-{role}.md",
-                         "VERDICT", f"review step {n}", "step", n, None))
+            args = (self.review_turn, a, d / f"review-{role}.task.md",
+                    (lambda f, role=role: self.review_card(tid, role, n, f)), d / f"review-{role}.md",
+                    "VERDICT", f"review step {n}", "step", n, None)
+            jobs.append((*args, True) if exp_headless else args)
         verdicts = {}
         objections = {}
         for role, (v, det, skipped) in zip(cfg.REVIEW_ROLES, self.parallel(jobs)):
@@ -1955,7 +1980,13 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.ev(f"{tid} step {n}: " + ", ".join(f"{r} {v}" for r, v in verdicts.items()))
         if directive_held_back:
             self.ev(f"{tid} step {n}: DIRECTIVE_DONE held back (reviewers requested CHANGES); coder continues")
+        review_sec = round(time.monotonic() - began, 1)
+        if hasattr(self, "record_interval"):
+            self.record_interval("review", wall_t0, time.time(), team=tid, step=n, mode=t.get("step_mode"),
+                                 headless=bool(cfg.HEADLESS_REVIEWERS or exp_headless))
         row = self.step_feed(tid, n, verdicts, directive_held_back=directive_held_back)
+        if isinstance(row, dict):
+            row["review_seconds"] = review_sec
         progress = ""
         if (exploration.active(t, self.st.get("code_cleanup")) and not t.get("review_wake_step")):
             progress = exploration.classify(
@@ -1964,7 +1995,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             if progress == "measurement" and verdicts.get("bugs") in ("CHANGES", "OFF_TRACK"):
                 progress = "unclassified"
             if isinstance(row, dict):
-                row.update(exploration_progress=progress, review_seconds=round(time.monotonic() - began, 1))
+                row["exploration_progress"] = progress
         wait_obj = t.get("wait") if isinstance(t.get("wait"), dict) else None
         wake_mode = ""  # "", "completed", or "early"
         if t.get("coder_status") == "WAITING" and wait_obj and objections:
@@ -2147,6 +2178,9 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     break
         finally:
             a.set("idle")
+        if hasattr(self, "record_interval"):
+            self.record_interval("wait", float(w.get("since") or time.time()), time.time(),
+                                 team=tid, step=w.get("step"), mode=w.get("mode"))
         self.ev(f"{tid}: background job {result}")
         self.set_team_phase(tid, "coder", wait=None, wait_result={"result": result, **w})
 

@@ -35,6 +35,71 @@ from .util import (
 )
 
 
+def _merge_wall_seconds(intervals: list) -> float:
+    """Merge overlapping [t0, t1] intervals so parallel teams never double-count elapsed wall time."""
+    clean = sorted((float(a), float(b)) for a, b in intervals if b > a > 0)
+    if not clean:
+        return 0.0
+    total = 0.0
+    cur_s, cur_e = clean[0]
+    for s, e in clean[1:]:
+        if s <= cur_e:
+            cur_e = max(cur_e, e)
+        else:
+            total += cur_e - cur_s
+            cur_s, cur_e = s, e
+    return round(total + (cur_e - cur_s), 1)
+
+
+def telemetry_summary(repo: Path, run_id: str = None) -> dict:
+    """Honest phase-interval telemetry separating elapsed wall time from cumulative agent time.
+    Degrades cleanly on legacy runs without interval logs (never fabricates percentages)."""
+    from .util import Paths
+    p = Paths(repo)
+    raw = jsonl_dicts(p.telemetry)
+    if run_id:
+        raw = [r for r in raw if r.get("run") in (run_id, None)]
+    by_kind = {"coding": 0.0, "review": 0.0, "wait": 0.0, "checkpoint": 0.0, "background": 0.0}
+    wall_spans = []
+    headless_reviews = 0
+    total_reviews = 0
+    for r in raw:
+        kind = str(r.get("kind") or "")
+        t0, t1 = r.get("t0"), r.get("t1")
+        if not (isinstance(t0, (int, float)) and isinstance(t1, (int, float)) and t1 >= t0 > 0):
+            continue
+        dur = float(t1 - t0)
+        if kind in by_kind:
+            by_kind[kind] += dur
+        if kind != "wait":
+            wall_spans.append((t0, t1))
+        if kind == "review":
+            total_reviews += 1
+            if r.get("headless"):
+                headless_reviews += 1
+    feed = jsonl_dicts(p.feed)
+    if run_id:
+        feed = [e for e in feed if e.get("run") in (run_id, None)]
+    steps = [e for e in feed if e.get("kind") == "step"]
+    reviewed = [e for e in steps if isinstance(e.get("verdicts"), dict) and e["verdicts"]]
+    dual_ok = sum(1 for e in reviewed
+                  if e["verdicts"].get("bugs") == "OK" and e["verdicts"].get("science") == "OK")
+    has_intervals = bool(raw)
+    agent_sec = round(by_kind["coding"] + by_kind["review"] + by_kind["checkpoint"] + by_kind["background"], 1)
+    return {
+        "has_intervals": has_intervals,
+        "wall_sec": _merge_wall_seconds(wall_spans) if has_intervals else None,
+        "agent_sec": agent_sec if has_intervals else None,
+        "phases": {k: round(v, 1) for k, v in by_kind.items()} if has_intervals else None,
+        "steps_total": len(steps),
+        "reviewed_steps": len(reviewed),
+        "dual_ok_steps": dual_ok,
+        "dual_ok_rate": round(dual_ok / len(reviewed), 3) if reviewed else None,
+        "headless_reviews": headless_reviews,
+        "total_reviews": total_reviews,
+    }
+
+
 class ControlMixin:
     # ── conversations ──
     def write_status_md(self) -> None:
@@ -554,6 +619,7 @@ class ControlMixin:
         s["summaries"] = self.summaries()
         s["record"] = self.record_summary()
         s["health"] = self.health_summary()
+        s["telemetry"] = telemetry_summary(self.repo, run_id=run_id)
         with self.lock:
             s["convo"] = [dict(c, **{k: v for k, v in raw.items() if k in ("id", "kind", "to", "done", "reply", "qid")})
                           for c, raw in zip(s["convo"], self.st["convo"][-40:])]

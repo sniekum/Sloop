@@ -81,8 +81,11 @@ function headerState() {
   if (u.run) return ["Stopped", "stopped"];
   return ["No run yet", "stopped"];
 }
+function recordTabLabel(simple) {
+  return simple ? "Results" : "Milestones";
+}
 function setRecordLayout(simple) {
-  $("#tab-explorer").textContent = simple ? "Results" : "Milestones";
+  $("#tab-explorer").textContent = recordTabLabel(simple);
   const filter = $("#f-ms");
   if (filter) {
     filter.hidden = !!simple;
@@ -457,7 +460,9 @@ function memoryCardHtml(item, opts = {}) {
   };
   const scope = projectLesson(item) ? "Entire project"
     : /^M\d+$/.test(item.scope) ? "Milestone " + item.scope : "Workstream “" + item.scope + "”";
+  const canPromoteGlobal = projectLesson(item) && !opts.suspended && !opts.missingEvidence && !(opts.broken && opts.broken.length);
   const acts = `<button class="quiet" type="button" data-skill="${esc(item.id)}" data-op="${opts.suspended ? "restore" : "suspend"}">${opts.suspended ? "Restore" : "Suspend"}</button>`
+    + (canPromoteGlobal ? `<button class="quiet" type="button" data-global-promote="${esc(item.id)}" title="Preview sanitized fields and save to your cross-project Global Skill Library">Promote to global…</button>` : "")
     + `<button class="quiet" type="button" data-steer-lesson="${esc(item.id)}">Ask planner…</button>`;
   const st = opts.stats || null;
   const statBits = [];
@@ -672,8 +677,10 @@ async function loadMemory(refresh = false) {
   const allEntries = Object.values(data.entries || {}).sort((a, b) =>
     Number(b.type === "warning") - Number(a.type === "warning"));
   const groups = memoryGroups(data, allEntries);
+  const globalBtn = data.global_library_count > 0
+    ? `<button type="button" class="quiet" id="mem-import-global" title="Stage global skills as unverified drafts requiring local reviewed evidence">Import global priors (${data.global_library_count})</button>` : "";
   $("#memory-bank").innerHTML = `<section class="mem-panel">
-    <div class="mem-sec-head"><h3>Skill Bank</h3><span class="hint">${allEntries.length ? `${groups.count} · ${allEntries.length} of ${data.cap} saved` : `Up to ${data.cap} per project`}</span></div>
+    <div class="mem-sec-head"><h3>Skill Bank</h3><span class="hint">${allEntries.length ? `${groups.count} · ${allEntries.length} of ${data.cap} saved` : `Up to ${data.cap} per project`}</span>${globalBtn}</div>
     ${allEntries.length ? `<p class="mem-explainer">${data.mode === "off" || data.mode === "inspect" ? "Sharing with coders is off." : "Coders only receive lessons that fit their new assignment."}</p>` : ""}
     ${groups.html || '<p class="hint">No skills yet. At each full checkpoint the planner checks which ideas have enough evidence to keep.</p>'}`
     + (data.offers.length ? '<details class="mem-sub"><summary>Recent assignments (' + data.offers.length + ')</summary><p class="hint">These are the lessons each coder saw, followed by the team’s report and the reviewers’ feedback.</p>'
@@ -723,7 +730,36 @@ $("#memory-save").onclick = () => updateMemory({op: "mode", mode: $("#memory-mod
 $("#v-memory").addEventListener("toggle", event => {
   if (event.target.open) markTerms(event.target);
 }, true);
-$("#v-memory").onclick = event => {
+$("#v-memory").onclick = async event => {
+  const imp = event.target.closest("#mem-import-global");
+  if (imp) {
+    imp.disabled = true;
+    const r = await post("/api/skills", {repo: SEL, op: "global_import"});
+    imp.disabled = false;
+    toast(r?.ok ? (r.msg || "Imported global priors as unverified drafts.") : (r?.msg || "Couldn't import global priors."));
+    if (r?.ok) loadMemory(true);
+    return;
+  }
+  const gp = event.target.closest("[data-global-promote]");
+  if (gp) {
+    const id = gp.dataset.globalPromote;
+    const prev = await post("/api/skills", {repo: SEL, op: "global_preview", id});
+    if (!prev?.ok) return tell("Couldn't preview promotion", `<p>${esc(prev?.msg || "Failed.")}</p>`);
+    const s = prev.sanitized || {};
+    const stripped = (prev.stripped_fields || []).join(", ") || "none";
+    const ok = await ask({
+      title: `Promote ${id} to Global Skill Library?`,
+      body: `<p>Only these sanitized fields will cross project boundaries into <code>${esc(prev.destination)}</code>. New projects receive them strictly as <strong>unverified drafts</strong> requiring local reviewed evidence.</p>
+        <p class="hint">Stripped repo-local fields: ${esc(stripped)}</p>
+        <pre style="white-space:pre-wrap;font-size:12px">${esc(JSON.stringify(s, null, 2))}</pre>`,
+      ok: "Promote to global",
+    });
+    if (!ok) return;
+    const res = await post("/api/skills", {repo: SEL, op: "global_promote", id});
+    toast(res?.ok ? `Promoted ${id} to Global Skill Library` : (res?.msg || "Promotion failed"));
+    if (res?.ok) loadMemory(true);
+    return;
+  }
   const btn = event.target.closest("[data-skill],[data-steer-lesson]");
   if (!btn) return;
   if (btn.dataset.skill) return updateMemory({op: btn.dataset.op, id: btn.dataset.skill});
@@ -875,6 +911,7 @@ const SETTING_META = {
   PLAIN_AFTER_CHECKPOINT: ["Plain words in Milestones after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
   PLAIN_COLD_READ: ["Cold-read Milestones review", "Have the Milestones reviewer answer newcomer questions from the plain text alone before checking accuracy against the record"],
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],
+  HEADLESS_EXPLORATION_REVIEWS: ["Headless exploration step reviews (opt-in)", "Run exploration-mode step reviews headless (medium effort) while keeping full interactive reviewers for confirmation and checkpoints"],
   ISOLATE_LEAD_TEAM: ["Isolate Team 1 in worktree", "Keep your main checkout clean by giving Team 1 its own worktree too (new runs)"],
   CLEANUP_SUGGEST: ["Suggest code cleanups", "Ask in Requests whether to clean up the code when a milestone is done, or when the code has grown by half since the last cleanup"],
   CLEANUP_BASELINE_MAX_MIN: ["Refactor baseline time budget (min)", "Target max minutes for pre/post-refactor verification suites; asks you before launching slower runs (0 = unlimited)"],
@@ -954,12 +991,14 @@ async function openSettings() {
   if (!r || !r.values) { body.innerHTML = `<div class="hint">Couldn't load settings.</div>`; return; }
   $("#settings-path").innerHTML = `Saved to <code>${esc(r.file)}</code>. When you change a loop agent's model, a running loop restarts that agent with it before its next task. No need to stop the loop.`;
   const choices = r.choices || {}, roleDefs = r.role_defaults || {};
-  const roleRows = ROLE_MODEL_KEYS.filter(k => k in r.values).map(k => {
+  const renderRoleRow = (k) => {
     const [lbl, help] = ROLE_MODEL_META[k] || [k, ""];
     const autoLbl = roleDefs[k] ? `Default (${roleDefs[k]})` : "Default";
     const picker = modelSelectHtml(k, r.values[k], {ariaLabel: `${lbl} model`, autoLabel: autoLbl, deferSave: true});
     return `<div class="set-row set-role-row"><span><strong>${esc(lbl)}</strong><span class="hint">${esc(help)}</span></span>${picker}</div>`;
-  }).join("");
+  };
+  const researchRoleRows = ["PLANNER_MODEL", "CODER_MODEL"].filter(k => k in r.values).map(renderRoleRow).join("");
+  const reviewRoleRows = ["BUGS_MODEL", "SCIENCE_MODEL"].filter(k => k in r.values).map(renderRoleRow).join("");
   const pf = r.preflight || {ok: true};
   const pfNote = !pf.ok && pf.message
     ? `<span class="err" style="display:block;font-size:12.5px;margin-top:4px">${esc(pf.message)}</span>`
@@ -993,8 +1032,10 @@ async function openSettings() {
   const swarmSection = swarmRows
     ? `<div class="set-group-head"><h4>Swarm exploration</h4><span class="hint">Opt-in parallel exploration inside a team. Request one via Direct the Planner or approve a Planner suggestion.</span></div>${swarmRows}`
     : "";
-  const roleSection = roleRows
-    ? `<div class="set-group-head"><h4>Loop agent models</h4><span class="hint">Shared across all teams. Leave on Default to use each CLI's own default model.</span>${pfNote}</div>${roleRows}${swarmSection}<div class="set-group-head"><h4>Loop &amp; automation</h4></div>`
+  const roleSection = (researchRoleRows || reviewRoleRows)
+    ? `<div class="set-group-head"><h4>Research models</h4><span class="hint">Planner and Coder models shared across teams. Leave on Default to use each CLI's own default model.</span>${pfNote}</div>${researchRoleRows}`
+      + `<div class="set-group-head"><h4>Review models</h4><span class="hint">Independent Bug and Science reviewers checking every step and checkpoint.</span></div>${reviewRoleRows}`
+      + swarmSection + `<div class="set-group-head"><h4>Loop &amp; automation</h4><span class="hint">Per-surface summary, Slides, DataViz, Brief, and Advisor models are set inline on their own tabs.</span></div>`
     : swarmSection;
   const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k) && !SWARM_SET.has(k) && !SWARM_MODEL_KEYS.includes(k)).map(renderRow).join("");
   PHONE = ph;
@@ -1009,7 +1050,26 @@ async function openSettings() {
       <input type="checkbox" role="switch" class="switch" aria-label="${label} network access"
         data-network-role="${key}" data-network-repo="${esc(net.repo)}"${net.enabled[key] ? " checked" : ""}>
     </label>`).join("") : "";
-  body.innerHTML = `<div id="phone-set">${phoneHtml(ph)}</div>` + networkRows + roleSection + otherRows;
+  const g = r.guards;
+  const guardsRows = g ? `<div class="set-group-head" id="settings-guards" data-guards-repo="${esc(g.repo)}">
+    <h4>Protected paths · <span title="${esc(g.repo)}">${esc(g.repo.split("/").pop())}</span></h4>
+    <span class="hint">Saved to <code>.herdr-loop/guards.json</code>. Comma-separated project-relative paths (checked before dispatch, after coding, and before merge).</span>
+    ${g.error ? `<span class="err">${esc(g.error)}</span>` : ""}
+    <div id="guards-iso-warn" class="set-warn"${g.warning ? "" : " hidden"}>${esc(g.warning || "Sealed paths are configured while 'Isolate Team 1 in worktree' is off. Team 1 runs in the main checkout and could see sealed files on disk; enable Team 1 isolation for new runs.")}</div>
+  </div>
+  <label class="set-row"><span><strong>Frozen paths</strong><span class="hint">Git-tracked files/folders agents must not edit (e.g. eval/scoring.py, protocol/locked.json)</span></span>
+    <input type="text" id="guards-frozen" value="${esc((g.frozen_paths || []).join(", "))}" placeholder="e.g. eval/scoring.py"></label>
+  <label class="set-row"><span><strong>Sealed paths</strong><span class="hint">Untracked held-out files kept out of isolated team worktrees (e.g. data/heldout_test)</span></span>
+    <input type="text" id="guards-sealed" value="${esc((g.sealed_paths || []).join(", "))}" placeholder="e.g. data/heldout"></label>` : "";
+  body.innerHTML = `<div id="phone-set">${phoneHtml(ph)}</div>` + networkRows + guardsRows + roleSection + otherRows;
+  const syncGuardsWarn = () => {
+    const warn = $("#guards-iso-warn"), sealed = $("#guards-sealed"), iso = body.querySelector('[data-setk="ISOLATE_LEAD_TEAM"]');
+    if (!warn || !sealed) return;
+    const hasSealed = sealed.value.split(/[,\n]/).some(x => x.trim());
+    warn.hidden = !(hasSealed && iso && !iso.checked);
+  };
+  $("#guards-sealed")?.addEventListener("input", syncGuardsWarn);
+  body.querySelector('[data-setk="ISOLATE_LEAD_TEAM"]')?.addEventListener("change", syncGuardsWarn);
   addMemorySettings(body, repo, r.values);
   if (ph && ph.state === "starting") phoneTimer = setTimeout(refreshPhone, 2000);
 }
@@ -1236,6 +1296,7 @@ $("#settings-form")?.addEventListener("submit", async (e) => {
     if (el.closest(".history-preview")) continue;
     const value = el.dataset.mpickVal || "";
     if (el.closest("[data-memory-value]")?.dataset.memoryValue === value) continue;
+    if (el.closest("[data-init-value]")?.dataset.initValue === value) continue;
     values[el.dataset.mpickKey] = value;
   }
   for (const el of $("#settings-body").querySelectorAll("[data-setk]")) {
@@ -1252,11 +1313,22 @@ $("#settings-form")?.addEventListener("submit", async (e) => {
     values.NETWORK_ACCESS ||= {};
     values.NETWORK_ACCESS[net.dataset.networkRole] = net.checked;
   }
+  const gBox = $("#settings-guards");
+  if (gBox) {
+    const fr = $("#guards-frozen"), se = $("#guards-sealed");
+    if ((fr && fr.value !== fr.defaultValue) || (se && se.value !== se.defaultValue)) {
+      payload.repo = gBox.dataset.guardsRepo;
+      payload.guards = {
+        frozen_paths: fr ? fr.value.split(/[,\n]/).map(x => x.trim()).filter(Boolean) : [],
+        sealed_paths: se ? se.value.split(/[,\n]/).map(x => x.trim()).filter(Boolean) : [],
+      };
+    }
+  }
   const r = await post("/api/config", payload);
   if (r.ok) {
     if (typeof modelSaveSeq !== "undefined") modelSaveSeq++;
     if (MODEL_CAT && MODEL_CAT.values) {
-      for (const k of [...ROLE_MODEL_KEYS, "MEMORY_MODEL", "MEMORY_REVIEW_MODEL"]) if (k in values) MODEL_CAT.values[k] = values[k];
+      for (const k of [...ROLE_MODEL_KEYS, ...MODEL_SETTING_KEYS]) if (k in values) MODEL_CAT.values[k] = values[k];
     }
     $("#settings-dlg").close(); toast("Settings saved");
     if (VIEW === "memory" && ("MEMORY_MODEL" in values || "MEMORY_REVIEW_MODEL" in values)) loadMemory(true);

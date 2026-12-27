@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import briefing, config as cfg, learning, plain, skills
 from .jobs import extract_json_block, resolve_cross_provider_reviewer, sandbox_readonly_cmd
+from .summary_util import advisory_lock, prune_revisions
 from .util import load_json, loop_key, objective_file, read_text, save_json, state_dir
 
 _LOCK = threading.Lock()
@@ -190,8 +191,7 @@ def _write(repo, data, view_data, writer, reviewer, env, stopped):
     cache = {plain._hash(sources[k]): v for k, v in view_data["items"].items()}
     saved = load_json(cache_file(repo), {}).get("_revisions", {})
     # Never carry a rejected draft across a change to the underlying lesson or notebook.
-    cache["_revisions"] = {h: saved[h] for h in map(plain._hash, sources.values())
-                           if h not in cache and isinstance(saved.get(h), dict)}
+    cache["_revisions"] = prune_revisions(saved, map(plain._hash, sources.values()), cache)
     terms = plain._repo_term_context(repo)
     goals = read_text(objective_file(repo / cfg.RECORD_DIR))
     context = plain._context(repo, {"goals": goals})[:5500]
@@ -212,13 +212,12 @@ def refresh(repo, stamp, env, shutting_down):
         _ACTIVE[repo] = (event, threading.current_thread())
     try:
         # Separate app processes can have the same project open. Lock before reading the cache.
-        path = cache_file(repo)
-        path.parent.mkdir(exist_ok=True)
-        with path.with_suffix(".lock").open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return {"ok": False, "msg": "A memory summary is already in progress."}
+        try:
+            lock_ctx = advisory_lock(cache_file(repo))
+            lock_ctx.__enter__()
+        except BlockingIOError:
+            return {"ok": False, "msg": "A memory summary is already in progress."}
+        try:
             data = skills.view(repo, include_drafts=False)
             current = view(repo, data)
             if (data["mode"] not in skills.LEARNING_MODES or stamp != current["stamp"]
@@ -232,6 +231,8 @@ def refresh(repo, stamp, env, shutting_down):
                 raise ValueError("The Memory summary reviewer is unavailable. Choose a reviewer in Settings → Memory.")
             _write(repo, data, current, writer, reviewer, env, event.is_set)
             return {"ok": True}
+        finally:
+            lock_ctx.__exit__(None, None, None)
     finally:
         with _LOCK:
             _ACTIVE.pop(repo, None)

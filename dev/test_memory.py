@@ -1451,6 +1451,59 @@ class SkillTests(unittest.TestCase):
             with patch.object(cfg, "SWARM_ALLOW_EARLY_BRANCHING", True):
                 self.assertIn("early hypothesis branching enabled", loop.planner_card(3, False))
 
+    def test_global_skill_library_sanitization_and_unverified_draft_seeding(self):
+        from sloop import summary_util
+        self.mode("auto")
+        # Create a vetted project-scoped warning containing repo-local paths & sources
+        proj_warn = dict(
+            self.warning, id="PW1", scope="project", scope_kind="project",
+            trigger="When reading /Users/alice/secret-repo/data/raw.csv via .herdr-loop/steps/0001/coder.md",
+            action="Check label leakage before fitting scalers",
+            reason="Caught leakage in file:scripts/prep.py",
+        )
+        self.apply(1, [self.warning, proj_warn], ids=["W1", "PW1"])
+        state = self.p.repo.parent / "global-state"
+        state.mkdir()
+        with patch.object(skills, "state_dir", return_value=state):
+            # Workstream-scoped W1 cannot be promoted globally
+            with self.assertRaises(ValueError):
+                skills.preview_global_promotion(self.p.repo, "W1")
+            # Preview strips repo paths, sources, id without writing global-skills.json
+            prev = skills.preview_global_promotion(self.p.repo, "PW1")
+            self.assertFalse((state / "global-skills.json").exists())
+            san = prev["sanitized"]
+            self.assertNotIn("sources", san)
+            self.assertNotIn("tool", san)
+            self.assertNotIn("/Users/alice", san["trigger"])
+            self.assertNotIn(".herdr-loop/", san["trigger"])
+            self.assertNotIn("file:scripts/prep.py", san["reason"])
+            self.assertIn("sources", prev["stripped_fields"])
+            # Promote writes global-skills.json cleanly
+            prom = skills.promote_to_global(self.p.repo, "PW1")
+            self.assertEqual(prom["count"], 1)
+            self.assertTrue((state / "global-skills.json").is_file())
+            # Seed a brand-new project strictly as UNVERIFIED drafts (never live entries!)
+            fresh_repo = self.p.repo.parent / "fresh-proj"
+            fresh_repo.mkdir()
+            fresh_loop = _make_loop(fresh_repo)
+            skills.configure(fresh_repo, {"op": "mode", "mode": "auto", "team": "t1"})
+            res = skills.seed_global_priors(fresh_repo)
+            self.assertEqual(res["staged"], 1)
+            fv = skills.view(fresh_repo)
+            self.assertEqual(fv["entries"], {})  # NEVER auto-published!
+            self.assertEqual(len(fv["learned"]["drafts"]), 1)
+            self.assertTrue(fv["learned"]["global_priors"])
+            fresh_loop.st["checkpoint"] = {"id": 1, "reason": "scheduled"}
+            pcard = fresh_loop.planner_card(1, False)
+            self.assertIn("Unverified global priors", pcard)
+            self.assertIn("Check label leakage", pcard)
+            # Attempting to publish using only "global:..." source without local reviewed evidence is rejected!
+            g_src = fv["learned"]["drafts"][0]["sources"][0]
+            self.assertFalse(skills._valid(dict(proj_warn, sources=[g_src]), skills.evidence(fresh_loop.p)))
+        # Shared summary_util preserves hash compatibility with plain._hash & prunes revisions cleanly
+        self.assertEqual(summary_util.stable_hash({"a": 1}), memory_words.plain._hash({"a": 1}))
+        self.assertEqual(summary_util.prune_revisions({"h1": {"n": 1}, "h2": {"n": 2}}, ["h1", "h2"], {"h1": {}}), {"h2": {"n": 2}})
+
 
 if __name__ == "__main__":
     unittest.main()

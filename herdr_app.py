@@ -1560,7 +1560,11 @@ def make_handler(conf: dict):
                     repo = known_project(body["repo"]) if body.get("repo") else None
                     updated = H._config.update_user_config(values, repo=repo)
                     H.reload_config()
-                    return self._json({"ok": True, **updated})
+                    guards_res = None
+                    if repo is not None and isinstance(body.get("guards"), dict):
+                        from sloop import guards as _guards
+                        guards_res = _guards.save(repo, body["guards"].get("frozen_paths"), body["guards"].get("sealed_paths"))
+                    return self._json({"ok": True, **updated, **({"guards": guards_res} if guards_res is not None else {})})
                 if path == "/api/projects/add":
                     repo = add_project(str(body.get("path", "")))
                     return self._json({"ok": True, "path": str(repo)})
@@ -1580,9 +1584,16 @@ def make_handler(conf: dict):
                     return self._json({"ok": False, "msg": "unknown op"}, 400)
                 repo = known_project(str(body.get("repo", "")))
                 if path == "/api/skills":
-                    from sloop.skills import configure
-                    result = configure(repo, body)
-                    if body.get("op") == "mode" and body.get("mode") == "off":
+                    from sloop import skills as _skills
+                    op = body.get("op")
+                    if op == "global_preview":
+                        return self._json(_skills.preview_global_promotion(repo, str(body.get("id") or "")))
+                    if op == "global_promote":
+                        return self._json(_skills.promote_to_global(repo, str(body.get("id") or "")))
+                    if op == "global_import":
+                        return self._json(_skills.seed_global_priors(repo))
+                    result = _skills.configure(repo, body)
+                    if op == "mode" and body.get("mode") == "off":
                         learning.stop(repo)
                         memory_words.stop(repo)
                     return self._json(result)

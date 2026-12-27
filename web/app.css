@@ -764,6 +764,10 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .hyp-mini-list li{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
 .hyp-mini-stmt{color:var(--ink);flex:1;min-width:160px}
 .mem-stats{font-size:12px;color:var(--soft);margin:2px 0 8px;font-variant-numeric:tabular-nums}
+.telemetry-strip{margin-top:6px;padding-top:6px;border-top:1px dashed var(--rule);font-size:12px;font-variant-numeric:tabular-nums}
+.set-warn{margin-top:6px;padding:7px 10px;border-radius:6px;font-size:12.5px;line-height:1.4;background:color-mix(in srgb,var(--wait) 15%,var(--sheet));border:1px solid color-mix(in srgb,var(--wait) 45%,transparent);color:var(--ink)}
+.set-group-details{margin:10px 0 4px;padding:7px 10px;border:1px solid var(--rule);border-radius:8px;background:color-mix(in srgb,var(--paper) 60%,var(--sheet))}
+.set-group-details > summary{cursor:pointer;font-size:13.5px;user-select:none}
 
 .crit-n{font:600 12px var(--mono);color:var(--soft);margin-right:4px}
 .crit-chip{color:var(--work);border-color:color-mix(in srgb,var(--work) 45%,var(--rule))}

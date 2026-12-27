@@ -142,6 +142,14 @@ class CheckpointsMixin:
     def run_checkpoint(self) -> None:
         cp = self.st["checkpoint"]
         k = cp["id"]
+        cp_t0 = time.time()
+        try:
+            self._run_checkpoint_stages(cp, k)
+        finally:
+            if hasattr(self, "record_interval"):
+                self.record_interval("checkpoint", cp_t0, time.time(), checkpoint=k)
+
+    def _run_checkpoint_stages(self, cp: dict, k: int) -> None:
         if cp.get("stage") == "merge" and not cp.get("announced"):
             self.ev(f"checkpoint c{k:02d}: {cp['reason']}")
             cp["announced"] = True

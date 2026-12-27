@@ -428,6 +428,62 @@ class ResearchModeTests(unittest.TestCase):
         hits = H.search_project(loop.repo, "Spectral norm")["hits"]
         self.assertTrue(any(h["kind"] == "hypothesis" and h["target"] == "hyp:H1" for h in hits), hits)
 
+    def test_telemetry_guards_and_headless_exploration_reviews(self):
+        import json
+        from sloop import config as cfg, guards
+        from sloop.loop_control import telemetry_summary
+        loop, p = self.loop, self.p
+        # Legacy run without telemetry.jsonl degrades cleanly (no fabricated wall/agent times)
+        p.feed.write_text(
+            json.dumps({"kind": "step", "run": loop.st["run_id"], "team": "t1", "step": 1, "verdicts": {"bugs": "OK", "science": "OK"}}) + "\n"
+            + json.dumps({"kind": "step", "run": loop.st["run_id"], "team": "t1", "step": 2, "verdicts": {"bugs": "OK", "science": "CHANGES"}}) + "\n"
+        )
+        t0_legacy = telemetry_summary(loop.repo, run_id=loop.st["run_id"])
+        self.assertFalse(t0_legacy["has_intervals"])
+        self.assertIsNone(t0_legacy["wall_sec"])
+        self.assertIsNone(t0_legacy["agent_sec"])
+        self.assertEqual(t0_legacy["steps_total"], 2)
+        self.assertEqual(t0_legacy["dual_ok_rate"], 0.5)
+        # Overlapping parallel intervals merge cleanly for wall_sec while summing for agent_sec
+        loop.record_interval("coding", 100.0, 160.0, team="t1", step=1, mode="exploration")
+        loop.record_interval("coding", 120.0, 180.0, team="t2", step=2, mode="exploration")
+        loop.record_interval("review", 180.0, 200.0, team="t1", step=1, mode="exploration", headless=True)
+        tel = telemetry_summary(loop.repo, run_id=loop.st["run_id"])
+        self.assertTrue(tel["has_intervals"])
+        self.assertEqual(tel["wall_sec"], 100.0)   # [100, 200] merged
+        self.assertEqual(tel["agent_sec"], 140.0)  # 60 + 60 + 20
+        self.assertEqual(tel["phases"]["coding"], 120.0)
+        self.assertEqual(tel["phases"]["review"], 20.0)
+        self.assertEqual(tel["headless_reviews"], 1)
+        # guards.json save/view warns prominently when sealed_paths is set with ISOLATE_LEAD_TEAM=False
+        g_saved = guards.save(loop.repo, ["eval/score.py"], ["data/heldout"])
+        self.assertEqual(g_saved["frozen_paths"], ["eval/score.py"])
+        self.assertEqual(g_saved["sealed_paths"], ["data/heldout"])
+        with patch.object(cfg, "ISOLATE_LEAD_TEAM", False):
+            self.assertIn("ISOLATE_LEAD_TEAM", guards.view(loop.repo)["warning"])
+        with patch.object(cfg, "ISOLATE_LEAD_TEAM", True):
+            self.assertEqual(guards.view(loop.repo)["warning"], "")
+        # HEADLESS_EXPLORATION_REVIEWS defaults False; when True applies ONLY to exploration steps (not confirmation)
+        self.assertFalse(cfg.HEADLESS_EXPLORATION_REVIEWS)
+        seen_headless = []
+        def fake_review_turn(a, card, make_card, out, key, label, scope, step=None, checkpoint=None, force_headless=False):
+            seen_headless.append((a.role, force_headless))
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("PROGRESS: MEASUREMENT\nVERDICT: OK\n")
+            return "OK", "", False
+        with patch.object(cfg, "HEADLESS_EXPLORATION_REVIEWS", True), \
+             patch.object(loop, "parallel", side_effect=lambda jobs: [fn(*a) for fn, *a in jobs]), \
+             patch.object(loop, "review_turn", side_effect=fake_review_turn), \
+             patch.object(loop, "resolve_human", side_effect=lambda a, c, o, k, v, d, df: (v, d)), \
+             patch.object(loop, "scan_record"), \
+             patch.object(loop, "step_feed", side_effect=lambda tid, n, v, **kw: {"kind": "step", "run": loop.st["run_id"], "team": tid, "step": n, "verdicts": v}):
+            self.team.update(step=1, step_mode="exploration", mode="exploration", coder_status="STEP_DONE", wait=None)
+            loop.phase_review("t1")
+            self.team.update(step=2, step_mode="confirmation", mode="confirmation", coder_status="STEP_DONE", wait=None)
+            loop.phase_review("t1")
+        self.assertEqual(seen_headless[:2], [("bugs", True), ("science", True)])
+        self.assertEqual(seen_headless[2:], [("bugs", False), ("science", False)])
+
 
 if __name__ == "__main__":
     unittest.main()

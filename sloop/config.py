@@ -84,6 +84,7 @@ PLANNER_NETWORK_PROJECTS = {}
 REVIEWER_NETWORK_PROJECTS = {}
 SWARM_NETWORK_PROJECTS = {}
 HEADLESS_REVIEWERS = False         # run step/checkpoint reviews headless (codex exec / claude -p) instead of in panes
+HEADLESS_EXPLORATION_REVIEWS = False  # opt-in: run exploration step reviews headless (medium effort); confirmation & checkpoints stay interactive
 ISOLATE_LEAD_TEAM = False          # run team t1 in its own git worktree instead of the main checkout
 TEAM_LOCAL_REPLAN = True           # replan a finished team locally when another team is mid-long-turn
 DEFER_ROUTINE_CHECKPOINT = True    # allow bounded continuation when a peer stalls on an error, question, or prompt
@@ -451,6 +452,7 @@ EDITABLE_KEYS = (
     "MEMORY_REVIEW_MODEL",
     "SLIDES_REVIEW_MODEL",
     "HEADLESS_REVIEWERS",
+    "HEADLESS_EXPLORATION_REVIEWS",
     "ISOLATE_LEAD_TEAM",
     "TEAM_LOCAL_REPLAN",
     "DEFER_ROUTINE_CHECKPOINT",
@@ -964,6 +966,7 @@ def editable_config(path: str = None, *, repo: Path = None) -> dict:
     for key in ("MEMORY_MODEL", "MEMORY_REVIEW_MODEL"):
         if key not in _EXPLICIT_USER_KEYS and vals[key].partition(":")[0] not in providers:
             vals[key] = ""
+    from . import guards as _guards
     return {
         "file": str(config_file()),
         "exists": config_file().exists(),
@@ -972,6 +975,7 @@ def editable_config(path: str = None, *, repo: Path = None) -> dict:
             "repo": str(repo),
             "enabled": {group: network_enabled(repo, group) for group in _NETWORK_KEYS},
         },
+        "guards": None if repo is None else _guards.view(repo, isolate_lead=bool(vals.get("ISOLATE_LEAD_TEAM"))),
         "defaults": {k: _DEFAULT_SETTINGS[k] for k in EDITABLE_KEYS},
         "model_groups": cat["groups"],
         "role_defaults": role_defaults,
