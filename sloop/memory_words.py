@@ -27,7 +27,8 @@ Address every correction without introducing new claims. The original source is 
 For a warning or strategy, summarize the main lesson for a reader deciding whether it applies.
 In action, lead with one concrete check or practice. In trigger, name the situation. In reason,
 explain what went wrong or worked, and why it matters. In exception, say when the advice would
-mislead. Keep conditions, uncertainty and limits that change the decision. Leave implementation
+mislead. Keep conditions, uncertainty and limits that change the decision, including who should
+use the lesson and whether it applies only during exploration or confirmation. Leave implementation
 details in the original. Aim for one short sentence per field. Use up to 45 words per field if
 needed. Explain technical terms in everyday words. Do not invent shorthand or new compound words.
 
@@ -75,7 +76,8 @@ def _sources(data):
         sources["notebook"] = {"type": "notebook", "text": notes, "format": 2}
     for item in data["entries"].values():
         key = "lesson/" + item["id"]
-        sources[key] = {k: item[k] for k in (*_LESSON, "type", "scope")}
+        sources[key] = {k: item[k] for k in (*_LESSON, "type", "scope", *skills.ROUTING, "builds_on", "tool")
+                        if k in item}
     return sources
 
 

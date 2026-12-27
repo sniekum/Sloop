@@ -11,6 +11,7 @@ touches your loops, the app or herdr. --ref copies the code from a git commit in
 import argparse
 import base64
 import gzip
+import hashlib
 import json
 import re
 import os
@@ -450,7 +451,7 @@ def memory_wording_checks(pg, prior, out):
         };
     }""")
     root = prior / ".herdr-loop"
-    lesson = dict(id="W1", type="warning", scope="project", sources=["run/t1/3"],
+    lesson = dict(id="W1", type="warning", scope="project", scope_kind="project", sources=["run/t1/3"],
                   action="Match the administered dose across cohorts. Check the amount each group actually received "
                          "before comparing outcomes, even when the planned doses were identical.",
                   reason="Dose confounds the outcome.",
@@ -500,6 +501,44 @@ def memory_wording_checks(pg, prior, out):
     pg.wait_for_selector("#memory-bank .mem-card-title:has-text('Match the administered dose')")
     pg.click("#mem-plain")
     pg.wait_for_selector("#memory-bank .mem-card-title:has-text('Check that the two groups')")
+
+
+def memory_scope_checks(pg, prior, out):
+    root = prior / ".herdr-loop"
+    pg.click("#mem-original")
+    pg.wait_for_selector("#mem-original[aria-pressed=true]")
+    row = dict(kind="step", run="run", team="t1", step=3, finalized=True, status="STEP_DONE",
+               verdicts={"bugs": "CHANGES", "science": "OK"}, objections={"bugs": ["Leaked test labels"]})
+    (root / "feed.jsonl").write_text(json.dumps(row) + "\n")
+    base = dict(id="A", type="warning", scope="M1", mode="confirmation", audience="both", sources=["run/t1/3"],
+                action="Check for exposed labels.", trigger="Before evaluation.", reason="Labels can leak.",
+                exception="Skip this for synthetic labels.", tool=dict(path="tools/check.py", usage="python tools/check.py"))
+    parent = dict(base, id="B", scope="project", scope_kind="project", audience="planner", builds_on=["A"],
+                  action="Plan an independent check.",
+                  dependency_hashes={"A": hashlib.sha256(json.dumps(base, sort_keys=True).encode()).hexdigest()})
+    del parent["tool"]
+    other = dict(parent, id="C", scope="M2", scope_kind="milestone", mode="exploration", builds_on=[])
+    bank = dict(version="run/c2", changes={}, entries=dict(A=base, C=other, B=parent))
+    (root / "skills/run/c2.json").write_text(json.dumps(bank))
+    (root / "state.json").write_text(json.dumps(dict(skill_version="run/c2", teams={"t1": dict(active=True, milestone="M1")})))
+    pg.evaluate("() => loadMemory(true)")
+    body = pg.inner_text("#memory-bank")
+    check(all(t in body for t in ("3 of 48 saved", "1 dormant", "Project-wide", "Active milestones",
+                                   "Confirmation only", "Planner guidance only", "helper changed", "pauses 1 related lesson"))
+          and not pg.is_visible("#mem-dormant .mem-card"), "Scope, routing, stale helpers and suspension impact are visible")
+    pg.click("#mem-dormant summary")
+    pg.click('[data-lesson="lesson/A"] summary')
+    pg.click('[data-lesson="lesson/B"] summary')
+    check("tools/check.py" in pg.inner_text("#memory-bank") and "Builds on A" in pg.inner_text("#memory-bank")
+          and "Exploration only" in pg.inner_text("#mem-dormant"), "Details expose helper and dependencies on demand")
+    pg.click('[data-skill="A"]')
+    pg.wait_for_selector('[data-skill="A"][data-op="restore"]')
+    check("supporting lesson changed" in pg.inner_text('[data-lesson="lesson/B"]')
+          and pg.is_visible("#mem-dormant .mem-card"), "Suspending a child pauses its parent and preserves the drawer")
+    pg.screenshot(path=str(out / "memory-scopes.png"))
+    pg.click('[data-skill="A"]')
+    pg.wait_for_selector('[data-skill="A"][data-op="suspend"]')
+    check("supporting lesson changed" not in pg.inner_text('[data-lesson="lesson/B"]'), "Restoring a child releases its parent")
 
 
 def history_invitation_checks(pg, app, out):
@@ -637,6 +676,7 @@ def history_invitation_checks(pg, app, out):
     pg.locator(".mem-card .mem-source summary").first.click()
     check("Step 3" in pg.inner_text(".mem-card .mem-source") and "Entire project" in pg.inner_text(".mem-card .mem-source"),
           "Approved lesson evidence and scope are available on demand")
+    memory_scope_checks(pg, prior, out)
     pg.click("#tab-overview")
     check(pg.is_hidden("#learn-invite") and not app.post("/api/skills/invite",
           {"repo": str(prior), "op": "check"}).get("offer"), "Processed projects keep their choices")

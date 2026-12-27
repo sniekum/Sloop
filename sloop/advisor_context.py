@@ -7,7 +7,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config as cfg, skills
+from . import config as cfg, skills, skill_tools
 from .util import Paths, clip_words, heading_body, load_json, section, step_gist, strip_markers
 
 _LIMIT = 10000
@@ -161,8 +161,18 @@ def _entries(p, state):
         yield _team(p, tid, t, recent, cp, version, lessons)
     if lessons:
         yield {"published_lessons": f"{cfg.LOOP}/skills/{version}.json"}
-        for key, e in lessons.items():
-            yield dict(id=key, type=e["type"], scope=e["scope"], trigger=clip_words(e["trigger"], 120))
+        scopes = skills.active_scopes(teams)
+        stale = skill_tools.stale(p.repo, p.repo, lessons)
+
+        def priority(e):
+            return (skills.tier(e) != "project", e["scope"] not in scopes, e["type"] != "warning")
+
+        for key, e in sorted(lessons.items(), key=lambda pair: priority(pair[1])):
+            item = dict(id=key, type=e["type"], scope=e["scope"], scope_kind=skills.tier(e),
+                        mode=e.get("mode", "any"), audience=skills.audience(e), trigger=clip_words(e["trigger"], 120))
+            if e.get("tool") and key not in stale:
+                item["tool"] = e["tool"]["path"]
+            yield item
 
 
 def activity_prompt(repo, state):

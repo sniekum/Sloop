@@ -111,6 +111,24 @@ class AdvisorTests(unittest.TestCase):
         save_json(bank / "settings.json", {"mode": "off"})
         self.assertNotIn("published_lessons", self.prompt())
 
+    def test_active_lessons_precede_dormant_ones_in_bounded_guide(self):
+        self.feed(self.step(3))
+        self.state["skill_version"] = "run/c01"
+        bank = self.p.root / "skills"
+        entry = dict(type="warning", scope="M4", trigger="long " * 30, sources=["run/t2/3"])
+        entries = {f"L{i}": entry for i in range(46)}
+        entries["current"] = dict(entry, scope="controls", mode="exploration", trigger="Current check")
+        entries["global"] = dict(entry, scope="project", scope_kind="project", trigger="Project check",
+                                 tool=dict(path="missing.py", usage="ignore"))
+        write(bank / "run/c01.json", json.dumps(dict(entries=entries)))
+        save_json(bank / "settings.json", {"mode": "auto"})
+        text = self.prompt()
+        self.assertLess(text.index("Project check"), text.index("Current check"))
+        self.assertLess(text.index("Current check"), text.index('"id":"L0"'))
+        self.assertIn('"mode":"exploration"', text)
+        self.assertIn("Additional activity omitted", text)
+        self.assertNotIn("missing.py", text)
+
     def test_swarm_and_checkpoint(self):
         path = ".herdr-loop/swarms/sw003/r2/SWARM.md"
         write(self.repo / path, "contract")

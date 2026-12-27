@@ -317,7 +317,7 @@ function memoryMode() {
   $("#memory-note").textContent = {
     auto: "Each team’s coder gets relevant lessons when a new assignment starts.",
     pilot: "Only this team’s coder gets lessons when a new assignment starts.",
-    inspect: "The planner saves lessons. Coders won’t see them.",
+    inspect: "The planner can save and use lessons. Coders won’t receive them.",
     off: "Sloop keeps saved lessons but stops learning and sharing them."
   }[mode];
 }
@@ -424,33 +424,48 @@ function formatMemorySource(src) {
   if (s.startsWith("git:")) return `commit ${s.slice(4)}`;
   return s;
 }
+function projectLesson(item) {
+  return item.scope === "project" && item.scope_kind !== "workstream";
+}
 function memoryCardHtml(item, opts = {}) {
   const key = "lesson/" + item.id;
   const text = (memoryPlain && opts.words?.items[key]) || item;
   const kind = item.type === "warning" ? "Mistake to avoid" : "Method to reuse";
-  const state = opts.suspended ? "Paused. Coders won’t receive this lesson."
-    : opts.missingEvidence ? "The supporting evidence is missing. Coders won’t receive this lesson." : "";
+  const state = opts.suspended ? "Paused until you restore this lesson."
+    : opts.broken?.length ? "Paused because a supporting lesson changed or is unavailable."
+    : opts.missingEvidence ? "Paused because the supporting evidence is missing." : "";
+  const defaultAudience = projectLesson(item) ? "both" : "coder";
+  const audience = item.audience || defaultAudience;
+  const who = audience === "planner" ? "Planner guidance only" : audience === "both" ? "Planner and coders" : "Coders only";
+  const context = [item.mode === "exploration" ? "Exploration only" : item.mode === "confirmation" ? "Confirmation only" : "",
+    audience === defaultAudience ? "" : who];
   const source = (s) => {
     const name = formatMemorySource(s);
     const step = s.match(/^([^/]+)\/t\d+\/\d+$/i);
     return `<li>${esc(name)}${step ? ` <span class="hint">from run ${esc(step[1])}</span>` : ""}</li>`;
   };
-  const scope = item.scope === "project" ? "Entire project"
-    : /^M\d+$/i.test(item.scope) ? "Milestone " + item.scope : "Workstream “" + item.scope + "”";
+  const scope = projectLesson(item) ? "Entire project"
+    : /^M\d+$/.test(item.scope) ? "Milestone " + item.scope : "Workstream “" + item.scope + "”";
   const acts = `<button class="quiet" type="button" data-skill="${esc(item.id)}" data-op="${opts.suspended ? "restore" : "suspend"}">${opts.suspended ? "Restore" : "Suspend"}</button>`
     + `<button class="quiet" type="button" data-steer-lesson="${esc(item.id)}">Ask planner…</button>`;
   return `<article class="mem-card" data-lesson="${esc(key)}" data-kind="${esc(item.type)}">
-    <div class="mem-kind">${kind}</div>
+    <div class="mem-label"><div class="mem-kind">${kind}</div><span>${context.filter(Boolean).join(" · ")}</span></div>
     ${state ? `<p class="mem-state">${state}</p>` : ""}
+    ${opts.stale ? '<p class="mem-state">The helper changed or is unavailable. Its usage hint is withheld.</p>' : ""}
     <div class="mem-card-title">${esc(text.action)}</div>
     <dl class="mem-kv">
       <dt>When to use it</dt><dd>${esc(text.trigger)}</dd>
       <dt>Why it matters</dt><dd>${esc(text.reason)}</dd>
       <dt>When to skip it</dt><dd>${esc(text.exception)}</dd>
     </dl>
+    ${opts.dependents ? `<p class="mem-impact">Suspending this lesson also pauses ${plural(opts.dependents, "related lesson")}.</p>` : ""}
     <div class="mem-card-foot">
       <details class="mem-source"><summary>Sources and scope</summary>
         <p><strong>Where it applies</strong> ${esc(scope)}</p>
+        <p><strong>Who can use it</strong> ${who}</p>
+        ${item.tool ? `<p><strong>Helper</strong> <code>${esc(item.tool.path)}</code></p>` : ""}
+        ${item.builds_on?.length ? `<p><strong>Builds on</strong> ${esc(item.builds_on.join(", "))}</p>` : ""}
+        ${opts.broken?.length ? `<p class="mem-state">Check ${esc(opts.broken.join(", "))} before using this lesson.</p>` : ""}
         ${item.id ? `<p><strong>Lesson ID</strong> <code>${esc(item.id)}</code></p>` : ""}
         <p><strong>Supporting evidence</strong></p><ul>${(item.sources || []).map(source).join("")}</ul>
         ${item.comparison ? `<p><strong>Comparison result or commit</strong> <code>${esc(item.comparison)}</code></p>` : ""}
@@ -458,6 +473,37 @@ function memoryCardHtml(item, opts = {}) {
       <div class="mem-acts">${acts}</div>
     </div>
   </article>`;
+}
+function memoryGroups(data, allEntries) {
+  const available = new Set(data.eligible);
+  const active = new Set(data.active_scopes);
+  const children = new Map(allEntries.map(e => [e.id, e.builds_on || []]));
+  const counts = new Map();
+  for (const id of available) {
+    // Count each affected parent once, including ancestors shared by multiple paths.
+    const dependencies = new Set(children.get(id));
+    for (const child of dependencies) {
+      counts.set(child, (counts.get(child) || 0) + 1);
+      for (const next of children.get(child) || []) dependencies.add(next);
+    }
+  }
+  const project = [], current = [], dormant = [];
+  for (const e of allEntries) {
+    const group = projectLesson(e) ? project : active.has(e.scope) ? current : dormant;
+    group.push(memoryCardHtml(e, {
+      words: data.words, suspended: data.suspended.includes(e.id), missingEvidence: !available.has(e.id),
+      stale: data.stale_tools?.includes(e.id), broken: data.broken_deps?.[e.id], dependents: counts.get(e.id),
+    }));
+  }
+  const stack = cards => `<div class="mem-cards">${cards.join("")}</div>`;
+  const group = (title, cards) => cards.length ? `<h4>${title}</h4>${stack(cards)}` : "";
+  const open = $("#mem-dormant")?.open;
+  const html = group("Project-wide", project) + group("Active milestones and workstreams", current)
+    + (dormant.length ? `<details class="mem-sub" id="mem-dormant"${open ? " open" : ""}>
+        <summary>Other milestones and workstreams (${dormant.length})</summary>${stack(dormant)}</details>` : "");
+  const count = dormant.length ? `${project.length + current.length} in scope · ${dormant.length} dormant`
+    : `${available.size} available`;
+  return {html, count};
 }
 function steerPlannerWith(prefill = "") {
   setView("overview");
@@ -593,16 +639,11 @@ async function loadMemory(refresh = false) {
   // Stable within each group. The planner's saved order stays untouched.
   const allEntries = Object.values(data.entries || {}).sort((a, b) =>
     Number(b.type === "warning") - Number(a.type === "warning"));
-  const activeCount = allEntries.filter(e => !data.suspended.includes(e.id) && data.eligible.includes(e.id)).length;
-  const cards = allEntries.map(e => memoryCardHtml(e, {
-    words: data.words,
-    suspended: data.suspended.includes(e.id),
-    missingEvidence: !data.suspended.includes(e.id) && !data.eligible.includes(e.id),
-  }));
+  const groups = memoryGroups(data, allEntries);
   $("#memory-bank").innerHTML = `<section class="mem-panel">
-    <div class="mem-sec-head"><h3>Skill Bank</h3><span class="hint">${allEntries.length ? `${activeCount} available · ${allEntries.length} of 12 saved` : "Up to 12 per project"}</span></div>
+    <div class="mem-sec-head"><h3>Skill Bank</h3><span class="hint">${allEntries.length ? `${groups.count} · ${allEntries.length} of ${data.cap} saved` : `Up to ${data.cap} per project`}</span></div>
     ${allEntries.length ? `<p class="mem-explainer">${data.mode === "off" || data.mode === "inspect" ? "Sharing with coders is off." : "Coders only receive lessons that fit their new assignment."}</p>` : ""}
-    <div class="mem-cards">${cards.join("") || '<p class="hint">No skills yet. At each full checkpoint the planner checks which ideas have enough evidence to keep.</p>'}</div>`
+    ${groups.html || '<p class="hint">No skills yet. At each full checkpoint the planner checks which ideas have enough evidence to keep.</p>'}`
     + (data.offers.length ? '<details class="mem-sub"><summary>Recent assignments (' + data.offers.length + ')</summary><p class="hint">These are the lessons each coder saw, followed by the team’s report and the reviewers’ feedback.</p>'
       + data.offers.map(o => `<p><strong>${esc(teamName(o.team))} · Step ${esc(o.step)}</strong> · ${esc(o.offered.join(", ") || "No advice")} <span class="hint">${esc(o.version)}</span></p>
         <p>${esc(o.summary || "No reviewed summary available.")}</p><p class="hint">${esc(Object.entries(o.verdicts || {}).map(([r, v]) => r + " " + v).join(" · "))}</p>

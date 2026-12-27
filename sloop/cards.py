@@ -13,7 +13,7 @@ from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
 from .heavy_lock import machine_specs_summary
 from .prompts import NO_ASK_GUIDANCE, marker_lines, rules_dir
-from .record import placed_claims
+from .record import placed_claims, step_mode as _step_mode
 from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
 from .slides_story import format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
@@ -41,10 +41,6 @@ _PLAN_MODE = (
     "frozen candidate, claim, untouched resource and decision rule. Review each held-out criterion against "
     "independent confirmation evidence. Preserve launch conditions for pending jobs."
 )
-
-
-def _step_mode(t):
-    return t.get("step_mode") if t.get("step") and t.get("step_mode") else t.get("mode", "exploration")
 
 
 def _mode_banner(t):
@@ -751,6 +747,8 @@ class CardsMixin:
         notebook = ("Progress with evidence, Decisions, Open questions; the objective, milestones, findings and claims "
                     f"are in `{cfg.RECORD_DIR}/`, so refer to them by id instead of copying them" if rec else
                     "Objective, Milestone status, Progress with evidence, Findings, Decisions, Open questions")
+        memory = skills.planner_context(self)
+        L += skills.planner_guidance(self, memory)
         L += ["## Do, in order",
               f"1. {'Create' if not self.p.notebook.exists() else 'Update'} `{self.R(a, self.p.notebook)}` (sections: "
               f"{notebook}; under ~200 lines, condensing older history). Preserve the reasons for the current "
@@ -770,7 +768,7 @@ class CardsMixin:
                   f"`{self.R(a, self.p.cp(k) / 'milestones-proposed.md')}` and explain the change and your reasons in a "
                   "`## Milestone proposal` section of your report. The human approves or rejects it; until then, plan "
                   "within the current milestones.", ""]
-        L += skills.planner_lines(self, self.p.cp(k) / "skills-proposal.json")
+        L += skills.planner_lines(self, self.p.cp(k) / "skills-proposal.json", context=memory)
         L += self.write_block(a, self.p.cp(k) / "planner.md", "PLAN", [
             f"`## For the human`: concise checkpoint digest (headline, what we learned, what changed in the plan, "
             f"**Key tension / Overruled concern** whenever you overruled a reviewer, and **### Looming decisions** "
@@ -797,7 +795,8 @@ class CardsMixin:
         others = [o for o in self.active_teams() if o != tid]
         other_desc = ", ".join(f"{o} (`{self.team(o).get('workstream')}`, {self.team(o).get('phase')}, {_assignment(self.team(o))})" for o in others)
         rec = self.record_on()
-        L += skills.planner_lines(self, out.with_suffix(".skills-proposal.json"), local=True)
+        memory = skills.planner_context(self)
+        L += skills.planner_lines(self, out.with_suffix(".skills-proposal.json"), local=True, context=memory)
         L += [
             f"Team **{tid}** " + ("needs a course correction" if t.get("prep_streak", 0) >= 3
                                    else "just finished its directive") +
@@ -811,6 +810,7 @@ class CardsMixin:
             f"- `{self.R(a, self.p.notebook)}` and `{self.R(a, self.p.plan)}`",
             *self.record_lines(a),
             "",
+            *skills.planner_guidance(self, memory, tid),
             "## Do",
             f"1. If team {tid} can do independent useful work right now (without conflicting with {other_desc}), write "
             f"a single `## Workstream: <short-name>` section (in PLAN.md format"

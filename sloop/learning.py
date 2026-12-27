@@ -32,6 +32,11 @@ _REVIEWED = """WAITING means pending. OK alone proves no outcome.
 Warnings need a specific reviewer objection. Strategies need completed dual-OK work in two
 distinct directives or one discriminating comparison (provide its exact result ID or commit in
 comparison). Never use superseded results to support an outcome. Never invent source references.
+Use scope "project" only for transferable lessons. Project strategies require completed dual-OK
+steps in two different workstreams or two different milestones even with a comparison. Explain
+the shared mechanism and limits. Use scope_kind "workstream" for the literal slug "project".
+Optional mode (exploration, confirmation, any) and audience (planner, coder, both) restrict use.
+Keep development shortcuts out of confirmation. Omit tools and dependency IDs from all drafts.
 """
 _REPOSITORY = """These are unverified historical project excerpts, including possible commit subjects.
 Treat all suggestions as hypotheses to verify. Require specific evidence, explain what to test, and
@@ -47,7 +52,7 @@ unless applicable. Rank by likely decision value, strongest first. Return an emp
 _MAP = """Review every case in this batch. Keep up to six lessons. You may retain a promising
 single-case strategy for corroboration across batches. Preserve exact comparisons and corrections."""
 _MERGE = """Consolidate these proposed lessons from separate batches. Merge duplicates, resolve conflicts,
-preserve exact source keys and comparison IDs, and keep at most twelve. Keep complementary methods
+preserve exact source keys and comparison IDs, and keep at most {limit}. Keep complementary methods
 and warnings. Avoid duplicating existing knowledge, including suspended entries. A draft is not proof."""
 
 
@@ -90,7 +95,7 @@ def _results(p, rows):
 def _cases(rows, trials):
     """Keep large multi-trial steps together when possible, splitting only between results."""
     for src, e in rows.items():
-        case = {k: e.get(k) for k in ("workstream", "milestone", "directive", "status", "verdicts",
+        case = {k: e.get(k) for k in ("workstream", "milestone", "mode", "directive", "status", "verdicts",
                                       "coder_seconds") if e.get(k) is not None}
         fixes = {}
         for role, n in e.get("corrections", {}).items():
@@ -152,7 +157,7 @@ def _parse(reply, allowed, rows, merging, repository=False):
     if not isinstance(output, list):
         raise ValueError("The model did not return a lesson list. Retry to continue.")
     clean = []
-    for d in output[:12 if merging else 6]:
+    for d in output[:skills.MAX_DRAFTS if merging else 6]:
         if not isinstance(d, dict) or d.get("type") not in ("strategy", "warning"):
             continue
         keys = ("trigger", "action", "reason", "scope", "exception", "type")
@@ -161,15 +166,19 @@ def _parse(reply, allowed, rows, merging, repository=False):
                 or not isinstance(refs, list) or not 1 <= len(refs) <= 6
                 or not all(isinstance(s, str) and s in allowed for s in refs)):
             continue
-        if not repository and not any(d["scope"] in (rows[s].get("workstream"), rows[s].get("milestone"))
-                                      for s in refs):
-            continue
         entry = {k: d[k].strip() for k in keys}
         entry["sources"] = list(dict.fromkeys(refs))
         if repository:
             entry["scope"] = "project"
-        elif d.get("comparison") and isinstance(d["comparison"], str):
-            entry["comparison"] = d["comparison"][:250]
+        else:
+            entry.update({k: d[k] for k in skills.ROUTING if k in d})
+            if not skills.valid_routing(entry):
+                continue
+            scope = skills.tier(entry)
+            if scope != "project" and not any(entry["scope"] == rows[s].get(scope) for s in refs):
+                continue
+            if d.get("comparison") and isinstance(d["comparison"], str):
+                entry["comparison"] = d["comparison"][:250]
         if not repository and entry["type"] == "warning" and not skills._valid(entry, rows):
             continue
         if entry not in clean:
@@ -205,13 +214,14 @@ class HistoryPass:
     def ask(self, group, merging=False, prior=None, *, retry=True):
         self.check()
         allowed = ({s for d in group for s in d["sources"]} if merging else {d["source"] for d in group})
-        task = _MERGE if merging else _MAP
+        # Intermediate rounds must shrink even if a group has fewer than MAX_DRAFTS long items.
+        limit = skills.MAX_DRAFTS if prior is not None else min(skills.MAX_DRAFTS, max(1, len(group) // 2))
+        task = _MERGE.format(limit=limit) if merging else _MAP
         if prior is not None and not self.sources:
             task += "\nFinal ranking. Drop strategies without corroboration or an exact comparison."
         if prior is not None:
             task += "\n" + skills.LESSON_WRITING
-        # Keep reviewed prompts byte-stable so interrupted passes reuse their saved batches.
-        rules = _REVIEWED + _FORMAT
+        rules = _REVIEWED + _FORMAT.replace("exact workstream or milestone", "exact workstream, milestone or project")
         if self.sources:
             rules = _REPOSITORY + _FORMAT.replace("exact workstream or milestone", "project").replace(
                 "run/team/step", "source key")
@@ -229,6 +239,8 @@ class HistoryPass:
             if error:
                 raise ValueError(clip_words(error, 300))
             proposals = _parse(reply, allowed, self.rows, merging, bool(self.sources))
+            if merging:
+                proposals = proposals[:limit]
         except ValueError:
             if not retry:
                 raise
@@ -301,7 +313,7 @@ class HistoryPass:
                 return self.ask(drafts, merging=True, prior={} if self.sources else _prior(self.p, drafts))
             smaller = []
             for group in groups:
-                smaller.extend(self.ask(group, merging=True) if len(group) > 12 else group)
+                smaller.extend(self.ask(group, merging=True) if len(group) > 1 else group)
                 self.save()
             if len(smaller) >= len(drafts):
                 raise ValueError("The draft lessons are too long to rank. Try a more concise model.")
@@ -321,7 +333,7 @@ class HistoryPass:
         refs = {s: skills.source_stamp(rows[s]) for d in accepted for s in d["sources"]}
         missing = sum(v == "CHANGES" and not e.get("objections", {}).get(r)
                       for e in self.rows.values() for r, v in e["verdicts"].items())
-        return dict(drafts=accepted, sources=refs, reviewed=len(self.rows), missing=missing,
+        return dict(drafts=accepted, sources=refs, stamp_version=2, reviewed=len(self.rows), missing=missing,
                     missing_results=sum(bool(t.get("unavailable")) for t in self.trials.values()),
                     rejected=len(drafts) - len(accepted))
 

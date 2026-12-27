@@ -336,6 +336,11 @@ def directive_mode(body: str) -> tuple:
     return mode, "\n".join(lines)
 
 
+def step_mode(t):
+    """A job keeps its launch mode through collection, review and resume."""
+    return t.get("step_mode") if t.get("step") and t.get("step_mode") else t.get("mode", "exploration")
+
+
 def plan_mode(body: str) -> str:
     """Mode of a PLAN workstream or DIRECTIVE. Missing means exploration."""
     return directive_mode(body)[0]
