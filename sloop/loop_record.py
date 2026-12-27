@@ -14,6 +14,7 @@ from .history import corrected_steps, review_excerpts
 from .plain import rewrite_request_plain
 from .record import (
     RESEARCH_MODES,
+    _tampered_registrations,
     is_open_ended_record,
     capabilities_diff,
     capabilities_problem,
@@ -22,6 +23,7 @@ from .record import (
     parse_capabilities,
     parse_milestones,
     parse_record_lines,
+    registration_valid,
     rename_objective,
     render_claims_md,
     set_capability_field,
@@ -43,12 +45,33 @@ def _result_modes(path):
     return modes
 
 
+def _result_confirmations(path, repo=None):
+    """Unambiguous confirmation result IDs whose registration passes validity and integrity checks."""
+    rows = jsonl_dicts(path)
+    tampered = _tampered_registrations(rows, repo=repo)
+    by_id = {}
+    dups = set()
+    for r in rows:
+        ref = str(r.get("id") or "")
+        if not ref:
+            continue
+        if ref in by_id:
+            dups.add(ref)
+        else:
+            by_id[ref] = r
+    return {
+        ref for ref, r in by_id.items()
+        if ref not in dups and r.get("mode") == "confirmation"
+        and registration_valid(r, repo=repo, tampered=tampered)
+    }
+
+
 def _confirmation_required(m):
     return any(text.lstrip().lower().startswith("[confirmation]")
                for text in [m.get("title", ""), *m.get("done_when", [])])
 
 
-def _confirmed(claim, modes):
+def _confirmed(claim, modes, valid_confirmations=None):
     history = claim.get("history") or []
     if claim.get("status") != "supported" or not history:
         return False
@@ -57,7 +80,9 @@ def _confirmed(claim, modes):
             or not review.get("by") or review["by"] == history[0].get("by")):
         return False
     return any(e.get("kind") == "result" and e.get("mode") == "confirmation"
-               and modes.get(e.get("ref")) == "confirmation" and e.get("t", float("inf")) <= review.get("t", 0)
+               and modes.get(e.get("ref")) == "confirmation"
+               and (valid_confirmations is None or e.get("ref") in valid_confirmations)
+               and e.get("t", float("inf")) <= review.get("t", 0)
                for e in claim.get("evidence", []))
 
 
@@ -243,9 +268,10 @@ class RecordMixin:
             )
         if _confirmation_required(m):
             modes = _result_modes(self.p.results)
-            if not any(_confirmed(cl, modes) for _, cl in m_claims):
-                blockers.append("confirmation requires a supported claim with confirmation evidence attached "
-                                "before independent science review")
+            valid_confs = _result_confirmations(self.p.results, self.repo)
+            if not any(_confirmed(cl, modes, valid_confs) for _, cl in m_claims):
+                blockers.append("confirmation requires a supported claim with valid registered confirmation evidence "
+                                "attached before independent science review")
         if not blockers:
             return None
         return f"cannot mark {mid} done yet: " + "; ".join(blockers)

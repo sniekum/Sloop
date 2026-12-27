@@ -1,7 +1,9 @@
 // The Explorer tab: where the project stands by its scientific objective, milestones, findings, claims, and experiments.
 // Data comes from /api/record (files only, so it works when no loop is running); decisions go through the loop.
 
-let XP = null, xpSig = "", xpRepo = null, xpSel = null, xpOpen = new Set(), xpLoading = false, xpPendingForce = false, xpExpFilter = "all";
+let XP = null, xpSig = "", xpRepo = null, xpSel = null, xpOpen = new Set(), xpLoading = false, xpPendingForce = false,
+    xpExpFilter = "all", xpExpView = "cards", xpExpMode = "all", xpExpMs = "all", xpExpTeam = "all",
+    xpExpQuery = "", xpExpSort = {col: "", dir: "desc"}, xpExpCompare = [];
 const MS_STATUS = {planned: "Planned", active: "Active", done: "Done", blocked: "Blocked", dropped: "Dropped"};
 const CAP_STATUS = {planned: "Planned", partial: "Partial", done: "Validated", blocked: "Blocked", dropped: "Dropped"};
 const CL_STATUS = {proposed: "Proposed", supported: "Supported", contested: "Contested", refuted: "Refuted", retracted: "Retracted"};
@@ -49,7 +51,13 @@ async function loadExplorer(force = false) {
       if ("PLAIN_REVIEW_MODEL" in MODEL_CAT.values) r.plain.review_configured = MODEL_CAT.values.PLAIN_REVIEW_MODEL;
       xpPendingForce = true;
     }
-    if (xpRepo !== SEL) { xpRepo = SEL; xpSel = store.get("xp:" + SEL, null); xpOpen = new Set(); force = true; }
+    if (xpRepo !== SEL) {
+      xpRepo = SEL; xpSel = store.get("xp:" + SEL, null); xpOpen = new Set();
+      xpExpView = store.get("xpExpView:" + SEL, "cards");
+      xpExpFilter = "all"; xpExpMode = "all"; xpExpMs = "all"; xpExpTeam = "all"; xpExpQuery = "";
+      xpExpSort = {col: "", dir: "desc"}; xpExpCompare = [];
+      force = true;
+    }
     const sig = JSON.stringify(r) + running();
     if (!force && sig === xpSig) return;
     xpSig = sig; XP = r;
@@ -234,27 +242,196 @@ const CHECK_GLYPH = {met: "✓", partly: "◐", open: "○", moot: "—"};
 const CHECK_TIP = {met: "Criterion met", partly: "Partly met — in progress", open: "Not yet met", moot: "No longer needed"};
 const msLinks = (text) => esc(text).replace(/\bM\d+\b/g, id => XP.milestones.some(m => m.id === id) ? `<button class="link" data-xsel="${id}">${id}</button>` : id);
 
+function expNum(v) {
+  return (typeof v === "number" && Number.isFinite(v)) ? v : null;
+}
+function fmtExpNum(v) {
+  if (v === null || v === undefined || typeof v !== "number" || !Number.isFinite(v)) return "—";
+  if (Number.isInteger(v)) return String(v);
+  const a = Math.abs(v);
+  return a >= 100 ? v.toFixed(1) : a >= 1 ? v.toFixed(3).replace(/0+$/, "").replace(/\.$/, "") : v.toPrecision(3);
+}
+function expBadgesHtml(e) {
+  const out = [];
+  if (e.best_feasible) out.push(`<span class="exp-badge exp-badge-best" title="Best eligible run within comparison group ${esc(e.comparison_group || "")}">Best feasible</span>`);
+  else if (e.is_baseline) out.push(`<span class="exp-badge exp-badge-base">Baseline</span>`);
+  else if (e.eligible === false && e.comparison_group) out.push(`<span class="exp-badge exp-badge-infeas" title="Does not satisfy comparison group constraints or superseded">Infeasible</span>`);
+  if (e.is_correction) out.push(`<span class="exp-badge exp-badge-corr"${e.corrects_id ? ` title="Corrects ${esc(e.corrects_id)}"` : ""}>Correction${e.corrects_id ? ` of ${esc(e.corrects_id)}` : ""}</span>`);
+  if (e.superseded_by) out.push(`<button type="button" class="exp-badge exp-badge-sup" data-xexp="${esc(e.superseded_by)}">Superseded by ${esc(e.superseded_by)}</button>`);
+  if (e.registration_verified === "missing" || e.registration_verified === "post_launch_modified") {
+    out.push(`<span class="exp-badge exp-badge-warn" title="Registration integrity check: ${esc(e.registration_verified)}">Registration ${e.registration_verified === "missing" ? "missing" : "modified"}</span>`);
+  }
+  return out.join(" ");
+}
+function expCompareDrawerHtml(all) {
+  if (xpExpCompare.length !== 2) return "";
+  const a = all.find(x => x.id === xpExpCompare[0]), b = all.find(x => x.id === xpExpCompare[1]);
+  if (!a || !b) return "";
+  const mkeys = [...new Set([...Object.keys(a.metrics || {}), ...Object.keys(b.metrics || {})])];
+  const sameBasis = !!(a.comparison_group && a.comparison_group === b.comparison_group) && a.mode === b.mode;
+  const rows = mkeys.map(k => {
+    const va = (a.metrics || {})[k], vb = (b.metrics || {})[k];
+    const na = expNum(va), nb = expNum(vb);
+    let delta = "—", dcls = "";
+    if (na !== null && nb !== null) {
+      const d = nb - na;
+      delta = d === 0 ? "0" : (d > 0 ? "+" : "") + fmtExpNum(d);
+      dcls = d === 0 ? "" : "exp-delta-chg";
+    } else if (JSON.stringify(va) !== JSON.stringify(vb)) {
+      delta = "changed"; dcls = "exp-delta-chg";
+    }
+    return `<tr><th><code>${esc(k)}</code></th><td>${na !== null ? esc(fmtExpNum(na)) : esc(va === undefined ? "—" : JSON.stringify(va))}</td>
+      <td>${nb !== null ? esc(fmtExpNum(nb)) : esc(vb === undefined ? "—" : JSON.stringify(vb))}</td>
+      <td class="${dcls}"><code>${esc(delta)}</code></td></tr>`;
+  }).join("");
+  const metaRow = (label, va, vb, mono = false) => {
+    const sa = va === null || va === undefined || va === "" ? "—" : (typeof va === "object" ? JSON.stringify(va) : String(va));
+    const sb = vb === null || vb === undefined || vb === "" ? "—" : (typeof vb === "object" ? JSON.stringify(vb) : String(vb));
+    const diff = sa !== sb;
+    const fmt = (s) => mono ? `<code>${esc(s)}</code>` : esc(s);
+    return `<tr class="${diff ? "exp-diff-row" : ""}"><th>${esc(label)}</th><td>${fmt(sa)}</td><td>${fmt(sb)}</td></tr>`;
+  };
+  return `<section class="exp-cmp-drawer" aria-label="Compare two experiments">
+    <div class="exp-cmp-h">
+      <strong>Comparing <code>${esc(a.id)}</code> vs <code>${esc(b.id)}</code></strong>
+      ${sameBasis ? `<span class="hint">Shared group: ${esc(a.comparison_group)}</span>` : `<span class="hint">No shared comparison group — compare protocols before ranking</span>`}
+      <button type="button" class="quiet" data-exp-cmp-clear style="margin-left:auto">Clear comparison</button>
+    </div>
+    ${mkeys.length ? `<table class="exp-cmp-tbl"><thead><tr><th>Metric</th><th><code>${esc(a.id)}</code></th><th><code>${esc(b.id)}</code></th><th>Δ (B − A)</th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="hint">Neither run has structured metric keys.</p>`}
+    <table class="exp-cmp-tbl exp-cmp-meta"><thead><tr><th>Field</th><th><code>${esc(a.id)}</code></th><th><code>${esc(b.id)}</code></th></tr></thead><tbody>
+      ${metaRow("Mode", a.mode, b.mode)}
+      ${metaRow("Milestone", a.milestone, b.milestone)}
+      ${metaRow("Seed", a.seed, b.seed, true)}
+      ${metaRow("Commit", a.commit ? String(a.commit).slice(0, 10) : "", b.commit ? String(b.commit).slice(0, 10) : "", true)}
+      ${metaRow("Command", a.command, b.command, true)}
+      ${(a.config || b.config) ? metaRow("Config", a.config, b.config, true) : ""}
+      ${(a.hypothesis || b.hypothesis) ? metaRow("Hypothesis", a.hypothesis, b.hypothesis) : ""}
+    </tbody></table>
+  </section>`;
+}
+function numericMetricCols(list) {
+  const counts = new Map();
+  for (const e of list) {
+    if (!e.metrics || typeof e.metrics !== "object") continue;
+    for (const [k, v] of Object.entries(e.metrics)) {
+      if (expNum(v) !== null) counts.set(k, (counts.get(k) || 0) + 1);
+    }
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 8).map(x => x[0]);
+}
+function sortExperiments(list) {
+  const {col, dir} = xpExpSort;
+  if (!col) return list;
+  const mul = dir === "asc" ? 1 : -1;
+  return [...list].sort((a, b) => {
+    let va, vb;
+    if (col.startsWith("m:")) {
+      const k = col.slice(2);
+      va = expNum((a.metrics || {})[k]); vb = expNum((b.metrics || {})[k]);
+      if (va === null && vb === null) return 0;
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      return (va - vb) * mul;
+    }
+    if (col === "step" || col === "seed") {
+      va = expNum(a[col]); vb = expNum(b[col]);
+      if (va === null && vb === null) return 0;
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      return (va - vb) * mul;
+    }
+    va = String(a[col] || "").toLowerCase(); vb = String(b[col] || "").toLowerCase();
+    return va.localeCompare(vb) * mul;
+  });
+}
 function experimentsHtml() {
   const all = XP.experiments || [];
+  xpExpCompare = xpExpCompare.filter(id => all.some(e => e.id === id));
   const preregN = all.filter(e => e.preregistered).length;
   const unlinkedN = all.filter(e => !e.claims.length).length;
-  const list = all.filter(e => xpExpFilter === "prereg" ? e.preregistered : xpExpFilter === "unlinked" ? !e.claims.length : true);
-  const tabs = `<div class="exp-filters">
-    <button class="quiet${xpExpFilter === "all" ? " on" : ""}" data-expf="all">All (${all.length})</button>
-    <button class="quiet${xpExpFilter === "prereg" ? " on" : ""}" data-expf="prereg">Pre-registered (${preregN})</button>
-    <button class="quiet${xpExpFilter === "unlinked" ? " on" : ""}" data-expf="unlinked">Not yet linked to a claim (${unlinkedN})</button>
+  const modes = [...new Set(all.map(e => e.mode).filter(Boolean))].sort();
+  const mss = [...new Set(all.map(e => e.milestone).filter(Boolean))].sort();
+  const teams = [...new Set(all.map(e => e.team).filter(Boolean))].sort();
+  const q = xpExpQuery.trim().toLowerCase();
+  const filtered = all.filter(e => {
+    if (xpExpFilter === "prereg" && !e.preregistered) return false;
+    if (xpExpFilter === "unlinked" && e.claims.length) return false;
+    if (xpExpMode !== "all" && (e.mode || "") !== xpExpMode) return false;
+    if (xpExpMs !== "all" && (e.milestone || "") !== xpExpMs) return false;
+    if (xpExpTeam !== "all" && (e.team || "") !== xpExpTeam) return false;
+    if (q) {
+      const hay = [e.id, e.mode, e.milestone, e.team, e.hypothesis, e.expected, e.notes, e.command, e.metrics_text, e.comparison_group].filter(Boolean).join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  const list = sortExperiments(filtered);
+  const cmpHint = xpExpCompare.length === 0 ? "Check any 2 runs to compare"
+    : xpExpCompare.length === 1 ? `1 selected (${xpExpCompare[0]}) — check 1 more to compare`
+    : `Comparing 2 runs`;
+  const toolbar = `<div class="exp-toolbar">
+    <div class="exp-filters">
+      <button class="quiet${xpExpFilter === "all" ? " on" : ""}" data-expf="all">All (${all.length})</button>
+      <button class="quiet${xpExpFilter === "prereg" ? " on" : ""}" data-expf="prereg">Pre-registered (${preregN})</button>
+      <button class="quiet${xpExpFilter === "unlinked" ? " on" : ""}" data-expf="unlinked">Not yet linked to a claim (${unlinkedN})</button>
+    </div>
+    <div class="exp-view-seg" role="group" aria-label="Experiment view">
+      <button type="button" class="quiet${xpExpView === "cards" ? " on" : ""}" data-expv="cards">Cards</button>
+      <button type="button" class="quiet${xpExpView === "table" ? " on" : ""}" data-expv="table">Table</button>
+    </div>
+  </div>
+  <div class="exp-controls">
+    ${modes.length ? `<select id="exp-mode" aria-label="Filter by mode"><option value="all">All modes</option>${modes.map(m => `<option value="${esc(m)}"${xpExpMode === m ? " selected" : ""}>${esc(m)}</option>`).join("")}</select>` : ""}
+    ${mss.length > 1 ? `<select id="exp-ms" aria-label="Filter by milestone"><option value="all">All milestones</option>${mss.map(m => `<option value="${esc(m)}"${xpExpMs === m ? " selected" : ""}>${esc(m)}</option>`).join("")}</select>` : ""}
+    ${teams.length > 1 ? `<select id="exp-team" aria-label="Filter by team"><option value="all">All teams</option>${teams.map(t => `<option value="${esc(t)}"${xpExpTeam === t ? " selected" : ""}>${esc(teamName(t))}</option>`).join("")}</select>` : ""}
+    <input type="search" id="exp-q" placeholder="Filter experiments…" value="${esc(xpExpQuery)}" aria-label="Filter experiments">
+    <span class="hint exp-cmp-hint">${esc(cmpHint)}</span>
   </div>`;
-  if (!list.length) return `<h2 class="xh">Experiments</h2>${tabs}<p class="hint">No experiments match this filter yet.</p>`;
-  return `<h2 class="xh">Experiments</h2>${tabs}` + list.map(e => {
+  const drawer = expCompareDrawerHtml(all);
+  if (!list.length) return `<h2 class="xh">Experiments</h2>${toolbar}${drawer}<p class="hint">No experiments match this filter yet.</p>`;
+  if (xpExpView === "table") {
+    const mcols = numericMetricCols(list);
+    const arrow = (col) => xpExpSort.col === col ? (xpExpSort.dir === "asc" ? " ▲" : " ▼") : "";
+    const thSort = (col, lbl) => `<th><button type="button" class="exp-sort${xpExpSort.col === col ? " on" : ""}" data-expsort="${esc(col)}">${esc(lbl)}${arrow(col)}</button></th>`;
+    const body = list.map(e => {
+      const checked = xpExpCompare.includes(e.id);
+      const linked = (e.claims || []).map(c => `<button class="link" data-xclaim="${esc(c.id)}">${pill("cs-" + c.status, c.id)}</button>`).join(" ");
+      const badges = expBadgesHtml(e);
+      return `<tr class="${e.superseded_by ? "exp-row-sup" : ""}${checked ? " exp-row-sel" : ""}" data-exp="${esc(e.id)}">
+        <td class="exp-td-chk"><input type="checkbox" data-exp-cmp="${esc(e.id)}"${checked ? " checked" : ""} aria-label="Compare ${esc(e.id)}"></td>
+        <td><div class="exp-td-id"><code>${esc(e.id)}</code>${badges ? `<div class="exp-td-badges">${badges}</div>` : ""}</div></td>
+        <td>${e.mode ? esc(e.mode) : "—"}</td>
+        <td>${e.milestone ? `<button class="link" data-xsel="${esc(e.milestone)}">${esc(e.milestone)}</button>` : "—"}</td>
+        <td class="exp-td-num">${esc([e.team && teamName(e.team), e.step && "step " + e.step].filter(Boolean).join(", ") || "—")}</td>
+        <td class="exp-td-num">${e.seed !== null && e.seed !== undefined && e.seed !== "" ? esc(String(e.seed)) : "—"}</td>
+        ${mcols.map(k => `<td class="exp-td-num">${esc(fmtExpNum(expNum((e.metrics || {})[k])))}</td>`).join("")}
+        <td>${linked || `<span class="hint">—</span>`}</td>
+        <td class="exp-td-acts">
+          ${e.commit ? `<button class="src" data-preview-commit="${esc(e.commit)}" title="Commit ${esc(e.commit)}">${esc(String(e.commit).slice(0, 7))}</button>` : ""}
+          <button type="button" class="quiet" data-code="experiment" data-codeid="${esc(e.id)}">Code</button>
+          <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.id)}">Viz</button>
+        </td>
+      </tr>`;
+    }).join("");
+    return `<h2 class="xh">Experiments</h2>${toolbar}${drawer}<div class="exp-table-wrap"><table class="exp-table">
+      <thead><tr><th class="exp-td-chk">Cmp</th>${thSort("id", "ID")}${thSort("mode", "Mode")}${thSort("milestone", "Milestone")}${thSort("step", "Team / Step")}${thSort("seed", "Seed")}${mcols.map(k => thSort("m:" + k, k)).join("")}<th>Claims</th><th>Actions</th></tr></thead>
+      <tbody>${body}</tbody></table></div>`;
+  }
+  return `<h2 class="xh">Experiments</h2>${toolbar}${drawer}` + list.map(e => {
+    const checked = xpExpCompare.includes(e.id);
     const linked = (e.claims || []).map(c => `<button class="link" data-xclaim="${esc(c.id)}">${pill("cs-" + c.status, c.id)}</button>`).join(" ");
     const imgs = (e.artifacts || []).filter(a => a.image && a.exists).slice(0, 3)
       .map(a => `<img class="thumb" alt="" src="${esc(fileUrl(SEL, a.path))}" data-preview-file="${esc(a.path)}">`).join("");
     const files = (e.artifacts || []).filter(a => !a.image).slice(0, 6)
       .map(a => `<button class="src" data-preview-file="${esc(a.path)}" title="${esc(a.path)}">${esc(a.path.split("/").pop())}</button>`).join("");
-    return `<article class="exp-card" data-exp="${esc(e.id)}">
-      <div class="exp-h"><code>${esc(e.id)}</code> ${e.mode ? `<span class="hint">${esc(e.mode)}</span>` : ""}
+    const badges = expBadgesHtml(e);
+    return `<article class="exp-card${e.superseded_by ? " exp-card-sup" : ""}${checked ? " exp-card-sel" : ""}" data-exp="${esc(e.id)}">
+      <div class="exp-h">
+        <label class="exp-chk-lbl" title="Select 2 runs to compare"><input type="checkbox" data-exp-cmp="${esc(e.id)}"${checked ? " checked" : ""}></label>
+        <code>${esc(e.id)}</code> ${e.mode ? `<span class="hint">${esc(e.mode)}</span>` : ""}
+        ${badges}
         ${e.milestone ? `<button class="link" data-xsel="${esc(e.milestone)}">${esc(e.milestone)}</button>` : ""}
-        <span class="hint">${esc([e.team && teamName(e.team), e.step && "step " + e.step].filter(Boolean).join(", "))}</span>
+        <span class="hint">${esc([e.team && teamName(e.team), e.step && "step " + e.step, e.seed !== null && e.seed !== undefined && e.seed !== "" && "seed " + e.seed].filter(Boolean).join(", "))}</span>
         ${e.commit ? `<button class="src" data-preview-commit="${esc(e.commit)}">commit ${esc(String(e.commit).slice(0, 7))}</button>` : ""}
         <button type="button" class="quiet" data-code="experiment" data-codeid="${esc(e.id)}" style="margin-left:auto">Code</button>
         <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.id)}">Visualize</button>
@@ -518,8 +695,33 @@ document.addEventListener("click", async (e) => {   // write/rewrite summaries n
   else if (op === "refresh") toast("Updating changed summaries…");
   loadExplorer(true);
 });
+document.addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.matches && t.matches("[data-exp-cmp]")) {
+    const id = t.dataset.expCmp;
+    if (t.checked) {
+      if (!xpExpCompare.includes(id)) xpExpCompare = [...xpExpCompare.slice(-1), id];
+    } else {
+      xpExpCompare = xpExpCompare.filter(x => x !== id);
+    }
+    renderExplorer();
+    return;
+  }
+  if (t.id === "exp-mode") { xpExpMode = t.value; renderExplorer(); return; }
+  if (t.id === "exp-ms") { xpExpMs = t.value; renderExplorer(); return; }
+  if (t.id === "exp-team") { xpExpTeam = t.value; renderExplorer(); return; }
+});
+document.addEventListener("input", (e) => {
+  if (e.target && e.target.id === "exp-q") {
+    xpExpQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    renderExplorer();
+    const inp = $("#exp-q");
+    if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (_) {} }
+  }
+});
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-xsel],[data-xclaim],[data-xexp],[data-expf],[data-jump-crit],[data-src],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
+  const b = e.target.closest("[data-xsel],[data-xclaim],[data-xexp],[data-expf],[data-expv],[data-expsort],[data-exp-cmp-clear],[data-jump-crit],[data-src],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
   const d = b.dataset;
   if (d.jumpCrit) {
     const li = $("#explorer")?.querySelector(`.crit li[data-crit="${CSS.escape(d.jumpCrit)}"]`);
@@ -527,6 +729,12 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (d.expf) { xpExpFilter = d.expf; renderExplorer(); return; }
+  if (d.expv) { xpExpView = d.expv; store.set("xpExpView:" + SEL, xpExpView); renderExplorer(); return; }
+  if (d.expsort) {
+    xpExpSort = xpExpSort.col === d.expsort ? {col: d.expsort, dir: xpExpSort.dir === "desc" ? "asc" : "desc"} : {col: d.expsort, dir: "desc"};
+    renderExplorer(); return;
+  }
+  if (d.expCmpClear !== undefined) { xpExpCompare = []; renderExplorer(); return; }
   if (d.xexp) { if ($("#dlg").open) $("#dlg").close(); openExperiment(d.xexp); return; }
   if (d.work) { const s = XP && XP.subgoals[d.work]; if (s) tell(workTitle(s), workHtml(s)); return; }
   if (d.src) { const ev = XP && XP.claims[d.src] && XP.claims[d.src].evidence[+d.srci]; if (ev) tell(`The ${srcKind(ev)} behind it`, sourceHtml(ev, d.src, +d.srci)); return; }

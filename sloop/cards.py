@@ -47,7 +47,7 @@ def _mode_banner(t):
     mode = _step_mode(t)
     if mode == "unknown":
         return "**Research mode: legacy step.** Preserve its original instructions and evidence scope."
-    banner = f"**Research mode: {mode}** · Follow project restrictions and `NOTES.md`."
+    banner = f"**Research mode: {mode}** · Follow project restrictions and `NOTEBOOK.md` (`## Human constraints`; legacy `NOTES.md` if present)."
     if mode == "exploration":
         banner += (" Keep all safety limits and required controls. Leave confirmation-only checklists, "
                    "replication runs and broad inventories for confirmation.")
@@ -269,10 +269,18 @@ class CardsMixin:
         dir_path = ld / "DIRECTIVE.md"
         dir_text = read_text(dir_path).strip() if (a.team and a.role != "planner" and dir_path.exists()) else ""
         inline_dir = bool(dir_text and len(dir_text) <= _INLINE_DIRECTIVE_MAX)
+        role_proto_name = (
+            "PROTOCOL-coder.md" if a.role == "coder"
+            else "PROTOCOL-reviewer.md" if a.role in cfg.REVIEW_ROLES
+            else "PROTOCOL-planner.md" if a.role == "planner"
+            else "PROTOCOL.md"
+        )
+        proto_file = ld / role_proto_name if (self.p.root / role_proto_name).exists() else ld / "PROTOCOL.md"
+        proto_ref = f"`{self.R(a, proto_file)}`" + (" (full reference: `PROTOCOL.md`)" if proto_file.name != "PROTOCOL.md" else "")
         if fresh:
             lines += ["**Fresh context.** This is your first task in this loop, or your context was just reset. "
                       "Before anything else, read:",
-                      f"- `{self.R(a, ld / 'PROTOCOL.md')}`: how the loop works and your role"]
+                      f"- {proto_ref}: how the loop works and your role"]
             rd = a.cwd / cfg.RECORD_DIR
             read_list = [] if brief_review else [
                 (objective_file(rd), "the project's scientific objective"),
@@ -307,7 +315,7 @@ class CardsMixin:
         self.st["notes_seen"][a.id] = notes_m
         proto_m, seen = mtime(self.p.protocol), self.st.setdefault("protocol_seen", {})
         if not fresh and a.id in seen and proto_m > seen[a.id]:
-            lines += [f"**The loop's rules changed.** Re-read `{self.R(a, ld / 'PROTOCOL.md')}` before you start.", ""]
+            lines += [f"**The loop's rules changed.** Re-read {proto_ref} before you start.", ""]
         seen[a.id] = proto_m
         tells = self.st["tells"].pop(a.id, [])
         if tells:
@@ -421,6 +429,8 @@ class CardsMixin:
                       f"`{self.R(a, dir_path)}` before you start.", ""]
             L += skills.advice(self, tid, n)
             t["new_directive"] = False
+        elif fresh:
+            L += skills.advice(self, tid, n, reinject=True)
         for other in t.get("integrate") or []:
             other_branch = self.team(other).get("branch") if other in self.st["teams"] else None
             if other_branch and self.is_isolated(other):
@@ -740,21 +750,14 @@ class CardsMixin:
         L += ["", "### How to plan",
               f"- **Local machine:** {machine_specs_summary()}. Size parallel workstreams and any heavy local runs "
               "so jobs don't OOM or fight over the same GPU/RAM (external cluster jobs like Unity/SLURM run in parallel).",
-              "- You own direction (see PLANNER in PROTOCOL.md). Weigh the reviewers' assessments as evidence; take "
-              "correctness and validity problems seriously, but don't adopt their caution on direction by default. "
-              "Be ambitious, and steer the teams away from minutiae.",
-              *(["- **High autonomy (act on your recommendation):** If you have a clear best-judgment next step within the "
-                 "current objective, milestones, and normal compute, execute it and report what you chose in `## For the human` "
-                 "instead of asking `PLAN: NEEDS_HUMAN`. Resolve coder–reviewer disagreements directly. Check in with the human "
-                 "only once a significant line of inquiry closes or deadlocks and broad strategic decisions or re-scoping are "
-                 "needed, or for truly costly/irreversible commitments or human-only blockers."]
+              "- You own direction (see PLANNER in PROTOCOL-planner.md). Weigh the reviewers' assessments as evidence; "
+              "take correctness and validity problems seriously, be ambitious on direction, and steer away from minutiae.",
+              *(["- **High autonomy (act on your recommendation):** Execute your recommended option within scope and "
+                 "report what you chose in `## For the human` instead of asking `PLAN: NEEDS_HUMAN`; resolve "
+                 "coder–reviewer disagreements directly and reserve human check-ins for closed/deadlocked strategic forks."]
                 if not self.p.no_ask and getattr(cfg, "AUTONOMY_MODE", "high") == "high" else []),
               "- **Delegate questions, not checklists:** frame each workstream around a scientific question, competing "
-              "explanations, permitted data/compute, and what observation distinguishes them — giving the coder "
-              "discretion over the route while keeping frozen protocols, acceptance criteria, and boundaries explicit.",
-              "- **Human constraints:** keep durable human preferences and guardrails in a short `## Human constraints` "
-              "section near the top of `NOTEBOOK.md`, retire entries once superseded, and copy active constraints "
-              "relevant to a workstream into its `PLAN.md` section so coders and reviewers see them.",
+              "predictions, boundaries, and the observation that changes the decision.",
               f"- {cap} The first workstream goes to team t1 (the main checkout). Keep a workstream's name to let its "
               "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.",
               *(["- " + _CONTINUATION_RULE] if cfg.DEFER_ROUTINE_CHECKPOINT else []),

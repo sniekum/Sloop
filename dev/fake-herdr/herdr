@@ -600,10 +600,14 @@ if m:
             write(f"work/{who}-{rk.split(':')[1]}.txt", "x\n")
         for rid in res_parts:  # a pre-registered experiment in the registry
             reg = cwd / ".herdr-loop" / "results.jsonl"
+            reg_path = f"protocol/registered-{rid}.json"
+            if "Research mode: confirmation" in card:
+                write(reg_path, json.dumps({"id": rid, "hypothesis": "the new loss helps",
+                                            "expected": "held-out accuracy above 0.85"}) + "\n")
             with open(reg, "a") as f:
                 f.write(json.dumps({"id": rid, "team": who.split("-")[0], "step": int(sm.group(1)) if sm else None,
                                     "command": "python train.py", "hypothesis": "the new loss helps",
-                                    **({"registration": "protocol/registered.json"} if "Research mode: confirmation" in card else {}),
+                                    **({"registration": reg_path} if "Research mode: confirmation" in card else {}),
                                     "expected": "held-out accuracy above 0.85", "metrics": {"acc": 0.9}}) + "\n")
         sh("git", "add", "-A"); sh("git", "commit", "-q", "-m", f"fake {rk}")
         body += HUMAN.format(what=f"{who} did {rk}") + "\n## For the team\nDid stuff.\n\n"

@@ -1235,6 +1235,87 @@ class SkillTests(unittest.TestCase):
         self.assertIn("Never touch split B.", v2["human_constraints"])
         self.assertIn("Good.", v2["notebook"])
 
+    def test_mid_directive_coder_reset_reinjects_skills(self):
+        self.mode("auto")
+        self.apply(1, [self.warning], ids=["W1"])
+        loop = self.loop
+        t = loop.team("t1")
+        # Step 1 (new_directive=True): injects skill advice once and clears new_directive
+        c1 = loop.coder_card("t1", 1, fresh=False)
+        self.assertIn("Verify nuisance", c1)
+        self.assertFalse(t["new_directive"])
+        # Step 2 (not fresh, mid-directive): does NOT repeat advice
+        c2 = loop.coder_card("t1", 2, fresh=False)
+        self.assertNotIn("Verify nuisance", c2)
+        # Step 3 (fresh=True after mid-directive coder context reset): re-injects active skill
+        c3 = loop.coder_card("t1", 3, fresh=True)
+        self.assertIn("Verify nuisance", c3)
+        # Suspending W1 + check_resume strips revoked advice from a resumed step card
+        card_path = loop.step_dir("t1", 3) / "coder.task.md"
+        card_path.parent.mkdir(parents=True, exist_ok=True)
+        card_path.write_text(c3)
+        skills.configure(self.p.repo, {"op": "suspend", "id": "W1"})
+        skills.check_resume(loop, "t1", 3, card_path)
+        self.assertNotIn("Verify nuisance", card_path.read_text())
+
+    def test_search_privacy_boundary_steering_and_best_feasible(self):
+        from sloop import app_snapshot, record as rec_mod
+        self.mode("auto")
+        self.apply(1, [self.warning], ids=["W1"])
+        self.p.notebook.write_text("# Notebook\n\n## Human constraints\n- Never use zebra-split for dev.\n\n## Notes\nCobalt probe.\n")
+        self.p.steering.write_text(json.dumps({
+            "t": 100.0, "id": "m0001", "to": "planner", "run": "r",
+            "prompt": "Secret steering flamingo directive", "reply": "Acknowledged flamingo.", "done": ["queued"],
+        }) + "\n")
+        # Agent/default recall (include_private=False) must NOT leak skills, notebook, or steering
+        for q in ("Verify nuisance", "zebra-split", "flamingo"):
+            self.assertEqual(rec_mod.search_project(self.p.repo, q)["hits"], [], f"leaked private hit for {q}")
+        # Human Cmd-K search (include_private=True) finds Skill Bank, Human constraints, Notebook, and Steering
+        sh_skill = rec_mod.search_project(self.p.repo, "Verify nuisance", include_private=True)["hits"]
+        self.assertTrue(any(h["kind"] == "skill" and h["target"] == "skill:W1" for h in sh_skill), sh_skill)
+        sh_hc = rec_mod.search_project(self.p.repo, "zebra-split", include_private=True)["hits"]
+        self.assertTrue(any(h["kind"] == "constraint" and h["tab"] == "memory" for h in sh_hc), sh_hc)
+        sh_st = rec_mod.search_project(self.p.repo, "flamingo", include_private=True)["hits"]
+        self.assertTrue(any(h["kind"] == "steering" and "flamingo" in h.get("detail", "") for h in sh_st), sh_st)
+        # HTML snapshot must NEVER export private steering.jsonl content
+        with patch.object(app_snapshot, "record_payload", side_effect=rec_mod.record_view):
+            snap_data, _ = app_snapshot.snapshot_data(self.p.repo)
+            _, snap_html, _ = app_snapshot.snapshot_html(self.p.repo)
+        self.assertNotIn("flamingo", json.dumps(snap_data))
+        self.assertNotIn("flamingo", snap_html)
+        # Experiment comparison: NO blind best_feasible without explicit comparison_group; honors constraints when declared
+        self.p.results.write_text(
+            json.dumps({"id": "untyped-1", "metrics": {"acc": 0.99}}) + "\n"
+            + json.dumps({"id": "untyped-2", "metrics": {"acc": 0.50}}) + "\n"
+            + json.dumps({"id": "base", "comparison_group": "lat-opt", "primary_metric": "acc",
+                          "metric_direction": "max", "is_baseline": True,
+                          "constraints": {"latency_ms": {"max": 20}, "acc": {"min": 0.93}},
+                          "metrics": {"acc": 0.940, "latency_ms": 34}}) + "\n"
+            + json.dumps({"id": "cand-A", "comparison_group": "lat-opt", "primary_metric": "acc",
+                          "metric_direction": "max", "metrics": {"acc": 0.912, "latency_ms": 14}}) + "\n"
+            + json.dumps({"id": "cand-B", "comparison_group": "lat-opt", "primary_metric": "acc",
+                          "metric_direction": "max", "metrics": {"acc": 0.934, "latency_ms": 18}}) + "\n"
+            + json.dumps({"id": "cand-C", "comparison_group": "lat-opt", "primary_metric": "acc",
+                          "metric_direction": "max", "metrics": {"acc": 0.941, "latency_ms": 25}}) + "\n"
+            + json.dumps({"id": "cand-B-sup", "comparison_group": "lat-opt", "primary_metric": "acc",
+                          "metric_direction": "max", "metrics": {"acc": 0.939, "latency_ms": 17}}) + "\n"
+            + json.dumps({"id": "cand-B-fix", "corrects_id": "cand-B-sup", "comparison_group": "lat-opt",
+                          "primary_metric": "acc", "metric_direction": "max",
+                          "metrics": {"acc": 0.931, "latency_ms": 19}}) + "\n"
+        )
+        exps = {e["id"]: e for e in rec_mod.experiments_view(self.p.repo)}
+        self.assertFalse(exps["untyped-1"]["best_feasible"])
+        self.assertFalse(exps["untyped-2"]["best_feasible"])
+        self.assertEqual(exps["base"]["eligible"], "baseline")
+        self.assertFalse(exps["base"]["best_feasible"])
+        self.assertIs(exps["cand-A"]["eligible"], False)
+        self.assertIs(exps["cand-C"]["eligible"], False)
+        self.assertIs(exps["cand-B-sup"]["eligible"], False)
+        self.assertEqual(exps["cand-B-sup"]["superseded_by"], "cand-B-fix")
+        self.assertTrue(exps["cand-B-fix"]["is_correction"])
+        self.assertTrue(exps["cand-B"]["best_feasible"])
+        self.assertFalse(exps["cand-B-fix"]["best_feasible"])
+
 
 if __name__ == "__main__":
     unittest.main()

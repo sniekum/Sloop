@@ -582,6 +582,7 @@ class CheckpointsMixin:
                     t["wait_review_wake"] = None
                 if body is not None:
                     t.update(directive=label, new_directive=True, milestone=new_ms, mode=mode,
+                             directive_registrations={}, origin_registrations={},
                              independent_continuation=_independent_continuation(body))
                     queue_authorized_swarm(self, tid, name, body, cp=cp, label=f"checkpoint c{k:02d}")
                     skills.assign(t, memory)

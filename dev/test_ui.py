@@ -2763,6 +2763,30 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#planner-queued [data-untell]")
     pg.wait_for_function("() => !document.querySelector('#planner-queued .qchip-tell')", timeout=10000)
     check(True, "a queued message shows inline and can be withdrawn")
+    st_file = toy / ".herdr-loop" / "steering.jsonl"
+    check(st_file.is_file() and "keep the ablation small" in st_file.read_text().lower()
+          and "keep the ablation small" not in (toy / ".herdr-loop" / "feed.jsonl").read_text().lower(),
+          "Direct the Planner saves full history to private steering.jsonl without polluting feed.jsonl")
+    # Synthetic multi-exchange check for collapsible Earlier exchanges drawer (without breaking single-receipt default)
+    has_hist_drawer = pg.evaluate("""() => {
+      const s = structuredClone(ST.state);
+      s.convo = [
+        {t: 1, who: "you", text: "First steer", kind: "msg"},
+        {t: 2, who: "planner", text: "First reply", reply: "First reply", kind: "msg", done: []},
+        {t: 3, who: "you", text: "Second steer", kind: "msg"},
+        {t: 4, who: "planner", text: "Second reply", reply: "Second reply", kind: "msg", done: []},
+      ];
+      delete $("#convo").dataset.sig;
+      renderInstructions(s);
+      const exchCount = document.querySelectorAll("#convo .exch").length;
+      const sum = document.querySelector("#convo .convo-hist > summary")?.textContent || "";
+      const isOpen = !!document.querySelector("#convo .convo-hist")?.open;
+      delete $("#convo").dataset.sig;
+      renderInstructions(ST.state);
+      return {exchCount, sum, isOpen};
+    }""")
+    check(has_hist_drawer["exchCount"] == 1 and "Earlier exchanges (1)" in has_hist_drawer["sum"] and not has_hist_drawer["isOpen"],
+          f"Direct the Planner keeps single-receipt default with collapsed Earlier exchanges drawer ({has_hist_drawer})")
     pg.screenshot(path=str(out / "instructions.png"))
 
     # the feed: steps with their milestones, checkpoints, the open question, filters, what's new
@@ -2989,6 +3013,27 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.click("#tab-explorer")
         pg.wait_for_selector('[data-expf="all"]', timeout=5000)
     pg.click('[data-expf="all"]')
+    # Priority 3: Experiment comparison table, sorting, 2-run diff drawer, and no blind Best badge
+    pg.click('[data-expv="table"]')
+    pg.wait_for_selector(".exp-table tbody tr", timeout=5000)
+    check(pg.locator(".exp-table tbody tr").count() >= 2 and pg.locator(".exp-badge-best").count() == 0,
+          "Experiments Table view lists rows and never assigns a blind Best badge without a comparison group")
+    metric_sorts = pg.locator('.exp-table [data-expsort^="m:"]')
+    if metric_sorts.count():
+        metric_sorts.first.click()
+        check("▼" in metric_sorts.first.inner_text() or "▲" in metric_sorts.first.inner_text(),
+              "clicking a numeric metric column header sorts the comparison table")
+    cmps = pg.locator(".exp-table [data-exp-cmp]")
+    cmps.nth(0).check()
+    cmps.nth(1).check()
+    pg.wait_for_selector(".exp-cmp-drawer", timeout=5000)
+    cmp_txt = pg.locator(".exp-cmp-drawer").inner_text()
+    check("Comparing" in cmp_txt and "Δ (B − A)" in cmp_txt,
+          "checking 2 experiments opens the inline Compare 2 runs drawer with metric deltas")
+    pg.click("[data-exp-cmp-clear]")
+    check(pg.locator(".exp-cmp-drawer").count() == 0, "clearing comparison closes the 2-run diff drawer")
+    pg.click('[data-expv="cards"]')
+    pg.wait_for_selector(".exp-card", timeout=5000)
 
     # Explorer summary toolbar: inline Writer/Reviewer model pickers + "Write summaries" before any exist, NO Original mode toggle
     pg.click('[data-xsel="M1"]')

@@ -1441,9 +1441,9 @@ def make_handler(conf: dict):
                                            default_model=(default or {}).get("spec", ""), default_label=label))
                 if u.path == "/api/skills/learn":
                     return self._json(learning.status(known_project(q.get("repo", ""))))
-                if u.path == "/api/search":  # search within the selected project (Cmd-K)
+                if u.path == "/api/search":  # search within the selected project (Cmd-K, interactive human search)
                     return self._json(H.search_project(known_project(q.get("repo", "")), q.get("q", ""),
-                                                       int(q.get("limit") or 40)))
+                                                       int(q.get("limit") or 40), include_private=True))
                 if u.path == "/api/preview":  # read-only artifact file or git commit diff preview
                     repo = known_project(q.get("repo", ""))
                     kind, ref = q.get("kind", "file"), q.get("ref", "")

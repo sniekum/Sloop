@@ -66,9 +66,11 @@ from .record import (
     parse_milestones,
     parse_record_lines,
     directive_mode,
+    is_registration_path,
     plan_milestone,
     with_default_milestone,
     plan_mode,
+    registration_file_hash,
     rename_objective,
     render_claims_md,
     set_capability_field,
@@ -343,11 +345,18 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             add_git_exclude(self.repo, [f"{cfg.LOOP}/"])
 
     def write_protocol(self) -> bool:
-        text = protocol_text(self)
-        if read_text(self.p.protocol) == text:
-            return False
-        self.p.protocol.write_text(text)
-        return True
+        changed = False
+        targets = [
+            (self.p.protocol, protocol_text(self)),
+            (self.p.root / "PROTOCOL-coder.md", protocol_text(self, role="coder")),
+            (self.p.root / "PROTOCOL-reviewer.md", protocol_text(self, role="reviewer")),
+            (self.p.root / "PROTOCOL-planner.md", protocol_text(self, role="planner")),
+        ]
+        for path, text in targets:
+            if read_text(path) != text:
+                path.write_text(text)
+                changed = True
+        return changed
 
     def refresh_rules(self) -> None:
         """Pick up edits to rules/*.md, or a project record appearing: rewrite PROTOCOL.md; header() tells each agent to
@@ -1554,6 +1563,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 t["step_mode"] = origin.get("mode", "unknown") if origin else t.get("mode", "exploration")
                 t["step_directive"] = (origin or {}).get("directive", t.get("directive"))
                 t["launch_step"] = (origin or {}).get("step")
+                t["origin_registrations"] = dict((origin or {}).get("registrations") or {})
                 t["step"] = self.st["next_step"]
                 self.st["next_step"] += 1
                 t["phase_started"] = time.time()
@@ -1642,6 +1652,19 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                             f"({prev_wait['kind']} {prev_wait['target']}) after review wake; reviewers asked to verify termination")
         if w and w.get("step") == n:
             w.update(mode=t.get("step_mode", "unknown"), directive=t.get("step_directive", t.get("directive")))
+        if t.get("step_mode") == "confirmation":
+            captured = self._capture_registrations(tid, read_text(out), read_text(self.loop_dir(tid) / "DIRECTIVE.md"))
+            if captured:
+                if w and w.get("step") == n:
+                    w["registrations"] = dict(captured)
+                with self.lock:
+                    dregs = t.setdefault("directive_registrations", {})
+                    sdir = t.get("step_directive", t.get("directive"))
+                    for path, sha in captured.items():
+                        # Preserve the earliest captured hash for this directive so later edits cannot overwrite it.
+                        if path not in dregs or dregs[path].get("directive") != sdir:
+                            dregs[path] = {"sha256": sha, "step": n, "directive": sdir}
+                    self.save()
         guards.check(self.repo, self.team_dir(tid), rules, t.get("phase_head"))
         self.ev(f"{tid} step {n}: coder -> {v} {det}".rstrip())
         self.collect_results(tid)
@@ -1655,7 +1678,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 same = new_head == prev_head
                 if not (was_wait_wake and same):
                     h["no_commit_streak"] = h["no_commit_streak"] + 1 if same else 0
-            self.set_team_phase(tid, "review", coder_status=v, wait=w, wait_review_wake=None,
+            self.set_team_phase(tid, "review", coder_status=v, wait=w, wait_result=None, wait_review_wake=None,
                                 review_wake_step=was_wait_wake,
                                 wait_dropped=dropped_wait)
         if prev_head and new_head and new_head != prev_head:
@@ -1860,6 +1883,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 t.update(prep_streak=0, prep_reason="")
             t.update(workstream=slug, title=name, mode=mode, directive=label, new_directive=True, directive_held_back=False,
                      rot_flag=False, directive_completed=False, milestone=new_ms,
+                     directive_registrations={}, origin_registrations={},
                      steps_since_cp=0, health=new_health(), error=None, wait_review_wake=None,
                      independent_continuation=_independent_continuation(body),
                      local_replans_since_cp=int(t.get("local_replans_since_cp") or 0) + 1)
@@ -2126,12 +2150,32 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.ev(f"{tid}: background job {result}")
         self.set_team_phase(tid, "coder", wait=None, wait_result={"result": result, **w})
 
+    def _capture_registrations(self, tid: str, report_text: str, directive_text: str = "") -> dict:
+        """Capture existing confirmation registration files and their SHA-256 hashes before observation."""
+        wd = self.team_dir(tid)
+        cands = []
+        for text in (report_text, directive_text):
+            for m in re.finditer(r"^[ \t]*(?:[-*][ \t]+)?\*{0,2}REGISTRATION\*{0,2}:[ \t]*`?([^\s`\n]+)`?", text, re.M | re.I):
+                cands.append(m.group(1).strip(".,;:"))
+            for m in re.finditer(r"[`\"'\s(]([A-Za-z0-9_./-]*?(?:reg|prereg)[A-Za-z0-9_./-]*\.[a-z0-9]{1,6})[`\"'\s),;:]", text, re.I):
+                cands.append(m.group(1))
+        out = {}
+        for raw in cands:
+            norm, sha = registration_file_hash(self.repo, raw, wd=wd)
+            if norm and sha and norm not in out:
+                out[norm] = sha
+        return out
+
     def collect_results(self, tid: str) -> None:
         """Stamp new coder rows before review. Other teams can append to the lead registry too."""
         t = self.team(tid)
-        src = self.team_dir(tid) / cfg.RESULTS_FILE
+        wd = self.team_dir(tid)
+        src = wd / cfg.RESULTS_FILE
         isolated = self.is_isolated(tid) and cfg.RESULTS_FILE.startswith(cfg.LOOP + "/")
         mode, step = t.get("step_mode", "unknown"), t.get("step")
+        step_dir = t.get("step_directive", t.get("directive"))
+        launch_regs = t.get("origin_registrations") or {}
+        dir_regs = t.get("directive_registrations") or {}
         warnings = t["mode_warnings"] = []
         with self.lock:
             if not src.is_file():
@@ -2165,7 +2209,34 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     default_goal = owned and not row.get("milestone") and self.is_open_ended()
                     if default_goal:
                         row["milestone"] = "M1"
-                    if default_goal or row.get("mode") != actual or row.get("team") != tid:
+                    reg_changed = False
+                    if owned and actual == "confirmation" and row.get("registration"):
+                        reg = str(row.get("registration") or "").strip()
+                        if is_registration_path(reg):
+                            norm, cur_sha = registration_file_hash(self.repo, reg, wd=wd)
+                            prior = dir_regs.get(norm) if norm else None
+                            if not cur_sha:
+                                reg_ver = "missing"
+                                warnings.append(f"{str(row['id'])[:80]} cites missing registration file '{reg}'")
+                            elif norm in launch_regs:
+                                reg_ver = "prospective_launch" if launch_regs[norm] == cur_sha else "post_launch_modified"
+                                if reg_ver == "post_launch_modified":
+                                    warnings.append(f"{str(row['id'])[:80]} registration '{norm}' changed after job launch")
+                            elif prior and prior.get("directive") == step_dir and int(prior.get("step") or 0) < int(step):
+                                reg_ver = "prospective_prior_step" if prior.get("sha256") == cur_sha else "post_launch_modified"
+                                if reg_ver == "post_launch_modified":
+                                    warnings.append(f"{str(row['id'])[:80]} registration '{norm}' changed after earlier capture")
+                            elif t.get("launch_step") and launch_regs:
+                                reg_ver = "post_launch_modified"
+                                warnings.append(f"{str(row['id'])[:80]} registration '{norm}' was not captured at job launch")
+                            else:
+                                reg_ver = "same_step_file"
+                            if row.get("registration_verified") != reg_ver or (cur_sha and row.get("registration_sha256") != cur_sha):
+                                row["registration_verified"] = reg_ver
+                                if cur_sha:
+                                    row["registration_sha256"] = cur_sha
+                                reg_changed = True
+                    if default_goal or reg_changed or row.get("mode") != actual or row.get("team") != tid:
                         row.update(mode=actual, team=tid)
                         lines[i] = (json.dumps(row) + "\n").encode()
                 if isolated:

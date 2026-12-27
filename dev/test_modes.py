@@ -230,6 +230,143 @@ class ResearchModeTests(unittest.TestCase):
         for label in ("[exploration]", "[confirmation]"):
             self.assertIn(label, p.claims_md.read_text())
 
+    def test_confirmation_registration_provenance_and_replication_integrity(self):
+        import json
+        loop, p = self.loop, self.p
+        p.record.mkdir(exist_ok=True)
+        p.milestones.write_text("## M1: Held-out\n- Status: active\n- Done when: [confirmation] Pass held-out\n")
+        # 1) Nonexistent registration file + corrects_id correction earns neither pre-registered nor replicated, and blocks closure.
+        p.results.write_text(
+            json.dumps({"id": "c-orig", "mode": "confirmation", "registration": "protocol/missing.json",
+                        "hypothesis": "h", "expected": "e", "metrics": {"acc": 0.9}}) + "\n"
+            + json.dumps({"id": "c-fix", "mode": "confirmation", "corrects_id": "c-orig",
+                          "registration": "protocol/missing.json", "hypothesis": "h", "expected": "e",
+                          "metrics": {"acc": 0.91}}) + "\n"
+        )
+        exps = {e["id"]: e for e in H.experiments_view(loop.repo)}
+        self.assertFalse(exps["c-orig"]["preregistered"])
+        self.assertEqual(exps["c-orig"]["superseded_by"], "c-fix")
+        self.assertTrue(exps["c-fix"]["is_correction"])
+        claim = {
+            "id": "cl1", "milestone": "M1", "status": "supported",
+            "evidence": [{"kind": "result", "ref": "c-orig", "mode": "confirmation", "t": 1},
+                         {"kind": "result", "ref": "c-fix", "mode": "confirmation", "t": 2}],
+            "history": [{"status": "proposed", "by": "t1-coder", "t": 1},
+                        {"status": "supported", "by": "t1-science", "role": "science", "t": 3}],
+        }
+        res_map = {r["id"]: r for r in jsonl_dicts(p.results)}
+        badges = H.claim_badges(claim, res_map, repo=loop.repo)
+        self.assertNotIn("pre-registered", badges)
+        self.assertNotIn("replicated", badges)
+        self.assertIn("independently reviewed", badges)
+        self.assertIsNotNone(loop.milestone_done_problem("M1", loop.milestones(), {"M1": {"[confirmation] Pass held-out": "met"}}, {"cl1": claim}))
+
+        # 2) Pre-launch captured registration passes across WAITING + restart + non-Git repo; post-launch tamper fails.
+        reg_file = loop.repo / "protocol" / "reg-1.json"
+        reg_file.parent.mkdir(parents=True, exist_ok=True)
+        reg_file.write_text('{"hypothesis": "h", "threshold": 0.9}\n')
+        self.team.update(mode="confirmation", directive="D001", phase="coder", step=None)
+        loop.st["next_step"] = 1
+        def launch_coder(a, card, make, out, *args, **kwargs):
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("REGISTRATION: protocol/reg-1.json\nWAIT_FOR: file done.flag\nSTATUS: WAITING\n")
+            return "WAITING", "", False
+        with patch.object(loop, "marker_turn", side_effect=launch_coder):
+            loop.phase_coder("t1")
+        self.assertIn("protocol/reg-1.json", self.team["wait"]["registrations"])
+        # Simulate review completion + restart + wait completion
+        self.team.update(step=None, phase="wait")
+        loop.save()
+        restored = Loop(p, H.load_json(p.state, {}), loop.args)
+        (loop.repo / "done.flag").touch()
+        restored.phase_wait("t1")
+        def finish_coder(a, card, make, out, *args, **kwargs):
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("Collected result.\nSTATUS: STEP_DONE\n")
+            with p.results.open("a") as f:
+                f.write(json.dumps({"id": "c-good", "team": "t1", "step": 2, "mode": "confirmation",
+                                    "registration": "protocol/reg-1.json", "hypothesis": "h", "expected": "e",
+                                    "metrics": {"acc": 0.93}}) + "\n")
+            return "STEP_DONE", "", False
+        with patch.object(restored, "marker_turn", side_effect=finish_coder), \
+             patch.object(restored, "check_disk_guard", return_value=False):
+            restored.phase_coder("t1")
+        good_row = [r for r in jsonl_dicts(p.results) if r["id"] == "c-good"][0]
+        self.assertEqual(good_row["registration_verified"], "prospective_launch")
+        # Independent second seed in the same directive earns prospective_prior_step + replicated.
+        restored.team("t1").update(step=None, phase="coder")
+        def seed2_coder(a, card, make, out, *args, **kwargs):
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("Second seed.\nSTATUS: STEP_DONE\n")
+            with p.results.open("a") as f:
+                f.write(json.dumps({"id": "c-good-s2", "team": "t1", "step": 3, "mode": "confirmation",
+                                    "registration": "protocol/reg-1.json", "hypothesis": "h", "expected": "e",
+                                    "seed": 2, "metrics": {"acc": 0.92}}) + "\n")
+            return "STEP_DONE", "", False
+        with patch.object(restored, "marker_turn", side_effect=seed2_coder), \
+             patch.object(restored, "check_disk_guard", return_value=False):
+            restored.phase_coder("t1")
+        s2_row = [r for r in jsonl_dicts(p.results) if r["id"] == "c-good-s2"][0]
+        self.assertEqual(s2_row["registration_verified"], "prospective_prior_step")
+        res_map2 = {r["id"]: r for r in jsonl_dicts(p.results)}
+        claim2 = {
+            "id": "cl2", "milestone": "M1", "status": "supported",
+            "evidence": [{"kind": "result", "ref": "c-good", "mode": "confirmation", "t": 1},
+                         {"kind": "result", "ref": "c-good-s2", "mode": "confirmation", "t": 2}],
+            "history": [{"status": "proposed", "by": "t1-coder", "t": 1},
+                        {"status": "supported", "by": "t1-science", "role": "science", "t": 3}],
+        }
+        self.assertEqual(set(H.claim_badges(claim2, res_map2, repo=loop.repo)),
+                         {"pre-registered", "independently reviewed", "replicated"})
+        self.assertIsNone(loop.milestone_done_problem("M1", loop.milestones(), {"M1": {"[confirmation] Pass held-out": "met"}}, {"cl2": claim2}))
+        # Tampering with the registration file after capture invalidates both badge and closure.
+        reg_file.write_text('{"hypothesis": "changed after observation", "threshold": 0.5}\n')
+        self.assertNotIn("pre-registered", H.claim_badges(claim2, res_map2, repo=loop.repo))
+        self.assertIsNotNone(loop.milestone_done_problem("M1", loop.milestones(), {"M1": {"[confirmation] Pass held-out": "met"}}, {"cl2": claim2}))
+
+    def test_role_protocols_and_autonomy_coherence(self):
+        loop = self.loop
+        self.checkpoint(1)
+        loop.write_protocol()
+        full = self.p.protocol.read_text()
+        coder_p = (self.p.root / "PROTOCOL-coder.md").read_text()
+        rev_p = (self.p.root / "PROTOCOL-reviewer.md").read_text()
+        plan_p = (self.p.root / "PROTOCOL-planner.md").read_text()
+        # Role-specific protocols substantially reduce coder/reviewer size vs full PROTOCOL.md
+        self.assertLess(len(coder_p), len(full) * 0.65)
+        self.assertLess(len(rev_p), len(full) * 0.70)
+        self.assertIn("## CODER", coder_p)
+        self.assertNotIn("## PLANNER", coder_p)
+        self.assertNotIn("## BUG REVIEWER", coder_p)
+        self.assertIn("## BUG REVIEWER", rev_p)
+        self.assertIn("## SCIENCE REVIEWER", rev_p)
+        self.assertNotIn("## CODER", rev_p)
+        self.assertNotIn("## PLANNER", rev_p)
+        self.assertIn("## PLANNER", plan_p)
+        self.assertNotIn("## CODER", plan_p)
+        # Fresh cards direct each role to its concise protocol with full reference pointer
+        c_card = loop.coder_card("t1", 1, True)
+        r_card = loop.review_card("t1", "science", 1, True)
+        p_card = loop.planner_card(1, True)
+        self.assertIn("PROTOCOL-coder.md", c_card)
+        self.assertIn("PROTOCOL.md", c_card)
+        self.assertIn("PROTOCOL-reviewer.md", r_card)
+        self.assertIn("PROTOCOL.md", r_card)
+        self.assertIn("PROTOCOL-planner.md", p_card)
+        # AUTONOMY_MODE="standard" strips all high-autonomy contradictions across protocols & rules
+        from sloop import config as cfg
+        with patch.object(cfg, "AUTONOMY_MODE", "standard"):
+            loop.refresh_rules()
+            for p_txt in (self.p.protocol.read_text(),
+                          (self.p.root / "PROTOCOL-coder.md").read_text(),
+                          (self.p.root / "PROTOCOL-reviewer.md").read_text(),
+                          (self.p.root / "PROTOCOL-planner.md").read_text()):
+                self.assertIn("Autonomy mode: standard", p_txt)
+                self.assertNotIn("Default to autonomous judgment", p_txt)
+                self.assertNotIn("Act on your recommendation", p_txt)
+            self.assertNotIn("High autonomy (act on your recommendation)", loop.planner_card(1, False))
+            self.assertNotIn("rare — only for hard external blockers", loop.coder_card("t1", 1, False))
+
 
 if __name__ == "__main__":
     unittest.main()

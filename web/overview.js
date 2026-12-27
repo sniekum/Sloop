@@ -861,6 +861,7 @@ function updateQuestion(el, q) {
 
 // ── Direct the Planner ──
 const convoOpen = new Set();
+let convoHistOpen = false;
 
 function pairExchanges(msgs) {
   const out = [];
@@ -882,7 +883,7 @@ function exchangeKey(ex) {
   return y ? `ex:${y.t || ""}:${(y.text || "").slice(0, 80)}` : r ? `ex:${r.t || ""}:${(r.text || "").slice(0, 80)}` : "";
 }
 
-function exchangeHtml(ex, key) {
+function exchangeHtml(ex, key, hist = false) {
   const y = ex.you, r = ex.reply;
   const whenStr = (r && r.t) || (y && y.t) || "";
   const youText = y ? (y.reply !== undefined ? y.reply : y.text) : "";
@@ -897,8 +898,8 @@ function exchangeHtml(ex, key) {
       <div class="prose exch-prose${long && !expanded ? " exch-clamp" : ""}">${md(repText)}</div>
       ${long ? `<button type="button" class="quiet exch-more" data-cmore="${esc(key)}">${expanded ? "Show less" : "Show full reply"}</button>` : ""}
     </div>` : `<div class="hint">Waiting for reply…</div>`;
-  const dismiss = r ? `<button type="button" class="quiet exch-x" data-convo-dismiss="${esc(key)}" title="Dismiss receipt" aria-label="Dismiss receipt">×</button>` : "";
-  return `<div class="exch m">
+  const dismiss = !hist && r ? `<button type="button" class="quiet exch-x" data-convo-dismiss="${esc(key)}" title="Dismiss receipt" aria-label="Dismiss receipt">×</button>` : "";
+  return `<div class="${hist ? "exch-hist-item" : "exch m"}">
     <div class="exch-h">
       ${y ? `<span class="exch-q">${esc(youText)}</span>` : `<span class="exch-q">Planner update</span>`}
       <span class="exch-meta"><span class="hint exch-t">${esc(whenStr)}</span>${dismiss}</span>
@@ -928,12 +929,21 @@ function renderInstructions(s) {
   const since = hand ? s.convo.map(m => m.id).lastIndexOf(hand.id) + 1 : 0;
   const msgs = s.convo.slice(since).filter(m => m.kind ? m.kind === "msg" : m.who !== "loop" && !/^(Question q\d+|Answer to q\d+)/.test(m.text));
   const box = $("#convo");
-  const latest = pairExchanges(msgs)[0] || null;
+  const pairs = pairExchanges(msgs);
+  const latest = pairs[0] || null;
+  const earlier = pairs.slice(1);
   const key = exchangeKey(latest);
   const dismissed = store.get("convoDismiss:" + SEL, "");
   const show = latest && (!latest.reply || dismissed !== key);
-  const html = show ? exchangeHtml(latest, key) : "";
-  if (setHtml(box, html) && html) markTerms(box);
+  const histHtml = earlier.length ? `<details class="convo-hist"${convoHistOpen ? " open" : ""}>
+    <summary>Earlier exchanges (${earlier.length})</summary>
+    <div class="convo-hist-list">${earlier.map(ex => exchangeHtml(ex, exchangeKey(ex), true)).join("")}</div>
+  </details>` : "";
+  const html = (show ? exchangeHtml(latest, key) : "") + histHtml;
+  if (setHtml(box, html) && html) {
+    markTerms(box);
+    box.querySelector(".convo-hist")?.addEventListener("toggle", (ev) => { convoHistOpen = ev.target.open; });
+  }
 }
 
 // ── Watchpoint modal & Command Center actions ──

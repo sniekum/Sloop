@@ -1,6 +1,7 @@
 """Project record (research/): objective, milestones, findings, claims, experiments, and search."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -648,22 +649,127 @@ def placed_claims(findings) -> set:
     return {i for f in findings if not f.get("dropped") for i in f.get("claims", [])}
 
 
-def _preregistered(r):
+_REG_PATH_RE = re.compile(r"[/\\]|\.[a-z0-9]{1,6}$", re.I)
+
+
+def result_supersession(rows) -> dict:
+    """Resolve explicit `corrects_id` and `_correction` suffix chains into canonical lineage roots and supersession."""
+    items = list(rows.values()) if isinstance(rows, dict) else list(rows or [])
+    by_id = {str(r["id"]): r for r in items if isinstance(r, dict) and r.get("id") is not None}
+    corrects = {}
+    superseded_by = {}
+    for rid, r in by_id.items():
+        cid = str(r.get("corrects_id") or "").strip()
+        if cid and cid != rid:
+            corrects[rid] = cid
+            superseded_by[cid] = rid
+        else:
+            stripped = CORRECTION_RE.sub("", rid)
+            if stripped and stripped != rid:
+                corrects[rid] = stripped
+                if stripped in by_id:
+                    superseded_by[stripped] = rid
+
+    def root(rid: str) -> str:
+        cur, seen = str(rid or ""), set()
+        while cur in corrects and cur not in seen:
+            seen.add(cur)
+            cur = corrects[cur]
+        return CORRECTION_RE.sub("", cur) or cur
+
+    return {"corrects": corrects, "superseded_by": superseded_by, "root": root}
+
+
+def is_registration_path(reg: str) -> bool:
+    s = str(reg or "").strip()
+    return bool(s) and (s.startswith(".") or bool(_REG_PATH_RE.search(s)))
+
+
+def registration_file_hash(repo: Path, reg: str, wd: Path = None) -> tuple:
+    """Return `(normalized_rel_path, sha256_hex)` for a regular non-empty registration file inside `wd`/`repo`."""
+    raw = str(reg or "").strip().replace("\\", "/")
+    if not raw or raw.startswith("/") or re.match(r"^[a-zA-Z]:", raw):
+        return "", ""
+    parts = [x for x in raw.split("/") if x and x != "."]
+    if not parts or any(x in ("..", ".git", cfg.LOOP) for x in parts):
+        return "", ""
+    norm = "/".join(parts)
+    base = (wd or repo).resolve()
+    try:
+        target = (base / norm).resolve()
+        if base not in target.parents or not target.is_file():
+            return "", ""
+        data = target.read_bytes()
+        if not data:
+            return "", ""
+        return norm, hashlib.sha256(data).hexdigest()
+    except (OSError, RuntimeError, ValueError):
+        return "", ""
+
+
+def _tampered_registrations(results, repo: Path = None) -> set:
+    """Normalized registration paths whose on-disk hash mismatches any pinned `registration_sha256`."""
+    if repo is None:
+        return set()
+    items = list(results.values()) if isinstance(results, dict) else list(results or [])
+    bad = set()
+    for r in items:
+        if not isinstance(r, dict):
+            continue
+        reg = str(r.get("registration") or "").strip()
+        pinned = str(r.get("registration_sha256") or "").strip()
+        if not (reg and pinned and is_registration_path(reg)):
+            continue
+        norm, cur_sha = registration_file_hash(repo, reg)
+        if not cur_sha or cur_sha != pinned:
+            bad.add(norm or reg.replace("\\", "/").lstrip("./"))
+    return bad
+
+
+def registration_valid(r: dict, repo: Path = None, wd: Path = None, tampered: set = None) -> bool:
+    """Check whether a confirmation row's `registration` passes structural and file/prospective checks."""
+    reg = str(r.get("registration") or "").strip()
+    if not reg:
+        return False
+    ver = str(r.get("registration_verified") or "").strip()
+    if ver in ("missing", "post_launch_modified", "invalid_path"):
+        return False
+    if is_registration_path(reg):
+        if repo is None and wd is None:
+            return ver not in ("missing", "post_launch_modified", "invalid_path")
+        norm, cur_sha = registration_file_hash(repo or wd, reg, wd=wd)
+        if not cur_sha:
+            return False
+        if tampered and norm in tampered:
+            return False
+        pinned = str(r.get("registration_sha256") or "").strip()
+        if pinned and cur_sha != pinned:
+            return False
+    return True
+
+
+def _preregistered(r, repo=None, tampered=None):
     # Historical rows predate modes. Keep their badge convention without granting confirmation credit.
-    return bool(str(r.get("hypothesis") or "").strip() and str(r.get("expected") or "").strip()
-                and ("mode" not in r or (r.get("mode") == "confirmation" and r.get("registration"))))
+    if not (str(r.get("hypothesis") or "").strip() and str(r.get("expected") or "").strip()):
+        return False
+    if "mode" not in r:
+        return True
+    if r.get("mode") != "confirmation":
+        return False
+    return registration_valid(r, repo=repo, tampered=tampered)
 
 
-def claim_badges(c: dict, results: dict) -> list:
+def claim_badges(c: dict, results: dict, repo: Path = None) -> list:
     """Evidence-quality badges:
-    - pre-registered: an experiment stated its hypothesis and expected result before running
+    - pre-registered: an experiment stated its hypothesis and expected result before running (with valid registration in confirmation)
     - independently reviewed: marked supported by a different agent than the one who proposed it
-    - replicated: backed by at least two distinct (non-correction) experiments in the registry
+    - replicated: backed by at least two distinct, non-retracted, non-correction experiment lineages in the registry
     """
     ev = [e for e in c.get("evidence", []) if e.get("kind") == "result"]
     regs = [results[e["ref"]] for e in ev if e["ref"] in results]
+    tampered = _tampered_registrations(results, repo=repo)
     out = []
-    if any(_preregistered(r) for r in regs):
+    if any(_preregistered(r, repo=repo, tampered=tampered) for r in regs):
         out.append("pre-registered")
     hist = c.get("history") or []
     proposer = str(hist[0].get("by") or "").strip().lower() if hist else ""
@@ -672,7 +778,18 @@ def claim_badges(c: dict, results: dict) -> list:
         for h in hist[1:]
     ):
         out.append("independently reviewed")
-    base_exps = {CORRECTION_RE.sub("", str(e.get("ref") or "")) for e in ev if e.get("ref")}
+    sup = result_supersession(results)
+    base_exps = set()
+    for e in ev:
+        ref = str(e.get("ref") or "").strip()
+        if not ref:
+            continue
+        row = results.get(ref) if isinstance(results, dict) else None
+        if isinstance(results, dict) and results and row is None:
+            continue
+        if isinstance(row, dict) and (row.get("retracted") or str(row.get("status") or "").lower() == "retracted"):
+            continue
+        base_exps.add(sup["root"](ref))
     if len(base_exps) >= 2:
         out.append("replicated")
     return out
@@ -777,6 +894,86 @@ def parse_terms(objective_text: str) -> list:
     return out
 
 
+def _num_val(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if (v == v and abs(v) != float("inf")) else None
+    return None
+
+
+def _constraints_ok(metrics: dict, constraints) -> bool:
+    if not isinstance(constraints, dict) or not constraints:
+        return True
+    if not isinstance(metrics, dict):
+        return False
+    for k, bound in constraints.items():
+        val = _num_val(metrics.get(k))
+        if val is None:
+            return False
+        if isinstance(bound, dict):
+            lo = _num_val(bound.get("min"))
+            hi = _num_val(bound.get("max"))
+            if lo is not None and val < lo:
+                return False
+            if hi is not None and val > hi:
+                return False
+    return True
+
+
+def _mark_best_feasible(exps: list) -> None:
+    """Assign `eligible` and `best_feasible` strictly within groups sharing an explicit comparison basis.
+    Never awards a blind Best badge across experiments without a shared `comparison_group`, `primary_metric`,
+    and optimization direction."""
+    groups: dict = {}
+    for e in exps:
+        e["eligible"] = None
+        e["best_feasible"] = False
+        grp = str(e.get("comparison_group") or "").strip()
+        if grp:
+            groups.setdefault(grp, []).append(e)
+    for grp, rows in groups.items():
+        pms = {str(r.get("primary_metric") or "").strip() for r in rows if str(r.get("primary_metric") or "").strip()}
+        dirs = {str(r.get("metric_direction") or "").strip().lower() for r in rows if str(r.get("metric_direction") or "").strip()}
+        norm_dirs = {"max" if d in ("max", "higher", "maximize", "up") else "min" if d in ("min", "lower", "minimize", "down") else ""
+                     for d in dirs}
+        norm_dirs.discard("")
+        if len(pms) != 1 or len(norm_dirs) != 1:
+            continue
+        pm = next(iter(pms))
+        direction = next(iter(norm_dirs))
+        # Use a shared group constraint dict if unambiguously declared on one or more rows
+        cdicts = [r.get("constraints") for r in rows if isinstance(r.get("constraints"), dict) and r.get("constraints")]
+        shared_c = cdicts[0] if cdicts and all(c == cdicts[0] for c in cdicts) else None
+        scored = []
+        for r in rows:
+            if r.get("superseded_by") or r.get("retracted"):
+                r["eligible"] = False
+                continue
+            if r.get("is_baseline"):
+                r["eligible"] = "baseline"
+                continue
+            if r.get("feasible") is False:
+                r["eligible"] = False
+                continue
+            cons = r.get("constraints") if isinstance(r.get("constraints"), dict) and r.get("constraints") else shared_c
+            if cons and not _constraints_ok(r.get("metrics") or {}, cons):
+                r["eligible"] = False
+                continue
+            val = _num_val((r.get("metrics") or {}).get(pm))
+            if val is None:
+                r["eligible"] = False
+                continue
+            r["eligible"] = True
+            scored.append((val, r))
+        if not scored:
+            continue
+        best_val = max(v for v, _ in scored) if direction == "max" else min(v for v, _ in scored)
+        for v, r in scored:
+            if v == best_val:
+                r["best_feasible"] = True
+
+
 def experiments_view(repo: Path, claims: dict = None) -> list:
     """Structured list of experiments from results.jsonl, newest first, with pre-registration & claim links."""
     p = Paths(repo)
@@ -791,12 +988,14 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
                     "id": cid, "status": c.get("status"), "milestone": c.get("milestone"),
                     "shows": e.get("shows", ""),
                 })
+    sup = result_supersession(raw_results)
+    tampered = _tampered_registrations(raw_results, repo=repo)
     out = []
     for idx, r in enumerate(raw_results):
         rid = str(r.get("id") or f"row-{idx + 1}")
         hyp = str(r.get("hypothesis") or "").strip()
         exp = str(r.get("expected") or "").strip()
-        prereg = _preregistered(r)
+        prereg = _preregistered(r, repo=repo, tampered=tampered)
         metrics = r.get("metrics")
         metrics_str = json.dumps(metrics) if isinstance(metrics, (dict, list)) else str(metrics or "")
         arts = []
@@ -809,6 +1008,8 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             })
         linked = claim_by_res.get(rid, [])
         ms = r.get("milestone") or (linked[0]["milestone"] if linked else None)
+        cid = str(r.get("corrects_id") or "").strip()
+        cfg_val = r.get("config")
         out.append({
             "id": rid,
             "team": r.get("team"),
@@ -816,9 +1017,20 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "milestone": ms,
             "commit": r.get("commit"),
             "command": r.get("command"),
+            "seed": r.get("seed"),
+            "config": cfg_val if isinstance(cfg_val, (dict, str)) else None,
             "hypothesis": hyp,
             "expected": exp,
             "mode": r.get("mode"),
+            "registration": str(r.get("registration") or ""),
+            "registration_verified": str(r.get("registration_verified") or ""),
+            "comparison_group": str(r.get("comparison_group") or r.get("protocol") or ""),
+            "primary_metric": str(r.get("primary_metric") or ""),
+            "metric_direction": str(r.get("metric_direction") or r.get("direction") or "").lower(),
+            "is_baseline": bool(r.get("is_baseline") or r.get("baseline") is True),
+            "feasible": r.get("feasible") if isinstance(r.get("feasible"), bool) else None,
+            "constraints": r.get("constraints") if isinstance(r.get("constraints"), dict) else None,
+            "retracted": bool(r.get("retracted") or str(r.get("status") or "").lower() == "retracted"),
             "preregistered": prereg,
             "metrics": metrics if isinstance(metrics, dict) else None,
             "metrics_text": metrics_str[:800],
@@ -826,8 +1038,11 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "artifacts": arts,
             "claims": linked,
             "declared_claims": r.get("claims") or [],
-            "is_correction": bool(CORRECTION_RE.search(rid)),
+            "corrects_id": cid,
+            "superseded_by": sup["superseded_by"].get(rid, ""),
+            "is_correction": bool(cid or CORRECTION_RE.search(rid)),
         })
+    _mark_best_feasible(out)
     return list(reversed(out))
 
 
@@ -953,7 +1168,7 @@ def record_view(repo: Path) -> dict:
         return [dict(w, steps=sorted(w["steps"])) for w in works.values()]
 
     for c in claims.values():
-        c["badges"] = claim_badges(c, results)
+        c["badges"] = claim_badges(c, results, repo=repo)
         for e in c.get("evidence", []):
             source(e)
         c["pending"] = [brief(x) for x in pend if x.get("claim") == c["id"] and x.get("do") != "claim_new"]
@@ -1021,8 +1236,10 @@ def record_view(repo: Path) -> dict:
     }
 
 
-def search_project(repo: Path, query: str, limit: int = 40) -> dict:
-    """Fast substring/token search across milestones, findings, claims, experiments, decisions, feed, and slides."""
+def search_project(repo: Path, query: str, limit: int = 40, *, include_private: bool = False) -> dict:
+    """Fast substring/token search across milestones, findings, claims, experiments, decisions, feed, and slides.
+    When `include_private=True` (interactive human UI search only), also searches Skill Bank, Notebook/Human constraints,
+    and private Direct the Planner steering history — keeping agent recall (`include_private=False`) strictly isolated."""
     from .slides import slides_view, split_slides
 
     q = " ".join(str(query or "").strip().lower().split())
@@ -1165,6 +1382,77 @@ def search_project(repo: Path, query: str, limit: int = 40) -> dict:
         hits.extend(code_search_hits(repo, score))
     except Exception:
         pass
+
+    if include_private:
+        try:
+            from . import skills
+            sview = skills.view(repo, include_drafts=False)
+            raw_entries = sview.get("entries") or {}
+            skill_items = raw_entries.values() if isinstance(raw_entries, dict) else raw_entries
+            for e in skill_items:
+                if not isinstance(e, dict):
+                    continue
+                eid = str(e.get("id") or "")
+                blob = " ".join(str(e.get(k) or "") for k in ("id", "type", "scope", "trigger", "action", "reason", "exception", "tool"))
+                sc = score(blob, f"{eid} {e.get('action') or ''}")
+                if sc:
+                    st = e.get("status") or e.get("type") or ""
+                    hits.append({
+                        "kind": "skill", "id": eid, "title": f"{eid}: {clip_words(e.get('action') or eid, 72)}",
+                        "status": st,
+                        "snippet": clip_words(f"{e.get('trigger', '')} — {e.get('reason') or e.get('action', '')}", 180),
+                        "detail": "\n".join(x for x in (
+                            f"Type: {e.get('type', '')} · Scope: {e.get('scope', '')} · Status: {st}",
+                            f"When: {e.get('trigger', '')}" if e.get("trigger") else "",
+                            f"Do: {e.get('action', '')}" if e.get("action") else "",
+                            f"Why: {e.get('reason', '')}" if e.get("reason") else "",
+                            f"Except: {e.get('exception', '')}" if e.get("exception") else "",
+                        ) if x),
+                        "tab": "memory", "target": f"skill:{eid}", "score": sc + 1,
+                    })
+        except Exception:
+            pass
+        nb_text = read_text(p.notebook)
+        if nb_text.strip():
+            parts = re.split(r"(?m)^##[ \t]+", nb_text)
+            sections = [("", parts[0])] + [(blk.splitlines()[0].strip(), "\n".join(blk.splitlines()[1:]).strip())
+                                           for blk in parts[1:] if blk.strip()]
+            for heading, body in sections:
+                if not (heading or body):
+                    continue
+                sc = score(body, heading)
+                if sc:
+                    is_hc = heading.lower().startswith("human constraint")
+                    pos = max(0, max((body.lower().find(tok) for tok in tokens), default=0) - 60)
+                    hits.append({
+                        "kind": "constraint" if is_hc else "notebook",
+                        "id": f"nb:{heading.lower() or 'intro'}",
+                        "title": f"Notebook · {heading}" if heading else "Notebook",
+                        "snippet": ("…" if pos else "") + clip_words(body[pos:] or heading, 180),
+                        "detail": body[:3000],
+                        "tab": "memory", "target": "notebook", "score": sc + (2 if is_hc else 1),
+                    })
+        for idx, entry in enumerate(reversed(jsonl_dicts(p.steering, 300))):
+            prompt = str(entry.get("prompt") or "")
+            reply = str(entry.get("reply") or "")
+            done_txt = "; ".join(str(x) for x in (entry.get("done") or []))
+            eid = str(entry.get("id") or f"steer-{idx + 1}")
+            blob = " ".join([eid, prompt, reply, done_txt])
+            sc = score(blob, f"Direct the Planner {eid} {prompt[:80]}")
+            if sc:
+                detail = f"You:\n{prompt}\n"
+                if entry.get("done"):
+                    detail += "\nActions:\n" + "\n".join(f"- {x}" for x in entry["done"]) + "\n"
+                if reply:
+                    detail += f"\nPlanner:\n{reply}"
+                hits.append({
+                    "kind": "steering", "id": eid,
+                    "title": f"Direct the Planner ({eid})",
+                    "time": entry.get("t"), "run": entry.get("run"),
+                    "snippet": clip_words(prompt or reply, 180),
+                    "detail": detail[:4000],
+                    "tab": "overview", "target": "steering", "score": sc + 1,
+                })
 
     hits.sort(key=lambda h: (str(h.get("id")).lower() != q and h["title"].lower().split(" (")[0] != q,
                              -h["score"], h["kind"], h["title"]))

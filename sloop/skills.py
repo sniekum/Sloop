@@ -678,21 +678,27 @@ def assign(t, plan):
     t["skill_selection"] = {"version": plan["version"], "ids": valid, "directive": t["directive"]}
 
 
-def _selected(loop, tid, n):
+def _selected(loop, tid, n, *, allow_reinject=False):
     t, spec = loop.team(tid), settings(loop.p)
     selection = t.get("skill_selection") or {}
     deliver = spec.get("mode") == "auto" or (spec.get("mode") == "pilot" and spec.get("team") == tid)
     if (not deliver or t.get("swarm") or t.get("pending_swarm")
             or loop.st.get("code_cleanup") or loop.st.get("research_sessions")
             or selection.get("version") != loop.st.get("skill_version") or not selection
-            or selection.get("directive") != t.get("directive") or selection.get("step", n) != n):
+            or selection.get("directive") != t.get("directive")):
         return None
-    selection.setdefault("step", n)
+    steps = list(selection.get("offered_steps") or ([] if "step" not in selection else [selection["step"]]))
+    if steps and n not in steps and not allow_reinject:
+        return None
+    selection["step"] = n
+    if n not in steps:
+        steps.append(n)
+    selection["offered_steps"] = steps
     return selection
 
 
-def advice(loop, tid, n, *, resume=False):
-    selection = _selected(loop, tid, n)
+def advice(loop, tid, n, *, resume=False, reinject=False):
+    selection = _selected(loop, tid, n, allow_reinject=reinject and not resume)
     if not selection:
         return []
     p, t = loop.p, loop.team(tid)

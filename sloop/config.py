@@ -85,10 +85,10 @@ SWARM_NETWORK_PROJECTS = {}
 HEADLESS_REVIEWERS = False         # run step/checkpoint reviews headless (codex exec / claude -p) instead of in panes
 ISOLATE_LEAD_TEAM = False          # run team t1 in its own git worktree instead of the main checkout
 TEAM_LOCAL_REPLAN = True           # replan a finished team locally when another team is mid-long-turn
-DEFER_ROUTINE_CHECKPOINT = False   # opt-in: allow bounded continuation when a peer stalls on an error, question, or prompt
+DEFER_ROUTINE_CHECKPOINT = True    # allow bounded continuation when a peer stalls on an error, question, or prompt
 MAX_LOCAL_REPLANS_PER_TEAM = 2     # max local replans per team between full checkpoints
 PEER_STALL_MIN = 5                 # minutes a peer turn runs before TEAM_LOCAL_REPLAN treats it as long-busy
-WAKE_ON_WAIT_OBJECTION = False     # opt-in: wake coder for new reviewer objections on a running job
+WAKE_ON_WAIT_OBJECTION = True      # wake coder for new reviewer objections on a running job
 CLEANUP_SUGGEST = True             # suggest a code cleanup in Requests when a milestone is done or the code grew
 CLEANUP_GROWTH = 0.5               # ... by this fraction since the last cleanup (or the run's start)
 CLEANUP_MIN_LINES = 2000           # never suggest one for less code than this
@@ -1273,7 +1273,7 @@ LEAD = "t1"
 REVIEW_ROLES = ("bugs", "science")
 ROLE_TITLE = {"planner": "PLANNER", "coder": "CODER", "bugs": "BUG REVIEWER", "science": "SCIENCE REVIEWER",
               "reporter": "REPORTER", "explorer": "SWARM EXPLORER", "synthesizer": "SWARM SYNTHESIZER"}
-SHARED_FILES = ("PROTOCOL.md", "NOTEBOOK.md", "NOTES.md", "KICKOFF.md", "PLAN.md")
+SHARED_FILES = ("PROTOCOL.md", "PROTOCOL-coder.md", "PROTOCOL-reviewer.md", "PROTOCOL-planner.md", "NOTEBOOK.md", "NOTES.md", "KICKOFF.md", "PLAN.md")
 CHUNK_MS = 120_000
 MARKERS = {
     "STATUS": ["STEP_DONE", "DIRECTIVE_DONE", "WAITING", "NEEDS_HUMAN"],

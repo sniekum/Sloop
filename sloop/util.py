@@ -541,6 +541,7 @@ class Paths:
         self.progress = self.record / "progress.json"  # the planner's marks: where each milestone stands, its criteria
         self.pending = self.root / "record-pending.json"  # record changes held for the next checkpoint
         self.feed = self.root / "feed.jsonl"              # one line per step, checkpoint, question and answer
+        self.steering = self.root / "steering.jsonl"      # private human <-> planner Direct the Planner history (never exported in snapshots)
         self.slides = self.root / "slides"                # the reporter's deck, its versions and its task cards
         self.deck = self.slides / "deck.html"
         self.deck_md = self.slides / "deck.md"            # the Markdown deck from before decks were HTML

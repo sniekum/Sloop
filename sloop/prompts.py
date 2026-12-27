@@ -32,8 +32,9 @@ def rules_signature() -> tuple:
     return tuple(mtime(d / name) for name in cfg.RULE_FILES.values()) + (str(getattr(cfg, "AUTONOMY_MODE", "high")),)
 
 
-def load_rules(no_ask: bool = False) -> dict:
+def load_rules(no_ask: bool = False, autonomy: str = None) -> dict:
     """The editable parts of the agents' rulebook (rules/*.md). Notes in <!-- --> are for the human only."""
+    auto = str(autonomy if autonomy is not None else getattr(cfg, "AUTONOMY_MODE", "high") or "high").strip().lower()
     out, missing = {}, []
     for key, name in cfg.RULE_FILES.items():
         text = read_text(rules_dir() / name)
@@ -41,6 +42,8 @@ def load_rules(no_ask: bool = False) -> dict:
             missing.append(name)
         if no_ask:
             text = re.sub(r"<!-- when-asking -->.*?<!-- /when-asking -->", "", text, flags=re.S)
+        if auto != "high":
+            text = re.sub(r"<!-- high-autonomy -->.*?<!-- /high-autonomy -->", "", text, flags=re.S)
         out[key] = re.sub(r"<!--.*?-->", "", text, flags=re.S).strip()
     m = re.match(r"((?:>[^\n]*(?:\n|$))+)", out["writing"])  # writing.md's leading quote: the per-task reminder
     if m:
@@ -50,6 +53,7 @@ def load_rules(no_ask: bool = False) -> dict:
         out["reminder"] = cfg.DEFAULT_REMINDER
     out["missing"] = missing
     out["no_ask"] = no_ask
+    out["autonomy"] = auto
     return out
 
 
@@ -70,12 +74,17 @@ def marker_options(key: str, no_ask: bool = False) -> str:
                       for v in cfg.MARKERS[key] if not no_ask or v != "NEEDS_HUMAN")
 
 
-def protocol_text(L) -> str:
+def protocol_text(L, role: str = None) -> str:
+    """Generate PROTOCOL.md (role=None) or concise role-specific protocol ('coder', 'reviewer', 'planner')."""
     goals = ", ".join(f"`{g}`" for g in L.st["goal_files"]) or "(none listed)"
     res = cfg.RESULTS_FILE
     wait_cmd = " (or `WAIT_FOR: cmd <shell command that exits 0 when done>`)" if cfg.ALLOW_WAIT_COMMANDS else ""
-    k, r = cfg.TEAM_ROLES, L.rules
+    k = cfg.TEAM_ROLES
+    autonomy = str(getattr(cfg, "AUTONOMY_MODE", "high") or "high").strip().lower()
+    r = L.rules
     no_ask = r.get("no_ask", False)
+    if r.get("autonomy") != autonomy:
+        r = load_rules(no_ask=no_ask, autonomy=autonomy)
     rec = L.record_on()
     can = "; ".join(f"{key} {', '.join(cfg.ROLE_TITLE[x].lower() for x in who)}" for key, who in cfg.RECORD_CAN.items())
     can_st = "; ".join(f"{st}: {', '.join(cfg.ROLE_TITLE[x].lower() for x in who)}" for st, who in cfg.CLAIM_STATUS_CAN.items())
@@ -113,6 +122,23 @@ To change the record, put record lines in a `## Record` section of your report, 
 - A finding's status follows from its claims: established when they're all supported, emerging while some are only proposed, in question when one is contested or refuted. Findings are the planner's; the others read them in `CLAIMS.md`.
 - Changes take effect at the next checkpoint. Until then, refer to the claims you created by their ids; the loop checks every line and asks you to fix any that are wrong.
 """ if rec else ""
+    record_coder = f"""
+## The project record (`{cfg.RECORD_DIR}/`, read-only)
+Read `{cfg.RECORD_DIR}/` (`{cfg.OBJECTIVE_FILE}`, `MILESTONES.md`, `CLAIMS.md`); **never edit or commit anything in `{cfg.RECORD_DIR}/`**.
+To propose a claim or attach evidence, add a `## Record` section (full record rules in `PROTOCOL.md`):
+    CLAIM_NEW: <milestone, e.g. M2>: <claim-id>: <the claim, in one sentence>
+    CLAIM_EVIDENCE: <claim-id>: <result id, file path, or commit>: <what it shows, in one plain sentence with key numbers>
+- Claim ids are lowercase with dashes. Put `CLAIM_NEW` before `CLAIM_EVIDENCE` for a new claim. You may propose/retract claims, not mark your own claim `supported`.
+""" if rec else ""
+    record_reviewer = f"""
+## The project record (`{cfg.RECORD_DIR}/`, read-only)
+Read `{cfg.RECORD_DIR}/` (`{cfg.OBJECTIVE_FILE}`, `MILESTONES.md`, `CLAIMS.md`); **never edit or commit anything in `{cfg.RECORD_DIR}/`**.
+To update claims in a `## Record` section (full record rules in `PROTOCOL.md`):
+    CLAIM_NEW: <milestone, e.g. M2>: <claim-id>: <the claim, in one sentence>
+    CLAIM_EVIDENCE: <claim-id>: <result id, file path, or commit>: <what it shows, in one plain sentence with key numbers>
+    CLAIM_STATUS: <claim-id>: <{' | '.join(cfg.CLAIM_STATUSES)}>: <one-line reason>
+- Who may set each status: {can_st}. An agent cannot mark `supported` a claim it proposed itself.
+""" if rec else ""
     milestone_fmt = "### Milestone (the id of the milestone it advances, e.g. M2)\n" if rec else ""
     plain_fmt = ("### In plain words (for the human: a title of a few words on the first line, then one or two sentences "
                  "on what this work is for and what will come out of it; no codes, file names or thresholds)\n"
@@ -141,7 +167,6 @@ To change the record, put record lines in a `## Record` section of your report, 
                        "human can change the goal or authorize concluding the project.")
     lead_note = ("Team t1 works in its own git worktree on its own branch." if cfg.ISOLATE_LEAD_TEAM else
                  "Team t1 works in the main checkout.")
-    autonomy = str(getattr(cfg, "AUTONOMY_MODE", "high") or "high").strip().lower()
     autonomy_note = (
         "- **Autonomy mode: high (strategic check-ins only).** Coders and reviewers must not use `NEEDS_HUMAN` for "
         "scientific, experimental, or implementation judgment calls — or for disagreements with each other (use "
@@ -158,9 +183,14 @@ To change the record, put record lines in a `## Record` section of your report, 
     question_rules = "" if no_ask else """- When you use **NEEDS_HUMAN**, write a `## Question for the human` section (see below).
 - For a question confined to one team, a coder or step reviewer may put `QUESTION_SCOPE: TEAM` immediately above the final `STATUS: NEEDS_HUMAN` or `VERDICT: NEEDS_HUMAN` line. This may let other teams keep working. Omit it for permissions, shared resources, budget, cross-team dependencies or any uncertainty.
 """
-    return f"""\
-# Research loop protocol
-_Generated by herdr_loop.py from its rules folder; don't edit. The human's standing instructions are in `{cfg.LOOP}/NOTES.md`._
+    intro_note = (
+        f"_Generated by herdr_loop.py from its rules folder; don't edit. Durable human constraints live in `{cfg.LOOP}/NOTEBOOK.md` "
+        f"(`## Human constraints`); legacy `{cfg.LOOP}/NOTES.md` is honored read-only if present._"
+    )
+    role_subtitle = f" ({role.upper()} reference · full protocol in `PROTOCOL.md`)" if role else ""
+    head = f"""\
+# Research loop protocol{role_subtitle}
+{intro_note}
 _Paths below are relative to your working directory._
 
 ## Who's who
@@ -177,9 +207,9 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 
 ## Shared files (in `{cfg.LOOP}/`)
 - Planning documents: {goals}; plus `KICKOFF.md`, the human's kickoff prompt, if present.
-- `NOTEBOOK.md`: the planner's living summary: {notebook}. Only the planner edits it.
+- `NOTEBOOK.md`: the planner's living summary ({notebook}) and `## Human constraints` (durable human preferences and guardrails). Only the planner edits it.
 - `PLAN.md`: the planner's current plan, one section per workstream. `DIRECTIVE.md`: your team's part of it.
-- `NOTES.md`: standing instructions from the human. **They override this protocol where the two conflict.**
+- `NOTES.md` (legacy, read-only if present): older standing instructions from the human. **They override this protocol where the two conflict.** New constraints live in `NOTEBOOK.md` (`## Human constraints`).
 - `{res}` (relative to the repository root): the experiment registry, one JSON object per line.
 - `steps/NNNN/`, `checkpoints/cNN/`, `inbox/` (messages with the human), `archive/` (older material, compressed).
 
@@ -192,7 +222,8 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 
 ## Writing for the human
 {r['writing']}
-
+"""
+    coder_sec = f"""
 ## CODER
 - **One coherent investigation per step.** Batch cheap related tests within the directive's scope. Both reviewers examine the cumulative diff, evidence and report at the step boundary.
 {r['coder']}
@@ -203,7 +234,8 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 - **Long jobs** (more than a few minutes): start them in the background with output logged to a file, make them create a done-marker file when they finish (for example `... > runs/exp7/train.log 2>&1 && touch runs/exp7/DONE`), and end the step with `STATUS: WAITING` plus a `WAIT_FOR: file <path>` line{wait_cmd} (and optionally `WAIT_LOG: <log-path>` so the dashboard can show live progress). Don't sit in a turn waiting; the loop wakes you when the job finishes.
 - Report: `## For the human` (see Writing for the human: Headline, then incremental bullets) · `## For the team` (Did · Commits · Ran · Results and evidence scope · Decisions · Next){"" if no_ask else ", and only if needed `## Question for the human`"}.
 - Marker: `STATUS: STEP_DONE | DIRECTIVE_DONE | WAITING{ask_option}`. `DIRECTIVE_DONE` only takes effect when both reviewers pass the step (`VERDICT: OK`); if either returns `CHANGES`, you continue on the directive to handle the MUST FIX items.
-
+"""
+    reviewer_sec = f"""
 ## BUG REVIEWER, every step
 {r['bugs']}
 
@@ -217,11 +249,13 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 - In confirmation, use **MUST FIX** (blocking) · **SHOULD FIX** · **Notes** · optionally **Suggested next**. MUST FIX is for correctness and validity problems.
 - Add a `## For the human` section only if something in your review changes the big picture for the human.
 - Marker: `VERDICT: OK | CHANGES | OFF_TRACK{ask_option}`. OK = no MUST FIX; CHANGES = at least one MUST FIX; OFF_TRACK = the work is drifting from the directive or the objective, or going in circles (this calls an early checkpoint).
-
+"""
+    checkpoints_sec = f"""
 ## Checkpoints (every {L.N} steps per team, or earlier)
 - Each active team's reviewers assess their workstream: the bug reviewer its engineering health, the science reviewer its scientific progress and direction. Marker: `ASSESSMENT: ON_TRACK | DRIFTING | STUCK{ask_option}`. The planner owns direction: give it your evidence and your honest read.
 - The **PLANNER** then updates `NOTEBOOK.md`, writes `PLAN.md` only when continuing, and reports its decision. CHECK_IN returns an answer at a full checkpoint and pauses without a follow-up plan. Marker: `PLAN: CONTINUE | CHECK_IN | COMPLETE{ask_option}`. COMPLETE means the scientific objective is met and ends the loop{" (every non-dropped milestone must be `done`)." if rec else "."}
-
+"""
+    planner_sec = f"""
 ## PLANNER
 {r['planner']}
 - **Workstreams:** the first workstream always goes to team t1. Keep a workstream's name to let its team continue; drop it to end it (its work is merged).
@@ -229,7 +263,8 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 
 ## Swarm Exploration (opt-in only)
 {r.get('swarm', '')}
-{record}
+"""
+    plan_fmt_sec = f"""
 ## PLAN.md format
 Each workstream may include `### Mode`, followed by `exploration` (the default when omitted) or `confirmation`. Repeat confirmation explicitly on each new assignment that requires it. The same format applies to local replans. In exploration, aim for one question and an immediate measurement. Only when extra preparation is essential, include a standalone `PREP_EXCEPTION: <reason and next measurement>` line under Guidance. Sloop includes the resolved mode in DIRECTIVE.md.
 ```
@@ -247,3 +282,10 @@ exploration
 ...
 ```
 """
+    if role == "coder":
+        return head + coder_sec + record_coder
+    if role == "reviewer":
+        return head + reviewer_sec + checkpoints_sec + record_reviewer
+    if role == "planner":
+        return head + checkpoints_sec + planner_sec + record + plan_fmt_sec
+    return head + coder_sec + reviewer_sec + checkpoints_sec + planner_sec + record + plan_fmt_sec

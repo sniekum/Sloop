@@ -126,6 +126,16 @@ class ControlMixin:
                 done = self.apply_actions(acts or [])
         self.say_convo(a.label, answer + (("\n\nDone: " + "; ".join(done)) if done else ""), kind="msg", done=done,
                        reply=answer[:4000])
+        try:
+            with self.lock:
+                self.p.steering.parent.mkdir(parents=True, exist_ok=True)
+                with self.p.steering.open("a") as f:
+                    f.write(json.dumps({
+                        "t": time.time(), "id": mid, "to": a.label, "run": self.st.get("run_id"),
+                        "prompt": text[:4000], "reply": answer[:4000], "done": list(done),
+                    }) + "\n")
+        except OSError:
+            pass
         yield {"ok": True, "msg": f"{a.label}: {answer}" + (("\n\nDone: " + "; ".join(done)) if done else "")}
 
     def resume_assignment(self, request=""):

@@ -720,7 +720,7 @@ function openSearch() {
   if (!SEL || SNAP) return;
   const dlg = $("#search-dlg"), inp = $("#search-q"), res = $("#search-res");
   inp.value = "";
-  res.innerHTML = `<div class="hint">Type to search milestones, findings, claims, experiments, decisions, feed entries, and slides.</div>`;
+  res.innerHTML = `<div class="hint">Type to search milestones, findings, claims, experiments, decisions, notebook, skill bank, steering, feed, and slides.</div>`;
   dlg.showModal();
   inp.focus();
 }
@@ -775,7 +775,16 @@ $("#search-res")?.addEventListener("click", async (e) => {
     esc([hit.run, fdWhen(hit.time), hit.status].filter(Boolean).join(" · ")) +
     '</p><div style="white-space:pre-wrap;overflow-wrap:anywhere">' + esc(hit.detail || hit.snippet) +
     '</div><p class="hint">' + esc((hit.sources || []).join(" · ")) + '</p>', true);
-  if (hit?.kind === "decision") return excerpt();
+  if (hit?.kind === "decision" || hit?.kind === "steering") return excerpt();
+  if (tab === "memory") {
+    setView("memory");
+    setTimeout(() => {
+      const sel = target.startsWith("skill:") ? `#memory [data-skill="${CSS.escape(target.slice(6))}"]` : "#memory .mem-nb, #memory";
+      const el = document.querySelector(sel);
+      if (el) { el.classList.add("flash"); el.scrollIntoView({block: "center", behavior: "smooth"}); }
+    }, 250);
+    return;
+  }
   if (tab === "explorer") {
     if (target.startsWith("claim:")) return openClaim(target.slice(6));
     if (target.startsWith("exp:")) return openExperiment(target.slice(4));
@@ -1375,7 +1384,7 @@ function selectProject(p) {
     if (typeof stashChatForProject === "function") stashChatForProject(SEL);
     const oldMsg = $("#msg"); if (oldMsg) msgDrafts.set(SEL, oldMsg.value || "");
   }
-  SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); lastCleanupActive = false; lastCleanupEnded = 0; $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
+  SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); lastCleanupActive = false; lastCleanupEnded = 0; if (typeof convoHistOpen !== "undefined") convoHistOpen = false; $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
   const newMsg = $("#msg"); if (newMsg) newMsg.value = msgDrafts.get(p) || "";
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; setHtml($("#banners"), "");
   const hb = $("#health-bar"); if (hb) { hb.hidden = true; hb.innerHTML = ""; delete hb.dataset.sig; }
