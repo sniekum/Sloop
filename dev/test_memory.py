@@ -449,8 +449,18 @@ class SkillTests(unittest.TestCase):
 
         src = {"type": "instructions"}
         rule = dict(topic="Budget", text="Spend up to $10.")
-        for invalid in ([], [None], [rule, dict(rule, text="")], "text", [dict(rule, text=sample["action"])]):
+        for invalid in ([], [None], [rule, dict(rule, text="")], "text", [dict(rule, text=sample["action"])],
+                        [dict(rule, scope="sometimes")]):
             self.assertIsNone(memory_words._clean(src, {"rules": invalid}, terms))
+        self.assertEqual(memory_words._clean(src, {"rules": [dict(rule, scope="confirmation-only")]}, terms),
+                         {"rules": [dict(rule, scope="confirmation-only")]})
+        self.assertEqual(memory_words._clean(src, {"rules": [dict(rule, scope="always")]}, terms),
+                         {"rules": [dict(rule, scope="always")]})
+        self.p.notebook.write_text("## Human constraints\n- [confirmation-only] Hold out split Z.\n## Notes\nDone.\n")
+        with patch.object(memory_words, "state_dir", return_value=self.p.repo.parent):
+            iv = memory_words.instructions_view(self.p.repo)
+            self.assertEqual(iv["raw"], "- [confirmation-only] Hold out split Z.")
+            self.assertEqual(iv["rules"], [])
         notes = dict(progress="This is too long. " * 12, decisions="", next="")
         self.assertIsNone(memory_words._clean({"type": "notebook"}, notes, terms))
 

@@ -90,11 +90,13 @@
          <div class="row end"><span id="busy" class="busy"></span>
           <button type="submit" class="primary" id="send">Send</button></div>
         </form>
+        <div id="proj-inst-slot"></div>
        </section>
       </div>
      </div>
     </div>
     <div id="start" class="start" hidden></div>
+    <div id="start-inst-slot" class="start-inst-slot" hidden></div>
     <section id="feedsec" class="feedsec" hidden>
      <div class="feedhead"><h2>Research Feed <span id="feed-new" class="newcount"></span></h2>
       <div class="row filters"><select id="f-team" aria-label="Team"></select><select id="f-kind" aria-label="Kind">
@@ -145,10 +147,13 @@
        <div id="memory-bank"></div>
       </div>
       <div class="mem-col mem-notebook">
-       <section id="mem-constraints" class="mem-panel mem-constraints-box"></section>
        <section id="mem-nb-panel" class="mem-panel">
         <div class="sec-head"><h3>Planner’s notebook</h3><span class="hint" id="mem-nb-meta"></span></div>
         <div id="mem-notebook"></div>
+       </section>
+       <section id="mem-hypotheses" class="mem-panel" hidden>
+        <div class="sec-head"><h3>Working hypotheses</h3></div>
+        <div class="prose mem-nb"></div>
        </section>
        <details id="mem-legacy-box" class="mem-panel mem-legacy" hidden>
         <summary>Earlier project rules</summary>

@@ -904,6 +904,193 @@ function updateQuestion(el, q) {
 // ── Direct the Planner ──
 const convoOpen = new Set();
 let convoHistOpen = false;
+let instBoxOpen = false, instExactOpen = false, instRepo = null, lastInstPrefill = "";
+
+function resetProjectInstructions() {
+  instBoxOpen = false;
+  instExactOpen = false;
+  instRepo = null;
+  lastInstPrefill = "";
+  const live = $("#proj-inst-slot"), stopped = $("#start-inst-slot");
+  if (live) { live.innerHTML = ""; delete live.dataset.sig; }
+  if (stopped) { stopped.innerHTML = ""; stopped.hidden = true; delete stopped.dataset.sig; }
+}
+
+function fillPlannerComposer(prefill = "") {
+  const msg = $("#msg");
+  if (!msg) return;
+  const cur = msg.value;
+  if (prefill && (!cur.trim() || cur === lastInstPrefill)) {
+    msg.value = prefill;
+    lastInstPrefill = prefill;
+  }
+  msg.scrollIntoView({behavior: "smooth", block: "center"});
+  msg.focus();
+  msg.setSelectionRange(msg.value.length, msg.value.length);
+}
+
+function inferRuleScope(text, explicit) {
+  const e = String(explicit || "").trim().toLowerCase();
+  if (e === "confirmation-only" || e === "always") return e;
+  if (/\[confirmation[- ]?only\]|\bconfirmation[- ]only\b|\bonly during confirmation\b|\bfor confirmation runs? only\b/i.test(String(text || ""))) {
+    return "confirmation-only";
+  }
+  return "always";
+}
+
+function stripScopeTags(s) {
+  return String(s || "").replace(/\s*`?\[(?:always|confirmation[- ]?only)\]`?\s*/gi, " ").replace(/\s+/g, " ").trim();
+}
+
+function parseRawConstraints(raw) {
+  const lines = String(raw || "").split(/\r?\n/);
+  const items = [];
+  let heading = "", cur = null;
+  const pushCur = () => {
+    if (!cur) return;
+    const scope = inferRuleScope([cur.heading, cur.head, ...cur.subs].join(" "), "");
+    const cleanHead = stripScopeTags(cur.head);
+    const cleanSubs = cur.subs.map(stripScopeTags).filter(Boolean);
+    let topic = stripScopeTags(cur.heading), text = "";
+    const bm = cleanHead.match(/^\*\*([^*]+?)\*\*[:\s—–-]*(.*)$/);
+    if (bm) {
+      topic = bm[1].replace(/\s*:\s*$/, "").replace(/`/g, "").trim();
+      text = [bm[2].trim(), ...cleanSubs].filter(Boolean).join(" ");
+    } else if (topic) {
+      text = [cleanHead, ...cleanSubs].filter(Boolean).join(" ");
+    } else {
+      const cm = cleanHead.match(/^([^:]{2,44}):\s+(.+)$/);
+      if (cm) {
+        topic = cm[1].replace(/^\*\*|\*\*$/g, "").replace(/`/g, "").trim();
+        text = [cm[2].trim(), ...cleanSubs].filter(Boolean).join(" ");
+      } else {
+        text = [cleanHead, ...cleanSubs].filter(Boolean).join(" ");
+        const words = text.replace(/[`*_]/g, "").split(/\s+/).filter(Boolean);
+        topic = words.length > 6 ? words.slice(0, 5).join(" ") + "…" : (words.join(" ") || `Instruction ${items.length + 1}`);
+      }
+    }
+    if (text || topic) items.push({topic: topic || `Instruction ${items.length + 1}`, text: text || topic, scope});
+    cur = null;
+  };
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const hm = trimmed.match(/^#{2,4}\s+(.+)$/);
+    if (hm) {
+      pushCur();
+      const h = hm[1].trim();
+      if (!/^human constraints$/i.test(h)) heading = h;
+      continue;
+    }
+    if (/^\s+[-*+]\s+/.test(rawLine) || /^\s+\d+\.\s+/.test(rawLine)) {
+      const sub = trimmed.replace(/^(?:[-*+]|\d+\.)\s+/, "");
+      if (cur) cur.subs.push(sub);
+      else cur = {heading, head: sub, subs: []};
+      continue;
+    }
+    if (/^[-*+]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
+      pushCur();
+      cur = {heading, head: trimmed.replace(/^(?:[-*+]|\d+\.)\s+/, ""), subs: []};
+      continue;
+    }
+    if (/^\s+/.test(rawLine) && cur) {
+      cur.subs.push(trimmed);
+    } else if (cur && !cur.subs.length) {
+      cur.head += " " + trimmed;
+    } else {
+      pushCur();
+      cur = {heading, head: trimmed, subs: []};
+    }
+  }
+  pushCur();
+  return items;
+}
+
+function projectInstructionsItems(pi) {
+  const raw = String(pi?.raw || "").trim();
+  const plainRules = Array.isArray(pi?.rules) ? pi.rules.filter(r => r && r.topic && r.text) : [];
+  if (plainRules.length) {
+    return {
+      raw,
+      plain: true,
+      items: plainRules.map(r => ({
+        topic: String(r.topic).trim(),
+        text: String(r.text).trim(),
+        scope: inferRuleScope(`${r.topic} ${r.text}`, r.scope),
+      })),
+    };
+  }
+  return {raw, plain: false, items: raw ? parseRawConstraints(raw) : []};
+}
+
+function renderProjectInstructions(pi, canSteer = true) {
+  const live = $("#proj-inst-slot"), stopped = $("#start-inst-slot");
+  if (SNAP) {
+    if (live) { live.innerHTML = ""; delete live.dataset.sig; }
+    if (stopped) { stopped.innerHTML = ""; stopped.hidden = true; delete stopped.dataset.sig; }
+    return;
+  }
+  if (instRepo !== SEL) {
+    instRepo = SEL;
+    instBoxOpen = false;
+    instExactOpen = false;
+  }
+  const {raw, plain, items} = projectInstructionsItems(pi);
+  const slot = canSteer ? live : stopped;
+  const other = canSteer ? stopped : live;
+  if (other) {
+    other.innerHTML = "";
+    delete other.dataset.sig;
+    if (other === stopped) other.hidden = true;
+  }
+  if (!slot) return;
+  if (!canSteer && !items.length) {
+    slot.innerHTML = "";
+    delete slot.dataset.sig;
+    slot.hidden = true;
+    return;
+  }
+  if (slot === stopped) slot.hidden = false;
+  const confCount = items.filter(it => it.scope === "confirmation-only").length;
+  const countText = items.length
+    ? `${items.length} active${confCount ? ` · ${confCount} confirmation-only` : ""}`
+    : "None yet";
+  const explainer = canSteer
+    ? "Planner-maintained in NOTEBOOK.md and carried into applicable team directives. Agents follow these by compliance — for hard file blocks, use Settings → Protected paths."
+    : "Planner-maintained in NOTEBOOK.md and carried into applicable team directives. Resume the run to add, revise, or retire instructions via the planner.";
+  const addBar = canSteer
+    ? `<div class="inst-bar"><span class="hint">${plain ? "Plain summary" : items.length ? "From NOTEBOOK.md" : ""}</span><button type="button" class="quiet" data-inst-add="1">+ Add instruction…</button></div>`
+    : (plain ? `<div class="inst-bar"><span class="hint">Plain summary</span></div>` : "");
+  const listHtml = items.length
+    ? `<ul class="inst-list">${items.map(it => {
+        const isConf = it.scope === "confirmation-only";
+        const badge = isConf
+          ? `<span class="pill inst-scope inst-scope-conf" title="Applies only during formal confirmation runs">Confirmation only</span>`
+          : `<span class="pill inst-scope inst-scope-always" title="Applies across exploration and confirmation">Always</span>`;
+        const acts = canSteer
+          ? `<span class="inst-acts"><button type="button" class="quiet" data-inst-revise="${esc(it.topic)}">Revise</button><button type="button" class="quiet" data-inst-retire="${esc(it.topic)}">Retire</button></span>`
+          : "";
+        return `<li class="inst-item">
+          <div class="inst-item-h"><strong class="inst-topic">${esc(it.topic)}</strong>${badge}${acts}</div>
+          <div class="inst-text">${esc(it.text)}</div>
+        </li>`;
+      }).join("")}</ul>`
+    : `<p class="hint inst-empty">No project instructions saved yet. Tell the planner any budget caps, data boundaries, or constraints to remember across assignments.</p>`;
+  const exactHtml = raw
+    ? `<details id="proj-inst-exact" class="inst-exact"${instExactOpen ? " open" : ""}><summary>Read exact wording</summary><div class="prose mem-nb">${md(raw)}</div></details>`
+    : "";
+  const html = `<details id="proj-inst-box" class="proj-inst-box${canSteer ? "" : " proj-inst-ro"}"${instBoxOpen ? " open" : ""}>
+    <summary><span class="inst-sum-title">Project instructions</span><span class="hint inst-sum-count">${esc(countText)}</span></summary>
+    <div class="inst-body">
+      <p class="hint inst-explainer">${esc(explainer)}</p>
+      ${addBar}${listHtml}${exactHtml}
+    </div>
+  </details>`;
+  if (setHtml(slot, html)) {
+    slot.querySelector("#proj-inst-box")?.addEventListener("toggle", ev => { instBoxOpen = ev.target.open; });
+    slot.querySelector("#proj-inst-exact")?.addEventListener("toggle", ev => { instExactOpen = ev.target.open; });
+  }
+}
 
 function pairExchanges(msgs) {
   const out = [];
@@ -1005,8 +1192,20 @@ $("#watch-form")?.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-sched],[data-ack],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
+  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
   const d = b.dataset;
+  if (d.instAdd) {
+    fillPlannerComposer("Please remember this project instruction: ");
+    return;
+  }
+  if (d.instRevise) {
+    fillPlannerComposer(`Please revise the project instruction “${d.instRevise}”: `);
+    return;
+  }
+  if (d.instRetire) {
+    fillPlannerComposer(`Please retire the project instruction “${d.instRetire}” if it is no longer needed, and let me know if any active team or confirmation test still depends on it.`);
+    return;
+  }
   if (d.cmore) {
     convoOpen.has(d.cmore) ? convoOpen.delete(d.cmore) : convoOpen.add(d.cmore);
     if (ST && ST.running) { $("#convo").dataset.sig = ""; renderInstructions(ST.state); }

@@ -68,8 +68,8 @@ if prompt.startswith(("# Project memory plain words", "# Project memory wording 
         if "original" in piece:
             items[key] = {"pass": True, "accurate": True, "answerable": 5, "clarity": 5}
         elif piece.get("type") == "instructions":
-            items[key] = dict(rules=[dict(topic="Final test", text="Keep split Z untouched until the final test."),
-                                     dict(topic="Spending limit", text="Spend at most $25 overnight across all teams.")])
+            items[key] = dict(rules=[dict(topic="Final test", text="Keep split Z untouched until the final test.", scope="confirmation-only"),
+                                     dict(topic="Spending limit", text="Spend at most $25 overnight across all teams.", scope="always")])
         elif piece.get("type") == "notebook":
             items[key] = dict(progress="The team is checking the baseline.", decisions="Use the simpler method for comparison.", next="Repeat the comparison.")
         else:

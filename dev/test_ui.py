@@ -620,45 +620,85 @@ def history_invitation_checks(pg, app, out):
     pg.wait_for_selector("#mem-history", state="hidden", timeout=15000)
     check(pg.input_value("#memory-mode") == "auto" and not pg.is_visible("#learn-run"),
           "A completed reanalysis leaves sharing unchanged and removes progress controls")
-    # Planner notebook & Human constraints render in the Memory tab
+    # Planner notebook & Working hypotheses render in Memory; Human constraints live under Project instructions on Command Center
     (prior / ".herdr-loop" / "NOTEBOOK.md").write_text(
-        "# Notebook\n\n## Human constraints\n- Never touch held-out split Z before the final test.\n"
-        "- **Compute costs (`q42` — COPY INTO EVERY ACTIVE DIRECTIVE):**\n"
+        "# Notebook\n\n## Human constraints\n- [confirmation-only] Never touch held-out split Z before the final test.\n"
+        "- [always] **Compute costs (`q42` — COPY INTO EVERY ACTIVE DIRECTIVE):**\n"
         "  - Cumulative overnight cap across all teams: $25.\n\n## Notes\nTesting notebook render.\n"
-        "## Working hypotheses\nH1: input overhead. Test on cached inputs.\n"
+        "## Working hypotheses\nH1: input overhead. Test on cached inputs.\n\n"
+        "| ID | Explanation & scope | Status | Evidence | Next distinguishing test |\n"
+        "|---|---|---|---|---|\n"
+        "| `H2` | **Expensive** reads | favored | `" + "long_path_" * 14 + "` | Compare A \\| B. |\n"
+        "| H3 | Slow cleanup | weakened | step 12 | Repeat on cached inputs. |\n"
     )
     pg.click("#memory-refresh")
     pg.click("#mem-original")
-    pg.wait_for_function("() => document.querySelector('#mem-constraints').innerText.includes('Never touch held-out split Z')")
-    check("Testing notebook render" in pg.inner_text("#mem-notebook") and pg.inner_text("#mem-notebook").count("H1: input overhead") == 1,
-          "Memory tab surfaces Human constraints and renders NOTEBOOK.md")
+    pg.wait_for_function("() => document.querySelector('#mem-notebook').innerText.includes('Testing notebook render')")
+    check(pg.locator("#mem-constraints").count() == 0
+          and "Testing notebook render" in pg.inner_text("#mem-notebook")
+          and "Never touch" not in pg.inner_text("#mem-notebook") and not pg.locator("#mem-notebook h1").count()
+          and pg.inner_text(".mem-notebook").count("Working hypotheses") == 1
+          and pg.inner_text("#mem-hypotheses").count("H1: input overhead") == 1,
+          "Memory separates the notebook and hypotheses cleanly without duplicating Project instructions")
+    check(pg.locator("#mem-hypotheses .mem-hyp").count() == 2
+          and "favored" in pg.inner_text(".mem-hyp:first-of-type .hyp-h")
+          and "Expensive" in pg.inner_text(".mem-hyp p strong")
+          and "Compare A | B." in pg.inner_text("#mem-hypotheses")
+          and pg.eval_on_selector("#mem-hypotheses", "el => el.scrollWidth <= el.clientWidth + 1"),
+          "Wide hypothesis tables stack by row, keeping inline formatting, long IDs and escaped pipes")
     pg.click("#mem-plain")
     pg.wait_for_selector("#mem-notebook:has-text('The team is checking the baseline')", timeout=20000)
-    check("Spend at most $25" in pg.inner_text("#mem-constraints")
-          and "Keep split Z untouched" in pg.inner_text("#mem-constraints")
-          and "COPY INTO" not in pg.inner_text("#mem-constraints")
-          and "What’s next" in pg.inner_text("#mem-notebook")
-          and pg.inner_text("#mem-notebook").count("H1: input overhead") == 1
+    check("What’s next" in pg.inner_text("#mem-notebook")
+          and pg.inner_text("#mem-hypotheses").count("H1: input overhead") == 1
+          and pg.locator("#mem-hypotheses .mem-hyp").count() == 2
           and "Testing notebook render" not in pg.inner_text("#mem-notebook")
           and not pg.is_visible("#learn-run"),
-          "Plain shows readable instructions and notebook answers without a completed history panel")
-    pg.click("#mem-exact-rules > summary")
+          "Plain shows readable notebook answers without a completed history panel")
     pg.click("#mem-exact-notes > summary")
     pg.evaluate("() => loadMemory(true)")
-    check("Cumulative overnight cap" in pg.inner_text("#mem-constraints")
-          and "Testing notebook render" in pg.inner_text("#mem-notebook")
+    check("Testing notebook render" in pg.inner_text("#mem-notebook")
+          and pg.inner_text(".mem-notebook").count("H1: input overhead") == 1
           and "Never touch held-out split Z" in (prior / ".herdr-loop" / "NOTEBOOK.md").read_text(),
-          "The exact wording stays available across updates without changing the planner’s source")
-    pg.click("#mem-exact-rules > summary")
+          "The exact notebook wording stays available across updates without changing the planner’s source")
     pg.click("#mem-exact-notes > summary")
+    # Project instructions render on Command Center (collapsed by default with count, scope badges, and exact wording)
+    pg.click("#tab-overview")
+    pg.wait_for_selector("#proj-inst-box > summary:has-text('2 active')", timeout=15000)
+    check(not pg.locator("#proj-inst-box").evaluate("el => el.open")
+          and "1 confirmation-only" in pg.inner_text("#proj-inst-box > summary"),
+          "Project instructions starts collapsed by default with active and confirmation-only counts")
+    pg.click("#proj-inst-box > summary")
+    pg.wait_for_selector("#proj-inst-box .inst-item")
+    inst_txt = pg.inner_text("#proj-inst-box")
+    check("Spend at most $25" in inst_txt and "Keep split Z untouched" in inst_txt
+          and "COPY INTO" not in inst_txt and "NOTEBOOK.md" in inst_txt
+          and "Confirmation only" in inst_txt and "Always" in inst_txt,
+          "Project instructions shows plain rules with Always / Confirmation only badges and hides bookkeeping")
+    pg.click("#proj-inst-exact > summary")
+    pg.evaluate("() => refreshProject()")
+    pg.wait_for_timeout(200)
+    check("Cumulative overnight cap" in pg.inner_text("#proj-inst-box")
+          and pg.locator("#proj-inst-exact").evaluate("el => el.open")
+          and "Never touch held-out split Z" in (prior / ".herdr-loop" / "NOTEBOOK.md").read_text(),
+          "Read exact wording stays open across refreshes without mutating NOTEBOOK.md")
+    pg.click("#proj-inst-exact > summary")
+    pg.click("#tab-memory")
+    pg.wait_for_selector("#mem-notebook")
     pg.evaluate("""async () => {
         const data = await get('/api/skills?repo=' + encodeURIComponent(SEL));
         renderNotebookPanel({...data, words: {items: {}}});
     }""")
-    check("COPY INTO" not in pg.inner_text("#mem-constraints")
-          and "Testing notebook render" not in pg.inner_text("#mem-notebook")
+    check("Testing notebook render" not in pg.inner_text("#mem-notebook")
           and "Testing notebook render" in pg.text_content("#mem-exact-notes"),
           "A missing summary keeps the original accessible without dumping raw notes into Plain")
+    pg.evaluate(r"""() => renderNotebookPanel({words: {items: {}}, human_constraints: "",
+        notebook: "# Research notebook\n## Working hypotheses\n- Test one", hypotheses: "- Test one"})""")
+    check(not pg.is_visible("#mem-nb-panel") and pg.inner_text("#mem-hypotheses li") == "Test one",
+          "A hypothesis-only notebook shows one heading and preserves lists")
+    pg.evaluate("""() => renderNotebookPanel({words: {items: {}}, human_constraints: "",
+        notebook: "Ordinary notes", hypotheses: ""})""")
+    check(pg.is_visible("#mem-nb-panel") and not pg.is_visible("#mem-hypotheses"),
+          "A notebook without hypotheses hides the previous project's hypotheses")
     pg.evaluate("() => loadMemory(true)")
     calls = [json.loads(line) for line in call_log.read_text().splitlines()]
     check(all(any(task in c["task"] and c["model"] == "opus" and c["effort"] == "high" for c in calls)
@@ -2787,7 +2827,46 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     }""")
     check(has_hist_drawer["exchCount"] == 1 and "Earlier exchanges (1)" in has_hist_drawer["sum"] and not has_hist_drawer["isOpen"],
           f"Direct the Planner keeps single-receipt default with collapsed Earlier exchanges drawer ({has_hist_drawer})")
+    # Project instructions drawer inside Direct the Planner: collapsed by default, scope badges, in-place Add / Revise / Retire prefill
+    nb_path = toy / ".herdr-loop" / "NOTEBOOK.md"
+    old_nb = nb_path.read_text() if nb_path.exists() else None
+    nb_path.write_text(
+        "# Notebook\n\n## Human constraints\n"
+        "- [always] **Budget cap:** Keep total API spend under $20.\n"
+        "- [confirmation-only] **Holdout split:** Never evaluate on split Z until final confirmation.\n"
+    )
+    pg.evaluate("() => refreshProject()")
+    pg.wait_for_selector("#instr #proj-inst-box > summary:has-text('2 active')", timeout=10000)
+    check(not pg.locator("#instr #proj-inst-box").evaluate("el => el.open")
+          and "1 confirmation-only" in pg.inner_text("#instr #proj-inst-box > summary"),
+          "Direct the Planner shows Project instructions collapsed with active & confirmation-only counts")
+    pg.click("#instr #proj-inst-box > summary")
+    pg.wait_for_selector("#instr #proj-inst-box .inst-item")
+    inst_live = pg.inner_text("#instr #proj-inst-box")
+    check("Settings → Protected paths" in inst_live and "Always" in inst_live and "Confirmation only" in inst_live
+          and "Budget cap" in inst_live and "Holdout split" in inst_live,
+          "Project instructions inside Direct the Planner explains compliance and labels Always vs Confirmation only")
+    pg.click("#instr [data-inst-add]")
+    check(pg.input_value("#msg") == "Please remember this project instruction: ",
+          f"Add instruction pre-fills Direct the Planner in place ({pg.input_value('#msg')!r})")
+    pg.click("#instr [data-inst-revise='Budget cap']")
+    check("Please revise the project instruction “Budget cap”:" in pg.input_value("#msg"),
+          f"Revise swaps an unmodified prefill to target the selected instruction ({pg.input_value('#msg')!r})")
+    pg.click("#instr [data-inst-retire='Holdout split']")
+    check("Please retire the project instruction “Holdout split”" in pg.input_value("#msg"),
+          f"Retire pre-fills a safety-checked planner retirement request ({pg.input_value('#msg')!r})")
+    pg.fill("#msg", "My custom note")
+    pg.click("#instr [data-inst-add]")
+    check(pg.input_value("#msg") == "My custom note",
+          "Instruction buttons never clobber custom text the user typed in Direct the Planner")
+    pg.fill("#msg", "")
     pg.screenshot(path=str(out / "instructions.png"))
+    if old_nb is None:
+        nb_path.unlink(missing_ok=True)
+    else:
+        nb_path.write_text(old_nb)
+    pg.click("#instr #proj-inst-box > summary")
+    pg.evaluate("() => refreshProject()")
 
     # the feed: steps with their milestones, checkpoints, the open question, filters, what's new
     pg.wait_for_selector("#feedsec:not([hidden]) .fe.step", timeout=10000)

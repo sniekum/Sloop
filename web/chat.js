@@ -22,14 +22,14 @@ function chatLooking() {
     return `the DataViz tab, visualization “${v.title}”`;
   }
   if (VIEW === "viz") return "the DataViz tab";
-  if (VIEW === "memory") return "the Memory tab (approved lessons, standing instructions, and the planner's notebook)";
+  if (VIEW === "memory") return "the Memory tab (approved lessons and the planner's notebook)";
   if (VIEW === "code" && typeof cdCurrent === "function" && cdCurrent()) {
     const c = cdCurrent();
     return `the File Explorer, ${c.title}${c.lines ? ` (${c.lines})` : ""}`;
   }
   if (VIEW === "code") return "the File Explorer";
   if (VIEW === "agents") return `the Agents tab, ${whoIs(selAgent())}'s terminal`;
-  return "Command Center: requests, teams, planner steering and the research feed";
+  return "Command Center: requests, teams, planner steering, project instructions and the research feed";
 }
 
 // ── asking about one thing: an Ask button on an item, or text selected anywhere ──

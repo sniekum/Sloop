@@ -1357,6 +1357,7 @@ def make_handler(conf: dict):
                     repo = known_project(q.get("repo", ""))
                     info = live_info(repo)
                     old = False
+                    pi = memory_words.instructions_view(repo)
                     if info:
                         try:
                             r = ask(Path(info["sock"]), "state", [], timeout=5)
@@ -1371,11 +1372,11 @@ def make_handler(conf: dict):
                                         repo, disk_cps, run_id=str(r["state"].get("run") or st_disk.get("run_id") or ""),
                                     )
                                     r["state"].setdefault("checkpoints_total", len(disk_cps))
-                                return self._json({"running": True, "state": r["state"]})
+                                return self._json({"running": True, "state": r["state"], "project_instructions": pi})
                             old = "unknown command" in str(r.get("msg", ""))  # a loop from before the app
                         except (OSError, ValueError) as e:
                             log_error(f"state for {repo}: {e}")
-                    return self._json({"running": False, "setup": dict(setup_info(repo), old_loop=old)})
+                    return self._json({"running": False, "setup": dict(setup_info(repo), old_loop=old), "project_instructions": pi})
                 if u.path == "/api/setup":
                     return self._json(setup_info(known_project(q.get("repo", ""))))
                 if u.path == "/api/storage":
