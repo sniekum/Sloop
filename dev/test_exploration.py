@@ -147,6 +147,19 @@ class ExplorationTests(unittest.TestCase):
             self.assertEqual(self.loop._task_spec(agent)["args"], args)
             self.t.update(step_mode="exploration", phase="coder", step=None)
             self.assertEqual(self.loop._task_spec(agent)["args"], args)
+            # Interactive reviewers keep role_spec args so transitions never kill & respawn panes.
+            agent.kind = "claude"
+            self.loop.st["agents"][agent.id].update(
+                started_args=list(args), started_network=cfg.network_enabled(self.loop.repo, agent.role))
+            self.t.update(phase="review", step=1, step_mode="exploration")
+            self.assertEqual(self.loop.settings_changed(agent), "")
+        self.assertEqual(exploration.classify("- **PROGRESS:** MEASUREMENT. Tested H1.", False), "measurement")
+        self.assertEqual(exploration.classify("PROGRESS: PREPARATION — wiring harness", False), "preparation")
+        self.t.update(prep_streak=1)
+        with patch.object(self.loop, "parallel", return_value=[("CHANGES", "broken metric", False), ("OK", "", False)]):
+            bad_row = self.review(10, "MEASUREMENT")
+        self.assertEqual(bad_row["exploration_progress"], "unclassified")
+        self.assertEqual(self.t["prep_streak"], 1)
         self.assertEqual(exploration.review_args("claude", ["--effort=low"]), ["--effort=low"])
         flags = ["--sandbox", "workspace-write", "-c", 'model_reasoning_effort="high"']
         self.assertEqual(exploration.review_args("codex", flags), flags[:-1] + ['model_reasoning_effort="medium"'])
@@ -179,6 +192,19 @@ class GuardTests(unittest.TestCase):
         self.assertFalse(self.loop.p.feed.exists())
         with self.assertRaisesRegex(RuntimeError, "Frozen path app.py"):
             self.loop.merge_teams({})
+        # main_loop catches checkpoint RuntimeError and pauses cleanly instead of crashing.
+        self.loop.team("t1")["step"] = None
+        self.loop.st["checkpoint"] = {"id": 1, "reason": "scheduled", "stage": "merge", "stage_started": time.time()}
+        with patch.object(self.loop, "all_parked", return_value=True), \
+             patch.object(self.loop, "sync_threads"), \
+             patch.object(self.loop, "alert", side_effect=lambda *a: self.loop.stop_req.set()) as alert, \
+             patch.object(self.loop, "run_checkpoint", side_effect=RuntimeError("Frozen path app.py changed")):
+            try:
+                self.loop.main_loop()
+            except Exception as exc:
+                self.assertEqual(type(exc).__name__, "StopLoop")
+        self.assertTrue(self.loop.st["paused"])
+        alert.assert_called()
 
     def test_check_working_tree_and_rules(self):
         rules = guards.load(self.repo)
@@ -226,6 +252,50 @@ class GuardTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "frozen path"):
             self.loop._promote_branch("t1", {"id": "sw"}, "candidate", "s1", "try")
         self.assertEqual((self.repo / "app.py").read_text(), "x = 1\n")
+
+    def test_swarm_rejects_disqualified_explicit_promote_and_failed_branch_merge(self):
+        self.config.unlink()
+        branch = self.loop.st["branch"]
+        git(self.repo, "checkout", "-b", "sw-s2")
+        (self.repo / "win.py").write_text("ok = True\n")
+        git(self.repo, "add", "win.py")
+        git(self.repo, "commit", "-m", "valid candidate")
+        git(self.repo, "checkout", branch)
+        # Missing branch and dirty checkout both fail loudly instead of returning HEAD as a false promotion.
+        with self.assertRaisesRegex(RuntimeError, "branch not found"):
+            self.loop._promote_branch("t1", {"id": "sw"}, "nonexistent-branch", "s1", "missing")
+        (self.repo / "app.py").write_text("dirty edit\n")
+        with patch.object(self.loop, "alert") as alert, \
+             self.assertRaisesRegex(RuntimeError, "uncommitted edits"):
+            self.loop._promote_branch("t1", {"id": "sw"}, "sw-s2", "s2", "clean")
+        alert.assert_called_once()
+        git(self.repo, "checkout", "--", "app.py")
+        # Explicit PROMOTE naming a DISQUALIFIED slot is rejected; valid non-disqualified s2 is chosen instead.
+        sw = {
+            "id": "sw1", "round": 1, "max_rounds": 1, "stage": "decide", "contract_file": ".herdr-loop/swarms/sw1/SWARM.md",
+            "explorers": {
+                "s1": {"status": "ready", "branch": "sw-s1", "approach": "buggy"},
+                "s2": {"status": "ready", "branch": "sw-s2", "approach": "clean"},
+            },
+            "reviews": {"bugs": {"notes_by_slot": {"s1": "DISQUALIFIED: breaks eval", "s2": "VALID (not disqualified)."}}},
+        }
+        rdir = self.loop.swarm_dir("sw1") / "r1"
+        rdir.mkdir(parents=True)
+        out = rdir / "decide.md"
+        out.write_text("## For the human\nPick s1.\nSWARM_DECISION: PROMOTE: s1\n")
+        promoted = []
+        with patch.object(self.loop, "marker_turn", return_value=("PROMOTE", "s1", False)), \
+             patch.object(self.loop, "resolve_human", return_value=("PROMOTE", "s1")), \
+             patch.object(self.loop, "scan_record"), \
+             patch.object(self.loop, "followup") as followup, \
+             patch.object(self.loop, "_close_swarm_agents"), \
+             patch.object(self.loop, "_cleanup_round_worktrees"), \
+             patch.object(self.loop, "_emit_swarm_feed"), \
+             patch.object(self.loop, "_finish_swarm"), \
+             patch.object(self.loop, "_promote_branch", side_effect=lambda *a: promoted.append(a[3]) or "abc1234"):
+            self.loop._swarm_stage_decide("t1", sw)
+        followup.assert_called_once()
+        self.assertEqual(promoted, ["s2"])
 
     def test_tracked_sealed_data_prevents_checkout_creation(self):
         self.config.write_text('{"sealed_paths":["app.py"]}')

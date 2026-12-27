@@ -125,6 +125,10 @@ def _prior_measurement(loop, tid):
             break
         if e.get("status") == "WAITING" or not e.get("exploration_progress"):
             continue
+        if e.get("exploration_progress") in ("preparation", "blocked"):
+            continue
+        if (e.get("verdicts") or {}).get("bugs") in ("CHANGES", "OFF_TRACK"):
+            continue
         if e.get("exploration_progress") != "measurement" or e.get("single_reviewed"):
             break
         n = e["step"]
@@ -859,7 +863,7 @@ class CardsMixin:
         others = [o for o in self.active_teams() if o != tid]
         other_desc = ", ".join(f"{o} (`{self.team(o).get('workstream')}`, {self.team(o).get('phase')}, {_assignment(self.team(o))})" for o in others)
         rec = self.record_on()
-        memory = skills.planner_context(self)
+        memory = skills.planner_context(self, tid=tid)
         if self.st.get("checkin"):
             L += ["Continue only work essential to the current assignment. Leave the directive empty when it is "
                   "answered or out of budget. A full checkpoint will handle the handoff."]

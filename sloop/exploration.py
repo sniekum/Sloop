@@ -44,7 +44,10 @@ def active(t, cleanup=None):
 
 def classify(report, waiting):
     text = report.replace("**", "").replace("`", "")
-    marks = re.findall(r"^[ \t]*PROGRESS:[ \t]*(MEASUREMENT|LAUNCH|PREPARATION|BLOCKED)[ \t]*$", text, re.M)
+    marks = re.findall(
+        r"^[ \t]*(?:[-*][ \t]+)?PROGRESS:[ \t]*(MEASUREMENT|LAUNCH|PREPARATION|BLOCKED)(?:[ \t]*[.:—–-][^\n]*)?[ \t]*$",
+        text, re.M,
+    )
     if len(marks) != 1 or (marks[0] == "LAUNCH" and not waiting):
         return "unclassified"
     return marks[0].lower()
@@ -68,7 +71,8 @@ def record(t, progress, directive):
     if progress != "preparation":
         return 0  # External blockers and missing classifications don't clear a streak.
     n = t["prep_streak"] = t.get("prep_streak", 0) + 1
-    exception = re.search(r"^PREP_EXCEPTION:[ \t]*(\S[^\n]*)", directive, re.M)
+    clean_dir = directive.replace("**", "").replace("`", "")
+    exception = re.search(r"^[ \t]*(?:[-*][ \t]+)?PREP_EXCEPTION:[ \t]*(\S[^\n]*)", clean_dir, re.M)
     reason = exception[1].strip() if exception else ""
     t["prep_reason"] = "" if reason.startswith("<") else reason[:300]
     if n == 3 and not t["prep_reason"]:

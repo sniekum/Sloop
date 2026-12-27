@@ -330,7 +330,7 @@ function draftHtml(d, i, j) {
       <div class="dtext">${esc(d.text)}</div>
       <div class="row"><button type="button" class="primary" data-chviz="${key}">Open in DataViz</button></div></div>`;
   }
-  const running = !!(ST && ST.running), recordOn = !!(ST && ST.running && ST.state.record && ST.state.record.on);
+  const running = !!(ST && ST.running), recordOn = !!(ST && (ST.running ? ST.state?.record?.on : ST.setup?.record));
   const thReq = threadOpenRequest(CH && CH.thread);
   if (ans) {
     const reqs = openRequests();
@@ -416,9 +416,8 @@ async function sendDraft(i, j, text, {asAnswerQid = ""} = {}) {
     r = await post("/api/slides", {repo, op: "change", request: text});
     if (r.ok) await post("/api/chat", {repo, op: "sent", thread: tid, i, j, text});
   } else {
-    const q = runCmd("msg", ["planner", text]);
-    await post("/api/chat", {repo, op: "sent", thread: tid, i, j, text});
-    r = await q;
+    r = await runCmd("msg", ["planner", text]);
+    if (r.ok) await post("/api/chat", {repo, op: "sent", thread: tid, i, j, text});
   }
   chSending.delete(key); chSig = "";
   if (!r.ok) tell("Couldn't send it", `<p>${esc(r.msg)}</p>`);

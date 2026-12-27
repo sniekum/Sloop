@@ -152,10 +152,27 @@ class TaskTests(unittest.TestCase):
                 self.assertTrue(l.st["paused"])
                 self.assertFalse(l.st["checkpoint"])
                 self.assertFalse(l.team("t1").get("pending_swarm"))
+            # Non-starting actions (like standing orders or cadence settings) still apply during check-in.
+            acts[:] = [{"do": "set", "checkpoint_every": 7}]
+            list(l.converse(l.agents["planner"], "Checkpoints every 7 steps please"))
+            self.assertTrue(l.st["paused"])
+            self.assertEqual(l.st["checkpoint_every"], 7)
+            # gui_state preserves convo IDs so the UI slices pre-check-in messages accurately.
+            g = l.gui_state()
+            self.assertIn(l.st["waiting_checkin"]["id"], [m.get("id") for m in g["convo"]])
+            # A resume error does not lose the reply or strand the UI.
+            l.st["pending"].append({"id": "q1", "agent": "planner", "reason": "r", "question": "q", "since": 0})
+            acts[:] = [{"do": "resume"}]
+            res = list(l.converse(l.agents["planner"], "Try starting now"))[-1]
+            self.assertTrue(res["ok"])
+            self.assertIn("couldn't resume", res["msg"])
+            self.assertTrue(l.st["paused"])
+            l.st["pending"].clear()
             acts[:] = [{"do": "resume"}]
             list(l.converse(l.agents["planner"], "Now measure input overhead"))
         self.assertEqual(l.st["checkpoint"]["request"], "Now measure input overhead")
         self.assertFalse(l.st["paused"])
+        self.assertTrue(l.recheck.is_set())
 
     def test_edit_goal_keeps_evidence_and_status(self):
         prior = self.p.objective.read_text()

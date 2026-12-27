@@ -168,7 +168,10 @@ class RecordMixin:
             if not c["kind"]:
                 return "evidence must be a result id from the experiment registry, a file path, or a commit"
             if c["kind"] == "result":
-                c["mode"] = _result_modes(self.p.results).get(c["ref"], "unknown")
+                modes = _result_modes(self.p.results)
+                if c["ref"] not in modes and a.cwd and (a.cwd / cfg.RESULTS_FILE) != self.p.results:
+                    modes = _result_modes(a.cwd / cfg.RESULTS_FILE)
+                c["mode"] = modes.get(c["ref"], "unknown")
         return None
 
     def projected_record_state(self, held: list, extra: list = ()):
@@ -273,7 +276,7 @@ class RecordMixin:
             if e.get("do") == "claim_new" and e.get("claim"):
                 proposers[e["claim"]] = e.get("by", "")
         findings = set(self.load_findings()) | {e["finding"] for e in held if e.get("do") == "finding_set"}
-        ok = []
+        ok, now = [], time.time()
         for c in changes:
             why = self.record_problem(a, c, milestones, claims, findings, proposers, capabilities)
             if why:
@@ -284,7 +287,7 @@ class RecordMixin:
                 proposers[c["claim"]] = a.label
             elif c["do"] == "finding_set":
                 findings.add(c["finding"])
-            ok.append(dict(c, by=a.label, role=a.role, src=src, t=time.time(), eid=secrets.token_hex(6), **where))
+            ok.append(dict(c, by=a.label, role=a.role, src=src, t=now, eid=secrets.token_hex(6), **where))
         if any(c.get("key") == "MILESTONE_STATUS" and c.get("status") == "done" for c in ok):
             proj_ms, proj_checks, proj_claims = self.projected_record_state(held, ok)
             kept = []

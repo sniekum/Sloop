@@ -96,22 +96,32 @@ class ControlMixin:
                     self.followup(a, f"`{self.R(a, actions)}` isn't valid JSON ({e}). Rewrite it as "
                                      '{"actions": [...]} and stop.')
             if waiting:
+                resumed_now = False
                 with self.lock:
                     if waiting is not self.st.get("waiting_checkin"):
                         done = ["The assignment has already changed. No new action taken."]
                     else:
                         allowed = [act for act in (acts or []) if isinstance(act, dict)]
                         types = {str(act.get("do", "")).lower() for act in allowed}
+                        non_start = [act for act in allowed
+                                     if str(act.get("do", "")).lower() not in ("tell", "swarm", "checkpoint", "resume", "pause", "stop")]
+                        done = self.apply_actions(non_start) if non_start else []
                         self.st.pop("suggested_task", None)
-                        if "resume" in types and not (types & {"stop", "pause"}):
-                            done = [self.resume_assignment(text)]
-                        elif "stop" in types:
-                            done = self.apply_actions([{"do": "stop"}])
+                        if "stop" in types:
+                            done.extend(self.apply_actions([{"do": "stop"}]))
+                        elif "resume" in types and "pause" not in types:
+                            try:
+                                done.append(self.resume_assignment(text))
+                                resumed_now = True
+                            except ValueError as exc:
+                                done.append(f"couldn't resume: {exc}")
                         else:
                             if types & {"swarm", "checkpoint"}:
                                 self.st["suggested_task"] = text
-                            done = ["Still paused. No task started."]
+                            done.append("Still paused. No task started.")
                         self.save()
+                if resumed_now:
+                    self.recheck.set()
             else:
                 done = self.apply_actions(acts or [])
         self.say_convo(a.label, answer + (("\n\nDone: " + "; ".join(done)) if done else ""), kind="msg", done=done,
@@ -535,7 +545,7 @@ class ControlMixin:
         s["record"] = self.record_summary()
         s["health"] = self.health_summary()
         with self.lock:
-            s["convo"] = [dict(c, **{k: v for k, v in raw.items() if k in ("kind", "to", "done", "reply", "qid")})
+            s["convo"] = [dict(c, **{k: v for k, v in raw.items() if k in ("id", "kind", "to", "done", "reply", "qid")})
                           for c, raw in zip(s["convo"], self.st["convo"][-40:])]
             s["requests"] = [self.request_context(q) for q in self.st["pending"]]
             s["review_errors"] = list(self.st.get("review_errors", []))

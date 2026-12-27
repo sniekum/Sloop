@@ -14,7 +14,7 @@ from .plain import generate_plain, is_plain_busy, read_live_plain_settings
 from .record import milestones_diff
 from .slides import run_slides_pipeline, slides_err_file, slides_reviewer_model
 from .slides_lint import lint_summary
-from .util import Agent, read_text, save_json, section, strip_markers
+from .util import Agent, jsonl_dicts, read_text, save_json, section, strip_markers
 
 
 class _DeckCanceled(Exception):
@@ -225,7 +225,10 @@ class SlidesMixin:
 
     def update_slides(self, reqs: list) -> None:
         self._check_deck_cancel()
-        incremental = any(r.get("human") for r in reqs) and not any(
+        vs = jsonl_dicts(self.p.deck_versions)
+        has_baseline = bool(self.p.deck.exists() and vs and slides_update.baseline(
+            self.p, read_text(self.p.deck), vs[-1].get("v", 0)))
+        incremental = (any(r.get("human") for r in reqs) or has_baseline) and not any(
             r.get("request") or r.get("fresh") for r in reqs)
         if incremental and slides_update.current(self.repo):
             self.ev("The slides are up to date.")

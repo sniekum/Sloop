@@ -308,9 +308,15 @@ def history_drafts(p, rows, seen=None, *, include_rejected=False):
         return {}
 
 
-def _disabled(st, spec):
-    return (spec.get("mode") not in LEARNING_MODES or st.get("code_cleanup") or st.get("research_sessions")
-            or any(t.get("swarm") or t.get("pending_swarm") for t in st["teams"].values()))
+def _disabled(st, spec, tid=None):
+    if spec.get("mode") not in LEARNING_MODES or st.get("code_cleanup") or st.get("research_sessions"):
+        return True
+    teams = st.get("teams") or {}
+    if tid is not None:
+        t = teams.get(tid) or {}
+        return bool(t.get("swarm") or t.get("pending_swarm"))
+    active = [t for t in teams.values() if isinstance(t, dict) and t.get("active", True)]
+    return bool(active) and all(t.get("swarm") or t.get("pending_swarm") for t in active)
 
 
 def _overview(p, st, bank, rows, spec):
@@ -332,11 +338,11 @@ def _overview(p, st, bank, rows, spec):
                 active_scopes=sorted(active_scopes(st.get("teams", {}))))
 
 
-def planner_context(loop):
+def planner_context(loop, tid=None):
     """Read the bank and review history once for both parts of one planner card."""
     p, st = loop.p, loop.st
     spec = settings(p)
-    if _disabled(st, spec):
+    if _disabled(st, spec, tid=tid):
         return {}
     version = st.get("skill_version", "")
     rows, bank = evidence(p), _snapshot(p, version)
@@ -345,7 +351,7 @@ def planner_context(loop):
 
 
 def planner_guidance(loop, context=None, tid=None):
-    ctx = planner_context(loop) if context is None else context
+    ctx = planner_context(loop, tid=tid) if context is None else context
     if not ctx:
         return []
     scopes = active_scopes({tid: loop.team(tid)}) if tid else ctx["active_scopes"]
@@ -437,9 +443,9 @@ def _planner_bank(ctx):
     return render()
 
 
-def planner_lines(loop, proposal, local=False, context=None):
+def planner_lines(loop, proposal, local=False, context=None, tid=None):
     p = loop.p
-    ctx = planner_context(loop) if context is None else context
+    ctx = planner_context(loop, tid=tid) if context is None else context
     if not ctx:
         return []
     version, rows = ctx["version"], ctx["rows"]
@@ -600,11 +606,11 @@ def _revise(bank, changes, rows, *, repo=None, spec=None):
     return entries, changed, skipped
 
 
-def prepare(loop, path, k=None):
+def prepare(loop, path, k=None, tid=None):
     """Stage one optional proposal. Only the checkpoint's final state save publishes it."""
     p, st = loop.p, loop.st
     spec = settings(p)
-    if _disabled(st, spec) or not path.is_file() or path.is_symlink():
+    if _disabled(st, spec, tid=tid) or not path.is_file() or path.is_symlink():
         return {}
     try:
         card = (path.with_name("planner.task.md") if k is not None else

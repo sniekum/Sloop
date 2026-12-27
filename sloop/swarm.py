@@ -1164,6 +1164,10 @@ class SwarmMixin:
             if cand_text:
                 mirror_out.write_text(cand_text)
             fetch_team_branch(self.repo, wd, e["branch"])
+            rules = guards.load(self.repo)
+            if rules:
+                guards.check(self.repo, wd, rules, base=e.get("base_head") or sw["base_head"])
+                guards.check_branch(self.repo, e["branch"], rules, merging=True)
             cand_head = git_head(wd)
             commits, stat = diff_summary(self.repo, e.get("base_head") or sw["base_head"], cand_head or "")
             self._collect_explorer_results(tid, sw, slot, wd, results_mark)
@@ -1385,35 +1389,56 @@ class SwarmMixin:
 
         slots = sorted((sw.get("explorers") or {}).keys(), key=lambda s: int(re.sub(r"\D", "", s) or 0))
         ready_slots = [s for s in slots if sw["explorers"][s].get("status") == "ready"]
+        bug_notes = ((sw.get("reviews") or {}).get("bugs") or {}).get("notes_by_slot") or {}
+        disqualified = {
+            s for s in slots
+            if re.search(r"\bDISQUALIFIED\b", str(bug_notes.get(s) or ""), re.I)
+            and not re.search(r"\b(?:not|never|none)\s+disqualified\b", str(bug_notes.get(s) or ""), re.I)
+        }
+        valid_ready = [s for s in ready_slots if s not in disqualified]
         dec = parse_swarm_decision(v, det, slots)
 
-        # Enforce hard convergence guarantee on final round + valid slot choices
-        need_fix = None
-        if dec["action"] == "NEXT_ROUND" and is_final:
-            need_fix = (f"This is the final allowed round ({rnd}/{sw['max_rounds']}), so `NEXT_ROUND` is not allowed. "
+        # Enforce hard convergence guarantee on final round + valid (non-disqualified, ready) slot choices
+        def _decision_problem(d: dict) -> str:
+            if d["action"] == "NEXT_ROUND" and is_final:
+                return (f"This is the final allowed round ({rnd}/{sw['max_rounds']}), so `NEXT_ROUND` is not allowed. "
                         f"Choose `SWARM_DECISION: PROMOTE: <slot>`, `SWARM_DECISION: SYNTHESIZE: <s_i>, <s_j>`, or `SWARM_DECISION: NO_WINNER: <reason>`.")
-        elif dec["action"] == "PROMOTE" and not dec.get("slot"):
-            need_fix = f"`PROMOTE` must name one valid slot ({', '.join(slots)}), e.g. `SWARM_DECISION: PROMOTE: {ready_slots[0] if ready_slots else slots[0]}`."
-        elif dec["action"] == "SYNTHESIZE" and len(dec.get("slots") or []) < 2:
-            need_fix = f"`SYNTHESIZE` must name two distinct valid slots ({', '.join(slots)}), e.g. `SWARM_DECISION: SYNTHESIZE: s1, s2`."
+            if d["action"] == "PROMOTE":
+                slot = d.get("slot")
+                if not slot or slot not in valid_ready:
+                    why = f"`{slot}` was DISQUALIFIED by the Bug Reviewer" if slot in disqualified else f"`{slot}` is not a valid ready candidate" if slot else "no slot was named"
+                    opts = f"valid ready slots ({', '.join(valid_ready)})" if valid_ready else "none available — use `NO_WINNER`"
+                    return f"`PROMOTE` cannot use `{slot or ''}` ({why}); choose from {opts}."
+            if d["action"] == "SYNTHESIZE":
+                chosen = d.get("slots") or []
+                bad_slots = [s for s in chosen if s not in valid_ready]
+                if len(chosen) < 2 or bad_slots:
+                    opts = ", ".join(valid_ready) if len(valid_ready) >= 2 else "none (fewer than two valid ready slots — use PROMOTE or NO_WINNER)"
+                    return f"`SYNTHESIZE` requires two distinct valid (non-disqualified, ready) slots ({opts})."
+            return ""
 
+        need_fix = _decision_problem(dec)
         if need_fix:
             self.followup(a, need_fix + f" Update `{self.R(a, out)}` and stop.")
             m = read_marker(out, "SWARM_DECISION")
             if m:
                 v, det = m
                 dec = parse_swarm_decision(v, det, slots)
-            if dec["action"] == "NEXT_ROUND" and is_final:
-                dec = {"action": "PROMOTE", "slot": ready_slots[0], "reason": "final round fallback to top ready candidate"} if ready_slots else {"action": "NO_WINNER", "reason": "final round reached without a valid winner"}
-            elif dec["action"] == "PROMOTE" and not dec.get("slot"):
-                dec = {"action": "PROMOTE", "slot": ready_slots[0], "reason": det} if ready_slots else {"action": "NO_WINNER", "reason": det or "no valid slot named"}
-            elif dec["action"] == "SYNTHESIZE" and len(dec.get("slots") or []) < 2:
-                if len(ready_slots) >= 2:
-                    dec["slots"] = ready_slots[:2]
-                elif ready_slots:
-                    dec = {"action": "PROMOTE", "slot": ready_slots[0], "reason": det}
-                else:
-                    dec = {"action": "NO_WINNER", "reason": det or "fewer than two valid candidates to synthesize"}
+            if _decision_problem(dec):
+                if dec["action"] == "NEXT_ROUND" and is_final:
+                    dec = {"action": "PROMOTE", "slot": valid_ready[0], "reason": "final round fallback to top valid ready candidate"} if valid_ready else {"action": "NO_WINNER", "reason": "final round reached without a valid (non-disqualified) winner"}
+                elif dec["action"] == "PROMOTE":
+                    dec = {"action": "PROMOTE", "slot": valid_ready[0], "reason": det} if valid_ready else {"action": "NO_WINNER", "reason": det or "no valid (non-disqualified) slot available"}
+                elif dec["action"] == "SYNTHESIZE":
+                    kept = [s for s in (dec.get("slots") or []) if s in valid_ready]
+                    if len(kept) >= 2:
+                        dec["slots"] = kept[:2]
+                    elif len(valid_ready) >= 2:
+                        dec["slots"] = valid_ready[:2]
+                    elif valid_ready:
+                        dec = {"action": "PROMOTE", "slot": valid_ready[0], "reason": det}
+                    else:
+                        dec = {"action": "NO_WINNER", "reason": det or "fewer than two valid (non-disqualified) candidates to synthesize"}
 
         human_summary = strip_markers(section(read_text(out), "For the human") or read_text(out))
         act = dec["action"]
@@ -1574,6 +1599,10 @@ class SwarmMixin:
             if cand_text:
                 mirror_out.write_text(cand_text)
             fetch_team_branch(self.repo, wd, sy["branch"])
+            rules = guards.load(self.repo)
+            if rules:
+                guards.check(self.repo, wd, rules, base=sw["base_head"])
+                guards.check_branch(self.repo, sy["branch"], rules, merging=True)
             head = git_head(wd)
             commits, stat = diff_summary(self.repo, sw["base_head"], head or "")
             self._collect_explorer_results(tid, sw, "synth", wd, int(sy.get("results_mark") or 0))
@@ -1649,8 +1678,13 @@ class SwarmMixin:
             }, handoff=handoff)
             return
 
-        # Synthesis didn't pass — fall back cleanly to primary candidate if it was ready, else NO_WINNER
-        if primary_slot and primary_slot in (sw.get("explorers") or {}) and sw["explorers"][primary_slot].get("status") == "ready":
+        # Synthesis didn't pass — fall back cleanly to primary candidate if it was ready and not disqualified, else NO_WINNER
+        bug_notes = ((sw.get("reviews") or {}).get("bugs") or {}).get("notes_by_slot") or {}
+        primary_disq = bool(
+            primary_slot and re.search(r"\bDISQUALIFIED\b", str(bug_notes.get(primary_slot) or ""), re.I)
+            and not re.search(r"\b(?:not|never|none)\s+disqualified\b", str(bug_notes.get(primary_slot) or ""), re.I)
+        )
+        if primary_slot and not primary_disq and primary_slot in (sw.get("explorers") or {}) and sw["explorers"][primary_slot].get("status") == "ready":
             pe = sw["explorers"][primary_slot]
             promoted_sha = self._promote_branch(tid, sw, pe["branch"], primary_slot, pe.get("approach") or primary_slot)
             summary = (f"Synthesis of {' + '.join(from_slots)} did not pass final review "
@@ -1681,7 +1715,7 @@ class SwarmMixin:
         """Merge ONLY the single winning explorer/synthesizer branch into team `tid`'s checkout."""
         wd = self.team_dir(tid)
         if not branch or not git_ok(self.repo, "rev-parse", "--verify", branch):
-            return git_head(wd) or ""
+            raise RuntimeError(f"cannot promote swarm branch {branch!r}: branch not found")
         if wd != self.repo and not is_worktree(wd):
             git(wd, "fetch", "--quiet", str(self.repo), f"+refs/heads/{branch}:refs/heads/{branch}")
         guards.check_branch(wd, branch, guards.load(self.repo), merging=True)
@@ -1689,9 +1723,10 @@ class SwarmMixin:
         if git_ok(wd, "merge-base", "--is-ancestor", branch, "HEAD"):
             return git_head(wd) or ""
         if dirty(wd, untracked=False):
-            # Commit or fail safely? Stash would hide edits; leave clear alert rather than destroying user edits
-            self.alert(f"team {tid}: cannot promote swarm branch {branch} because {rel(wd, self.repo)} has uncommitted edits")
-            return git_head(wd) or ""
+            # Commit or fail safely? Stash would hide edits; leave clear alert and fail instead of faking promotion
+            msg = f"team {tid}: cannot promote swarm branch {branch} because {rel(wd, self.repo)} has uncommitted edits"
+            self.alert(msg)
+            raise RuntimeError(msg)
         try:
             git(wd, "merge", "--no-ff", "--no-edit", "-m",
                 f"loop: swarm {sw['id']} promote {slot} ({clip_words(approach, 60)})", branch)

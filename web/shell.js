@@ -603,14 +603,16 @@ function renderNotebookPanel(data) {
   $("#mem-steer-hc").onclick = () => steerPlannerWith();
 
   $("#mem-nb-meta").textContent = data.notebook_mtime ? `Updated ${ago(data.notebook_mtime)}` : "";
+  const nbBody = data.notebook.replace(/^##[ \t]+Human constraints[^\n]*(?:\n|$)[\s\S]*?(?=^##[ \t]+|$)/im, "").trim();
+  const nbOther = nbBody.replace(/^##[ \t]+Working hypotheses[^\n]*(?:\n|$)[\s\S]*?(?=^##[ \t]+|$)/im, "").trim();
   const notes = [["Where things stand", notebook?.progress], ["What the team decided", notebook?.decisions],
     ["What’s next", notebook?.next]];
-  $("#mem-notebook").innerHTML = memoryNote("mem-exact-notes", data.notebook.trim(), notes,
+  $("#mem-notebook").innerHTML = memoryNote("mem-exact-notes", nbBody, notes,
     "The planner records progress, decisions and open questions here after the first checkpoint.", "Read full notebook");
 
   if (memoryPlain && data.hypotheses) {
     const panel = $("#mem-notebook");
-    if (!notes.some(([, text]) => text)) panel.querySelector(".hint")?.remove();
+    if (!notes.some(([, text]) => text) && !nbOther) panel.querySelector(".hint")?.remove();
     panel.insertAdjacentHTML("afterbegin", `<h4>Working hypotheses</h4><div class="prose mem-nb">${md(data.hypotheses)}</div>`);
   }
   const legBox = $("#mem-legacy-box"), legEl = $("#mem-legacy-notes");

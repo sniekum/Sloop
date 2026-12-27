@@ -426,7 +426,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
 
     def start_agent(self, a: Agent, pane: str) -> None:
         ast = self.st["agents"].get(a.id, {})
-        args = list(ast["args"]) if ast.get("args") is not None else list(self._task_spec(a).get("args") or [])
+        args = list(ast["args"]) if ast.get("args") is not None else list(self.role_spec(a.role).get("args") or [])
         if a.kind == "agy":
             # A replacement process can have its own trust prompt inside the previous one's debounce window.
             with self.trust_lock:
@@ -475,7 +475,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             return ""
         if ast.get("args") is not None:  # flags pinned for this agent, not taken from Settings
             return ""
-        spec = self._task_spec(a)
+        spec = self.role_spec(a.role)
         if not spec.get("installed"):
             return ""
         if spec["kind"] != a.kind:
@@ -1814,7 +1814,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
         if bad or v != "CONTINUE" or not dir_out.exists():
             return False
-        plan = skills.prepare(self, out.with_suffix(".skills-proposal.json"))
+        plan = skills.prepare(self, out.with_suffix(".skills-proposal.json"), tid=tid)
         ws = parse_plan(read_text(dir_out))
         if len(ws) != 1:
             return False
@@ -1937,6 +1937,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             progress = exploration.classify(
                 read_text(d / "review-science.md") if verdicts.get("science") in ("OK", "CHANGES", "OFF_TRACK") else "",
                 bool(t.get("wait") and t.get("coder_status") == "WAITING"))
+            if progress == "measurement" and verdicts.get("bugs") in ("CHANGES", "OFF_TRACK"):
+                progress = "unclassified"
             if isinstance(row, dict):
                 row.update(exploration_progress=progress, review_seconds=round(time.monotonic() - began, 1))
         wait_obj = t.get("wait") if isinstance(t.get("wait"), dict) else None
@@ -2321,13 +2323,15 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     self.alert(f"Checkpoint paused. {e}")
                 except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as e:
                     cl = self.st.get("code_cleanup") or {}
-                    if cl.get("mode") != "refactor":
-                        raise
                     with self.lock:
-                        cl["error"] = str(e)
+                        if cl.get("mode") == "refactor":
+                            cl["error"] = str(e)
                         self.st["paused"] = True
                         self.save()
-                    self.alert(f"Refactoring paused. {e}. Check the worktrees and resume.")
+                    if cl.get("mode") == "refactor":
+                        self.alert(f"Refactoring paused. {e}. Check the worktrees and resume.")
+                    else:
+                        self.alert(f"Checkpoint paused: {e}")
                 except AgentGone as e:
                     self.alert(f"checkpoint stalled: {e}. Check the planner's and reviewers' terminals, then resume.")
                     with self.lock:

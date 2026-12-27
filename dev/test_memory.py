@@ -1022,6 +1022,11 @@ class SkillTests(unittest.TestCase):
         self.assertEqual(t["skill_selection"]["offered"], ["S1"])
         t["swarm"] = {"status": "starting"}
         self.assertFalse(skills.planner_guidance(loop))
+        loop.add_team("t2")
+        loop.team("t2").update(active=True, workstream="ws2", milestone="M1")
+        self.assertTrue(skills.planner_guidance(loop, tid="t2"))
+        self.assertFalse(skills.planner_guidance(loop, tid="t1"))
+        loop.team("t2")["active"] = False
         t.pop("swarm")
         self.mode("off")
         self.assertFalse(skills.planner_guidance(loop))

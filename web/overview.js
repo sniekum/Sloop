@@ -918,13 +918,13 @@ function cadenceSettings(one, launch) {
 function renderInstructions(s) {
   const hand = s.waiting_checkin;
   setHtml($("#cadence"), typeof s.checkin === "boolean" ? cadenceSettings(s.checkin, false) : "");
-  setHtml($("#handoff"), hand ? `<div class="task-answer" data-handoff="${esc(hand.id)}">
+  if (setHtml($("#handoff"), hand ? `<div class="task-answer" data-handoff="${esc(hand.id)}">
       <strong>Ready for your next task</strong>
       <div class="prose">${md(hand.text)}</div>
       <p class="hint">Research paused. Resume replans within your existing limits. Any automatic slide or status refresh may wait.</p>
       ${s.suggested_task ? `<p>${esc(s.suggested_task)}</p><button type="button" class="primary" data-start-task>Start this task</button>` : ""}
       ${s.record?.open_ended && s.record.milestones[0]?.status === "done" ? '<button class="tool" data-finish-task>Conclude project</button>' : ""}
-    </div>` : "");
+    </div>` : "") && hand) markTerms($("#handoff"));
   const since = hand ? s.convo.map(m => m.id).lastIndexOf(hand.id) + 1 : 0;
   const msgs = s.convo.slice(since).filter(m => m.kind ? m.kind === "msg" : m.who !== "loop" && !/^(Question q\d+|Answer to q\d+)/.test(m.text));
   const box = $("#convo");
@@ -1074,7 +1074,7 @@ function renderStart(u) {
   renderHealth(null, u.disk_alerts || []);
   const pf = u.preflight || {ok: true};
   const blocked = !u.herdr.found || !pf.ok;
-  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, u.goal_files, u.record, u.quick_available, u.record_summary, u.prior_work, pf, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
+  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, !!u.dirty, u.goal_files, u.record, u.quick_available, u.record_summary, u.prior_work, pf, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
   if (sig === startSig) { const o = $("#lastout"); if (o) o.textContent = u.output || ""; return; }
   startSig = sig;
   const el = $("#start"), r = u.run, resumable = r && r.phase !== "done";
