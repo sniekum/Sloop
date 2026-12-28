@@ -112,11 +112,18 @@ h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
 .steer-wrap{margin:14px 28px 0;max-width:1440px}
 .steer-wrap[hidden]{display:none}
 .steer-wrap > .triggers-bar{margin:0 0 10px}
-.steer-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;margin-bottom:8px}
+.steer-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px 20px;flex-wrap:wrap}
 .steer-head > div:first-child{flex:1 1 260px;min-width:0}
 .steer-head #cadence{flex:0 1 auto}
-.steer-head h2{margin:0 0 3px}
-.steer-head p.hint{margin:0}
+.steer-head h2{margin:0}
+#planner-toggle{display:flex;flex-wrap:wrap;width:100%;background:none;border:0;padding:0;text-align:left}
+#planner-toggle::before{content:"";border:5px solid transparent;border-right:0;border-left:7px solid currentColor}
+#planner-toggle[aria-expanded="true"]::before{transform:rotate(90deg)}
+#planner-toggle:hover::before{color:var(--work)}
+#planner-toggle[aria-expanded="true"] #planner-note,#planner-note:empty{display:none}
+#planner-note{font-weight:400}
+#planner-info{margin:3px 0 0}
+#planner-body{padding-top:8px}
 .steer-head .cadence-choice{margin:0;justify-content:flex-end;gap:4px 8px;max-width:420px}
 .steer-head .cadence-choice .hint{text-align:right;font-size:12px}
 section{background:var(--sheet);border:1px solid var(--rule);border-radius:8px;padding:16px 18px;margin-bottom:20px}
@@ -192,8 +199,10 @@ h2{margin:0 0 12px;font-size:16px;font-weight:600}
 .convo-hist-close{font-size:12px;padding:1px 6px}
 .exch-hist-item{border-top:1px solid var(--rule);padding-top:7px}
 .exch-hist-item:first-child{border-top:none;padding-top:0}
-#composer{margin-top:2px}
-#composer textarea{width:100%}
+#composer{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:10px;margin-top:2px}
+#composer textarea{min-width:0}
+#busy{grid-column:1/-1;overflow-wrap:anywhere}
+#busy:not(:empty){margin-top:6px}
 .proj-inst-box{margin-top:12px;border:1px solid color-mix(in srgb,var(--work) 18%,var(--rule));border-radius:8px;padding:8px 11px;background:color-mix(in srgb,var(--sheet) 82%,var(--paper))}
 .proj-inst-ro{margin-top:0;background:var(--sheet);border-color:var(--rule);padding:11px 16px}
 .proj-inst-box > summary{cursor:pointer;user-select:none;font-size:13.5px}

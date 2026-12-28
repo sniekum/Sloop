@@ -2790,7 +2790,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
         const state = (teams, more = {}, disconnected = false) =>
           headerState({running: true, state: {teams, ...more}}, disconnected)[0];
         const wait = {phase: "wait", wait: {}}, active = {phase: "review"}, error = {error: "failed"};
-        return state([wait]) === "Waiting for jobs" && state([active, wait]) === "Running" &&
+        return state([wait]) === "Waiting for jobs to finish" && state([active, wait]) === "Running" &&
           state([error]) === "Blocked" && state([active, error]).includes("1 blocked") &&
           state([wait], {requests: [{}]}) === "Waiting for you" &&
           state([wait], {stopping: true}) === "Stopping" && state([active], {}, true).startsWith("Reconnecting");
@@ -2850,11 +2850,25 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and msg_box["y"] <= send_box["y"] < msg_box["y"] + msg_box["height"]
           and pg.locator("#composer").bounding_box()["height"] <= msg_box["height"] + 1,
           "Send sits beside the planner message without reserving an empty row below it")
-    pg.fill("#msg", "Please remind the planner to keep the ablation small.")
+    draft = "Please remind the planner to keep the ablation small."
+    pg.fill("#msg", draft)
+    pg.click("#planner-toggle")
+    pg.evaluate("renderInstructions(ST.state)")
+    check(pg.get_attribute("#planner-toggle", "aria-expanded") == "false"
+          and pg.is_hidden("#composer") and pg.is_hidden("#proj-inst-slot") and pg.is_hidden("#cadence")
+          and pg.evaluate('store.get("plannerOpen:" + SEL, true) === false'),
+          "Direct the Planner stays collapsed on refresh and remembers the choice for this project")
+    pg.press("#planner-toggle", "Enter")
+    check(pg.is_visible("#composer") and pg.input_value("#msg") == draft,
+          "Reopening Direct the Planner by keyboard preserves the draft")
     pg.click("#send")
     pg.wait_for_selector("#convo .receipt li:has-text('queued a message')", timeout=60000)
     check(pg.locator("#convo .exch").count() == 1 and pg.locator("#convo .exch-old").count() == 0,
           "Direct the Planner shows only the single latest receipt (no chat history or Earlier exchanges)")
+    pg.click("#planner-toggle")
+    check(pg.is_hidden("#convo") and pg.inner_text("#planner-note") == "Reply available",
+          "Collapsed Direct the Planner signals a reply without showing the conversation")
+    pg.click("#planner-toggle")
     convo_box = pg.locator("#convo").bounding_box()
     comp_box = pg.locator("#composer").bounding_box()
     check(convo_box and comp_box and convo_box["y"] + convo_box["height"] <= comp_box["y"] + 2,
@@ -3293,10 +3307,12 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_function("() => !document.querySelector('details[data-open=\"topics-suspended\"]')", timeout=5000)
     check(pg.locator(".kb-card[data-topic='baseline-topic']").count() == 1,
           "Researcher can suspend and restore a topic synthesis without modifying research/")
-    # Question this pre-fills Direct the Planner in Command Center
+    # Question this opens the collapsed composer before focusing it.
+    pg.evaluate("setPlannerOpen(false)")
     pg.click(".kb-card[data-topic='baseline-topic'] [data-topic-ask]")
     pg.wait_for_selector("#v-overview:not([hidden])", timeout=5000)
-    check("Baseline accuracy · M1" in pg.input_value("#msg") and "baseline-topic" in pg.input_value("#msg"),
+    check(pg.is_visible("#msg") and pg.evaluate('document.activeElement === document.querySelector("#msg")')
+          and "Baseline accuracy · M1" in pg.input_value("#msg") and "baseline-topic" in pg.input_value("#msg"),
           f"Question this jumps to Direct the Planner pre-filled ({pg.input_value('#msg')!r})")
     pg.fill("#msg", "")
     # Return to Topics, test All findings cross-milestone filter and Open -> jumps to M1 with provenance chips

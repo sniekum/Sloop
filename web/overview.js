@@ -939,6 +939,14 @@ function updateQuestion(el, q) {
 }
 
 // ── Direct the Planner ──
+let plannerRepo = null;
+function setPlannerOpen(open, remember = true) {
+  $("#planner-toggle").setAttribute("aria-expanded", String(open));
+  $("#planner-info").hidden = $("#cadence").hidden = $("#planner-body").hidden = !open;
+  if (remember && SEL) store.set("plannerOpen:" + SEL, open);
+}
+$("#planner-toggle").onclick = () => setPlannerOpen($("#planner-body").hidden);
+
 const convoOpen = new Set();
 let convoHistOpen = false;
 let instBoxOpen = false, instExactOpen = false, instRepo = null, lastInstPrefill = "";
@@ -956,6 +964,7 @@ function resetProjectInstructions() {
 function fillPlannerComposer(prefill = "") {
   const msg = $("#msg");
   if (!msg) return;
+  setPlannerOpen(true);
   const cur = msg.value;
   if (prefill && (!cur.trim() || cur === lastInstPrefill)) {
     msg.value = prefill;
@@ -1183,6 +1192,10 @@ function cadenceSettings(one, launch) {
       No-ask controls questions only.</div></div>`;
 }
 function renderInstructions(s) {
+  if (plannerRepo !== SEL) {
+    plannerRepo = SEL;
+    setPlannerOpen(store.get("plannerOpen:" + SEL, true), false);
+  }
   const hand = s.waiting_checkin;
   setHtml($("#cadence"), typeof s.checkin === "boolean" ? cadenceSettings(s.checkin, false) : "");
   if (setHtml($("#handoff"), hand ? `<div class="task-answer" data-handoff="${esc(hand.id)}">
@@ -1201,6 +1214,8 @@ function renderInstructions(s) {
   const key = exchangeKey(latest);
   const dismissed = store.get("convoDismiss:" + SEL, "");
   const show = latest && (!latest.reply || dismissed !== key);
+  $("#planner-note").textContent = hand ? "Ready for your next task"
+    : show ? (latest.reply ? "Reply available" : "Waiting for reply…") : "";
   const histHtml = earlier.length ? `<details class="convo-hist"${convoHistOpen ? " open" : ""}>
     <summary><span class="ch-closed">Show earlier exchanges (${earlier.length})</span><span class="ch-open">Hide earlier exchanges (${earlier.length})</span></summary>
     <div class="convo-hist-list">${earlier.map(ex => exchangeHtml(ex, exchangeKey(ex), true)).join("")}</div>

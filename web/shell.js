@@ -74,7 +74,7 @@ function headerState(snapshot = ST, disconnected = disconnectedRepo === SEL && !
     const teams = s.teams || [], blocked = teams.filter(t => t.error).length;
     if (blocked) return [blocked === teams.length ? "Blocked" : "Running · " + blocked + " blocked", "failed"];
     if (s.checkpoint) return [`Checkpoint c${String(s.checkpoint.id).padStart(2, "0")}`, "checkpoint"];
-    if (teams.length && teams.every(t => t.phase === "wait" && t.wait)) return ["Waiting for jobs", "paused"];
+    if (teams.length && teams.every(t => t.phase === "wait" && t.wait)) return ["Waiting for jobs to finish", "paused"];
     return ["Running", "running"];
   }
   const u = snapshot.setup;
@@ -191,7 +191,7 @@ document.addEventListener("click", async (e) => {
   if (d.term) { openAgent(d.term); return; }
   if (d.pin) { await runCmd("hold", [d.pin, "0"]); return; }
   if (d.release) { await runCmd("release", [d.release]); return; }
-  if (d.msg) { $("#msg").focus(); return; }
+  if (d.msg) { fillPlannerComposer(); return; }
   if (d.restart && await ask({title: `Reset ${d.restart}'s context?`, body: "<p>Before its next task it starts fresh and re-reads the notebook and its directive.</p>", ok: "Reset"})) return runCmd("restart", [d.restart]);
   if (d.respawn && await ask({title: `Restart ${d.respawn}'s process?`, body: "<p>This closes its herdr pane and launches a fresh agent process. Useful after a CLI crash or auth refresh.</p>", ok: "Restart process", danger: true})) {
     const r = await runCmd("respawn", [d.respawn]); toast(r.ok ? "Restarted" : "Restart failed"); if (!r.ok) tell("Couldn't restart it", `<p>${esc(r.msg)}</p>`); return; }
@@ -1358,7 +1358,7 @@ document.addEventListener("click", async (e) => {
     const msg = $("#msg");
     if (msg) {
       msg.value = `Please review ${pth} (${sz}) and clean up unnecessary intermediate checkpoints, caches, or temporary files to save disk space, while keeping final results and metrics intact.`;
-      msg.focus();
+      fillPlannerComposer();
       toast("Drafted cleanup message for the Planner — press Send when ready");
     }
     return;
