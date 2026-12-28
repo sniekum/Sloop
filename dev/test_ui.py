@@ -713,6 +713,11 @@ def history_invitation_checks(pg, app, out):
         notebook: "# Research notebook\n## Working hypotheses\n- Test one", hypotheses: "- Test one"})""")
     check(not pg.is_visible("#mem-nb-panel") and pg.inner_text("#mem-hypotheses li") == "Test one",
           "A hypothesis-only notebook shows one heading and preserves lists")
+    pg.evaluate(r"""() => renderNotebookPanel({words: {items: {}}, human_constraints: "",
+        notebook: "## Working hypotheses\nH1 old\n## Work\nOther notes", hypotheses: "H1 current"})""")
+    check(pg.text_content("#mem-original-hypotheses pre") == "H1 old"
+          and "H1 old" not in pg.inner_text("#mem-hypotheses"),
+          "a reconciled hypothesis keeps the original notebook section available on demand")
     pg.evaluate("""() => renderNotebookPanel({words: {items: {}}, human_constraints: "",
         notebook: "Ordinary notes", hypotheses: ""})""")
     check(pg.is_visible("#mem-nb-panel") and not pg.is_visible("#mem-hypotheses"),

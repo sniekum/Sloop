@@ -717,7 +717,18 @@ function renderNotebookPanel(data) {
     ["What’s next", notebook?.next]];
   $("#mem-notebook").innerHTML = memoryNote("mem-exact-notes", nbBody, notes,
     "The planner records progress, decisions and open questions here after the first checkpoint.", "Read original notes");
+  const original = data.notebook.split(/^##[ \t]+Working hypotheses[ \t]*\r?$/im)[1]?.split(/^##[ \t]+/m)[0].trim();
+  const expanded = $("#mem-original-hypotheses")?.open;
   renderMemoryHypotheses(data.hypotheses);
+  if (original && original !== data.hypotheses?.trim()) {
+    const details = document.createElement("details");
+    details.id = "mem-original-hypotheses";
+    details.className = "mem-source";
+    details.open = !!expanded;
+    details.innerHTML = "<summary>Original notebook entry</summary><pre></pre>";
+    details.querySelector("pre").textContent = original;
+    $("#mem-hypotheses .mem-nb").append(details);
+  }
   const legBox = $("#mem-legacy-box"), legEl = $("#mem-legacy-notes");
   const leg = (data.legacy_notes || "").trim();
   legBox.hidden = !leg;

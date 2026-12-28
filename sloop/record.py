@@ -1282,7 +1282,7 @@ _HYP_ORDER = {"favored": 0, "active": 1, "weakened": 2, "inconclusive": 3, "fals
 def working_hypotheses(p):
     """Keep unmatched notes tentative, while the ledger owns every recognized ID."""
     from .util import section
-    notes = section(read_text(p.notebook), "Working hypotheses")
+    notes = "" if p.root.is_symlink() or p.notebook.is_symlink() else section(read_text(p.notebook), "Working hypotheses")
     ledger = {norm_hypothesis_id(x["id"]): x for x in jsonl_dicts(p.hypotheses) if x.get("id")}
     unmatched, remainder = [], []
     for line in notes.splitlines():
