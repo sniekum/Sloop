@@ -272,7 +272,8 @@ def project_fingerprint(repo: Path) -> dict:
         )),
         "feed": ":".join(sig(f) for f in (root / "feed.jsonl", repo / H.RESULTS_FILE,
                                             rec / "claims.jsonl", rec / "hypotheses.jsonl")),
-        "briefing": ":".join(sig(root / name) for name in (
+        "briefing": ":".join(sig(f) for f in (rec / "hypotheses.jsonl", rec / "claims.jsonl",
+                                               repo / H.RESULTS_FILE, root / "feed.jsonl")) + ":".join(sig(root / name) for name in (
             "briefing.json", "briefing.busy", "briefing-status.json", "briefing-status.busy")),
         "glossary": sig(root / "glossary.json"),
         "plain": f"{sig(root / 'plain.json')}:{sig(root / 'plain.busy')}",

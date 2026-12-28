@@ -198,3 +198,20 @@ class Evolution(unittest.TestCase):
         text, todo = working_hypotheses(p)
         self.assertEqual(todo, ["H99"])
         self.assertNotIn("old explanation", text)
+
+    def test_correction_during_status_refresh(self):
+        from sloop import briefing
+        p = self.p
+        p.results.write_text('{"id":"x","metrics":{"score":0.96}}\n')
+        with self.assertRaises(ValueError):
+            briefing._check_status("Accuracy was 81%.", "0.96")
+        briefing._check_status("Accuracy was 96%.", "0.96")
+        def writer(*args, **kwargs):
+            with p.results.open("a") as f:
+                f.write('{"id":"fixed","corrects_id":"x","metrics":{"score":0.81}}\n')
+            return "Accuracy was 96%.", "", ""
+        with patch.object(briefing, "resolve_briefing_model", return_value=({"ok": True, "name": "test"}, "", "", [])), \
+             patch.object(briefing, "run_readonly_turn", side_effect=writer):
+            result = briefing.generate_status(p.repo)
+            self.assertIn("changed", result["error"])
+            self.assertNotIn("text", briefing._current_status(p.repo, None))

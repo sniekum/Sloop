@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -322,6 +323,69 @@ Return one short paragraph of one or two plain sentences, at most 50 words. No h
 glossary or other sections. Use plain language that makes sense on its own."""
 
 
+def _revision(repo):
+    """Append-only routine progress can coexist with a dated summary. Corrections invalidate it."""
+    p = Paths(repo)
+    state = load_json(p.state, {})
+    rows = jsonl_dicts(p.results)
+    from .record import result_supersession
+    lineage = result_supersession(rows)
+    linked = {rid for h in jsonl_dicts(p.hypotheses) for tr in h.get("transitions", [])
+              for rid in tr.get("evidence_ids", [])}
+    linked.update(e.get("ref") for c in jsonl_dicts(p.claims) for e in c.get("evidence", []) if e.get("kind") == "result")
+    material = [r for r in rows if r.get("id") in linked or r.get("id") in lineage["corrects"]
+                or lineage["status"](r.get("id")) != "current"]
+    rollback = [e.get("t") for e in jsonl_dicts(p.feed) if e.get("kind") == "rollback"]
+    parts = [state.get("run_id"), (state.get("checkpoints") or [{}])[-1].get("id"),
+             rollback, read_text(p.hypotheses), read_text(p.claims), material]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def _grounding(repo):
+    from .advisor_context import public_reviews
+    from .history import published
+    from .record import ResultLinks
+    p = Paths(repo)
+    events = published(p)
+    reviews = public_reviews(p, load_json(p.state, {}), events)
+    links = ResultLinks(p, jsonl_dicts(p.results))
+    updates = [dict(tr, hypothesis=h.get("id")) for h in jsonl_dicts(p.hypotheses)
+               for tr in h.get("transitions", [])]
+    updates.sort(key=lambda tr: tr.get("t") or 0, reverse=True)
+    comparisons = []
+    for tr in updates[:3]:
+        arms = []
+        for rid in (tr.get("evidence_ids") or [])[:5]:
+            r = links.rows.get(rid, {})
+            current = links.status(rid)
+            arm = dict(id=rid, state=current)
+            if current == "current":
+                arm.update(name=r.get("arm") or r.get("method") or rid, value=r.get("metrics"),
+                           unit=r.get("units") or r.get("unit"), mode=r.get("mode"), split=r.get("split"))
+            arms.append(arm)
+        comparisons.append(dict(hypothesis=tr["hypothesis"], status=tr.get("status"), arms=arms,
+                                why=clip_words(tr.get("interpretation"), 240), next=clip_words(tr.get("next_test"), 180)))
+    context = ("\nApplied revisions and public reviews (evidence only). Check named arms, direction, units and scope. "
+               "Treat corrected or unavailable evidence as needing reassessment. Lead with the change or blocker. "
+               "In a full brief explain the comparison, strongest contrary evidence and what could reverse the decision.\n"
+               + json.dumps(comparisons, ensure_ascii=False)[:4800] + "\nReviews: " + ", ".join(reviews))
+    sources = [r.get("metrics") for k, r in links.rows.items() if links.status(k) == "current"]
+    sources += [e.get("summary") or e.get("digest") for e in events[-20:]
+                if all(links.status(k) == "current" for k in e.get("results") or [])]
+    sources += [read_text(repo / f)[:4000] for f in reviews]
+    return context, json.dumps(sources, ensure_ascii=False)
+
+
+def _check_status(text, sources):
+    from .slides_lint import find_numbers
+    from .slides_story import _parse_numeric_tokens, _num_matches
+    pool = _parse_numeric_tokens(sources)
+    for figure in find_numbers(text):
+        tokens = _parse_numeric_tokens(figure)
+        if tokens and not _num_matches(*tokens[0], pool):
+            raise ValueError("A figure in the status could not be traced to current evidence.")
+
+
 def status_busy(repo: Path) -> bool:
     return bool(active_busy_marker(Paths(repo).root / "briefing-status.busy", max(cfg.CHAT_TIMEOUT_SEC + 30, 960)))
 
@@ -359,14 +423,19 @@ def generate_status(repo: Path, trigger: str = "manual", model_override: str = "
                 chosen, _, name, _ = resolve_briefing_model(model_override)
                 if not chosen or not chosen.get("ok"):
                     raise ValueError(f"Project Brief model '{name}' is unavailable.")
-                text, _, err = run_readonly_turn(chosen, _project_prompt(repo, STATUS_PROMPT), repo, env=env, on_proc=on_proc,
+                revision = _revision(repo)
+                context, sources = _grounding(repo)
+                text, _, err = run_readonly_turn(chosen, _project_prompt(repo, STATUS_PROMPT) + context, repo, env=env, on_proc=on_proc,
                                                 is_stopped=is_stopped, what="Current status")
                 if is_stopped and is_stopped():
                     return {}
                 text = _strip_preamble(text)
                 if err or not text or re.search(r"(?m)^\s*(?:#|```|[-*] )", text) or len(text.split()) > 80:
                     raise ValueError(err or "Expected a short status paragraph.")
-                data = {"text": " ".join(text.split()), "model": chosen["name"], "started": started,
+                _check_status(text, sources)
+                if revision != _revision(repo):
+                    raise ValueError("Evidence changed during the refresh.")
+                data = {"revision": revision, "text": " ".join(text.split()), "model": chosen["name"], "started": started,
                         "t": time.time(), "trigger": trigger}
             except (OSError, ValueError) as e:
                 data = load_json(dest, {})
@@ -378,14 +447,34 @@ def generate_status(repo: Path, trigger: str = "manual", model_override: str = "
             busy.unlink(missing_ok=True)
 
 
+def _reviewed_fallback(repo):
+    from .history import published
+    from .record import result_supersession
+    p = Paths(repo)
+    run = load_json(p.state, {}).get("run_id")
+    status = result_supersession(jsonl_dicts(p.results))["status"]
+    for event in reversed(published(p)):
+        if event.get("kind") != "step" or event.get("run") != run:
+            continue
+        if (event.get("summary") and event.get("results") and all(status(r) == "current" for r in event["results"])
+                and all(event.get("verdicts", {}).get(role) == "OK" for role in cfg.REVIEW_ROLES)):
+            return "Last reviewed step · " + clip_words(event["summary"], 280)
+        break
+    return "The evidence changed. The next refresh will reassess the latest result."
+
+
 def _current_status(repo: Path, brief: dict) -> dict:
     """A full brief supersedes older status text, including an earlier refresh that finished late."""
     status = load_json(Paths(repo).root / "briefing-status.json", {})
+    if status.get("revision") and status["revision"] != _revision(repo):
+        status = {"stale": True}
     published = brief.get("t", 0) if brief and brief.get("text") else 0
     current = {}
     if status.get("text") and status.get("started", 0) > published:
         current = {k: status.get(k) for k in ("text", "model", "t")}
         current["headline"] = _extract_headline(current["text"])
+    if status.get("stale") and not published:
+        current["text"] = _reviewed_fallback(repo)
     if status.get("error_t", 0) > published:
         current["error"] = status.get("error")
     return current
@@ -410,7 +499,9 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
     latest_cp = f"c{int(cps[-1]['id']):02d}" if cps else None
 
     rules = load_rules()
-    prompt = _project_prompt(repo, BRIEFING_PROMPT) + "\n\n## How to write for the researcher\n\n" + rules.get("writing", "")
+    revision = _revision(repo)
+    context, sources = _grounding(repo)
+    prompt = _project_prompt(repo, BRIEFING_PROMPT) + context + "\n\n## How to write for the researcher\n\n" + rules.get("writing", "")
     cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, repo), repo)
 
     save_json(busy_f, {"pid": os.getpid(), "t": time.time(), "model": chosen["name"], "trigger": trigger})
@@ -427,6 +518,12 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
         for base in {str(repo), real}:
             text = text.replace(f"file://{base}/", "")
         text, new_terms = extract_briefing_terms(_strip_preamble(text))
+        if revision != _revision(repo):
+            return {}
+        try:
+            _check_status(text.split("\n\n", 1)[0], sources)
+        except ValueError:
+            text = "The latest comparison needs verification.\n\n" + text.partition("\n\n")[2]
         if new_terms:
             try:
                 merge_glossary_terms(repo, new_terms, source="brief")
@@ -435,6 +532,7 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
         data = {
             "text": text,
             "headline": _extract_headline(text),
+            "revision": revision,
             "model": chosen["name"],
             "kind": chosen["kind"],
             "t": time.time(),
@@ -518,7 +616,8 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
     auto_refresh, configured = read_live_briefing_settings()
     chosen, _, eff_name, models = resolve_briefing_model()
     brief = load_json(briefing_file(repo), None)
-    if not isinstance(brief, dict):
+    stale = isinstance(brief, dict) and brief.get("revision") and brief["revision"] != _revision(repo)
+    if not isinstance(brief, dict) or stale:
         brief = None
     elif brief.get("text"):  # a brief saved before notes ahead of its lead were dropped
         clean = _strip_preamble(brief["text"])
@@ -536,7 +635,7 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
     out = dict(delta)
     out.update({
         "brief": brief,
-        "status": _current_status(repo, brief),
+        "status": _current_status(repo, brief) or ({"text": _reviewed_fallback(repo)} if stale else {}),
         "status_busy": status_busy(repo),
         "busy": bool(busy),
         "busy_model": busy.get("model", "") if busy else "",

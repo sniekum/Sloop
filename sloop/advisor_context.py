@@ -103,6 +103,28 @@ def _swarm(p, sw):
     return info
 
 
+def public_reviews(p, state, events):
+    """Only completed team and checkpoint reviews. Never expose advice or blind work."""
+    paths = []
+    for tid, team in state.get("teams", {}).items():
+        wd = team.get("workdir", ".")
+        if wd not in (".", f"{cfg.LOOP}/teams/{tid}") or not re.fullmatch(r"t\d+", tid):
+            continue
+        root = p.repo / wd / cfg.LOOP
+        if not _local(root):
+            continue
+        step = next((e for e in reversed(events) if e.get("kind") == "step" and e.get("team") == tid
+                     and e.get("run") == state.get("run_id")), None)
+        cp = (state.get("checkpoints") or [None])[-1]
+        folders = [root / "steps" / f"{step['step']:04d}"] if step else []
+        if cp:
+            folders.append(root / "checkpoints" / f"c{cp['id']:02d}")
+        for folder in folders:
+            paths.extend(str(path.relative_to(p.repo)) for path in (folder / f"{role}.md" for role in _REVIEWS)
+                         if _local(path) and path.is_file())
+    return paths
+
+
 def _team(p, tid, t, rows, checkpoint, version, lessons):
     data = {"team": tid, **{k: t.get(k) for k in ("phase", "workstream", "milestone", "directive")}}
     wd = t.get("workdir", ".")
