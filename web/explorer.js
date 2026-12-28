@@ -16,7 +16,7 @@ const FS_HELP = {established: "Every claim it rests on is supported.", emerging:
 const BADGE_HELP = {
   "pre-registered": "An experiment behind it stated its hypothesis and expected result before running.",
   "independently reviewed": "A different agent than the one who proposed it marked it supported.",
-  "replicated": "Backed by at least two distinct experiments in the experiment registry.",
+  "replicated": "An independent science reviewer verified a concordant repeat on two distinct current experiments.",
 };
 const when = (t) => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
 function whoName(by) {
@@ -484,7 +484,7 @@ function experimentsHtml() {
         <div><span class="poe-lbl">${e.mode === "exploration" ? "Development" : "Predicted"}</span>
           ${e.hypothesis ? `<div><strong>Hypothesis:</strong> ${esc(e.hypothesis)}</div>` : ""}
           ${e.expected ? `<div><strong>${e.mode === "exploration" ? "Expected (informal)" : "Expected"}</strong> ${esc(e.expected)}</div>` : ""}
-          ${e.mode !== "exploration" && !e.hypothesis && !e.expected ? `<div class="hint">Not pre-registered</div>` : ""}
+          ${e.mode !== "exploration" && !e.preregistered ? `<div class="hint">Registration timing unverified</div>` : ""}
         </div>
         <div><span class="poe-lbl">Observed</span>
           ${e.metrics_text ? `<div><code>${esc(e.metrics_text)}</code></div>` : ""}

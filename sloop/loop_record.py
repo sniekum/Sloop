@@ -22,7 +22,7 @@ from .record import (
     parse_capabilities,
     parse_milestones,
     parse_record_lines,
-    registration_valid, result_supersession,
+    _preregistered, reviewed_ids, result_supersession,
     rename_objective,
     render_claims_md,
     set_capability_field,
@@ -44,14 +44,14 @@ def _result_modes(path):
     return modes
 
 
-def _result_confirmations(path, repo=None):
+def _result_confirmations(path, repo=None, external=()):
     """Unambiguous confirmation result IDs whose registration passes validity and integrity checks."""
     rows = jsonl_dicts(path)
     tampered = _tampered_registrations(rows, repo=repo)
     status = result_supersession(rows)["status"]
     return {
         str(r["id"]) for r in rows if r.get("id") and status(r["id"]) == "current" and r.get("mode") == "confirmation"
-        and registration_valid(r, repo=repo, tampered=tampered)
+        and _preregistered(r, repo=repo, tampered=tampered, external=r["id"] in external)
     }
 
 
@@ -262,7 +262,8 @@ class RecordMixin:
             )
         if _confirmation_required(m):
             modes = _result_modes(self.p.results)
-            valid_confs = _result_confirmations(self.p.results, self.repo)
+            external = {rid for _, cl in m_claims for rid in reviewed_ids(cl, "external_registration_ids")}
+            valid_confs = _result_confirmations(self.p.results, self.repo, external)
             if not any(_confirmed(cl, modes, valid_confs) for _, cl in m_claims):
                 blockers.append("confirmation requires a supported claim with valid registered confirmation evidence "
                                 "attached before independent science review")
@@ -370,6 +371,8 @@ class RecordMixin:
                     old["shows"] = c["shows"]
             else:
                 cl["status"] = c["status"]
+                if c.get("role") == "science":
+                    stamp.update({k: c[k] for k in ("replication_ids", "external_registration_ids") if k in c})
                 cl["history"].append(dict(stamp, status=c["status"], why=c["why"]))
         elif do == "finding_set":
             f = findings.get(c["finding"])

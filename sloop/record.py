@@ -481,6 +481,15 @@ def _record_obj_to_change(obj: dict):
         if not (cid and st and why):
             return None, (json.dumps(obj)[:140], "CLAIM_STATUS requires claim, status, and why")
         c.update(claim=cid, status=st, why=why, line=f"CLAIM_STATUS: {cid}: {st}: {why}")
+        for field in ("replication_ids", "external_registration_ids"):
+            if field not in obj:
+                continue
+            ids = obj[field]
+            if (st != "supported" or not isinstance(ids, list) or not ids
+                    or not all(isinstance(x, str) and x.strip() for x in ids)
+                    or (field == "replication_ids" and (len(ids) != 2 or len(set(ids)) != 2))):
+                return None, (c["line"], f"invalid {field} on supported review")
+            c[field] = ids
     elif key == "MILESTONE_NOTE":
         ms, txt = s("milestone").upper(), s("text", "note")
         if not (ms and txt):
@@ -869,38 +878,40 @@ def registration_valid(r: dict, repo: Path = None, wd: Path = None, tampered: se
     if not reg:
         return False
     ver = str(r.get("registration_verified") or "").strip()
-    if ver in ("missing", "post_launch_modified", "invalid_path"):
+    if (ver not in ("prospective_launch", "prospective_prior_step") or not is_registration_path(reg)
+            or not (repo or wd) or not r.get("registration_sha256")):
         return False
-    if is_registration_path(reg):
-        if repo is None and wd is None:
-            return ver not in ("missing", "post_launch_modified", "invalid_path")
-        norm, cur_sha = registration_file_hash(repo or wd, reg, wd=wd)
-        if not cur_sha:
-            return False
-        if tampered and norm in tampered:
-            return False
-        pinned = str(r.get("registration_sha256") or "").strip()
-        if pinned and cur_sha != pinned:
-            return False
-    return True
+    norm, cur_sha = registration_file_hash(repo or wd, reg, wd=wd)
+    return bool(cur_sha and cur_sha == r["registration_sha256"] and norm not in (tampered or ()))
 
 
-def _preregistered(r, repo=None, tampered=None):
-    # Historical rows predate modes. Keep their badge convention without granting confirmation credit.
-    if not (str(r.get("hypothesis") or "").strip() and str(r.get("expected") or "").strip()):
+def _preregistered(r, repo=None, tampered=None, external=False):
+    if r.get("mode") != "confirmation" or not all(str(r.get(k) or "").strip() for k in ("hypothesis", "expected")):
         return False
-    if "mode" not in r:
+    reg = str(r.get("registration") or "").strip()
+    if external and reg and not is_registration_path(reg):
         return True
-    if r.get("mode") != "confirmation":
-        return False
     return registration_valid(r, repo=repo, tampered=tampered)
+
+
+def reviewed_ids(claim, field):
+    """Science explicitly attests to evidence already attached to this claim."""
+    hist = claim.get("history") or []
+    if len(hist) < 2 or claim.get("status") != "supported":
+        return set()
+    review = hist[-1]
+    if (review.get("role") != "science" or review.get("status") != "supported"
+            or not review.get("by") or review["by"] == hist[0].get("by")):
+        return set()
+    return {e["ref"] for e in claim.get("evidence", []) if e.get("kind") == "result"
+            and e.get("ref") in (review.get(field) or []) and e.get("t", float("inf")) <= review.get("t", 0)}
 
 
 def claim_badges(c: dict, results: dict, repo: Path = None, lineage=None) -> list:
     """Evidence-quality badges:
     - pre-registered: an experiment stated its hypothesis and expected result before running (with valid registration in confirmation)
     - independently reviewed: marked supported by a different agent than the one who proposed it
-    - replicated: backed by at least two distinct, non-retracted, non-correction experiment lineages in the registry
+    - replicated: independent science explicitly attested to a concordant repeat on two current lineages
     """
     ev = [e for e in c.get("evidence", []) if e.get("kind") == "result"]
     sup = lineage or result_supersession(results)
@@ -908,7 +919,8 @@ def claim_badges(c: dict, results: dict, repo: Path = None, lineage=None) -> lis
     regs = [results[e["ref"]] for e in ev]
     tampered = _tampered_registrations(results, repo=repo)
     out = []
-    if any(_preregistered(r, repo=repo, tampered=tampered) for r in regs):
+    external = reviewed_ids(c, "external_registration_ids")
+    if any(_preregistered(r, repo=repo, tampered=tampered, external=r.get("id") in external) for r in regs):
         out.append("pre-registered")
     hist = c.get("history") or []
     proposer = str(hist[0].get("by") or "").strip().lower() if hist else ""
@@ -917,19 +929,9 @@ def claim_badges(c: dict, results: dict, repo: Path = None, lineage=None) -> lis
         for h in hist[1:]
     ):
         out.append("independently reviewed")
-    sup = result_supersession(results)
-    base_exps = set()
-    for e in ev:
-        ref = str(e.get("ref") or "").strip()
-        if not ref:
-            continue
-        row = results.get(ref) if isinstance(results, dict) else None
-        if isinstance(results, dict) and results and row is None:
-            continue
-        if isinstance(row, dict) and (row.get("retracted") or str(row.get("status") or "").lower() == "retracted"):
-            continue
-        base_exps.add(sup["root"](ref))
-    if len(base_exps) >= 2:
+    repeated = reviewed_ids(c, "replication_ids")
+    arms = [r for r in regs if r.get("id") in repeated and not (r.get("is_baseline") or r.get("baseline") is True)]
+    if len(arms) == 2 and len({sup["root"](r["id"]) for r in arms}) == 2:
         out.append("replicated")
     return out
 
@@ -1131,6 +1133,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
                     "id": cid, "status": c.get("status"), "milestone": c.get("milestone"),
                     "shows": e.get("shows", ""),
                 })
+    external = {rid for c in claims.values() for rid in reviewed_ids(c, "external_registration_ids")}
     sup = result_supersession(raw_results)
     tampered = _tampered_registrations(raw_results, repo=repo)
     out = []
@@ -1138,7 +1141,8 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
         rid = str(r.get("id") or f"row-{idx + 1}")
         hyp = str(r.get("hypothesis") or "").strip()
         exp = str(r.get("expected") or "").strip()
-        prereg = _preregistered(r, repo=repo, tampered=tampered)
+        prereg = sup["status"](rid) == "current" and _preregistered(
+            r, repo=repo, tampered=tampered, external=rid in external)
         metrics = r.get("metrics")
         metrics_str = json.dumps(metrics) if isinstance(metrics, (dict, list)) else str(metrics or "")
         arts = []

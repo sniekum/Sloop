@@ -275,11 +275,11 @@ def unit(code: Path) -> None:
     }
     c_within = {"id": "c1", "evidence": [{"kind": "result", "ref": "exp-1"}, {"kind": "result", "ref": "exp-2"}],
                 "history": [{"status": "proposed", "by": "t1-coder"}, {"status": "supported", "by": "t1-science"}]}
-    check(set(H.claim_badges(c_within, res_map)) == {"pre-registered", "independently reviewed", "replicated"},
-          "within-team science review earns independently reviewed, and 2 distinct experiments earn replicated")
+    check(set(H.claim_badges(c_within, res_map)) == {"independently reviewed"},
+          "distinct IDs and forecast prose alone grant neither replication nor registration")
     c_self = {"id": "c2", "evidence": [{"kind": "result", "ref": "exp-1"}, {"kind": "result", "ref": "exp-1_correction"}],
               "history": [{"status": "proposed", "by": "t1-science"}, {"status": "supported", "by": "t1-science"}]}
-    check(H.claim_badges(c_self, res_map) == ["pre-registered"],
+    check(H.claim_badges(c_self, res_map) == [],
           "self-support does not earn independently reviewed, and an addendum/correction does not count as replication")
 
     # same-agent self-certification guard

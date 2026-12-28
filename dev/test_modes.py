@@ -200,6 +200,7 @@ class ResearchModeTests(unittest.TestCase):
         self.assertEqual(jsonl_dicts(p.results)[-1]["mode"], "exploration")
 
     def test_claim_scope_and_order(self):
+        import json
         loop, p = self.loop, self.p
         p.record.mkdir(exist_ok=True)
         p.milestones.write_text("## M1: Transfer\n- Status: active\n- Done when: [confirmation] Transfer works\n")
@@ -207,7 +208,7 @@ class ResearchModeTests(unittest.TestCase):
         self.assertIn("Held-out claims require confirmation", p.protocol.read_text())
         p.results.write_text('{"id":"a","mode":"exploration","hypothesis":"h","expected":"e"}\n'
                              '{"id":"b","mode":"confirmation","registration":"p","hypothesis":"h","expected":"e"}\n')
-        self.assertEqual([e["preregistered"] for e in H.experiments_view(loop.repo)], [True, False])
+        self.assertEqual([e["preregistered"] for e in H.experiments_view(loop.repo)], [False, False])
         def change(role, text, src):
             agent = loop.agents["planner"] if role == "planner" else loop.agent_of("t1", role)
             changes, problems = loop.check_record(agent, text, src, {})
@@ -221,6 +222,10 @@ class ResearchModeTests(unittest.TestCase):
         self.assertFalse(change("coder", "CLAIM_EVIDENCE: c1: b: held-out test", "b"))
         self.assertTrue(change("planner", done, "d"))
         self.assertFalse(change("science", "CLAIM_STATUS: c1: supported: independently verified", "s2"))
+        self.assertTrue(change("planner", done, "d"))
+        review = {"do": "CLAIM_STATUS", "claim": "c1", "status": "supported", "why": "verified external record",
+                  "external_registration_ids": ["b"]}
+        self.assertFalse(change("science", "```record\n" + json.dumps([review]) + "\n```", "s3"))
         saved = p.results.read_text()
         p.results.write_text(saved + '{"id":"b","mode":"confirmation"}\n')
         self.assertTrue(change("planner", done, "d"))
@@ -317,6 +322,8 @@ class ResearchModeTests(unittest.TestCase):
             "history": [{"status": "proposed", "by": "t1-coder", "t": 1},
                         {"status": "supported", "by": "t1-science", "role": "science", "t": 3}],
         }
+        self.assertNotIn("replicated", H.claim_badges(claim2, res_map2, repo=loop.repo))
+        claim2["history"][-1]["replication_ids"] = ["c-good", "c-good-s2"]
         self.assertEqual(set(H.claim_badges(claim2, res_map2, repo=loop.repo)),
                          {"pre-registered", "independently reviewed", "replicated"})
         self.assertIsNone(loop.milestone_done_problem("M1", loop.milestones(), {"M1": {"[confirmation] Pass held-out": "met"}}, {"cl2": claim2}))
