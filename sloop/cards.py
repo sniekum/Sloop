@@ -13,7 +13,7 @@ from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
 from .heavy_lock import machine_specs_summary
 from .prompts import NO_ASK_GUIDANCE, marker_lines, rules_dir
-from .record import working_hypotheses, ResultLinks, result_supersession, placed_claims, step_mode as _step_mode
+from .record import working_hypotheses, ResultLinks, result_supersession, unsettled_results, placed_claims, step_mode as _step_mode
 from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
 from .slides_story import TASK_FLOW, deck_rules, format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
@@ -641,10 +641,9 @@ class CardsMixin:
         L[2:2] = [_mode_banner(t), ""]
         if role == "science":
             sup = result_supersession(jsonl_dicts(self.p.results))
-            flagged = [f"{c['id']}: {e.get('ref')} ({sup['status'](e.get('ref'))})"
+            flagged = [f"{c['id']}: {rid} ({state})"
                        for c in jsonl_dicts(self.p.claims) if c.get("id") and c.get("status") == "supported"
-                       for e in c.get("evidence", []) if e.get("kind") == "result"
-                       and sup["status"](e.get("ref")) != "current"]
+                       for rid, state in unsettled_results(c, sup).items()]
             if flagged:
                 L.append("Reassess affected support. Check corrections independently. " + ", ".join(flagged[:4]))
         if light:

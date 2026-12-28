@@ -125,6 +125,21 @@ class Evolution(unittest.TestCase):
         self.p.results.write_text("".join(json.dumps(r) + "\n" for r in rows))
         self.assertFalse(skills._valid(self.fx.strategy, skills.evidence(self.p)))
 
+    def test_ordinary_gate_needs_review_of_replacement(self):
+        from sloop.record import result_supersession, unsettled_results
+        rows = [{"id": "orig"}, {"id": "redo", "corrects_id": "orig"}]
+        self.p.results.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        cl = dict(milestone="M1", status="supported", evidence=[dict(kind="result", ref="orig", t=1)],
+                  history=[dict(by="coder"), dict(by="review", role="science", status="supported", t=2)])
+        def check():
+            return self.loop.milestone_done_problem("M1", [{"id": "M1"}], {}, {"claim": cl})
+        self.assertIn("needs science review", check())
+        cl["evidence"].append(dict(kind="result", ref="redo", t=3))
+        self.assertIn("needs science review", check())
+        cl["history"].append(dict(cl["history"][-1], t=4))
+        self.assertFalse(unsettled_results(cl, result_supersession(rows)))
+        self.assertIsNone(check())
+
     def test_reverse_citations_and_as_of_cutoff(self):
         from sloop import feed, record, skills
         p = self.p

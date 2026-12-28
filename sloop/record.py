@@ -761,6 +761,27 @@ def result_lineage_head(rid: str, sup: dict) -> str:
     return cur
 
 
+def unsettled_results(claim, sup):
+    """Keep originals visible. A correction needs its own attachment and subsequent science review."""
+    refs = {str(e["ref"]): e.get("t") for e in claim.get("evidence", [])
+            if e.get("kind") == "result" and e.get("ref")}
+    history = claim.get("history") or []
+    review = history[-1] if history else {}
+    issues = {}
+    for ref in refs:
+        state = sup["status"](ref)
+        if state == "current":
+            continue
+        head = result_lineage_head(ref, sup)
+        if (state == "corrected" and refs.get(head) is not None and sup["status"](head) == "current"
+                and review.get("status") == "supported" and review.get("role") == "science"
+                and review.get("by") and review["by"] != history[0].get("by")
+                and refs[head] <= review.get("t", 0)):
+            continue
+        issues[ref] = state
+    return issues
+
+
 def claims_provenance(live_claims: list, results: dict, sup: dict = None, dup_ids: set = None) -> dict:
     """Mechanical provenance audit across a set of live (non-retracted) claims:
     mode provenance (confirmation / exploration / mixed / unknown), shared result rows across
@@ -1466,8 +1487,7 @@ def record_view(repo: Path) -> dict:
         return [dict(w, steps=sorted(w["steps"])) for w in works.values()]
 
     for c in claims.values():
-        c["needs_review"] = any(res_sup["status"](e.get("ref")) != "current"
-                                for e in c.get("evidence", []) if e.get("kind") == "result")
+        c["needs_review"] = bool(unsettled_results(c, res_sup))
         c["badges"] = claim_badges(c, results, repo=repo, lineage=res_sup)
         for e in c.get("evidence", []):
             source(e)

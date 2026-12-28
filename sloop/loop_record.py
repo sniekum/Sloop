@@ -22,7 +22,7 @@ from .record import (
     parse_capabilities,
     parse_milestones,
     parse_record_lines,
-    _preregistered, reviewed_ids, result_supersession,
+    _preregistered, reviewed_ids, result_supersession, unsettled_results,
     rename_objective,
     render_claims_md,
     set_capability_field,
@@ -255,7 +255,12 @@ class RecordMixin:
         contested = sorted(cid for cid, cl in m_claims if cl.get("status") == "contested")
         if contested:
             blockers.append(f"contested claim(s) on {mid}: {', '.join(contested)}")
-        if not any(cl.get("status") == "supported" for _, cl in m_claims):
+        sup = result_supersession(jsonl_dicts(self.p.results))
+        supported = [cl for _, cl in m_claims if cl.get("status") == "supported"]
+        settled = [cl for cl in supported if not unsettled_results(cl, sup)]
+        if supported and not settled:
+            blockers.append("support needs science review after a result changed or became unavailable")
+        if not supported:
             blockers.append(
                 f"no supported claim on {mid} — the science reviewer must mark supporting claims supported first, "
                 f"or mark {mid} dropped if no longer pursued"
@@ -264,7 +269,7 @@ class RecordMixin:
             modes = _result_modes(self.p.results)
             external = {rid for _, cl in m_claims for rid in reviewed_ids(cl, "external_registration_ids")}
             valid_confs = _result_confirmations(self.p.results, self.repo, external)
-            if not any(_confirmed(cl, modes, valid_confs) for _, cl in m_claims):
+            if not any(_confirmed(cl, modes, valid_confs) for cl in settled):
                 blockers.append("confirmation requires a supported claim with valid registered confirmation evidence "
                                 "attached before independent science review")
         if not blockers:
