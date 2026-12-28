@@ -62,3 +62,15 @@ class Evolution(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Candidates retained"):
                     loop._swarm_stage_decide("t1", sw)
                 self.assertFalse(promote.called or clean.called)
+
+    def test_assessment_with_no_rotation(self):
+        loop = self.loop
+        loop.st["checkpoint"] = {"id": 1, "reason": "scheduled"}
+        self.p.cp(1).mkdir(parents=True, exist_ok=True)
+        loop.team("t1")["cp_steps"] = [1]
+        with patch.object(loop, "parallel", return_value=[("STUCK", "unresolved", False),
+                                                         ("DRIFTING", "weak proxy", False)]):
+            loop.cp_reviews(1)
+        self.assertIn("weak proxy", loop.planner_card(1, False))
+        self.assertIn("STUCK", str(loop.status()["teams"][0]["assessments"]))
+        self.assertFalse(loop.team("t1").get("rot_flag"))

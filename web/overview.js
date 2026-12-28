@@ -551,7 +551,7 @@ function renderDash(s) {
         : `<div class="note">Waiting on background job (<code>${esc(t.wait.target || "")}</code>). ${cleanup?.mode === "refactor" ? "" : `<button class="quiet" data-wake="${t.id}">Stop waiting</button>`}${tailBox}</div>`;
     }
     const tQueued = queuedHtml(queued.filter(x => x.agent.startsWith(t.id + "-")));
-    const notes = (t.error ? `<div class="note bad">Stopped by an error: ${esc(t.error)}. Check its agents' terminals, then press Resume.</div>` : "") + waitNote;
+    const notes = (t.assessments || []).map(x => `<div class="note">${esc(x)}</div>`).join("") + (t.error ? `<div class="note bad">Stopped by an error: ${esc(t.error)}. Check its agents' terminals, then press Resume.</div>` : "") + waitNote;
     const job = cleanup?.waves?.[cleanup.wave]?.[t.id];
     if (refactorNow() && job) swarmBlock += `<div class="note">${esc(job.task)}<br><code>${esc(job.paths.join(", "))}</code></div>`;
     const stepRight = teamWait ? (t.step ? "step " + t.step : "") : refactorNow() ? (cleanup.pending?.includes(t.id) ? "assigned" : "") : sw

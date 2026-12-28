@@ -527,6 +527,7 @@ class ControlMixin:
                               "error": t.get("error"), "parked": bool(self.parked.get(tid)),
                               "swarm": self.swarm_status(tid),
                               "pending_swarm": t.get("pending_swarm"),
+                              "assessments": list(t.get("assessment_flags", {}).values()),
                               "agents": {r: (self.agents[f"{tid}.{r}"].activity,
                                              int((time.time() - self.agents[f"{tid}.{r}"].since) / 60))
                                          for r in cfg.TEAM_ROLES}})

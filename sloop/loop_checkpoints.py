@@ -265,10 +265,12 @@ class CheckpointsMixin:
                 v, det = self.resolve_human(a, d / f"review-{role}.task.md", d / f"review-{role}.md", "ASSESSMENT", v,
                                             det, "ON_TRACK")
                 self.scan_record(a, d / f"review-{role}.md", {"team": tid, "checkpoint": k})
-            if k > 0 and v == "OFF_TRACK":
-                with self.lock:
-                    self.team(tid)["rot_flag"] = True
             with self.lock:
+                flags = self.team(tid).setdefault("assessment_flags", {})
+                if v in ("STUCK", "DRIFTING"):
+                    flags[role] = f"c{k:02d} {role}: {v} {det[:180]}".strip()
+                else:
+                    flags.pop(role, None)
                 cp_cur = self.st.get("checkpoint")
                 if isinstance(cp_cur, dict):
                     cp_cur.setdefault("assessments", {})[f"{tid}.{role}"] = v

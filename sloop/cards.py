@@ -761,6 +761,8 @@ class CardsMixin:
             t = self.team(tid)
             reviews = "no new research since last review" if cp.get("planner_only") else ", ".join(f"`{self.R(a, self.cp_dir(tid, k) / f'review-{r}.md')}`" for r in cfg.REVIEW_ROLES)
             steps = _checkpoint_steps(self, a, tid, t)
+            for flag in t.get("assessment_flags", {}).values():
+                L.append(f"- {tid} {flag}. Choose a diagnostic or redirect. Reset only for context problems.")
             if t.get("prep_streak") and exploration.active(t, self.st.get("code_cleanup")):
                 L.append(f"- {tid} has {t['prep_streak']} preparation steps without measurement. "
                          f"Reason given: {t.get('prep_reason') or 'none'}. Choose a real probe or change approach.")
