@@ -702,6 +702,8 @@ class CheckpointsMixin:
                             f"{sug['lines']} lines)")
             if v == "COMPLETE":
                 self.st["phase"] = "done"
+            # Still inside the barrier. No team can enter another turn here.
+            self.fire_event("next_checkpoint")
             self.save()
         for rtid, rsw in retired_swarms:
             self._close_swarm_agents(rtid, rsw)
@@ -720,6 +722,8 @@ class CheckpointsMixin:
                 self.request_slides(f"checkpoint c{k:02d}", after_plain=True)
             self.request_briefing(f"checkpoint c{k:02d}")
         for tid in self.active_teams():
+            if self.stop_req.is_set() or self.st.get("paused"):
+                break
             try:
                 self.ensure_team_agents(tid)
             except (HerdrError, RuntimeError) as e:
@@ -728,7 +732,6 @@ class CheckpointsMixin:
         self.ev(f"c{k:02d} done: planner -> {v}; {teams_txt}" + (f"; tagged {tag}" if tag else ""))
         self.archive_old()
         self.storage_hygiene(k)
-        self.fire_event("next_checkpoint")
         if v == "COMPLETE":
             self.alert(f"The planner marked the scientific objective met (COMPLETE) at checkpoint c{k:02d}.")
             unmerged = [self.team(t)["branch"] for t in self.team(cfg.LEAD).get("integrate") or []]

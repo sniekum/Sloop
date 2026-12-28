@@ -29,7 +29,7 @@ from .cards import CardsMixin, review_objection_keys
 from .history import corrected_steps, review_excerpts
 from .refactor import RefactorMixin
 from .phone import agent_name
-from .swarm import SwarmMixin, _SWARM_TERM_RE, eval_swarm_approval, parse_swarm_spec, queue_authorized_swarm
+from .swarm import SwarmMixin, eval_swarm_approval, parse_swarm_spec, queue_authorized_swarm
 from .cleanup import (SIZES as CLEANUP_SIZES, cited_files, code_size, directive_lines as cleanup_directive,
                       is_cleanup, plan_workstreams as cleanup_workstreams, suggestion as cleanup_suggestion)
 from .gitops import (
@@ -1452,10 +1452,12 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 value, detail = self.decide_without_asking(a, card, out, key)
                 continue
             if reply is None:
-                if a.role == "planner" and _SWARM_TERM_RE.search(f"{detail}\n{read_text(out)}"):
-                    self.grant_swarm_auth("terminal", detail=detail)
                 m = read_marker(out, key)
-                return m if m else (default, "")
+                if m and m[0] != "NEEDS_HUMAN":
+                    self.scan_orders(out, a)
+                    return m
+                detail = f"The updated report needs a valid final {key} line."
+                continue
             sent = time.time()
             self.followup(a, f"The human answered your question: {reply} Continue the task in `{self.R(a, card)}`, "
                              f"then rewrite `{self.R(a, out)}`. Its last line must be one of: {marker_options(key)}")
@@ -1522,12 +1524,20 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             return []
         return (["## Standing orders from the human",
                  "If your evidence shows one of these conditions is now met, add a line "
-                 "`ORDER_MET: <id>: <one-line evidence>` just above your marker line. Only when you're confident."]
+                 "`ORDER_MET: <id>: YES: <one-line evidence>` just above your marker line. Only when you're confident."]
                 + [f"- **{o['id']}**: {self.order_text(o)}" for o in conds] + [""])
 
     def scan_orders(self, path: Path, a: Agent) -> None:
-        for oid, why in re.findall(r"ORDER_MET\s*:\s*(O\d+)\s*:?\s*(.*)", read_text(path).replace("`", "")):
-            self.fire_order(oid, f"{a.label}: {why.strip()}")
+        lines = read_text(path).strip().splitlines()
+        for line in reversed(lines[:-1]):
+            m = re.fullmatch(r"ORDER_MET:\s*(O\d+):\s*YES:\s*(\S.*)", line.strip().replace("`", ""))
+            if not m:
+                break
+            oid, why = m.groups()
+            if "?" in why or re.search(r"\b(?:no|not|unmet|pending|uncertain|maybe|unknown|possibly)\b", why, re.I):
+                continue
+            if any(o["id"] == oid and o["active"] and o.get("when") for o in self.st["orders"]):
+                self.fire_order(oid, f"{a.label}: {why}")
 
     def fire_event(self, event: str, why: str = "") -> None:
         for o in list(self.st["orders"]):
@@ -1542,11 +1552,17 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 return
             o["active"] = False
             o["fired"] = {"t": time.time(), "why": why}
+            # Persist the hold in the same snapshot as consumption, even on restart.
+            if o["then"] in ("pause", "stop"):
+                self.st["paused"] = True
+                if o["then"] == "stop":
+                    self.stop_req.set()
             self.save()
         self.alert(f"standing order {oid} ({self.order_text(o)}) fired: {why}")
         self.say_convo("loop", f"Standing order {oid} fired ({self.order_text(o)}): {why}", kind="order")
         self.feed_add({"kind": "order_fired", "id": oid, "text": self.order_text(o), "why": why})
-        self.do_action(o["then"], f"standing order {oid}")
+        if o["then"] == "checkpoint":
+            self.do_action(o["then"], f"standing order {oid}")
 
     def do_action(self, what: str, why: str) -> str:
         if what == "stop":

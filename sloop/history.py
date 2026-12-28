@@ -31,6 +31,9 @@ def must_fix_items(report: str) -> list:
             break
         if not raw or not strip_markers(raw) or re.match(r"^\W*(?:CLAIM|FINDING|CAPABILITY|MILESTONE)_", raw):
             continue
+        # "None. All checks passed" can be followed by a numbered explanation.
+        if not items and not current and re.match(r"^(?:[-*+] )?(?:none\b|n/a\b|resolved\b)", raw.replace("**", ""), re.I):
+            return []
         bullet = re.match(r"^(?:[-*+]|\d+[.)])\s+", raw)
         if bullet:
             if current:

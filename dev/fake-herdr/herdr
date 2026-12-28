@@ -643,7 +643,7 @@ if m:
     if rule.startswith("NEEDS_HUMAN"):
         body += "## Question for the human\n### Context\n- We're mid-way.\n### Question\n- " + rule.split(":", 1)[1] + "\n"
     if om_part:
-        body += f"ORDER_MET: {om_part.split(':', 1)[1]}: the evidence says so\n"
+        body += f"ORDER_MET: {om_part.split(':', 1)[1]}: YES: the evidence says so\n"
     if rule == "CRASH" or (rule == "CRASH_ONCE" and n == 1):
         with open(fd / f"screen-{name}.log", "a") as _f:
             _f.write("Error: 429 rate limit exceeded (simulated CLI outage)\n")

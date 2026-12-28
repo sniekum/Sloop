@@ -71,13 +71,19 @@ def read_marker(path: Path, key: str, since=None):
     """(VALUE, detail) from the last `KEY: VALUE[: detail]` line, or None if missing, stale or invalid."""
     if since is not None and mtime(path) < since - 1:
         return None
-    lines = read_text(path).strip().splitlines()
-    pat = re.compile(rf"{key}\s*:\s*([A-Z_]+)\s*(?::\s*(.*))?")
-    for line in reversed(lines[-8:]):
-        m = pat.search(line.replace("*", "").replace("`", ""))
-        if m and m.group(1) in cfg.MARKERS[key]:
-            return m.group(1), (m.group(2) or "").strip()
-    return None
+    report = read_text(path).strip()
+    line = report.rsplit("\n", 1)[-1].strip().replace("**", "").replace("`", "")
+    m = re.fullmatch(rf"{key}\s*:\s*([A-Z_]+)(?:\s*:\s*(.+))?", line)
+    if not m or m[1] not in cfg.MARKERS[key] or re.search(rf"\b{key}\s*:", m[2] or ""):
+        return None
+    if any(re.match(rf"^{key}\s*:", x.strip().replace("**", "").replace("`", ""))
+           for x in report.splitlines()[:-1]):
+        return None
+    if key == "VERDICT" and m[1] == "OK":
+        from .history import must_fix_items
+        if must_fix_items(report):
+            return None
+    return m[1], (m[2] or "").strip()
 
 
 def strip_markers(text: str) -> str:
