@@ -919,14 +919,17 @@ class CardsMixin:
                      + ", ".join(unmatched[:3]))
         hyp_line = (
             "Reconcile conflicting observations across teams. You alone revise research/hypotheses.jsonl through "
-            "HYPOTHESIS_SET / HYPOTHESIS_STATUS in ## Record. Cite both arms, dissent, uncertainty and next test. "
+            "HYPOTHESIS_SET / HYPOTHESIS_STATUS in ## Record. Write each hypothesis statement as a falsifiable "
+            "claim about the mechanism, system, or data — never as a task or description of next-turn work (put "
+            "the planned experiment in next_test; skip HYPOTHESIS_SET for routine engineering or unframed sweeps). "
+            "Cite both arms, dissent, uncertainty and next test. "
             "Record material evidence even at unchanged status. New explanation, new ID. Distinguish falsified, "
             "inconclusive and abandoned. A broken test cannot falsify a hypothesis. Topics synthesize across studies. "
             "Keep ## Working hypotheses in NOTEBOOK.md concise."
             if rec else
             "Reconcile conflicting observations across teams. Keep a concise `## Working hypotheses` table in "
-            "`NOTEBOOK.md` (stable ID, explanation, status, evidence ID, next distinguishing test). A broken test "
-            "cannot falsify a hypothesis."
+            "`NOTEBOOK.md` (stable ID, falsifiable claim — not a task description, status, evidence ID, next distinguishing test). "
+            "A broken test cannot falsify a hypothesis."
         )
         L += ["**Current assignment and working hypotheses**",
               "Read the notebook, including after resets. Keep `## Current assignment` near the top with the "

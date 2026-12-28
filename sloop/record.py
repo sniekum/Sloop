@@ -428,6 +428,16 @@ def norm_hypothesis_id(raw) -> str:
     return s
 
 
+_HYP_TASK_PLAN_RE = re.compile(
+    r"^(?:"
+    r"(?:test|check|see|verify|determine|investigate|explore|find\s+out)\s+(?:whether|if)\b"
+    r"|(?:run|implement|build|add|create|refactor|measure|evaluate|benchmark|sweep|profile)\s+(?:a|an|the|our|\d+)\b"
+    r"|(?:next\s+(?:step|turn)|we\s+will|team\s+\w+\s+will|plan\s+to|going\s+to)\b"
+    r")",
+    re.I,
+)
+
+
 def _validate_record_change(c: dict):
     """Validate ids, status values and check states on a parsed record change dict; returns error string or None."""
     key = c["key"]
@@ -451,6 +461,9 @@ def _validate_record_change(c: dict):
         return f"a hypothesis status is one of {', '.join(cfg.HYPOTHESIS_STATUSES)}"
     if key == "HYPOTHESIS_SET" and c.get("status") and c["status"] not in cfg.HYPOTHESIS_STATUSES:
         return f"a hypothesis status is one of {', '.join(cfg.HYPOTHESIS_STATUSES)}"
+    if key == "HYPOTHESIS_SET" and _HYP_TASK_PLAN_RE.search(str(c.get("statement") or "").strip()):
+        return ("statement reads like a task or next-turn action plan, not a falsifiable claim; "
+                "state what you expect to be true about the system/mechanism in statement and put the experiment in next_test")
     if key == "MILESTONE_CHECK" and not str(c["n"]).isdigit():
         return "name the criterion by its number in the milestone's \"Done when\" list, from 1"
     if key == "MILESTONE_CHECK" and c["state"] not in cfg.CHECK_STATES:

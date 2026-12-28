@@ -178,7 +178,7 @@ function markTerms(root) {
 }
 function markVisibleTerms() {
   if (!GLOSS_RE) return;
-  for (const sel of ["#requests", "#briefing-slot", "#notes", "#convo", "#feed", "#slides .slide", "#viz .vz-cap", "#code .cd-md", "#chat-msgs"]) {
+  for (const sel of ["#requests", "#status-slot", "#briefing-slot", "#notes", "#convo", "#feed", "#slides .slide", "#viz .vz-cap", "#code .cd-md", "#chat-msgs"]) {
     const el = $(sel);
     if (el && !el.hidden) markTerms(el);
   }

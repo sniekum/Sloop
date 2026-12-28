@@ -881,13 +881,15 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     sp.goto(saved[0].as_uri())
     sp.wait_for_selector("#feed .fe", timeout=20000)
     sp.wait_for_selector("#briefing-slot .briefing", timeout=10000)
-    check(sp.locator("#briefing-slot > .br-now + .briefing").is_visible()
+    snap_st = sp.locator("#status-slot .br-now").bounding_box()
+    snap_br = sp.locator("#briefing-slot .briefing").bounding_box()
+    check(snap_st and snap_br and snap_st["y"] + snap_st["height"] <= snap_br["y"] + 2
           and sp.locator(".br-now .br-lead").is_visible() and not sp.locator("[data-status-refresh]").count(),
           "Current Status appears above Project Brief without a refresh control in snapshots")
     sp.screenshot(path=str(out / "snapshot-overview.png"))
     check(sp.locator("#pname").inner_text() == "toy" and sp.locator("#state").inner_text() == "Read-only snapshot"
           and sp.locator("#sub").inner_text().startswith("taken "), "the snapshot opens on its own, saying what it is")
-    hidden = ["aside #projects", "#tab-memory", "#tab-agents", "#tab-code", "#chat-toggle", "#controls-off", "#dash", "#start", "#snapshot-btn"]
+    hidden = ["aside #projects", "#tab-memory", "#tab-agents", "#tab-code", "#chat-toggle", "#controls-off", "#steer-wrap", "#dash", "#start", "#snapshot-btn"]
     check(not [h for h in hidden if sp.locator(h).first.is_visible()] and sp.locator("#tab-explorer").is_visible()
           and sp.locator("#tab-slides").is_visible() and sp.locator("#tab-viz").is_visible(),
           f"it shows the brief, the feed, the Explorer, the slides and the charts, and none of the app's controls "
@@ -899,11 +901,11 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
           "the feed's filters work in the snapshot")
     sp.select_option("#f-kind", "")
     check(sp.evaluate("post('/api/cmd', {cmd: 'stop'}).then(r => r.ok)") is False, "nothing in it can act")
-    sp.wait_for_selector("#briefing-slot .term", timeout=10000)
-    sp.locator("#briefing-slot .term").first.hover()
+    sp.wait_for_selector("#status-slot .term, #briefing-slot .term", timeout=10000)
+    sp.locator("#status-slot .term, #briefing-slot .term").first.hover()
     sp.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
     pop = sp.locator("#term-pop").inner_text()
-    sp.evaluate("""() => { const n = document.querySelector('#briefing-slot .br-lead'); const r = document.createRange();
+    sp.evaluate("""() => { const n = document.querySelector('#status-slot .br-lead'); const r = document.createRange();
       r.selectNodeContents(n.querySelector('.term') || n); getSelection().removeAllRanges(); getSelection().addRange(r);
       n.dispatchEvent(new MouseEvent('mouseup', {bubbles: true})); }""")
     sp.wait_for_timeout(300)
@@ -2477,17 +2479,23 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     req_box = pg.locator("#requests").bounding_box()
     status = pg.get_by_role("region", name="Current Status")
     status_box = status.bounding_box()
+    instr_box = pg.locator("#instr").bounding_box()
+    teams_box = pg.locator("#teams-sec").bounding_box()
     brief_box = pg.locator("#briefing-slot > .briefing").bounding_box()
-    check(req_box and status_box and brief_box and req_box["y"] < status_box["y"]
-          and status_box["y"] + status_box["height"] < brief_box["y"],
-          "Current Status has its own panel between Requests and Project Brief")
+    check(req_box and status_box and instr_box and teams_box and brief_box
+          and req_box["y"] < status_box["y"]
+          and status_box["y"] + status_box["height"] <= instr_box["y"] + 2
+          and instr_box["y"] + instr_box["height"] <= teams_box["y"] + 40
+          and teams_box["y"] < brief_box["y"]
+          and instr_box["width"] >= brief_box["width"] - 4,
+          f"Direct the Planner spans full width right below Requests & Current Status, above Teams & Project Brief ({status_box}, {instr_box}, {teams_box}, {brief_box})")
     br_txt = pg.locator("#briefing-slot .briefing").text_content() or ""
     check("Project Brief" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
           and "Coming next" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
           f"Project Brief auto-refreshes after checkpoints with structured sections, clear model badge, and stripped glossary fence ({br_txt[:140]!r})")
     # Hover glossary: terms auto-harvested from Project Brief + core terms work immediately without reload race
-    pg.wait_for_selector("#briefing-slot .term", timeout=10000)
-    term_el = pg.locator("#briefing-slot .term").first
+    pg.wait_for_selector("#status-slot .term, #briefing-slot .term", timeout=10000)
+    term_el = pg.locator("#status-slot .term, #briefing-slot .term").first
     term_el.hover()
     pg.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
     pop_txt = pg.locator("#term-pop").inner_text()
@@ -2497,7 +2505,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.keyboard.press("Escape")
     # On-demand Explain: selecting an un-underlined phrase shows floating Explain pill, explains, and caches to glossary
     sel_ok = pg.evaluate("""() => {
-      const root = document.querySelector('#briefing-slot .br-lead');
+      const root = document.querySelector('#status-slot .br-lead');
       if (!root) return false;
       const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       for (let n = walk.nextNode(); n; n = walk.nextNode()) {
@@ -2529,7 +2537,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(abs(done["y"] - stuck["y"]) < 1 and stuck["x"] > done["x"] + done["w"] - 1 and tiles[3]["w"] > done["w"] * 1.8,
           "Recent progress sits beside Sticking points, with Coming next across the width below")
     check(len({t["bg"] for t in tiles}) >= 3, f"the panels are told apart by gentle tints ({[t['bg'] for t in tiles]})")
-    lead_w = pg.evaluate("() => getComputedStyle(document.querySelector('#briefing-slot .br-lead p')).fontWeight")
+    lead_w = pg.evaluate("() => getComputedStyle(document.querySelector('#status-slot .br-lead p')).fontWeight")
     check(int(lead_w) < 600, f"the lead isn't bold now that it has a title (weight {lead_w})")
     check(pg.locator("#briefing-slot details").count() == 0, "Big picture is always shown, not folded away")
     big = pg.locator("#briefing-slot .br-big")
@@ -2572,7 +2580,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(pg.locator("#br-body").is_hidden() and status.locator("time").is_visible()
           and status.locator(".br-lead").is_visible(), "Collapsing Project Brief leaves Current Status visible")
     status.locator("[data-status-refresh]").click()
-    pg.wait_for_function("() => document.querySelector('#briefing-slot .br-lead')?.textContent.includes('Replication is under way')",
+    pg.wait_for_function("() => document.querySelector('#status-slot .br-lead')?.textContent.includes('Replication is under way')",
                          timeout=15000)
     check(status.locator(".br-lead strong").evaluate("el => getComputedStyle(el).fontWeight") == "400"
           and status.locator(".br-lead").evaluate("el => getComputedStyle(el).fontWeight") == "400"
@@ -2684,8 +2692,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.select_option("#briefing-slot select[data-model-key='BRIEFING_MODEL']", "Codex")
     pg.wait_for_timeout(300)
     pg.click("#briefing-slot [data-brief-refresh]")
-    pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).innerText?.includes('synthesized by codex')", timeout=30000)
-    check("Replication is under way" not in pg.locator("#briefing-slot .br-lead").inner_text(),
+    pg.wait_for_function("() => ((document.querySelector('#status-slot')?.innerText || '') + (document.querySelector('#briefing-slot')?.innerText || '')).includes('synthesized by codex')", timeout=30000)
+    check("Replication is under way" not in pg.locator("#status-slot .br-lead").inner_text(),
           "A later full brief supersedes the interim status")
     check("Codex" in pg.locator("#briefing-slot .br-meta").inner_text(),
           "switching Project Brief model inline updates manual Refresh to use Codex and shows it clearly")
@@ -2856,7 +2864,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(st_file.is_file() and "keep the ablation small" in st_file.read_text().lower()
           and "keep the ablation small" not in (toy / ".herdr-loop" / "feed.jsonl").read_text().lower(),
           "Direct the Planner saves full history to private steering.jsonl without polluting feed.jsonl")
-    # Synthetic multi-exchange check for collapsible Earlier exchanges drawer (without breaking single-receipt default)
+    # Synthetic multi-exchange check: chronological order (oldest -> newest flowing down into composer) + easy collapse
     has_hist_drawer = pg.evaluate("""() => {
       const s = structuredClone(ST.state);
       s.convo = [
@@ -2864,18 +2872,35 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
         {t: 2, who: "planner", text: "First reply", reply: "First reply", kind: "msg", done: []},
         {t: 3, who: "you", text: "Second steer", kind: "msg"},
         {t: 4, who: "planner", text: "Second reply", reply: "Second reply", kind: "msg", done: []},
+        {t: 5, who: "you", text: "Third steer", kind: "msg"},
+        {t: 6, who: "planner", text: "Third reply", reply: "Third reply", kind: "msg", done: []},
       ];
       delete $("#convo").dataset.sig;
       renderInstructions(s);
-      const exchCount = document.querySelectorAll("#convo .exch").length;
-      const sum = document.querySelector("#convo .convo-hist > summary")?.textContent || "";
-      const isOpen = !!document.querySelector("#convo .convo-hist")?.open;
+      const box = $("#convo");
+      const det = box.querySelector(".convo-hist");
+      const exchCount = box.querySelectorAll(".exch").length;
+      const histFirst = box.firstElementChild === det;
+      const sum = det?.querySelector("summary")?.innerText || "";
+      const isOpen = !!det?.open;
+      const latestQ = box.querySelector(".exch .exch-q")?.textContent || "";
+      det.open = true;
+      const histQs = [...det.querySelectorAll(".exch-hist-item .exch-q")].map(x => x.textContent);
+      const openSum = det.querySelector("summary")?.innerText || "";
+      const collapseBtn = det.querySelector("[data-convo-collapse]");
+      if (collapseBtn) collapseBtn.click();
+      const closedAfterBtn = !det.open;
       delete $("#convo").dataset.sig;
       renderInstructions(ST.state);
-      return {exchCount, sum, isOpen};
+      return {exchCount, histFirst, sum, isOpen, latestQ, histQs, openSum, closedAfterBtn};
     }""")
-    check(has_hist_drawer["exchCount"] == 1 and "Earlier exchanges (1)" in has_hist_drawer["sum"] and not has_hist_drawer["isOpen"],
-          f"Direct the Planner keeps single-receipt default with collapsed Earlier exchanges drawer ({has_hist_drawer})")
+    check(has_hist_drawer["exchCount"] == 1 and has_hist_drawer["histFirst"]
+          and "Show earlier exchanges (2)" in has_hist_drawer["sum"] and not has_hist_drawer["isOpen"]
+          and has_hist_drawer["histQs"] == ["First steer", "Second steer"]
+          and has_hist_drawer["latestQ"] == "Third steer"
+          and "Hide earlier exchanges (2)" in has_hist_drawer["openSum"]
+          and has_hist_drawer["closedAfterBtn"],
+          f"Direct the Planner orders history chronologically above latest exchange and collapses cleanly ({has_hist_drawer})")
     # Project instructions drawer inside Direct the Planner: collapsed by default, scope badges, in-place Add / Revise / Retire prefill
     nb_path = toy / ".herdr-loop" / "NOTEBOOK.md"
     old_nb = nb_path.read_text() if nb_path.exists() else None

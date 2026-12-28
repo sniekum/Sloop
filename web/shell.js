@@ -1573,7 +1573,7 @@ function selectProject(p) {
   }
   SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); lastCleanupActive = false; lastCleanupEnded = 0; if (typeof convoHistOpen !== "undefined") convoHistOpen = false; if (typeof resetProjectInstructions === "function") resetProjectInstructions(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
   const newMsg = $("#msg"); if (newMsg) newMsg.value = msgDrafts.get(p) || "";
-  $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; setHtml($("#banners"), "");
+  $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; if ($("#steer-wrap")) $("#steer-wrap").hidden = true; setHtml($("#banners"), "");
   const hb = $("#health-bar"); if (hb) { hb.hidden = true; hb.innerHTML = ""; delete hb.dataset.sig; }
   $("#state").textContent = ""; $("#sub").textContent = ""; $("#pname").textContent = p.split("/").pop();
   showTerm(null); resetExplorer(); resetFeed(); resetBriefing(); resetSlides(); resetMemory(); if (typeof resetViz === "function") resetViz(); if (typeof resetCode === "function") resetCode(); resetChat();
@@ -1599,6 +1599,7 @@ function renderProject() {
     banners.push(clNow.mode === "refactor" ? refactorBanner(ST.state) : cleanupBanner(ST.state));
   }
   setHtml($("#banners"), banners.join(""));
+  if ($("#steer-wrap")) $("#steer-wrap").hidden = !ST.running;
   $("#dash").hidden = !ST.running; $("#start").hidden = ST.running || !!SNAP;   // a snapshot shows the brief and the feed
   if (ST.running) { startSig = ""; renderDash(ST.state); } else { $("#requests").hidden = true; $("#reqs").innerHTML = ""; if (!SNAP) renderStart(ST.setup); }
   if (typeof renderProjectInstructions === "function") renderProjectInstructions(ST.project_instructions, !!ST.running);

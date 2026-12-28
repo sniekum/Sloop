@@ -49,6 +49,7 @@ async function loadBriefing(force = false) {
 }
 function resetBriefing() {
   clearTimeout(brPoll); BR = null; brSig = ""; brRepo = null; brLastT = 0;
+  const st = $("#status-slot"); if (st) st.innerHTML = "";
   const el = $("#briefing-slot"); if (el) el.innerHTML = "";
 }
 function briefSections(text) {   // the lead (before any heading), then each "### Heading" with its body, in order
@@ -115,17 +116,22 @@ function statusPanelHtml(lead) {
     ${summary}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
 }
 function updateStatusPanel() {
-  const panel = $("#briefing-slot .br-now");
+  const slot = $("#status-slot"), panel = slot?.querySelector(".br-now");
   if (!panel) return false;
   panel.outerHTML = statusPanelHtml(briefSections(BR.brief?.text).lead);
-  markTerms($("#briefing-slot .br-now"));
+  markTerms($("#status-slot .br-now"));
   return true;
 }
 function renderBriefing() {
-  const slot = $("#briefing-slot"); if (!slot) return;
+  const slot = $("#briefing-slot"), statusSlot = $("#status-slot");
+  if (!slot) return;
   const b = BR && BR.brief;
   const hasText = !!(b && b.text);
-  if (!BR || (!BR.has_activity && !hasText && !BR.busy && !BR.status?.text && !BR.status_busy)) { slot.innerHTML = ""; return; }
+  if (!BR || (!BR.has_activity && !hasText && !BR.busy && !BR.status?.text && !BR.status_busy)) {
+    if (statusSlot) statusSlot.innerHTML = "";
+    slot.innerHTML = "";
+    return;
+  }
   const open = store.get("briefOpen:" + SEL, true);
   const modelLbl = BR.busy ? (BR.busy_model || BR.model_effective || "model")
     : (hasText ? (b.model || BR.model_effective || "") : (BR.model_effective || ""));
@@ -173,8 +179,11 @@ function renderBriefing() {
     bodyHtml = `<div class="br-grid">${bigPicHtml(contextCols(ctx))}</div>
       ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for a candid summary of recent progress, sticking points, overruled reviewer concerns, and what's coming next${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
   }
-  slot.innerHTML = `${statusPanelHtml(lead)}
-  <section class="briefing">
+  if (statusSlot) {
+    statusSlot.innerHTML = statusPanelHtml(lead);
+    markTerms(statusSlot);
+  }
+  slot.innerHTML = `<section class="briefing">
     <div class="br-head">
       <button type="button" class="br-toggle" id="br-toggle" aria-controls="br-body" aria-expanded="${open}">
         <span class="br-caret" aria-hidden="true">${open ? "▾" : "▸"}</span>
@@ -1131,7 +1140,7 @@ function pairExchanges(msgs) {
       out.push({you: null, reply: m});
     }
   }
-  return out.reverse();   // newest first
+  return out;   // chronological (oldest -> newest) so conversation flows down into the composer
 }
 
 function exchangeKey(ex) {
@@ -1187,19 +1196,33 @@ function renderInstructions(s) {
   const msgs = s.convo.slice(since).filter(m => m.kind ? m.kind === "msg" : m.who !== "loop" && !/^(Question q\d+|Answer to q\d+)/.test(m.text));
   const box = $("#convo");
   const pairs = pairExchanges(msgs);
-  const latest = pairs[0] || null;
-  const earlier = pairs.slice(1);
+  const latest = pairs.length ? pairs[pairs.length - 1] : null;
+  const earlier = pairs.slice(0, -1);
   const key = exchangeKey(latest);
   const dismissed = store.get("convoDismiss:" + SEL, "");
   const show = latest && (!latest.reply || dismissed !== key);
   const histHtml = earlier.length ? `<details class="convo-hist"${convoHistOpen ? " open" : ""}>
-    <summary>Earlier exchanges (${earlier.length})</summary>
+    <summary><span class="ch-closed">Show earlier exchanges (${earlier.length})</span><span class="ch-open">Hide earlier exchanges (${earlier.length})</span></summary>
     <div class="convo-hist-list">${earlier.map(ex => exchangeHtml(ex, exchangeKey(ex), true)).join("")}</div>
+    <div class="convo-hist-foot"><button type="button" class="quiet convo-hist-close" data-convo-collapse="1">Collapse earlier exchanges</button></div>
   </details>` : "";
-  const html = (show ? exchangeHtml(latest, key) : "") + histHtml;
+  const html = histHtml + (show ? exchangeHtml(latest, key) : "");
   if (setHtml(box, html) && html) {
     markTerms(box);
-    box.querySelector(".convo-hist")?.addEventListener("toggle", (ev) => { convoHistOpen = ev.target.open; });
+    const det = box.querySelector(".convo-hist");
+    if (det) {
+      det.addEventListener("toggle", (ev) => {
+        convoHistOpen = ev.target.open;
+        if (ev.target.open) {
+          const list = ev.target.querySelector(".convo-hist-list");
+          if (list) list.scrollTop = list.scrollHeight;
+        }
+      });
+      if (convoHistOpen) {
+        const list = det.querySelector(".convo-hist-list");
+        if (list) list.scrollTop = list.scrollHeight;
+      }
+    }
   }
 }
 
@@ -1220,8 +1243,14 @@ $("#watch-form")?.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
+  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-convo-collapse],[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
   const d = b.dataset;
+  if (d.convoCollapse) {
+    convoHistOpen = false;
+    const det = b.closest(".convo-hist");
+    if (det) det.open = false;
+    return;
+  }
   if (d.instAdd) {
     fillPlannerComposer("Please remember this project instruction: ");
     return;

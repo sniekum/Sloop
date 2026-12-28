@@ -68,7 +68,8 @@ Return one JSON object only. There are three arrays. Prefer a few strong entries
 status and cited result IDs agree. Never duplicate an existing explanation under a different ID.
 "hypotheses": up to 10 important past hypotheses that experimental evidence resolved, representing different
 milestones, especially informative dead ends. Each has id (use H-R1, H-R2 etc unless an existing notebook
-ID), statement (testable hypothesis, <=360 chars), status (falsified, weakened, favored or inconclusive),
+ID), statement (falsifiable claim about the mechanism, system, or data — NOT a task, experiment plan, or
+description of next-turn work, <=360 chars), status (falsified, weakened, favored or inconclusive),
 interpretation (why it changed, with comparator and scope, <=500 chars), next_test (<=240 chars),
 findings (one or two exact supplied finding IDs), evidence_ids (1-6 exact result IDs belonging to those
 findings). Use only results relevant to the comparison. Do not invent predictions, chronology, tests,
