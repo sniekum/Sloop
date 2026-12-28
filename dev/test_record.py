@@ -1621,7 +1621,7 @@ def unit(code: Path) -> None:
         cp_dir.mkdir(parents=True, exist_ok=True)
         out_p = cp_dir / "planner.md"
         g.st["checkpoint"] = {"id": 1, "reason": "test", "stage": "planner", "stage_started": time.time()}
-        def fake_marker_complete(a, card, make_card, out, key, default, label):
+        def fake_marker_complete(a, card, make_card, out, key, default, label, **kwargs):
             out.write_text("## For the human\nAll done.\nPLAN: COMPLETE\n")
             return "COMPLETE", "", False
         g.marker_turn = fake_marker_complete
@@ -2742,6 +2742,7 @@ def unit(code: Path) -> None:
             setattr(FakeCtxLoop, mname, getattr(H.Loop, mname))
 
         cl = FakeCtxLoop()
+        cl.stop_req = threading.Event()
         # 1) cp_apply on continuing workstream with unchanged directive keeps BOTH coder and reviewers warm
         cl.st["checkpoint"] = {"id": 1, "reason": "scheduled", "plan_value": "CONTINUE"}
         cl.cp_apply(1)
@@ -2818,7 +2819,8 @@ def unit(code: Path) -> None:
         try:
             cfg_mod.PLANNER_COMPACT_CHECKPOINTS = 3
             cfg_mod.PLANNER_RESET_CHECKPOINTS = 5
-            def fake_cp_marker(a, card, make_card, out, key, default, label):
+            def fake_cp_marker(a, card, make_card, out, key, default, label, **kwargs):
+                cl.p.plan.write_text("## Workstream: ablation\n### Milestone\nM2\n### Objective\nContinue.\n")
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_text("## For the human\nOK.\nPLAN: CONTINUE\n")
                 return "CONTINUE", "", False
