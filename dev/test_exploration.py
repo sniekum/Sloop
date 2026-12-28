@@ -293,9 +293,10 @@ class GuardTests(unittest.TestCase):
              patch.object(self.loop, "_emit_swarm_feed"), \
              patch.object(self.loop, "_finish_swarm"), \
              patch.object(self.loop, "_promote_branch", side_effect=lambda *a: promoted.append(a[3]) or "abc1234"):
-            self.loop._swarm_stage_decide("t1", sw)
+            with self.assertRaisesRegex(RuntimeError, "Candidates retained"):
+                self.loop._swarm_stage_decide("t1", sw)
         followup.assert_called_once()
-        self.assertEqual(promoted, ["s2"])
+        self.assertEqual(promoted, [])
 
     def test_tracked_sealed_data_prevents_checkout_creation(self):
         self.config.write_text('{"sealed_paths":["app.py"]}')
