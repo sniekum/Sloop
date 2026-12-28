@@ -96,6 +96,9 @@ class Backfill(unittest.TestCase):
 
     def test_stale_ineligible_and_missing(self):
         p = self.p
+        p.results.write_text('{"id":"r2","notes":"changed after review"}\n')
+        with self.assertRaisesRegex(ValueError, "changed"):
+            b.prepare(p, self.data)
         for bad in ['{"id":"r2"}', '{"id":"next","corrects_id":"r2"}']:
             p.results.write_text('{"id":"r2"}\n' + bad + '\n')
             self.assertFalse(b._context(p)[0]["findings"])
@@ -117,6 +120,9 @@ class Backfill(unittest.TestCase):
         p = self.p
         with patch.object(b, "sock_path", return_value=p.root), patch("sloop.cli.request",
                 return_value={"status": {"paused": False}}), self.assertRaisesRegex(ValueError, "Pause"):
+            b.apply(p, self.data)
+        with patch.object(b, "load_json", return_value={"branch":"another-run"}), self.assertRaisesRegex(
+                ValueError, "branch"):
             b.apply(p, self.data)
         p.knowledge.symlink_to(p.claims)
         with self.assertRaisesRegex(ValueError, "linked"):

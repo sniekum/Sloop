@@ -51,7 +51,13 @@ def _context(p):
     ledger = {k: dict(statement=v["statement"], status=v["status"], aliases=v.get("aliases", []),
                       evidence=(v.get("transitions") or [{}])[-1].get("evidence_ids", []))
               for k, v in existing.items()}
-    context = dict(notebook=notebook, ledger=ledger,
+    # Pin the actual source contents locally. In-place edits can leave IDs and titles unchanged.
+    source_ids = {r for f in sources.values() for r in f["results"]}
+    source_ids.update(r for h in ledger.values() for r in h["evidence"])
+    claim_ids = {c for k in sources for c in findings[k].get("claims", [])}
+    fingerprint = _digest([load_json(p.state, {}).get("run_id"), existing, topics,
+                           {k: claims[k] for k in claim_ids}, {k: index[0].get(k) for k in source_ids}])
+    context = dict(notebook=notebook, ledger=ledger, fingerprint=fingerprint,
                    topics={k: x["topic"] for k, x in topics.items()}, findings=sources)
     return context, existing, topics, claims, findings, index
 
@@ -85,9 +91,10 @@ def draft(p, model):
     # Brief labels help separate the comparator from the candidate in multi-arm studies.
     items = {k: dict(v, results={r: str(index[0][r].get("notes") or "")[:60] for r in v["results"]})
              for k, v in context["findings"].items()}
-    prompt = _TASK + json.dumps(dict(context, findings=items), ensure_ascii=False, separators=(",", ":"))
+    public = {k: context[k] for k in ("notebook", "ledger", "topics", "findings")}
+    prompt = _TASK + json.dumps(dict(public, findings=items), ensure_ascii=False, separators=(",", ":"))
     if len(prompt.encode()) > 112000:
-        prompt = _TASK + json.dumps(context, ensure_ascii=False, separators=(",", ":"))
+        prompt = _TASK + json.dumps(public, ensure_ascii=False, separators=(",", ":"))
     if len(prompt.encode()) > 112000:
         raise ValueError("Record exceeds the single review limit. Use the checkpoint planner instead.")
     answer, error = learning.HistoryPass(p.repo, chosen, None)._call(prompt)
@@ -196,11 +203,14 @@ def _quiet(p):
         live = request(sock, "status", [])["status"]
         if (not live["paused"] or live["checkpoint"] or live["starting"] or live["stopping"]
                 or live["planner"][0] != "idle" or any(
-                    t.get("swarm") or any(a[0] != "idle" for a in t["agents"].values())
+                    not t["parked"] or t.get("swarm") or any(a[0] != "idle" for a in t["agents"].values())
                     for t in live["teams"])):
             raise ValueError("Pause the controller and allow current turns to finish first")
-    if load_json(p.state, {}).get("checkpoint"):
+    state = load_json(p.state, {})
+    if state.get("checkpoint"):
         raise ValueError("Finish the pending checkpoint first")
+    if state.get("branch") and git(p.repo, "branch", "--show-current") != state["branch"]:
+        raise ValueError("Switch back to the Sloop run branch before applying the review")
     if git(p.repo, "status", "--porcelain", "--", str(p.record)):
         raise ValueError("Research record has uncommitted changes")
 
