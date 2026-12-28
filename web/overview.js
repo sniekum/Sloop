@@ -871,7 +871,7 @@ function updateQuestion(el, q) {
     if (parsed.crux) parts.push(`<div class="opt-crux"><div class="opt-lbl">The crux</div><div class="prose">${md(parsed.crux)}</div></div>`);
     if (parsed.options_intro) parts.push(`<div class="prose opt-pre">${md(parsed.options_intro)}</div>`);
     const cards = opts.map(o => {
-      const val = `${o.label}: ${o.title}`;
+      const val = o.original || `${o.label}: ${o.title}`;
       return `<div class="opt-card${o.recommended ? " rec" : ""}" data-optval="${esc(val)}" role="button" tabindex="0">
         <div class="oc-h"><strong>${esc(o.label)}</strong> · <span class="oc-t">${mdInline(o.title)}</span>${o.recommended ? `<span class="spill good">Recommended</span>` : ""}</div>
         ${o.detail ? `<div class="oc-d prose">${md(o.detail)}</div>` : ""}

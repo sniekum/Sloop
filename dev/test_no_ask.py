@@ -130,7 +130,8 @@ class NoAskTests(unittest.TestCase):
         with patch("sloop.loop.rewrite_request_plain", side_effect=switch_mid_rewrite), \
              patch.object(self.loop, "followup", side_effect=lambda *_: self.out.write_text("PLAN: CONTINUE")):
             self.loop.resolve_human(self.agent, self.card, self.out, "PLAN", "NEEDS_HUMAN", "why", "")
-        self.assertEqual(self.loop.st["q_seq"], 0)
+        self.assertEqual(self.loop.st["q_seq"], 1)
+        self.assertFalse(self.loop.st["pending"])
 
 
 if __name__ == "__main__":

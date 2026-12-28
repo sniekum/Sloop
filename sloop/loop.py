@@ -1298,19 +1298,36 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 self.save()
 
     # ── the human: questions ──
+    def rewrite_pending(self, entry, kind, text, agent=None, out=None):
+        """Publish the original first. A late rewrite cannot replace a newer request."""
+        def current():
+            with self.lock:
+                return (not self.stop_req.is_set() and not self.exiting.is_set() and not self.p.no_ask
+                        and not entry.get("answered") and entry.get("status", "pending") == "pending"
+                        and any(x is entry for x in self.st.get("pending" if agent else "proposals", [])))
+
+        def rewrite():
+            try:
+                result = rewrite_request_plain(self.repo, text, kind=kind,
+                                               about=self.request_about(agent, out) if agent else "",
+                                               is_stopped=lambda: not current())
+                with self.lock:
+                    if result.get("rewritten") and current():
+                        entry["plain_question" if agent else "plain_why"] = result["text"][:8000 if agent else 3000]
+                        self.save()
+            except Exception:
+                cfg.log.exception("Could not simplify request %s", entry["id"])
+
+        threading.Thread(target=rewrite, daemon=True).start()
+
     def wait_for_human(self, a: Agent, reason: str, out: Path, key):
         """Return an actual reply, None for a terminal resolution, or NO_ASK for agent judgment."""
         if self.p.no_ask:
             return NO_ASK
         report = read_text(out).strip()
         question = (strip_markers(section(report, "Question for the human")) or reason)[:8000]
-        rw = rewrite_request_plain(
-            self.repo, question, kind="question", about=self.request_about(a, out),
-            is_stopped=lambda: self.stop_req.is_set() or self.exiting.is_set() or self.p.no_ask,
-        )
-        plain_q = rw["text"][:8000] if rw.get("rewritten") else ""
         with self.lock:
-            if self.p.no_ask:  # switched on while the plain-language rewrite was running
+            if self.p.no_ask:
                 return NO_ASK
             self.st["q_seq"] += 1
             qid = f"q{self.st['q_seq']}"
@@ -1319,8 +1336,6 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             if a.team and key in ("STATUS", "VERDICT") and re.search(
                     rf"(?m)^QUESTION_SCOPE: TEAM[ \t]*\n{key}: NEEDS_HUMAN(?::[^\n]*)?\Z", report):
                 entry["scope"] = "team"
-            if plain_q:
-                entry["plain_question"] = plain_q
             self.st["pending"].append(entry)
             self.replies[qid] = queue.Queue()
             self.save()
@@ -1333,6 +1348,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                    f"to '{a.name}' directly.")
         self.say_convo(a.label, f"Question {qid}:\n\n{question}", kind="question", qid=qid)
         a.set("waiting for you")
+        self.rewrite_pending(entry, "question", question, a, out)
         try:
             while True:
                 try:

@@ -11,7 +11,6 @@ from pathlib import Path
 from . import config as cfg, knowledge
 from .gitops import commit_paths, git, git_ok, is_git
 from .history import corrected_steps, review_excerpts
-from .plain import rewrite_request_plain
 from .record import (
     RESEARCH_MODES,
     _tampered_registrations,
@@ -617,11 +616,6 @@ class RecordMixin:
                 return
         why = strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "Milestone proposal"))
         why_txt = why[:3000] or "(no reasons given)"
-        rw = rewrite_request_plain(
-            self.repo, why_txt, kind="proposal",
-            is_stopped=lambda: self.stop_req.is_set() or self.exiting.is_set(),
-        ) if why.strip() else {}
-        plain_why = rw["text"][:3000] if rw.get("rewritten") else ""
         with self.lock:
             if self.p.no_ask:
                 return
@@ -630,14 +624,15 @@ class RecordMixin:
             prop = {"id": pid, "checkpoint": k, "status": "pending",
                     "t": time.time(), "why": why_txt,
                     "text": read_text(f), "base": read_text(self.p.milestones)}
-            if plain_why:
-                prop["plain_why"] = plain_why
             self.st.setdefault("proposals", []).append(prop)
             self.save()
         self.feed_add({"kind": "proposal", "id": pid, "checkpoint": k, "why": why[:3000]})
         first = (why.splitlines() or [""])[0].strip(" -#")
         self.alert(f"The planner proposes a change to the milestones ({pid})" + (f": {first[:160]}" if first else "")
                    + f". Approve it with /approve {pid}, or reject it with /reject {pid} <why>.")
+
+        if why.strip():
+            self.rewrite_pending(prop, "proposal", why_txt)
 
     def decide_proposal(self, pid: str, approve: bool, why: str = "") -> str:
         with self.lock:

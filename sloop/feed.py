@@ -639,6 +639,12 @@ def question_for_display(original: str, rewritten: str) -> tuple:
     if rewritten:
         plain = parse_question_options(rewritten)
         if choices(raw) == choices(plain):
+            for src, dst in zip(raw["options"], plain["options"]):
+                dst["original"] = f"{src['label']}: {src['title']}"
+                dst["detail"] = src["detail"]
+            for key in ("team_stance", "recommendation", "extra"):
+                if raw.get(key):
+                    plain[key] = raw[key]
             return rewritten, plain
     return None, raw
 
