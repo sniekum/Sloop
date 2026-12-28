@@ -77,6 +77,18 @@ class Backfill(unittest.TestCase):
             b.apply(p, self.data)
         self.assertEqual(len(jsonl_dicts(p.hypotheses)), 2)
 
+    def test_once_at_full_checkpoint(self):
+        loop, p = self.fx.loop, self.p
+        loop.st["checkpoint"] = {"id": 1, "reason": "scheduled", "plan_value": "CONTINUE"}
+        message = "One-time review of earlier work"
+        self.assertIn(message, loop.planner_card(1, False))
+        self.assertNotIn("history_reconciled", loop.st)
+        p.cp(1).mkdir(exist_ok=True, parents=True)
+        loop.cp_apply(1)
+        self.assertTrue(loop.st["history_reconciled"])
+        loop.st["checkpoint"] = {"id": 2, "reason": "scheduled"}
+        self.assertNotIn(message, loop.planner_card(2, False))
+
     def test_stale_ineligible_and_missing(self):
         p = self.p
         for bad in ['{"id":"r2"}', '{"id":"next","corrects_id":"r2"}']:

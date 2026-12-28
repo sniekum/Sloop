@@ -907,6 +907,13 @@ class CardsMixin:
         L += self.orders_block()
         L += _hypotheses_context_lines(self)
         unmatched = working_hypotheses(self.p)[1] if rec else []
+        if rec and not self.st.get("history_reconciled") and not self.st.get("code_cleanup"):
+            cp["history_reconciliation"] = True
+            if (unmatched or not self.p.knowledge.exists()) and self.p.findings.exists():
+                L.append("One-time review of earlier work. Compare the current notebook with established findings "
+                         "and supported claims. Reuse existing hypothesis IDs for equivalent explanations. Keep "
+                         "only still-live ideas in the working set and synthesize useful cross-study findings as "
+                         "Topics. Cite original sources. Do not invent old predictions, dates or new experiments.")
         if unmatched:
             L.append("Reconcile tentative notebook IDs against the ledger without inventing history: "
                      + ", ".join(unmatched[:3]))

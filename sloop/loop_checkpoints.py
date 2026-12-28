@@ -652,6 +652,8 @@ class CheckpointsMixin:
                 self.st["skill_version"] = memory["version"]
             if memory.get("skipped"):
                 cp_entry["skill_skipped"] = memory["skipped"]
+            if cp.get("history_reconciliation"):
+                self.st["history_reconciled"] = True
             # Reoffer historical drafts if every proposed change failed validation.
             if (cp.get("history_offered") and not memory.get("error")
                     and (not memory.get("skipped") or memory.get("published"))):

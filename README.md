@@ -276,7 +276,7 @@ The planner records changes in understanding in the hypothesis ledger. **Memory*
 
 #### Bringing earlier work into Hypotheses and Topics
 
-Existing projects keep their run and project record. You can preview what is eligible for a one-time historical review from the Sloop directory.
+Existing projects keep their run and project record. At the first ordinary checkpoint after upgrading, the planner checks for unresolved notebook ideas or missing Topics when earlier findings exist. This uses the regular planning turn. A deeper retrospective review is optional. You can preview what is eligible for a one-time historical review from the Sloop directory.
 
 ```sh
 python3 herdr_loop.py backfill --repo /path/to/project
