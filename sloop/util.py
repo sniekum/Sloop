@@ -193,6 +193,38 @@ def heading_body(body: str, heading: str) -> str:
     return "\n".join(out).strip()
 
 
+def pin_assignment(p, run, tid, team):
+    """An assignment is evidence of context at dispatch, never of formal registration."""
+    label = team.get("step_directive")
+    path = p.directives / f"{label}-{tid}.md"
+    if not label or path.is_symlink() or path.parent.is_symlink():
+        return None
+    text = read_text(path)
+    test = heading_body(text, "Hypotheses & test")
+    block = test or heading_body(text, "Objective")
+    if not block:
+        return None
+    units = [x.strip() for x in re.split(r"\n+|(?<=[.!?])\s+", block) if x.strip()]
+    rivals = [x for x in units if re.search(r"\bH\d+\b", x, re.I)]
+    excerpt = " ".join(clip_words(x, 160) for x in rivals[:3]) if len(block) > 500 and rivals else block
+    return dict(run=run, team=tid, step=team["step"], directive=label, mode=team["step_mode"],
+                file=path.name, sha256=hashlib.sha256(text.encode()).hexdigest(),
+                kind="expected" if test and len({n for n in re.findall(r"\bH\d+\b", test)}) >= 2
+                and len(rivals) <= 3 else "context", excerpt=clip_words(excerpt, 500)[:500])
+
+
+def assignment_source(repo, filename, digest):
+    if not re.fullmatch(r"[\w.-]+-t\d+\.md", filename):
+        return {}
+    path = Paths(repo).directives / filename
+    if path.is_symlink() or path.parent.is_symlink():
+        return {}
+    text = read_text(path)
+    if not text or hashlib.sha256(text.encode()).hexdigest() != digest:
+        return {}
+    return {"text": text}
+
+
 def directive_plain(loop_dir: Path, directive, team) -> dict:
     """The planner's words for the human about a team's directive (its `### In plain words` section): a title and
     a summary, or {} if it has none."""

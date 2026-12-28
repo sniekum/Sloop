@@ -142,3 +142,16 @@ class Evolution(unittest.TestCase):
         self.assertEqual(record.ResultLinks(p, rows,  as_of=4).preview(ev, 2), ["r1", "r2"])
         self.assertEqual(record.experiments_view(p.repo)[-6]["hypothesis_ids"], ["H1", "H2"])
         self.assertIn("r7", next(skills._facts(p, skills.evidence(p)))["results"])
+
+    def test_dispatch_excerpt_and_source_identity(self):
+        from sloop.util import pin_assignment, assignment_source
+        t = dict(step=1, step_directive="D001", step_mode="exploration")
+        f = self.p.directives / "D001-t1.md"
+        f.write_text("### Hypotheses & test\n" + "preface " * 350 + "\nH1 expects A. H2 expects B.")
+        a = pin_assignment(self.p, "run", "t1", t)
+        self.assertLessEqual(len(a["excerpt"]), 500)
+        self.assertIn("H2 expects B", a["excerpt"])
+        self.assertTrue(assignment_source(self.p.repo, a["file"], a["sha256"]))
+        f.write_text("### Objective\nExplore H3")
+        self.assertFalse(assignment_source(self.p.repo, a["file"], a["sha256"]))
+        self.assertEqual(pin_assignment(self.p, "run", "t1", t)["kind"], "context")

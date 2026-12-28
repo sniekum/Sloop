@@ -108,7 +108,11 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
     rows = [e for e in rows if keep(e)]
     limit = max(1, min(int(limit or 60), 500))
     ms = parse_milestones(read_text(Path(repo) / cfg.RECORD_DIR / "MILESTONES.md"))
-    return {"entries": rows[::-1][:limit], "more": len(rows) > limit, "teams": teams,
+    coverage = {"expected": 0, "context": 0, "unknown": 0}
+    for event in rows:
+        if event.get("kind") == "step":
+            coverage[(event.get("assignment") or {}).get("kind") or "unknown"] += 1
+    return {"revision": key, "assignment_coverage": coverage, "entries": rows[::-1][:limit], "more": len(rows) > limit, "teams": teams,
             "milestones": {m["id"]: m["title"] for m in ms}, "total": len(hit[1])}
 
 

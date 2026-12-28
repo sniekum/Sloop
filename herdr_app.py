@@ -1458,6 +1458,10 @@ def make_handler(conf: dict):
                         return self._send(404, b"not found", "text/plain")
                     except PermissionError as e:
                         return self._json({"ok": False, "msg": str(e)}, 403)
+                if u.path == "/api/assignment":
+                    from sloop.util import assignment_source
+                    return self._json(assignment_source(known_project(q.get("repo", "")), q.get("file", ""),
+                                                        q.get("sha256", "")))
                 if u.path == "/api/feed":  # the Research Feed (from files)
                     return self._json(H.feed_view(known_project(q.get("repo", "")), q.get("team", ""),
                                                   q.get("kind", ""), q.get("milestone", ""),

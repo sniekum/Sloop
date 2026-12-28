@@ -793,7 +793,7 @@ class CheckpointsMixin:
                                               if c["id"] == k), "")
             for t in self.st["teams"].values():
                 t.pop("skill_selection", None)
-                for key in ("step_mode", "step_directive", "launch_step", "replan_after_wait"):
+                for key in ("step_mode", "step_directive", "launch_step", "assignment", "replan_after_wait"):
                     t.pop(key, None)
                 self.st["swarm_auth"] = None
                 t.update(pending_swarm=None, swarm=None, phase="coder", mode="exploration", wait=None, wait_result=None, wait_review_wake=None,

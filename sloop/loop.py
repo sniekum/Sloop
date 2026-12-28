@@ -96,7 +96,7 @@ from .util import (
     Agent,
     Paths,
     clip_words,
-    directive_plain,
+    directive_plain, pin_assignment,
     first_line_of,
     format_note_block,
     heading_body,
@@ -1615,6 +1615,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 t["launch_step"] = (origin or {}).get("step")
                 t["origin_registrations"] = dict((origin or {}).get("registrations") or {})
                 t["step"] = self.st["next_step"]
+                t["assignment"] = (origin.get("assignment") if origin else
+                                   pin_assignment(self.p, self.st["run_id"], tid, t))
                 self.st["next_step"] += 1
                 t["phase_started"] = time.time()
                 t["phase_head"] = git_head(self.team_dir(tid))
@@ -1705,7 +1707,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     self.ev(f"{tid} step {n}: cleared unfinished background job monitor "
                             f"({prev_wait['kind']} {prev_wait['target']}) after review wake; reviewers asked to verify termination")
         if w and w.get("step") == n:
-            w.update(mode=t.get("step_mode", "unknown"), directive=t.get("step_directive", t.get("directive")))
+            w.update(assignment=t.get("assignment"), mode=t.get("step_mode", "unknown"), directive=t.get("step_directive", t.get("directive")))
         if t.get("step_mode") == "confirmation":
             captured = self._capture_registrations(tid, read_text(out), read_text(self.loop_dir(tid) / "DIRECTIVE.md"))
             if captured:

@@ -31,7 +31,7 @@ async function loadFeed(force = false) {
     if (fdSeen === null) { const s = store.get("feedSeen:" + SEL, null); fdSeen = s === null ? newest : s; }
     if (VIEW === "overview" && !document.hidden && newest) store.set("feedSeen:" + SEL, Math.max(newest, store.get("feedSeen:" + SEL, 0)));
     const pending = (ST && ST.running && ST.state.pending || []).map(x => x.id).join();
-    const sig = JSON.stringify([r.total, r.entries.length, r.entries[0] && r.entries[0].n, fdSeen, q, pending, ST && ST.running && ST.state.run]);
+    const sig = JSON.stringify([r.revision, r.total, r.entries.length, r.entries[0] && r.entries[0].n, fdSeen, q, pending, ST && ST.running && ST.state.run]);
     if (!force && sig === fdSig) return;
     fdSig = sig; FD = r; renderFeed();
   } catch (e) { } finally { fdLoading = false; if (fdAgain) { fdAgain = false; loadFeed(true); } }
@@ -89,6 +89,19 @@ function recordLineText(line) {
   if (k === "CAPABILITY_APPROACH") return `Capability ${p[0]} approach: ${p.slice(1).join(": ")}`;
   return `Set ${p[0]} to ${p[1] || ""}${p.length > 2 ? ": " + p.slice(2).join(": ") : ""}`;
 }
+function assignmentHtml(a) {
+  if (!a) return "";
+  return det("assignment-" + a.sha256 + a.step, a.kind === "expected" ? "Expected before this step" : "Assignment context",
+    `<p>${esc(a.excerpt)}</p><button class="quiet" data-assignment="${esc(a.file)}" data-sha="${esc(a.sha256)}">Original assignment · step ${esc(a.step)}</button>`);
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-assignment]");
+  if (!b) return;
+  const repo = SEL;
+  const source = await get("/api/assignment?" + new URLSearchParams({repo, file: b.dataset.assignment, sha256: b.dataset.sha})).catch(() => null);
+  if (SEL === repo) tell("Original assignment", source?.text ? md(source.text) : "<p>The saved directive changed or is missing. Only the original excerpt remains available.</p>");
+});
+
 function poeMiniHtml(poe) {
   if (!poe || !poe.length) return "";
   return `<div class="poe-strip">${poe.map(p => `<div class="poe-card">
@@ -119,7 +132,8 @@ function entryHtml(e) {
         ${longProse(key, e.summary)}
         ${Object.entries(e.objections || {}).filter(([, items]) => items.length).map(([role, items]) =>
             det(key + role, (nice[role] || role) + " review", '<ul class="flist">' + items.map(s => '<li>' + esc(s) + '</li>').join("") + '</ul>')).join("")}
-        ${poeMiniHtml(e.poe)}
+        ${assignmentHtml(e.assignment)}
+        ${e.poe?.length ? '<span class="hint">Reported with the result</span>' : ""}${poeMiniHtml(e.poe)}
         ${bits.length ? det(key + "d", bits.join(" · "), `
           ${com.length ? `<ul class="flist">${com.map(c => { const sha = c.slice(0, 7); return `<li><button class="link" data-preview-commit="${esc(sha)}"><code>${esc(sha)}</code></button> ${esc(c.slice(8))}</li>`; }).join("")}</ul>` : ""}
           ${res.length ? `<ul class="flist">${res.map(r => { const id = typeof r === "string" ? r : r.id; return `<li>Experiment <button class="link" data-xexp="${esc(id)}"><code>${esc(id)}</code></button>${r && r.hypothesis ? ` <span class="hint">hypothesis:</span> ${esc(r.hypothesis)}` : ""}${r && r.metrics ? ` <span class="hint">measured:</span> <code>${esc(typeof r.metrics === "string" ? r.metrics : JSON.stringify(r.metrics))}</code>` : ""}</li>`; }).join("")}</ul>` : ""}

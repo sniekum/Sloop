@@ -799,6 +799,7 @@ class RecordMixin:
                 "objections": objections, "corrected": fixed, "coder_seconds": t.get("coder_seconds"),
                 "milestone": t.get("milestone"), "directive": t.get("step_directive", t.get("directive")),
                 "mode": t.get("step_mode", t.get("mode", "exploration")),
+                "assignment": t.get("assignment"),
                 **({"launch_step": t["launch_step"]} if t.get("launch_step") else {}),
                 "status": t.get("coder_status"), "verdicts": verdicts,
                 "single_reviewed": single_rev,

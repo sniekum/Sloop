@@ -280,6 +280,8 @@ class ResearchModeTests(unittest.TestCase):
         with patch.object(loop, "marker_turn", side_effect=launch_coder):
             loop.phase_coder("t1")
         self.assertIn("protocol/reg-1.json", self.team["wait"]["registrations"])
+        self.team["wait"]["assignment"] = {"excerpt": "H1 vs H2"}
+        loop.save()
         # Simulate review completion + restart + wait completion
         self.team.update(step=None, phase="wait")
         loop.save()
@@ -297,6 +299,7 @@ class ResearchModeTests(unittest.TestCase):
         with patch.object(restored, "marker_turn", side_effect=finish_coder), \
              patch.object(restored, "check_disk_guard", return_value=False):
             restored.phase_coder("t1")
+        self.assertEqual(restored.team("t1")["assignment"]["excerpt"], "H1 vs H2")
         good_row = [r for r in jsonl_dicts(p.results) if r["id"] == "c-good"][0]
         self.assertEqual(good_row["registration_verified"], "prospective_launch")
         # Independent second seed in the same directive earns prospective_prior_step + replicated.
