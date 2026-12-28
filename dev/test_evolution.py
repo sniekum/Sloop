@@ -53,6 +53,22 @@ class Evolution(unittest.TestCase):
             self.fx.apply(1, [])
         loop.storage_hygiene.assert_called_once()
 
+    def test_reassignment_preserves_interrupted_candidates(self):
+        loop = self.loop
+        t = loop.team("t1")
+        t.update(directive="D001", phase="swarm", swarm=dict(id="sw001", stage="decide", directive="D001",
+                 explorers={"s2": {"branch": "keep", "status": "ready"}}))
+        folder = loop.swarm_dir("sw001")
+        folder.mkdir(parents=True)
+        with patch.object(loop, "_cleanup_round_worktrees") as cleanup:
+            self.fx.apply(1, [])
+        cleanup.assert_not_called()
+        self.assertEqual(json.loads((folder / "interrupted.json").read_text())["explorers"]["s2"]["branch"], "keep")
+        self.assertEqual((t["directive"], t["phase"], t["swarm"]), ("D002", "coder", None))
+        t["pending_swarm"] = {"scope": {"directive": "D002"}}
+        self.fx.apply(2, [])
+        self.assertIsNone(t["pending_swarm"])
+
     def test_invalid_decision_retains_candidates(self):
         loop = self.loop
         sw = dict(id="sw001", round=1, max_rounds=1, explorers={"s3": {"status": "ready"}})

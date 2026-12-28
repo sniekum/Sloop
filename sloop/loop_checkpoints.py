@@ -546,6 +546,20 @@ class CheckpointsMixin:
         digest = strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")).strip()
         old_milestones = {self.team(tid).get("milestone") for tid in self.active_teams()}
         label = f"D{k + 1:03d}"
+        # Retiring a directive invalidates its launch permission, never its candidate worktrees.
+        retired_swarms = []
+        with self.lock:
+            for tid, t in self.st["teams"].items():
+                if tid in assigned and (assigned[tid][2] is None or t.get("directive") == label):
+                    continue
+                t["pending_swarm"] = None
+                sw = t.get("swarm")
+                if sw:
+                    dest = self.swarm_dir(sw["id"]) / "interrupted.json"
+                    save_json(dest, sw)
+                    retired_swarms.append((tid, sw))
+                    t.update(swarm=None, phase="coder")
+                    self.ev(f"{tid}: assignment changed. Kept swarm candidates and state at {dest}")
         summary = {tid: (w[0], first_line_of(w[2] or "", "Objective")) for tid, w in assigned.items()}
         for tid, (slug, name, body) in sorted(assigned.items()):
             if tid not in self.st["teams"] or f"{tid}.coder" not in self.st["agents"]:
@@ -622,17 +636,11 @@ class CheckpointsMixin:
                         if rot or _reviewer_reset_due(rast, boundary=assignment_boundary):
                             rast["fresh"] = True
                             rast["compact"] = False
-        retired_swarms = []
         with self.lock:
             self.st["swarm_auth"] = None
             for tid, t in self.st["teams"].items():
                 if tid not in assigned and t.get("active"):
                     t["active"] = False
-                    t["pending_swarm"] = None
-                    if t.get("swarm"):
-                        retired_swarms.append((tid, t["swarm"]))
-                        t["swarm"] = None
-                        t["phase"] = "coder"
                     self.ev(f"team {tid} (workstream {t.get('workstream')}) finished")
             cp_entry = {"id": k, "reason": cp["reason"], "plan": v, "tag": tag, "at": time.time(),
                         "teams": {tid: w[0] for tid, w in assigned.items()}}
@@ -709,7 +717,6 @@ class CheckpointsMixin:
             self.save()
         for rtid, rsw in retired_swarms:
             self._close_swarm_agents(rtid, rsw)
-            self._cleanup_round_worktrees(rsw)
         self.feed_add({"kind": "checkpoint", "id": k, "reason": cp["reason"], "plan": v, "tag": tag,
                        "teams": {tid: {"workstream": w[0], "milestone": self.team(tid).get("milestone"),
                                        "mode": self.team(tid).get("mode", "exploration"),
