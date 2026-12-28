@@ -494,7 +494,7 @@ function renderDash(s) {
     synthesize: "Synthesizing top 2",
     synth_review: "Reviewing synthesis",
   };
-  $("#teams").innerHTML = s.teams.map(t => {
+  $("#teams").innerHTML = externalJobNotes(s.detached_jobs) + s.teams.map(t => {
     const sw = t.swarm;
     const agents = Object.entries(t.agents).filter(([r]) => !(sw && r === "coder")).map(([r, [act, min]]) => {
       const activity = agentActivity(act, t.id);
@@ -582,6 +582,10 @@ function cpWhen(t) {
   const d = new Date(t * 1000), now = new Date();
   if (d.toDateString() === now.toDateString()) return clock(t);
   return d.toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
+}
+function externalJobNotes(jobs) {
+  return (jobs || []).map(j => `<div class="note">External job from ${esc(j.team)} · ${esc(j.wait?.directive || j.directive)}.
+    Sloop stopped monitoring it. It may still be running. Check <code>${esc(j.wait?.target)}</code>.</div>`).join("");
 }
 function renderHypothesesSummary(s) {
   const sec = $("#hyp-sec"); if (!sec) return;
@@ -1352,7 +1356,8 @@ function renderStart(u) {
   if (resumable) {
     const teams = r.teams.map(t => `${teamName(t.id)} (${esc(t.workstream || "no workstream yet")})`).join(", ");
     const sw = r.branch && u.branch && r.branch !== u.branch && r.branch !== "HEAD";
-    html += `<section><h2>Resume this run</h2><ul class="facts">
+    html += `<section><h2>Resume this run</h2>${externalJobNotes(r.detached_jobs)}
+      ${(r.jobs || []).map(j => `<p>External job on ${esc(j.team)} may still be running. Resume to check <code>${esc(j.wait.target)}</code>.</p>`).join("")}<ul class="facts">
       <li>Started ${esc(r.id.replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/, "$1-$2-$3 at $4:$5"))}; plan ${esc(r.plan)} after ${r.checkpoints} checkpoint${r.checkpoints === 1 ? "" : "s"}.</li>
       <li>Teams: ${teams || "none yet (the planner sets them up at the first checkpoint)"}.</li>
       ${r.code_cleanup?.mode === "refactor" ? `<li>${esc(refactorProgress(r.code_cleanup))}. Resume to continue from saved work.</li>` :

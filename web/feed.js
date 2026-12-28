@@ -230,7 +230,7 @@ function entryHtml(e) {
       </article>`;
     }
     case "rollback":
-      return `<article class="fe cp${isNew}"><div class="fhead"><span class="cpmark">Rolled back to ${esc(cpName(e.to))}</span><span class="hint">the work after it is kept under git tags</span>${time}</div></article>`;
+      return `<article class="fe cp${isNew}"><div class="fhead"><span class="cpmark">Rolled back to ${esc(cpName(e.to))}</span><span class="hint">the work after it is kept under git tags</span>${e.recovery ? `<span>${esc(e.displaced)} decisions saved in <code>${esc(e.recovery)}</code>. ${esc(e.jobs)} external jobs may still be running.</span>` : ""}${time}</div></article>`;
   }
   return "";
 }

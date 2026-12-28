@@ -233,3 +233,26 @@ class Evolution(unittest.TestCase):
         l.feed_add(dict(kind="checkpoint", id=1, outcomes=receipts))
         self.assertIn("cannot mark", receipts[1]["reason"])
         self.assertEqual([x["outcome"] for x in feed_view(p.repo)["entries"][1]["receipts"]], ["applied", "skipped"])
+
+    def test_rollback_preflight_and_detached_jobs(self):
+        from sloop.prompts import NoAskBlocked
+        from sloop.gitops import git_head
+        loop = self.loop
+        self.fx.apply(1, [])
+        t = loop.team("t1")
+        t.update(wait=dict(kind="file", target="out.json", mode="exploration", step=4))
+        loop.hold_record("", [dict(do="decision", eid="q1", by="human", why="verify separately")])
+        dirty = self.p.repo / "untracked.txt"
+        dirty.write_text("keep")
+        old = git_head(self.p.repo)
+        with self.assertRaisesRegex(NoAskBlocked, "uncommitted"):
+            loop.do_rollback({"rollback_to": 1})
+        self.assertEqual(git_head(self.p.repo), old)
+        self.assertIn("out.json", str(t["wait"]))
+        dirty.unlink()
+        with patch.object(loop, "alert"):
+            loop.do_rollback({"rollback_to": 1})
+        self.assertIsNone(t["wait"])
+        self.assertEqual(loop.st["detached_jobs"][0]["wait"]["target"], "out.json")
+        self.assertFalse(loop.pending_record())
+        self.assertIn("verify separately", (self.p.cp(1) / "displaced.json").read_text())

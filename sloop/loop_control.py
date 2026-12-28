@@ -557,6 +557,7 @@ class ControlMixin:
                 "last_checkpoint": f"c{last['id']:02d}" if last else None,
                 "checkpoint": {"id": cp["id"], "reason": cp["reason"], "stage": cp.get("stage")} if cp else None,
                 "every": self.N, "planner": (pl.activity, int((time.time() - pl.since) / 60)), "teams": teams,
+                "detached_jobs": st.get("detached_jobs", []),
                 "swarm_auth": dict(st["swarm_auth"]) if isinstance(st.get("swarm_auth"), dict) else None,
                 "pending": [{k: q[k] for k in ("id", "agent", "reason", "question")} for q in st["pending"]],
                 "review_errors": list(st.get("review_errors", [])),
@@ -888,14 +889,24 @@ class ControlMixin:
                     raise ValueError("no team has a background job running")
                 self.wakes.setdefault(tid, threading.Event()).set()
                 yield ok(f"Ending {tid}'s wait; its coder gets its next task.")
-            elif cmd == "rollback":
+            elif cmd in ("rollback", "rollback-preview"):
                 k = int(args[0].lower().lstrip("c"))
                 if not any(c["id"] == k and c.get("tag") for c in self.st["checkpoints"]):
                     raise ValueError(f"no tagged checkpoint c{k:02d}")
                 cp = self.st.get("checkpoint")
                 if cp and cp.get("stage") not in ("merge", "rollback"):
                     raise ValueError("a checkpoint is in progress; try again when it's done")
-                self.request_checkpoint(f"the human rolled back to checkpoint c{k:02d}", stage="rollback",
+                sha, _, jobs, decisions = self.rollback_preview(k)
+                if cmd == "rollback-preview":
+                    affected = [str(d.get("line") or d.get("answer") or d.get("why") or d.get("kind"))[:180]
+                                for d in decisions[:6]]
+                    tasks = [f"{job['team']} · {job['directive']} · {job['wait'].get('target')}" for job in jobs]
+                    yield ok("\n".join([f"Restore {sha[:10]}. {len(decisions)} later decisions or pending edits "
+                                        "will be saved for manual recovery.", *affected,
+                                        f"{len(jobs)} external jobs may keep running. Sloop will detach their watches.",
+                                        *tasks]))
+                    return
+                self.request_checkpoint(f"the human requested rollback to checkpoint c{k:02d}", stage="rollback",
                                         rollback_to=k)
                 yield ok(f"Rolling back to c{k:02d} once the teams finish their current steps, then re-planning.")
             elif cmd == "cancel-swarm":

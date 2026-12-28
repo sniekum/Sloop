@@ -511,7 +511,8 @@ def setup_info(repo: Path) -> dict:
         d["run"] = {"id": st.get("run_id"), "phase": st.get("phase"), "version": st.get("version", 2),
                     "plan": f"P{int(st.get('plan_no') or 0):03d}", "checkpoints": len(st.get("checkpoints", [])),
                     "paused": bool(st.get("paused")), "branch": st.get("branch"), "code_cleanup": st.get("code_cleanup"),
-                    "every": st.get("checkpoint_every"),
+                    "every": st.get("checkpoint_every"), "detached_jobs": st.get("detached_jobs", []),
+                    "jobs": [dict(team=tid, wait=t["wait"]) for tid, t in st.get("teams", {}).items() if t.get("wait")],
                     "teams": [{"id": t, "workstream": v.get("workstream")}
                               for t, v in sorted(st.get("teams", {}).items()) if v.get("active")],
                     "convo": [{"t": time.strftime("%b %d %H:%M", time.localtime(c["t"])), "who": c["who"],

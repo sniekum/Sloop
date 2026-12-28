@@ -31,7 +31,7 @@ from .storage import (
     storage_scan,
 )
 from .swarm import parse_swarm_spec, queue_authorized_swarm
-from .util import Agent, load_json, first_line_of, mtime, new_health, parse_plan, read_marker, read_text, rel, save_json, section, strip_markers
+from .util import Agent, jsonl_dicts, load_json, first_line_of, mtime, new_health, parse_plan, read_marker, read_text, rel, save_json, section, strip_markers
 
 
 def _reviewer_reset_due(ast: dict, boundary: bool) -> bool:
@@ -757,32 +757,69 @@ class CheckpointsMixin:
                 self.st["code_base"] = b
         return b
 
-    def do_rollback(self, cp: dict) -> None:
-        k = cp.get("rollback_to")
-        tag = next((c.get("tag") for c in self.st["checkpoints"] if c["id"] == k), None)
-        if not tag or dirty(self.repo):
-            self.alert("rollback skipped: " + ("that checkpoint has no git tag" if not tag else
-                                               "the main checkout has uncommitted changes"))
-            return
-        stamp = f"hl-{self.st['run_id']}-abandoned-{int(time.time())}"
-        git(self.repo, "tag", "-f", stamp)
-        git(self.repo, "reset", "--hard", tag)
-        sha = git(self.repo, "rev-parse", tag)
-        for tid in sorted(self.st["teams"]):
+    def rollback_preview(self, k, *, parked=False):
+        target = next((c for c in self.st["checkpoints"] if c["id"] == k), {})
+        tag = target.get("tag")
+        if not tag:
+            raise ValueError("No tagged checkpoint to restore.")
+        try:
+            sha = git(self.repo, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
+        except RuntimeError as exc:
+            raise ValueError("The checkpoint tag is missing.") from exc
+        if target.get("commit") and sha != target["commit"]:
+            raise ValueError("Checkpoint tag changed. Check the recorded commit.")
+        work = {"main": self.repo}
+        jobs = []
+        for tid, team in self.st["teams"].items():
             wd = self.team_dir(tid)
-            if not self.is_isolated(tid) or not (wd / ".git").exists():
-                continue
-            try:
-                if is_worktree(wd):
-                    git(self.repo, "tag", "-f", f"{stamp}-{tid}", git_head(wd) or sha)
-                    git(wd, "reset", "--hard", sha)
-                else:
-                    git(self.repo, "fetch", "--quiet", str(wd), f"+HEAD:refs/tags/{stamp}-{tid}")
-                    git(wd, "fetch", "--quiet", "origin")
-                    git(wd, "reset", "--hard", sha)
-            except RuntimeError as e:
-                self.ev(f"couldn't roll back {tid}'s checkout: {e}")
+            if self.is_isolated(tid) and (wd / ".git").exists():
+                work[tid] = wd
+            wait = team.get("wait") or (team.get("wait_review_wake") or {}).get("wait")
+            if wait:
+                jobs.append(dict(team=tid, directive=team.get("directive"), wait=wait))
+            if team.get("swarm"):
+                raise ValueError("Finish the active swarm before rolling back.")
+        for name, wd in work.items():
+            if (parked or self.all_parked()) and git(wd, "status", "--porcelain", "--", ".", f":(exclude){cfg.LOOP}"):
+                raise ValueError(f"{name} has uncommitted changes. Save them before rolling back.")
+        decisions = [d for d in jsonl_dicts(self.p.decisions) if d.get("t", 0) > target.get("at", 0)]
+        decisions.extend(e for e in self.pending_record() if e.get("by") == "human")
+        return sha, work, jobs, decisions
+
+    def do_rollback(self, cp: dict) -> None:
+        k = cp["rollback_to"]
+        try:
+            sha, work, jobs, decisions = self.rollback_preview(k, parked=True)
+        except (ValueError, RuntimeError) as exc:
+            raise NoAskBlocked(f"Rollback did not run. {exc}") from exc
+        stamp = f"hl-{self.st['run_id']}-abandoned-{time.time_ns()}"
+        heads = {key: git(wd, "rev-parse", "HEAD") for key, wd in work.items()}
+        # Save all heads and prefetch the target before moving a single checkout.
+        for key, wd in work.items():
+            name = stamp if key == "main" else f"{stamp}-{key}"
+            if wd == self.repo or is_worktree(wd):
+                git(self.repo, "tag", name, heads[key])
+            else:
+                git(self.repo, "fetch", "--quiet", str(wd), f"HEAD:refs/tags/{name}")
+                git(wd, "fetch", "--quiet", str(self.repo), sha)
+        recovery = self.p.cp(cp.get("id", len(self.st["checkpoints"]))) / "displaced.json"
+        recovery.parent.mkdir(parents=True, exist_ok=True)
+        save_json(recovery, dict(decisions=decisions, jobs=jobs, heads=heads, target=sha, tag=stamp))
+        moved = []
+        try:
+            for key, wd in reversed(list(work.items())):
+                git(wd, "reset", "--keep", sha)
+                moved.append(key)
+        except RuntimeError:
+            for key in reversed(moved):
+                git(work[key], "reset", "--keep", heads[key])
+            raise
         with self.lock:
+            self.st.setdefault("detached_jobs", []).extend(jobs)
+            for prop in self.st.get("proposals", []):
+                if prop.get("status") == "pending":
+                    prop["status"] = "displaced"
+            self.st["swarm_auth"] = None
             for a in self.st["agents"].values():
                 a["fresh"] = True
                 a["compact"] = False
@@ -796,13 +833,15 @@ class CheckpointsMixin:
                 t.pop("skill_selection", None)
                 for key in ("step_mode", "step_directive", "launch_step", "assignment", "replan_after_wait"):
                     t.pop(key, None)
-                self.st["swarm_auth"] = None
-                t.update(pending_swarm=None, swarm=None, phase="coder", mode="exploration", wait=None, wait_result=None, wait_review_wake=None,
+                t.update(assessment_flags={}, pending_swarm=None, swarm=None, phase="coder", mode="exploration", wait=None, wait_result=None, wait_review_wake=None,
                          prep_streak=0, prep_reason="", review_wake_step=False, phase_head=None,
                          cp_steps=[], cp_modes={}, integrate=[], local_replans_since_cp=0,
                          handoff_floor=max(int(t.get("handoff_floor") or 0), int(t.get("last_step") or 0)))
-            save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("by") == "human"]})
-        self.feed_add({"kind": "rollback", "to": k, "kept_under": stamp})
+            save_json(self.p.pending, {"events": []})
+            cp.update(stage="merge", stage_started=time.time())
+            self.save()
+        self.feed_add({"kind": "rollback", "to": k, "kept_under": stamp, "jobs": len(jobs),
+                       "displaced": len(decisions), "recovery": rel(recovery, self.repo)})
         self.alert(f"rolled back to c{k:02d}; the abandoned work is kept under tags {stamp}*. Re-planning.", False)
 
     def archive_old(self) -> None:

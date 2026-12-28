@@ -229,7 +229,12 @@ document.addEventListener("click", async (e) => {
     const r = await runCmd("review_skip", [d.revSkip]); toast(r.ok ? "Proceeding single-reviewed" : "Couldn't skip"); return; }
   if (d.wake && await ask({title: "Stop waiting for the job?", body: "<p>The team's coder gets its next task now, without waiting for the background job to finish.</p>", ok: "Stop waiting"})) return runCmd("wake", [d.wake]);
   if (d.cancel) { const r = await runCmd("cancel", [d.cancel]); if (r.ok) toast("Trigger cancelled"); return; }
-  if (d.rollback && await ask({title: `Roll back to ${d.rollback}?`, body: "<p>Everything returns to that checkpoint. Work after it is kept under git tags, and the planner re-plans.</p>", ok: "Roll back", danger: true})) {
+  if (d.rollback) {
+    const preview = await runCmd("rollback-preview", [d.rollback]);
+    if (!preview.ok) return tell("Cannot roll back", `<p>${esc(preview.msg)}</p>`);
+    if (!await ask({title: `Roll back to ${d.rollback}?`,
+      body: `<p>${esc(preview.msg).replaceAll("\\n", "<br>")}</p><p>The planner will replan. Saved decisions require separate review.</p>`,
+      ok: "Roll back", danger: true})) return;
     const r = await runCmd("rollback", [d.rollback]); await tell(r.ok ? "Rolling back" : "Couldn't roll back", `<p>${esc(r.msg)}</p>`); }
 });
 $("#no-ask").onchange = async ({target}) => {
