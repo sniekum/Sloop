@@ -111,42 +111,26 @@ def _normalize_swarm_event(e: dict, sw_results: dict) -> dict:
     winner = str(e.get("winner") or "")
     cands = [c for c in (e.get("candidates") or []) if isinstance(c, dict)]
     disq = set(e.get("disqualified") or [])
-    bug_objs, sci_objs = [], []
-    for c in cands:
-        slot = str(c.get("slot") or "")
-        bn = str(c.get("bug_note") or "").strip()
-        sn = str(c.get("science_note") or "").strip()
-        if "DISQUALIFIED" in bn.upper():
-            disq.add(slot)
-            bug_objs.append(f"{slot}: {bn}")
-        elif dec == "NO_WINNER" and bn:
-            bug_objs.append(f"{slot}: {bn}")
-        if dec == "NO_WINNER" and sn:
-            sci_objs.append(f"{slot}: {sn}")
+    verdicts = e.get("review_outcomes") or {}
+    reviewed = all(verdicts.get(r) == "REVIEWED" for r in ("bugs", "science"))
+    if winner == "synth":
+        reviewed &= all((e.get("synth_verdicts") or {}).get(r) == "OK" for r in ("bugs", "science"))
+    selected = next((c for c in cands if c.get("slot") == winner and c.get("chosen")), {})
+    eligible = bool(reviewed and dec == "PROMOTE" and winner and winner not in disq and
+                    selected.get("bug_note") and selected.get("science_note"))
     objections = {}
-    if bug_objs:
-        objections["bugs"] = bug_objs
-    if sci_objs:
-        objections["science"] = sci_objs
-    reviewed = bool(e.get("reviewed"))
-    if not reviewed and e.get("reviewed") is None:
-        reviewed = any(c.get("bug_note") for c in cands) and any(c.get("science_note") for c in cands)
-    verdicts = {}
-    if objections:
-        if bug_objs:
-            verdicts["bugs"] = "CHANGES"
-        if sci_objs:
-            verdicts["science"] = "CHANGES"
-    if reviewed and dec in ("PROMOTE", "SYNTHESIZE") and winner and winner not in disq:
-        verdicts = {"bugs": "OK", "science": "OK"}
-    res_ids = list(dict.fromkeys([*(e.get("results") or []), *sw_results.get(sw_id, [])]))
+    if verdicts.get("bugs") == "REVIEWED":
+        objections["bugs"] = [f"{c['slot']}: {c['bug_note']}" for c in cands
+                              if c.get("slot") in disq and c.get("bug_note")]
+    key = (e.get("run"), e.get("team"), sw_id, e.get("round"), winner)
+    res_ids = [rid for rid in sw_results.get(key, []) if rid in (e.get("results") or [])] if eligible else []
     commits = [e["promoted_commit"]] if e.get("promoted_commit") else []
     return dict(
         e,
         kind="swarm",
         mode="exploration",
         status=dec,
-        reviewed=reviewed,
+        reviewed=reviewed, eligible_winner=eligible,
         disqualified=sorted(disq),
         verdicts=verdicts,
         objections=objections,
@@ -160,7 +144,8 @@ def evidence(p):
     sw_results = {}
     for r in jsonl_dicts(p.results):
         if r.get("id") and r.get("swarm"):
-            sw_results.setdefault(str(r["swarm"]), []).append(str(r["id"]))
+            key = tuple(r.get(k) for k in ("run", "team", "swarm", "swarm_round", "swarm_slot"))
+            sw_results.setdefault(key, []).append(str(r["id"]))
     out = {}
     for e in rows:
         if not e.get("run"):
@@ -209,7 +194,8 @@ def _valid(entry, rows):
     if len(cases) != len(sources) or not all(cases):
         return False
     if entry["type"] == "warning":
-        return any(e["verdicts"].get(role) == "CHANGES" and any(isinstance(x, str) and x.strip() for x in items)
+        return any((e["verdicts"].get(role) == "CHANGES" or
+                    (e.get("kind") == "swarm" and e["verdicts"].get(role) == "REVIEWED")) and any(isinstance(x, str) and x.strip() for x in items)
                    for e in cases for role, items in (e.get("objections") or {}).items() if isinstance(items, list))
     if entry["type"] != "strategy":
         return False
@@ -220,8 +206,7 @@ def _valid(entry, rows):
     valid_cases = []
     for e in cases:
         if e.get("kind") == "swarm":
-            if (e.get("reviewed") and e.get("status") in ("PROMOTE", "SYNTHESIZE")
-                    and all(e.get("verdicts", {}).get(r) == "OK" for r in ("bugs", "science"))):
+            if e.get("eligible_winner") and entry.get("comparison") in (e.get("results") or []):
                 valid_cases.append(e)
         elif e.get("status") != "WAITING" and all(e.get("verdicts", {}).get(r) == "OK" for r in ("bugs", "science")):
             valid_cases.append(e)

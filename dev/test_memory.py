@@ -1403,13 +1403,16 @@ class SkillTests(unittest.TestCase):
                             "bug_note": "VALID — clean", "science_note": "#1 — lower ECE", "chosen": True}],
             "summary": "Platt scaling won comparative dual review",
         }
+        for e in (sw_nowin, sw_rev):
+            e["review_outcomes"] = {"bugs": "REVIEWED", "science": "REVIEWED"}
         with self.p.feed.open("a") as f:
             for e in (sw_unrev, sw_nowin, sw_rev):
                 f.write(json.dumps(e) + "\n")
         self.p.results.write_text(
             json.dumps({"id": "sw-r1-s1", "swarm": "sw001", "metrics": {"acc": 0.9}}) + "\n"
             + json.dumps({"id": "sw-r2-s1", "swarm": "sw002", "metrics": {"acc": 0.99}}) + "\n"
-            + json.dumps({"id": "sw-r3-s2", "swarm": "sw003", "metrics": {"ece": 0.02}}) + "\n"
+            + json.dumps({"id": "sw-r3-s2", "swarm": "sw003", "run": run, "team": "t1",
+                          "swarm_slot": "s2", "swarm_round": 1, "metrics": {"ece": 0.02}}) + "\n"
         )
         # Indexed in history.published(), skills.evidence(), learning._cases(), and search_project()
         pub_swarms = [e for e in history.published(self.p) if e["kind"] == "swarm"]
@@ -1428,6 +1431,10 @@ class SkillTests(unittest.TestCase):
         # Dual-reviewed swarm win WITH explicit comparison CAN publish as workstream strategy (not project strategy!)
         good_strat = dict(self.strategy, id="S3", sources=[f"{run}/t1/sw003-r1"], comparison="sw-r3-s2")
         self.assertTrue(skills._valid(good_strat, ev))
+        for slot, rnd, verdict in [("s1", 1, "REVIEWED"), ("s2", 2, "REVIEWED"), ("s2", 1, "SKIPPED")]:
+            changed = dict(sw_rev, review_outcomes={"bugs": verdict, "science": "REVIEWED"})
+            case = skills._normalize_swarm_event(changed, {(run, "t1", "sw003", rnd, slot): ["sw-r3-s2"]})
+            self.assertFalse(skills._valid(good_strat, {good_strat["sources"][0]: case}))
         proj_strat = dict(good_strat, id="S4", scope="project", scope_kind="project")
         self.assertFalse(skills._valid(proj_strat, ev))
         # NO_WINNER with explicit bug disqualification CAN validly seed a warning

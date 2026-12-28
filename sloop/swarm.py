@@ -842,7 +842,7 @@ class SwarmMixin:
                     try:
                         obj = json.loads(raw)
                         if isinstance(obj, dict):
-                            obj.setdefault("team", tid)
+                            obj.update(team=tid, run=self.st["run_id"])
                             obj["mode"] = "exploration"
                             obj["swarm"] = sw["id"]
                             obj["swarm_round"] = sw["round"]
@@ -1593,8 +1593,8 @@ class SwarmMixin:
                 if not skipped:
                     v, det = self.resolve_human(a, sdir / f"synth-review-{role}.task.md", out, "VERDICT", v, det, "OK")
                     self.scan_record(a, out, {"team": tid, "swarm": sw["id"], "slot": "synth"})
-                verdicts[role] = v
-            synth_ok = all(v in ("OK", "SKIPPED") for v in verdicts.values())
+                verdicts[role] = "SKIPPED" if skipped else v
+            synth_ok = all(verdicts.get(role) == "OK" for role in cfg.REVIEW_ROLES)
 
         self._close_swarm_agents(tid, sw)
         if synth_ok:
@@ -1721,14 +1721,16 @@ class SwarmMixin:
                 "science_note": (synth_verdicts or {}).get("science", ""),
                 "chosen": True,
             })
-        disq = sorted(s for s, n in bug_notes.items() if "DISQUALIFIED" in str(n or "").upper())
-        both_reviewed = bool(rev.get("bugs") and rev.get("science"))
-        if winner_slot == "synth" and synth_verdicts is not None:
-            both_reviewed = both_reviewed and (
-                synth_verdicts.get("bugs") == "OK" and synth_verdicts.get("science") == "OK"
-            )
+        disq = sorted(s for s, n in bug_notes.items() if re.search(r"\bDISQUALIFIED\b", n, re.I)
+                      and not re.search(r"\b(?:not|never|none)\s+disqualified\b", n, re.I))
+        outcomes = {r: ("SKIPPED" if (rev.get(r) or {}).get("skipped") else
+                        (rev.get(r) or {}).get("verdict", "MISSING")) for r in cfg.REVIEW_ROLES}
+        both_reviewed = all(v == "REVIEWED" for v in outcomes.values())
+        if winner_slot == "synth":
+            both_reviewed &= all((synth_verdicts or {}).get(r) == "OK" for r in cfg.REVIEW_ROLES)
         sw_results = [str(r["id"]) for r in jsonl_dicts(self.p.results)
-                      if r.get("id") and r.get("swarm") == sw["id"]]
+                      if r.get("id") and r.get("swarm") == sw["id"] and r.get("team") == tid
+                      and r.get("run") == self.st["run_id"] and r.get("swarm_round") == sw["round"]]
         self.feed_add({
             "kind": "swarm",
             "swarm_id": sw["id"],
@@ -1744,7 +1746,7 @@ class SwarmMixin:
             "synthesized_from": list(synth_from or []),
             "promoted_commit": promoted_commit[:12] if promoted_commit else "",
             "candidates": candidates,
-            "reviewed": both_reviewed,
+            "reviewed": both_reviewed, "review_outcomes": outcomes, "synth_verdicts": synth_verdicts or {},
             "disqualified": disq,
             "results": sw_results,
             "finalized": True,
