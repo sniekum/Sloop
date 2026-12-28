@@ -1152,9 +1152,9 @@ class ResultLinks:
         def visible(event):
             return as_of is None or (event.get("t") is not None and event["t"] <= as_of)
 
-        for h in jsonl_dicts(p.hypotheses):
-            if not h.get("id"):
-                continue
+        ledger = {h["id"]: h for h in jsonl_dicts(p.hypotheses) if h.get("id")}
+        self.aliases = hypothesis_aliases(ledger)
+        for h in ledger.values():
             for tr in h.get("transitions", []):
                 if not visible(tr):
                     continue
@@ -1248,8 +1248,8 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "seed": r.get("seed"),
             "config": cfg_val if isinstance(cfg_val, (dict, str)) else None,
             "hypothesis": hyp,
-            "declared_hypotheses": hids, "planner_citations": links.citations.get(rid, []),
-            "hypothesis_ids": list(dict.fromkeys(hids + [x["id"] for x in links.citations.get(rid, [])])),
+            "declared_hypotheses": [links.aliases.get(i, i) for i in hids], "planner_citations": links.citations.get(rid, []),
+            "hypothesis_ids": list(dict.fromkeys([links.aliases.get(i, i) for i in hids] + [x["id"] for x in links.citations.get(rid, [])])),
             "expected": exp,
             "mode": r.get("mode"),
             "registration": str(r.get("registration") or ""),
@@ -1281,17 +1281,28 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
 _HYP_ORDER = {"favored": 0, "active": 1, "weakened": 2, "inconclusive": 3, "falsified": 4, "abandoned": 5}
 
 
+def hypothesis_aliases(ledger):
+    """Only explicitly reconciled, unambiguous notebook names may stand for a ledger ID."""
+    aliases = {}
+    for hid, row in ledger.items():
+        for a in row.get("aliases") or []:
+            if isinstance(a, str) and _HYP_ID_RE.fullmatch(a) and a not in ledger:
+                aliases.setdefault(a, set()).add(hid)
+    return {a: next(iter(ids)) for a, ids in aliases.items() if len(ids) == 1}
+
+
 def working_hypotheses(p):
     """Keep unmatched notes tentative, while the ledger owns every recognized ID."""
     from .util import section
     notes = "" if p.root.is_symlink() or p.notebook.is_symlink() else section(read_text(p.notebook), "Working hypotheses")
     ledger = {norm_hypothesis_id(x["id"]): x for x in jsonl_dicts(p.hypotheses) if x.get("id")}
+    aliases = hypothesis_aliases(ledger)
     unmatched, remainder = [], []
     for line in notes.splitlines():
         match = _NOTE_HYPOTHESIS.match(line)
         if match:
             hid = norm_hypothesis_id(match[1])
-            if hid in ledger:
+            if hid in ledger or hid in aliases:
                 continue
             unmatched.append(hid)
         remainder.append(line)
@@ -1301,7 +1312,8 @@ def working_hypotheses(p):
     for hid, h in ledger.items():
         tr = (h.get("transitions") or [{}])[-1]
         evidence = ", ".join(tr.get("evidence_ids") or [])
-        parts.append(f"**{hid} · {h.get('status', 'active')}** {h.get('statement', '')}"
+        name = " / ".join([hid] + [a for a, key in aliases.items() if key == hid])
+        parts.append(f"**{name} · {h.get('status', 'active')}** {h.get('statement', '')}"
                      + (f"  \nEvidence · {evidence}" if evidence else "")
                      + (f"  \nNext test · {h['next_test']}" if h.get("next_test") else ""))
     if unmatched or any(x.strip() and not x.lstrip().startswith("|") for x in remainder):
@@ -1349,6 +1361,7 @@ def hypotheses_view(repo: Path, experiments: list = None) -> list:
         st = str(h.get("status") or "active").lower()
         out.append({
             "id": hid,
+            "aliases": h.get("aliases", []),
             "statement": str(h.get("statement") or ""),
             "scope": str(h.get("scope") or "project"),
             "status": st if st in cfg.HYPOTHESIS_STATUSES else "active",

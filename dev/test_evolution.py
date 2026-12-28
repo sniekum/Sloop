@@ -238,6 +238,24 @@ class Evolution(unittest.TestCase):
         pin = pin_assignment(p, "r", "t1", dict(step=3, step_directive="D001", step_mode="exploration"))
         self.assertEqual(pin["kind"], "expected")
 
+    def test_explicit_notebook_alias_is_one_hypothesis(self):
+        from sloop.record import working_hypotheses, experiments_view, hypothesis_aliases
+        p = self.p
+        p.record.mkdir(exist_ok=True)
+        p.hypotheses.write_text('{"id":"H2a","aliases":["H-CA2n"],"statement":"original"}\n')
+        p.notebook.write_text("## Working hypotheses\n| H-CA2n | prior |\n| H-CA2b | distinct |")
+        text, ids = working_hypotheses(p)
+        self.assertEqual(ids, ["H-CA2b"])
+        self.assertIn("H2a / H-CA2n", text)
+        p.results.write_text('{"id":"r2","hypothesis_id":"H-CA2n"}\n')
+        self.assertEqual(experiments_view(p.repo)[0]["declared_hypotheses"], ["H2a"])
+        ledger = self.loop.load_hypotheses()
+        self.loop.apply_change(dict(do="hypothesis_status", hypothesis="H-CA2n", status="weakened"),
+                               {}, "", [], {}, hypotheses=ledger)
+        self.assertEqual(list(ledger), ["H2a"])
+        self.assertEqual(ledger["H2a"]["status"], "weakened")
+        self.assertFalse(hypothesis_aliases(dict(ledger, H3={"aliases":["H-CA2n"]})))
+
     def test_closed_latest_and_unmatched_notebook(self):
         from sloop.record import working_hypotheses
         p = self.p

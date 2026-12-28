@@ -14,6 +14,7 @@ from .history import corrected_steps, review_excerpts
 from .record import (
     RESEARCH_MODES,
     _tampered_registrations,
+    hypothesis_aliases,
     is_open_ended_record,
     capabilities_diff,
     capabilities_problem,
@@ -302,9 +303,13 @@ class RecordMixin:
             if e.get("do") == "claim_new" and e.get("claim"):
                 proposers[e["claim"]] = e.get("by", "")
         findings = set(self.load_findings()) | {e["finding"] for e in held if e.get("do") == "finding_set"}
-        hypotheses = set(self.load_hypotheses() if hasattr(self, "load_hypotheses") else {}) | {e["hypothesis"] for e in held if e.get("do") == "hypothesis_set"}
+        ledger = self.load_hypotheses() if hasattr(self, "load_hypotheses") else {}
+        aliases = hypothesis_aliases(ledger)
+        hypotheses = set(ledger) | {e["hypothesis"] for e in held if e.get("do") == "hypothesis_set"}
         ok, now = [], time.time()
         for c in changes:
+            if c.get("hypothesis") in aliases:
+                c["hypothesis"] = aliases[c["hypothesis"]]
             why = self.record_problem(a, c, milestones, claims, findings, proposers, capabilities, hypotheses)
             if why:
                 problems.append((c["line"], why))
@@ -359,7 +364,8 @@ class RecordMixin:
         if c.get("eid"):
             stamp["eid"] = c["eid"]
         if do in ("hypothesis_set", "hypothesis_status"):
-            old = hypotheses.get(c["hypothesis"], {})
+            hid = hypothesis_aliases(hypotheses).get(c["hypothesis"], c["hypothesis"])
+            old = hypotheses.get(hid, {})
             if c.get("eid") and any(x.get("eid") == c["eid"] for x in old.get("transitions", [])):
                 return ms_text
             stamp.update(run=c.get("run") or self.st.get("run_id"), previous_status=old.get("status"),
@@ -440,7 +446,6 @@ class RecordMixin:
             ms_text = new
             decisions.append(dict(stamp, kind="milestones_changed", proposal=c.get("proposal", ""), why=c.get("why", "")))
         elif do == "hypothesis_set":
-            hid = c["hypothesis"]
             h = hypotheses.get(hid)
             if not h:
                 st = c.get("status") or "active"
@@ -465,7 +470,6 @@ class RecordMixin:
                              interpretation=c["statement"], evidence_ids=[])
                     )
         elif do == "hypothesis_status":
-            hid = c["hypothesis"]
             h = hypotheses.get(hid)
             if not h:
                 raise ValueError(f"there's no hypothesis {hid}")

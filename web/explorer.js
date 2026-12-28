@@ -570,7 +570,7 @@ function hypCardHtml(h) {
       ${tr.next_test ? `<div>Next test · ${esc(tr.next_test)}</div>` : ""}
     </li>`).join("")}</ol></details>` : "";
   return `<article class="hyp-card hyp-st-${esc(h.status)}" data-hyp="${esc(h.id)}">
-    <div class="hyp-h"><code>${esc(h.id)}</code>${pill("hyp-" + h.status, HYP_STATUS[h.status] || h.status)}${scopeEl}</div>
+    <div class="hyp-h"><code>${esc([h.id, ...(h.aliases || [])].join(" / "))}</code>${pill("hyp-" + h.status, HYP_STATUS[h.status] || h.status)}${scopeEl}</div>
     <div class="hyp-stmt">${mdInline(h.statement)}</div>
     ${h.next_test ? `<div class="exp-meta"><span class="lbl">Next distinguishing test:</span> ${mdInline(h.next_test)}</div>` : ""}
     ${lastHtml}

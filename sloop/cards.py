@@ -288,6 +288,9 @@ def _hypotheses_context_lines(loop) -> list:
     if not live and not ruled_out:
         return []
     lines = ["### Durable hypothesis ledger (`research/hypotheses.jsonl` — authoritative across resets)"]
+    for h in hyps:
+        if h.get("aliases"):
+            lines.append(f"- Use {h['id']} for notebook name(s) {', '.join(h['aliases'])}. Do not reopen under an alias.")
     for h in live:
         tr = (h.get("transitions") or [None])[-1] or {}
         why = clip_words(str(tr.get("interpretation") or ""), 120)
