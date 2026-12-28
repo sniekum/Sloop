@@ -215,3 +215,21 @@ class Evolution(unittest.TestCase):
             result = briefing.generate_status(p.repo)
             self.assertIn("changed", result["error"])
             self.assertNotIn("text", briefing._current_status(p.repo, None))
+
+    def test_mixed_receipt_replay(self):
+        from sloop.feed import feed_view
+        l, p = self.loop, self.p
+        p.record.mkdir(exist_ok=True)
+        p.milestones.write_text("## M1: Test\n- Status: active\n- Done when: Test works\n")
+        with self.assertRaisesRegex(ValueError, "cannot mark"):
+            l.human_change(dict(do="milestone_status", milestone="M1", status="done", why="early"))
+        edits = [dict(do="claim_new", claim="sample", text="A", eid="a", milestone="M1", line="new"),
+                 dict(do="milestone_status", status="done", why="early", eid="b", milestone="M1", line="done")]
+        l.hold_record("", edits)
+        l.feed_add(dict(kind="step", step=5, team="t1", record_ids=["a", "b"], record=["new", "done"]))
+        for _ in range(2):
+            self.assertEqual([x["eid"] for x in l.apply_record(1)], ["a"])
+        receipts = json.loads((p.cp(1) / "record-applied.json").read_text())["outcomes"]
+        l.feed_add(dict(kind="checkpoint", id=1, outcomes=receipts))
+        self.assertIn("cannot mark", receipts[1]["reason"])
+        self.assertEqual([x["outcome"] for x in feed_view(p.repo)["entries"][1]["receipts"]], ["applied", "skipped"])

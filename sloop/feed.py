@@ -49,7 +49,12 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
             if (d, tid) not in plain:
                 plain[(d, tid)] = directive_plain(p.parent, d, tid).get("title")
             return plain[(d, tid)]
+        outcomes = {(e.get("run"), o["eid"]): o for e in rows if e.get("kind") == "checkpoint"
+                    for o in e.get("outcomes", []) if o.get("eid")}
         for i, e in enumerate(rows):
+            if e.get("record_ids") or e.get("eid"):
+                e["receipts"] = [outcomes.get((e.get("run"), eid), {"outcome": "pending"})
+                                 for eid in e.get("record_ids") or [e.get("eid")]]
             e["n"] = i
             if e.get("kind") == "step":
                 if title(e.get("directive"), e.get("team")):
@@ -254,9 +259,11 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
             digest = strip_markers(section(read_text(planner_md), "For the human")).strip()
 
         record = [str(x) for x in (fe.get("record") or []) if x]
-        if not record:
+        receipts = fe.get("outcomes", [])
+        if not record and not receipts:
             ra = load_json(cp_dir / "record-applied.json", {})
             if isinstance(ra, dict) and isinstance(ra.get("changes"), list):
+                receipts = ra.get("outcomes", [])
                 record = [
                     str(ch.get("line") or str(ch.get("do", "")).replace("_", " ")).strip()
                     for ch in ra["changes"]
@@ -335,7 +342,7 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
             "digest": digest[:4000],
             "teams": teams,
             "merge_notes": merge_notes[:12],
-            "record": record[:25],
+            "record": record[:25], "outcomes": receipts,
             "reviews": reviews,
             "steps": int(win.get("steps", 0)),
             "commits": int(win.get("commits", 0)),

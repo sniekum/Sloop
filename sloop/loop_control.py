@@ -137,6 +137,7 @@ class ControlMixin:
             yield {"msg": f"{a.label} is thinking..."}
         if a.role == "planner" and not q:
             self.write_status_md()
+        before = section(read_text(self.p.notebook), "Human constraints")
         self.turn(a, card, lambda f: self.message_card(a, mid, text, reply, actions, f, q),
                   lambda: True if reply.exists() else None,
                   f"Please write your reply to `{self.R(a, reply)}` now.", "message from the human",
@@ -196,6 +197,8 @@ class ControlMixin:
                 if self.st.get("swarm_auth") is grant:
                     self.st["swarm_auth"] = None
                     self.save()
+        if a.role == "planner" and section(read_text(self.p.notebook), "Human constraints") != before:
+            done.append("Updated human constraints in the planner notebook")
         self.say_convo(a.label, answer + (("\n\nDone: " + "; ".join(done)) if done else ""), kind="msg", done=done,
                        reply=answer[:4000])
         try:

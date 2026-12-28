@@ -114,6 +114,15 @@ function poeMiniHtml(poe) {
     </div></div>`).join("")}</div>`;
 }
 
+function receiptLabel(r) {
+  if (!r) return "outcome unavailable";
+  if (r.outcome === "pending") return "pending";
+  return r.outcome + " at c" + r.checkpoint + (r.reason ? " · " + r.reason : "");
+}
+function skippedEdits(e) {
+  return (e.outcomes || []).filter(o => o.outcome === "skipped").map(o =>
+    `<p class="note">Skipped ${esc(recordLineText(o.line))} · ${esc(o.reason)}</p>`).join("");
+}
 function entryHtml(e) {
   const isNew = e.t > fdSeen ? " new" : "", key = "e" + e.n;
   const time = `<span class="ftime">${esc(fdWhen(e.t))}</span>`;
@@ -137,7 +146,7 @@ function entryHtml(e) {
         ${bits.length ? det(key + "d", bits.join(" · "), `
           ${com.length ? `<ul class="flist">${com.map(c => { const sha = c.slice(0, 7); return `<li><button class="link" data-preview-commit="${esc(sha)}"><code>${esc(sha)}</code></button> ${esc(c.slice(8))}</li>`; }).join("")}</ul>` : ""}
           ${res.length ? `<ul class="flist">${res.map(r => { const id = typeof r === "string" ? r : r.id; return `<li>Experiment <button class="link" data-xexp="${esc(id)}"><code>${esc(id)}</code></button>${r && r.hypothesis ? ` <span class="hint">hypothesis:</span> ${esc(r.hypothesis)}` : ""}${r && r.metrics ? ` <span class="hint">measured:</span> <code>${esc(typeof r.metrics === "string" ? r.metrics : JSON.stringify(r.metrics))}</code>` : ""}</li>`; }).join("")}</ul>` : ""}
-          ${rec.length ? `<ul class="flist">${rec.map(l => `<li>${esc(recordLineText(l))} <span class="hint">(waits for the next checkpoint)</span></li>`).join("")}</ul>` : ""}
+          ${rec.length ? `<ul class="flist">${rec.map((l,i) => `<li>${esc(recordLineText(l))} <span class="hint">(${esc(receiptLabel(e.receipts?.[i]))})</span></li>`).join("")}</ul>` : ""}
           ${(com.length || res.length) ? `<div style="margin-top:4px"><button type="button" class="quiet" data-code="step" data-codeid="${esc(e.team + ":" + e.step)}">View step code</button></div>` : ""}`) : ""}
       </article>`;
     }
@@ -148,7 +157,7 @@ function entryHtml(e) {
         ${longProse(key, e.digest)}
         ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(teamName(t))}</span> <span title="${esc(w.workstream || "")}">${esc(w.plain || w.workstream || "")}</span> ${msChip(w.milestone)}</li>`).join("")}</ul>` : ""}
         ${(e.merge_notes || []).length ? `<ul class="flist hint">${e.merge_notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
-        ${(e.record || []).length ? det(key + "r", `The project record: ${plural(e.record.length, "change")} applied`, `<ul class="flist">${e.record.map(l => `<li>${esc(recordLineText(l))}</li>`).join("")}</ul>`) : ""}
+        ${skippedEdits(e)}${(e.record || []).length ? det(key + "r", `The project record · ${plural(e.record.length, "change")}${e.outcomes ? " applied" : " reported"}`, `<ul class="flist">${e.record.map(l => `<li>${esc(recordLineText(l))}</li>`).join("")}</ul>`) : ""}
       </article>`;
     }
     case "question": {
@@ -167,9 +176,9 @@ function entryHtml(e) {
     case "proposal":
       return `<article class="fe dec${isNew}"><div class="fhead"><strong>The planner proposed changing the milestones</strong><span class="qid">${esc(e.id)}</span>${time}</div>${longProse(key, e.why)}</article>`;
     case "proposal_decided":
-      return `<article class="fe dec${isNew}"><div class="fhead"><strong>You ${e.approved ? "approved" : "rejected"} milestone proposal ${esc(e.id)}</strong>${time}</div>${e.why ? `<p>${esc(e.why)}</p>` : ""}</article>`;
+      return `<article class="fe dec${isNew}"><div class="fhead"><strong>You ${e.approved ? "approved" : "rejected"} milestone proposal ${esc(e.id)}</strong> ${esc(receiptLabel(e.receipts?.[0]))}${time}</div>${e.why ? `<p>${esc(e.why)}</p>` : ""}</article>`;
     case "human_change":
-      return `<article class="fe dec${isNew}"><div class="fhead"><strong>You changed the record</strong>${time}</div><p>${esc(recordLineText(e.line))} <span class="hint">(at the next checkpoint)</span></p></article>`;
+      return `<article class="fe dec${isNew}"><div class="fhead"><strong>You requested a record change</strong>${time}</div><p>${esc(recordLineText(e.line))} <span class="hint">(${esc(receiptLabel(e.receipts?.[0]))})</span></p></article>`;
     case "order_fired":
       return `<article class="fe dec${isNew}"><div class="fhead"><strong>Standing order ${esc(e.id)} fired</strong>${time}</div><p>${esc(String(e.text || "").replace(" → ", ", then "))}${e.why ? ` <span class="hint">Why: ${esc(e.why)}</span>` : ""}</p></article>`;
     case "slides": {

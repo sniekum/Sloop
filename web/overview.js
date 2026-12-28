@@ -664,7 +664,7 @@ function renderCheckpoints(s) {
       const nw = t.new_directive ? `<span class="cp-tag">new directive</span>` : "";
       return `<li><span class="fteam">${esc(teamName(t.id))}</span> <span title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream")}</span> ${ms} ${nw}</li>`;
     }).join("")}</ul></div>` : "";
-    const recHtml = rec.length ? `<div class="cp-sec"><div class="cp-sec-h">Record updates (${rec.length})</div><ul class="cp-list cp-rec">${rec.map(l => `<li>${esc(fmtRec(l))}</li>`).join("")}</ul></div>` : "";
+    const recHtml = skippedEdits(c) + (rec.length ? `<div class="cp-sec"><div class="cp-sec-h">Record updates (${rec.length})</div><ul class="cp-list cp-rec">${rec.map(l => `<li>${esc(fmtRec(l))}</li>`).join("")}</ul></div>` : "");
     const mergeHtml = merges.length ? `<div class="cp-sec"><div class="cp-sec-h">Merge notes</div><ul class="cp-list hint">${merges.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>` : "";
     const reportBtn = c.planner_file ? `<button type="button" class="quiet" data-cp-report="${esc(c.planner_file)}" title="Open ${esc(c.planner_file)}">Planner report</button>` : "";
     return `<details class="cp-item" data-cp="${id}"${isOpen ? " open" : ""}>

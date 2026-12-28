@@ -485,9 +485,29 @@ class RecordMixin:
                 last.update(statement=h["statement"], next_test=h.get("next_test", ""))
         return ms_text
 
+    def check_closures(self, c, projected=None):
+        if c["do"] == "milestones_replace":
+            old = {m["id"]: m for m in self.milestones()}
+            targets = [m["id"] for m in parse_milestones(c["text"])
+                       if m["status"] == "done" and old.get(m["id"]) != m]
+        elif c["do"] == "milestone_status" and c["status"] == "done":
+            targets = [c["milestone"]]
+        else:
+            return
+        for mid in targets:
+            problem = self.milestone_done_problem(mid, *(projected or self.projected_record_state(self.pending_record(), [c])))
+            if problem:
+                raise ValueError(problem)
+
     def apply_record(self, k: int) -> list:
         with self.lock:
             changes = sorted(self.pending_record(), key=lambda c: c.get("t", 0))
+        receipt = self.p.cp(k) / "record-applied.json"
+        previous = load_json(receipt, {})
+        if previous.get("run") != self.st.get("run_id"):
+            previous = {}
+        outcomes = {x["eid"]: x for x in previous.get("outcomes", []) if x.get("eid")}
+        changes = [x for x in changes if x.get("eid") not in outcomes]
         if not self.record_on() and not any(c.get("do") == "milestones_replace" for c in changes):
             return []
         claims, ms_old, goals_old = self.load_claims(), read_text(self.p.milestones), read_text(self.p.objective)
@@ -499,14 +519,15 @@ class RecordMixin:
         findings_old = json.dumps(findings, sort_keys=True)
         hypotheses = self.load_hypotheses() if hasattr(self, "load_hypotheses") else {}
         hypotheses_old = json.dumps(hypotheses, sort_keys=True)
-        if any(c.get("do") == "milestone_status" and c.get("status") == "done" for c in changes):
-            projected = self.projected_record_state(changes)
+        projected = self.projected_record_state(changes) if any(
+            c["do"] in ("milestone_status", "milestones_replace") for c in changes) else None
         for c in changes:
+            c.setdefault("eid", secrets.token_hex(6))
+            result = dict(eid=c["eid"], line=c.get("line") or c["do"].replace("_", " "), outcome="applied",
+                          checkpoint=k, by=c.get("by"))
+            outcomes[c["eid"]] = result
             try:
-                if c.get("do") == "milestone_status" and c.get("status") == "done":
-                    problem = self.milestone_done_problem(c["milestone"], *projected)
-                    if problem:
-                        raise ValueError(problem)
+                RecordMixin.check_closures(self, c, projected)
                 if c.get("do") == "goals_replace":
                     decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()),
                                       "kind": "goals_changed", "previous": goals, "why": c.get("why", "")})
@@ -533,6 +554,7 @@ class RecordMixin:
                 c.setdefault("checkpoint", k)
                 ms_text = self.apply_change(c, claims, ms_text, decisions, progress, findings, hypotheses)
             except (ValueError, KeyError) as e:
+                result.update(outcome="skipped", reason=str(e))
                 skipped.append(f"{c.get('line') or c.get('do')}: {e}")
         self.p.record.mkdir(exist_ok=True)
         if changes:
@@ -573,11 +595,12 @@ class RecordMixin:
         md = render_claims_md(list(claims.values()), parse_milestones(ms_text), list(findings.values()))
         if read_text(self.p.claims_md) != md:
             self.p.claims_md.write_text(md)
-        with self.lock:
-            done = {c.get("eid") for c in changes}
-            save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("eid") not in done]})
+        applied = previous.get("changes", []) + [c for c in changes if outcomes[c["eid"]]["outcome"] == "applied"]
         self.p.cp(k).mkdir(parents=True, exist_ok=True)
-        save_json(self.p.cp(k) / "record-applied.json", {"changes": changes, "skipped": skipped})
+        save_json(receipt, dict(run=self.st.get("run_id"), changes=applied, outcomes=list(outcomes.values()),
+                                skipped=previous.get("skipped", []) + skipped))
+        with self.lock:
+            save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("eid") not in outcomes]})
         for s in skipped:
             self.ev(f"record: skipped a change ({s})")
         knowledge.apply_proposal(self, self.p.cp(k) / "knowledge-proposal.json", k)
@@ -592,7 +615,7 @@ class RecordMixin:
             for o in list(self.st["orders"]):
                 if o["active"] and o.get("event") == "milestone_done" and o.get("milestone") == mid:
                     self.fire_order(o["id"], f"{mid} was marked done at checkpoint c{k:02d}")
-        return changes
+        return applied
 
     def commit_record(self, msg: str) -> bool:
         if not (is_git(self.repo) and self.p.record.exists()):
@@ -648,10 +671,12 @@ class RecordMixin:
             if not p or p["status"] != "pending":
                 open_ = [x["id"] for x in self.st.get("proposals", []) if x["status"] == "pending"]
                 raise ValueError(f"no open milestone proposal {pid}" + (f" (open: {', '.join(open_)})" if open_ else ""))
+            if approve:
+                self.check_closures(dict(do="milestones_replace", text=p["text"], base=p.get("base", "")))
             p.update(status="approved" if approve else "rejected", decided=time.time(), decision_why=why)
             self.st["tells"].setdefault("planner", []).append(
                 f"The human {'approved' if approve else 'rejected'} your milestone proposal {p['id']}"
-                + (f": {why}" if why else "") + (". The new milestones take effect at the next checkpoint."
+                + (f": {why}" if why else "") + (". The checkpoint will recheck and apply eligible edits."
                                                   if approve else "."))
             self.save()
         change = {"by": "human", "t": time.time(), "eid": secrets.token_hex(6), "proposal": p["id"]}
@@ -660,9 +685,9 @@ class RecordMixin:
         else:
             change.update(do="decision", kind="proposal_rejected", why=why)
         self.hold_record("", [change])
-        self.feed_add({"kind": "proposal_decided", "id": p["id"], "approved": approve, "why": why})
+        self.feed_add({"kind": "proposal_decided", "eid": change["eid"], "id": p["id"], "approved": approve, "why": why})
         return (f"{'Approved' if approve else 'Rejected'} {p['id']}."
-                + (" The new milestones take effect at the next checkpoint." if approve else ""))
+                + (" The checkpoint will recheck and apply eligible edits." if approve else ""))
 
     def human_change(self, ch: dict) -> str:
         if not self.record_on():
@@ -692,12 +717,13 @@ class RecordMixin:
         else:
             raise ValueError(f"unknown change '{do}'")
         c.update(by="human", t=time.time(), eid=secrets.token_hex(6))
+        self.check_closures(c)
         self.hold_record("", [c])
         with self.lock:
             self.st["tells"].setdefault("planner", []).append(tell + " It takes effect in the record at the next "
                                                                      "checkpoint.")
             self.save()
-        self.feed_add({"kind": "human_change", "line": c["line"]})
+        self.feed_add({"kind": "human_change", "line": c["line"], "eid": c["eid"]})
         self.ev(f"the human: {c['line']}")
         return "Noted. It goes into the record at the next checkpoint, and the planner has been told."
 
@@ -739,6 +765,7 @@ class RecordMixin:
         if not changes:
             return "Nothing changed."
         for c in changes:
+            self.check_closures(c)
             c.update(by="human", t=time.time(), eid=secrets.token_hex(6))
         self.hold_record("", changes)
         with self.lock:
@@ -747,7 +774,7 @@ class RecordMixin:
                 + f". The new version takes effect at the next checkpoint (read {cfg.RECORD_DIR}/ then).")
             self.save()
         for c in changes:
-            self.feed_add({"kind": "human_change", "line": c["line"]})
+            self.feed_add({"kind": "human_change", "line": c["line"], "eid": c["eid"]})
             self.ev(f"the human: {c['line']}")
         return "Saved. It goes into the record at the next checkpoint, and the planner has been told."
 
@@ -809,6 +836,7 @@ class RecordMixin:
                       for r, v in verdicts.items() if v == "CHANGES"}
         fixed = {r: corrected_steps(read_text(d / f"review-{r}.md"))
                  for r, v in verdicts.items() if v == "OK"}
+        held = [c for c in self.pending_record() if str(c.get("src", "")).startswith(src)]
         return {"kind": "step", "team": tid, "step": n, "workstream": t.get("workstream"),
                 "finalized": True, "run": self.st.get("run_id"), "t": time.time(),
                 "objections": objections, "corrected": fixed, "coder_seconds": t.get("coder_seconds"),
@@ -821,5 +849,5 @@ class RecordMixin:
                 **({"directive_held_back": True} if directive_held_back else {}),
                 "summary": strip_markers(section(read_text(d / "coder.md"), "For the human")),
                 "commits": commits, "results": self.results_since(tid, t.get("results_mark") or 0),
-                "record": [c["line"] for c in self.pending_record() if str(c.get("src", "")).startswith(src)]}
+                "record": [c["line"] for c in held], "record_ids": [c.get("eid") for c in held]}
 

@@ -31,7 +31,7 @@ from .storage import (
     storage_scan,
 )
 from .swarm import parse_swarm_spec, queue_authorized_swarm
-from .util import Agent, first_line_of, mtime, new_health, parse_plan, read_marker, read_text, rel, save_json, section, strip_markers
+from .util import Agent, load_json, first_line_of, mtime, new_health, parse_plan, read_marker, read_text, rel, save_json, section, strip_markers
 
 
 def _reviewer_reset_due(ast: dict, boundary: bool) -> bool:
@@ -718,6 +718,7 @@ class CheckpointsMixin:
                        "merge_notes": cp.get("merge_notes") or [],
                        **({"assessments": cp.get("assessments")} if cp.get("assessments") else {}),
                        "digest": strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")),
+                       "outcomes": load_json(self.p.cp(k) / "record-applied.json", {}).get("outcomes", []),
                        "record": [c.get("line") or c["do"].replace("_", " ") for c in applied]})
         if not cp.get("planner_only"):
             if cfg.SLIDES_AFTER_CHECKPOINT and self.record_on():
