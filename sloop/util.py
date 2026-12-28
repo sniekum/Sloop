@@ -204,13 +204,26 @@ def pin_assignment(p, run, tid, team):
     block = test or heading_body(text, "Objective")
     if not block:
         return None
-    units = [x.strip() for x in re.split(r"\n+|(?<=[.!?])\s+", block) if x.strip()]
-    rivals = [x for x in units if re.search(r"\bH\d+\b", x, re.I)]
-    excerpt = " ".join(clip_words(x, 160) for x in rivals[:3]) if len(block) > 500 and rivals else block
+    # Long unpunctuated preambles must not crowd out the comparison. Use one short excerpt per
+    # distinct hypothesis and leave multi-stage or truncated passages labeled as context.
+    references = list(re.finditer(r"\bH\d+\b", block, re.I))
+    ids = {m[0].upper() for m in references}
+    excerpt = block
+    if len(block) > 500 and references:
+        parts = []
+        for sentence in re.split(r"\n+|(?<=[.!?])\s+", block):
+            match = re.search(r"\bH\d+\b", sentence, re.I)
+            if match:
+                if len(sentence) > 160 and match.start() >= 120:
+                    sentence = sentence[match.start():]
+                parts.append(clip_words(sentence, 160))
+                if len(parts) == 3:
+                    break
+        excerpt = " ".join(parts)
     return dict(run=run, team=tid, step=team["step"], directive=label, mode=team["step_mode"],
                 file=path.name, sha256=hashlib.sha256(text.encode()).hexdigest(),
-                kind="expected" if test and len({n for n in re.findall(r"\bH\d+\b", test)}) >= 2
-                and len(rivals) <= 3 else "context", excerpt=clip_words(excerpt, 500)[:500])
+                kind="expected" if test and 2 <= len(ids) <= 3 and len(references) <= 3
+                and "…" not in excerpt else "context", excerpt=clip_words(excerpt, 500)[:500])
 
 
 def assignment_source(repo, filename, digest):
