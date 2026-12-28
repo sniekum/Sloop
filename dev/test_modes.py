@@ -272,6 +272,7 @@ class ResearchModeTests(unittest.TestCase):
         reg_file.parent.mkdir(parents=True, exist_ok=True)
         reg_file.write_text('{"hypothesis": "h", "threshold": 0.9}\n')
         self.team.update(mode="confirmation", directive="D001", phase="coder", step=None)
+        (p.directives / "D001-t1.md").write_text("### Hypotheses & test\nH1 vs H2")
         loop.st["next_step"] = 1
         def launch_coder(a, card, make, out, *args, **kwargs):
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -280,10 +281,10 @@ class ResearchModeTests(unittest.TestCase):
         with patch.object(loop, "marker_turn", side_effect=launch_coder):
             loop.phase_coder("t1")
         self.assertIn("protocol/reg-1.json", self.team["wait"]["registrations"])
-        self.team["wait"]["assignment"] = {"excerpt": "H1 vs H2"}
-        loop.save()
-        # Simulate review completion + restart + wait completion
-        self.team.update(step=None, phase="wait")
+        self.assertEqual(self.team["wait"]["assignment"]["excerpt"], "H1 vs H2")
+        # A different directive is already available when the controller restarts.
+        (p.directives / "D002-t1.md").write_text("### Hypotheses & test\nH3 vs H4")
+        self.team.update(step=None, phase="wait", directive="D002")
         loop.save()
         restored = Loop(p, H.load_json(p.state, {}), loop.args)
         (loop.repo / "done.flag").touch()
@@ -300,6 +301,8 @@ class ResearchModeTests(unittest.TestCase):
              patch.object(restored, "check_disk_guard", return_value=False):
             restored.phase_coder("t1")
         self.assertEqual(restored.team("t1")["assignment"]["excerpt"], "H1 vs H2")
+        self.assertEqual(restored.team("t1")["assignment"]["directive"], "D001")
+        restored.team("t1")["directive"] = "D001"  # same-directive second seed below
         good_row = [r for r in jsonl_dicts(p.results) if r["id"] == "c-good"][0]
         self.assertEqual(good_row["registration_verified"], "prospective_launch")
         # Independent second seed in the same directive earns prospective_prior_step + replicated.
