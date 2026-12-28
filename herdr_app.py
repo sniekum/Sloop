@@ -284,6 +284,7 @@ def project_fingerprint(repo: Path) -> dict:
         "viz": sig(H.viz_index_file(repo)),
         "memory": ":".join(sig(p) for p in (
             root / "NOTEBOOK.md", root / "NOTES.md", root / "state.json", memory_words.cache_file(repo),
+            root / "skills" / "global-drafts.json", root / "skills" / "assessments.jsonl",
             root / "skills" / "settings.json", root / "skills" / "learned.json", root / "skills" / "learning.json",
         )),
         "storage": f"{sig(root / 'storage.json')}:{sig(root / 'storage-config.json')}",

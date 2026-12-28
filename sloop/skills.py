@@ -457,12 +457,27 @@ def draft_key(item: dict) -> str:
 
 
 def history_drafts(p, rows, seen=None, *, include_rejected=False):
-    """Only completed passes are visible. Never give a draft with missing evidence to the planner."""
-    path = _root(p) / "learned.json"
+    """Local history and unverified imports have separate lifetimes and source validation."""
+    parts = [_read_drafts(p, rows, name, include_rejected) for name in ("learned.json", "global-drafts.json")]
+    parts = [d for d in parts if d]
+    if not parts:
+        return {}
+    key = "+".join(d["id"] for d in parts)
+    if key == seen:
+        return {}
+    if len(parts) == 1:
+        return parts[0]
+    combined = {item["draft_key"]: item for d in reversed(parts) for item in d["drafts"]}
+    return dict(parts[0], id=key, global_priors=True, drafts=list(combined.values()),
+                stale=sum(d["stale"] for d in parts))
+
+
+def _read_drafts(p, rows, name, include_rejected):
+    path = _root(p) / name
     if path.is_symlink() or path.parent.is_symlink() or p.root.is_symlink():
         return {}
     saved = load_json(path, {})
-    if not saved.get("id") or saved["id"] == seen or not isinstance(saved.get("drafts"), list):
+    if not saved.get("id") or not isinstance(saved.get("drafts"), list):
         return {}
     rejected_keys = set(settings(p).get("rejected_drafts", []))
     valid = []
@@ -1147,11 +1162,11 @@ def seed_global_priors(repo) -> dict:
         })
     gid = "global-" + hashlib.sha256(json.dumps(drafts, sort_keys=True).encode()).hexdigest()[:10]
     root = _root(p)
-    if p.root.is_symlink() or root.is_symlink() or (root / "learned.json").is_symlink():
+    if p.root.is_symlink() or root.is_symlink() or (root / "global-drafts.json").is_symlink():
         raise ValueError("Unexpected symlink in memory storage")
     with _WRITE_LOCK:
         root.mkdir(parents=True, exist_ok=True)
-        save_json(root / "learned.json", {
+        save_json(root / "global-drafts.json", {
             "id": gid, "repository": True, "global_priors": True,
             "drafts": drafts, "sources": {},
         })

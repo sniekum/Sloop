@@ -97,3 +97,19 @@ class Evolution(unittest.TestCase):
         self.assertEqual(count({}), 0)
         item["action"] = "Revised"
         self.assertEqual(count({src: {}}), 0)
+
+    def test_global_import_preserves_local_drafts(self):
+        from sloop import skills
+        from sloop.util import save_json
+        root = skills._root(self.p)
+        root.mkdir(exist_ok=True)
+        rows = skills.evidence(self.p)
+        local = dict(id="pass1", drafts=[self.fx.warning], stamp_version=2,
+                     sources={"r/t1/1": skills.source_stamp(rows["r/t1/1"])})
+        save_json(root / "learned.json", local)
+        with patch.object(skills, "global_library_list", return_value=[dict(self.fx.warning, key="G")]):
+            skills.seed_global_priors(self.p.repo)
+        self.assertEqual(json.loads((root / "learned.json").read_text()), local)
+        for name in ("pass1", "pass2"):
+            save_json(root / "learned.json", dict(local, id=name))
+            self.assertEqual(len(skills.history_drafts(self.p, rows)["drafts"]), 2)
