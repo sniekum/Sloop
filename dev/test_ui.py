@@ -1140,12 +1140,15 @@ MILESTONES = """# Milestones
 """
 RULES = {
     "planner:c0": "PLAN:baseline=M1|MODE:confirmation|MILESTONE_STATUS: M1: active: the baseline comes first",
-    "t1-coder:1": "RESULT:exp-1|CLAIM_NEW: M1: base-acc: The baseline reaches $0.90$ held-out accuracy"
+    "t1-coder:1": "RESULT:exp-1|EXTERNAL|CLAIM_NEW: M1: base-acc: The baseline reaches $0.90$ held-out accuracy"
                   "|CLAIM_EVIDENCE: base-acc: exp-1: Three seeds reach 90% on held-out data"
                   "|CLAIM_EVIDENCE: base-acc: work/t1-coder-1.txt: The run log",
     "t1-science:1": "CLAIM_STATUS: base-acc: supported: the held-out split is clean",
-    "t1-coder:2": "RESULT:exp-2|CLAIM_EVIDENCE: base-acc: exp-2: Three seeds reach 90% on held-out data"
+    "t1-coder:2": "RESULT:exp-2|EXTERNAL|CLAIM_EVIDENCE: base-acc: exp-2: Three seeds reach 90% on held-out data"
                   "|CLAIM_NEW: M1: split-clean: The test split shares no examples with training",
+    "t1-science:2": "CLAIM_JSON:" + json.dumps([dict(do="CLAIM_STATUS", claim="base-acc", status="supported",
+        why="the held-out split is clean, external registry times checked and independent rerun agrees", replication_ids=["exp-1", "exp-2"],
+        external_registration_ids=["exp-1", "exp-2"])]),
     "planner:c1": "PLAN:baseline=M1,ablation=M2|MILESTONE_STATUS: M2: active: the ablation starts"
                   "|MILESTONE_NOTE: M1: The baseline reaches 90% with one seed; two more seeds are next."
                   "|MILESTONE_CHECK: M1: 1: partly: One of the three seeds has run."
@@ -3006,7 +3009,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     rep_badge.hover()
     pg.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
     bpop = pg.locator("#term-pop").inner_text()
-    check("two distinct experiments" in bpop and "Ask Advisor" not in bpop,
+    check("concordant repeat" in bpop and "Ask Advisor" not in bpop,
           f"hovering a provenance badge opens an instant popover explanation ({bpop!r})")
     pg.mouse.move(0, 0)
     pg.keyboard.press("Escape")
@@ -3147,7 +3150,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
             "statement": "Gain is purely from learning-rate warmup.",
             "next_test": "",
             "transitions": [
-                {"t": 210.0, "checkpoint": 1, "status": "falsified", "prediction": "Warmup alone matches", "observation": "Warmup only scored 0.72", "interpretation": "Contradicted by controlled ablation", "evidence_ids": ["exp-2"]},
+                {"t": 210.0, "checkpoint": 1, "eid": "closed-test", "status": "falsified", "prediction": "Warmup alone matches", "observation": "Warmup only scored 0.72", "interpretation": "Contradicted by controlled ablation", "evidence_ids": ["exp-2"]},
             ],
         }) + "\n"
     )
@@ -3159,6 +3162,9 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     closed_sum = pg.locator(".hyp-closed > summary").inner_text()
     check("Favored" in h1_txt and "exp-1" in h1_txt and "1 falsified" in closed_sum,
           f"Hypotheses panel renders active hypotheses, evidence chips, and Ruled out drawer ({h1_txt[:120]!r} / {closed_sum!r})")
+    pg.evaluate("() => openHypothesis('H2', 'closed-test')")
+    pg.wait_for_selector('[data-update="closed-test"]:focus', timeout=5000)
+    check(pg.is_visible('[data-update="closed-test"]'), "Revision links open both closed drawers and focus evidence")
     (toy / "research" / "hypotheses.jsonl").unlink()
     pg.evaluate("() => loadExplorer(true)")
 

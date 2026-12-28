@@ -579,7 +579,7 @@ if m:
     res_parts = [p.split(":", 1)[1].strip() for p in parts if p.startswith("RESULT:")]
     rule = next((p for p in parts if not p.startswith(("PLAN:", "MODE:", "PLAN_SWARM:", "ORDER_MET:", "CLAIM_", "MILESTONE_STATUS",
                                                          "MILESTONE_NOTE", "MILESTONE_CHECK", "FINDING_", "PROPOSE:",
-                                                         "RESULT:"))), "")
+                                                         "EXTERNAL", "RESULT:"))), "")
     msfile = cwd / "research" / "MILESTONES.md"
     first_ms = (re.findall(r"^##\s+(M\d+)", msfile.read_text(), re.M) or [None])[0] if msfile.exists() else None
     n = bump(outrel)
@@ -607,7 +607,7 @@ if m:
             with open(reg, "a") as f:
                 f.write(json.dumps({"id": rid, "team": who.split("-")[0], "step": int(sm.group(1)) if sm else None,
                                     "command": "python train.py", "hypothesis": "the new loss helps",
-                                    **({"registration": reg_path} if "Research mode: confirmation" in card else {}),
+                                    **({"registration": ("registry:" + rid if "EXTERNAL" in parts else reg_path)} if "Research mode: confirmation" in card else {}),
                                     "expected": "held-out accuracy above 0.85", "metrics": {"acc": 0.9}}) + "\n")
         sh("git", "add", "-A"); sh("git", "commit", "-q", "-m", f"fake {rk}")
         body += HUMAN.format(what=f"{who} did {rk}") + "\n## For the team\nDid stuff.\n\n"
@@ -639,7 +639,8 @@ if m:
                   "- Objective: Check that the results hold up.\n- Done when:\n  - the main claims replicate\n")
             body += "## Milestone proposal\n" + prop_part.split(":", 1)[1].strip() + "\n"
     if rec_parts:
-        body += "## Record\n" + "".join(f"- {p}\n" for p in rec_parts)
+        body += "## Record\n" + "".join("```record\n" + p.split(":", 1)[1] + "\n```\n"
+                                         if p.startswith("CLAIM_JSON:") else f"- {p}\n" for p in rec_parts)
     if rule.startswith("NEEDS_HUMAN"):
         body += "## Question for the human\n### Context\n- We're mid-way.\n### Question\n- " + rule.split(":", 1)[1] + "\n"
     if om_part:
