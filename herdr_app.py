@@ -1598,6 +1598,9 @@ def make_handler(conf: dict):
                         learning.stop(repo)
                         memory_words.stop(repo)
                     return self._json(result)
+                if path == "/api/knowledge":
+                    from sloop import knowledge as _knowledge
+                    return self._json(_knowledge.configure(repo, body))
                 if path == "/api/skills/words":
                     if body.get("op") == "stop":
                         memory_words.stop(repo)

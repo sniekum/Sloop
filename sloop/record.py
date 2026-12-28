@@ -729,6 +729,81 @@ def result_supersession(rows) -> dict:
     return {"corrects": corrects, "superseded_by": superseded_by, "root": root}
 
 
+def result_lineage_head(rid: str, sup: dict) -> str:
+    """Follow `superseded_by` links to the latest correction/clarification successor (cycle-safe)."""
+    sup_by = (sup or {}).get("superseded_by") or {}
+    cur, seen = str(rid or ""), set()
+    while cur in sup_by and cur not in seen:
+        seen.add(cur)
+        cur = str(sup_by[cur])
+    return cur
+
+
+def claims_provenance(live_claims: list, results: dict, sup: dict = None, dup_ids: set = None) -> dict:
+    """Mechanical provenance audit across a set of live (non-retracted) claims:
+    mode provenance (confirmation / exploration / mixed / unknown), shared result rows across
+    distinct claims (single-observation warning), superseded results, and unlinked claims."""
+    dup_ids = dup_ids or set()
+    if sup is None:
+        sup = result_supersession(results)
+    res_to_claims = {}
+    missing_result_claims = []
+    for c in live_claims:
+        cid = str(c.get("id") or "")
+        refs = list(dict.fromkeys(
+            str(e["ref"]) for e in (c.get("evidence") or []) if e.get("kind") == "result" and e.get("ref")
+        ))
+        if not refs:
+            if cid:
+                missing_result_claims.append(cid)
+            continue
+        for rid in refs:
+            res_to_claims.setdefault(rid, []).append(cid)
+
+    modes = set()
+    superseded = []
+    shared = []
+    lineage_heads = {}
+    for rid in sorted(res_to_claims):
+        r = None if rid in dup_ids else results.get(rid)
+        mode = r.get("mode") if isinstance(r, dict) and r.get("mode") in RESEARCH_MODES else "unknown"
+        modes.add(mode)
+        head = result_lineage_head(rid, sup)
+        lineage_heads[rid] = head
+        if head != rid:
+            superseded.append({"id": rid, "by": head})
+        if len(res_to_claims[rid]) >= 2:
+            shared.append({"id": rid, "claims": res_to_claims[rid]})
+
+    if not res_to_claims:
+        mode_summary = "unknown"
+    elif "exploration" in modes and "confirmation" in modes:
+        mode_summary = "mixed"
+    elif modes == {"confirmation"}:
+        mode_summary = "confirmation"
+    elif modes == {"exploration"}:
+        mode_summary = "exploration"
+    else:
+        mode_summary = "unknown"
+
+    return {
+        "modes": sorted(modes),
+        "mode_summary": mode_summary,
+        "has_unknown_mode": "unknown" in modes,
+        "linked_results": sorted(res_to_claims),
+        "shared_results": shared,
+        "superseded_results": superseded,
+        "missing_result_claims": missing_result_claims,
+        "lineage_heads": lineage_heads,
+    }
+
+
+def finding_provenance(f: dict, claims: dict, results: dict, sup: dict = None, dup_ids: set = None) -> dict:
+    """Compute mechanical provenance metadata for one finding from its live backing claims."""
+    live = [claims[cid] for cid in (f.get("claims") or []) if cid in claims and claims[cid].get("status") != "retracted"]
+    return claims_provenance(live, results, sup=sup, dup_ids=dup_ids)
+
+
 def is_registration_path(reg: str) -> bool:
     s = str(reg or "").strip()
     return bool(s) and (s.startswith(".") or bool(_REG_PATH_RE.search(s)))
@@ -1165,7 +1240,11 @@ def record_view(repo: Path) -> dict:
     ids = {m["id"] for m in ms}
     claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("milestone")}
     findings = {f["id"]: f for f in jsonl_dicts(p.findings) if f.get("id") and f.get("milestone")}
-    results = {str(r["id"]): r for r in jsonl_dicts(p.results) if r.get("id") is not None}
+    raw_results = [r for r in jsonl_dicts(p.results) if r.get("id") is not None]
+    result_counts = Counter(str(r["id"]) for r in raw_results)
+    dup_result_ids = {rid for rid, n in result_counts.items() if n > 1}
+    results = {str(r["id"]): r for r in raw_results}
+    res_sup = result_supersession(raw_results)
     try:
         pend = json.loads(p.pending.read_text()).get("events", [])
     except (OSError, json.JSONDecodeError, AttributeError):
@@ -1281,6 +1360,7 @@ def record_view(repo: Path) -> dict:
                   for x in pend if x.get("do") == "claim_new"]
     for f in findings.values():
         f["status"] = finding_status(f, claims)
+        f["provenance"] = finding_provenance(f, claims, results, sup=res_sup, dup_ids=dup_result_ids)
         f["pending"] = [brief(x) for x in pend if x.get("finding") == f["id"]]
         # Extract referenced "Done when" criterion numbers (e.g. "Criterion 2") for UI chips
         f["criteria"] = sorted({int(x) for x in re.findall(r"\bcriterion\s*(\d+)\b", f.get("why") or "", re.I)})
@@ -1319,11 +1399,14 @@ def record_view(repo: Path) -> dict:
     goals_text = read_text(p.objective)
     exps = experiments_view(repo, claims)
     hyps = hypotheses_view(repo, exps)
+    from .knowledge import knowledge_view
+    topics = knowledge_view(repo, claims=claims, findings=findings, results=results, sup=res_sup, dup_ids=dup_result_ids)
     return {
         "on": True, "open_ended": is_open_ended_record(ms, caps), "goals": goals_text, "terms": parse_terms(goals_text),
         "capabilities_text": caps_text, "capabilities": caps,
         "milestones_text": read_text(p.milestones), "milestones": ms,
         "claims": claims, "findings": findings, "subgoals": subs, "experiments": exps, "hypotheses": hyps,
+        "knowledge": topics,
         "pending": [brief(x) for x in pend], "decisions": decisions[-50:], "proposals": proposals,
         "unlinked": {
             "steps": [dict({k: f.get(k) for k in ("team", "step", "workstream", "directive", "t")},
@@ -1392,7 +1475,7 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
             if sc:
                 hits.append({"kind": "finding", "id": f["id"], "title": f["id"],
                              "milestone": f.get("milestone"), "snippet": clip_words(f.get("statement", ""), 160),
-                             "tab": "explorer", "target": f.get("milestone") or "", "score": sc + 2})
+                             "tab": "explorer", "target": f"finding:{f['id']}", "score": sc + 2})
         for c in jsonl_dicts(p.claims):
             visible_results.update(str(ev.get("ref")) for ev in c.get("evidence", []) if ev.get("kind") == "result")
             ev_txt = " ".join(f"{e.get('ref', '')} {e.get('shows', '')}" for e in c.get("evidence", []))
@@ -1419,6 +1502,22 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
                          "status": h.get("status") or "active",
                          "snippet": clip_words(h.get("statement") or tr_txt, 180),
                          "tab": "explorer", "target": f"hyp:{hid}", "score": sc + 2})
+    try:
+        from .knowledge import knowledge_view
+        for kitem in knowledge_view(repo):
+            if not include_private and kitem["state"] != "current":
+                continue
+            con_txt = " ".join(f"{c.get('id', '')} {c.get('note', '')}" for c in (kitem.get("contrasts_with") or []))
+            blob = " ".join([kitem["id"], kitem["topic"], kitem["takeaway"], kitem["explanation"], kitem["limits"],
+                             " ".join(kitem.get("findings") or []), " ".join(kitem.get("claims") or []), con_txt])
+            sc = score(blob, f"{kitem['topic']} {kitem['takeaway']}")
+            if sc:
+                hits.append({"kind": "topic", "id": kitem["id"], "title": kitem["topic"],
+                             "status": kitem["state"].replace("_", " "),
+                             "snippet": clip_words(kitem["takeaway"] or kitem["explanation"], 180),
+                             "tab": "explorer", "target": f"topic:{kitem['id']}", "score": sc + 2})
+    except Exception:
+        pass
     for d in jsonl_dicts(p.decisions):
         blob = " ".join([str(d.get("qid") or ""), str(d.get("question") or ""), str(d.get("answer") or ""),
                          str(d.get("why") or "")])

@@ -806,7 +806,7 @@ function openSearch() {
   if (!SEL || SNAP) return;
   const dlg = $("#search-dlg"), inp = $("#search-q"), res = $("#search-res");
   inp.value = "";
-  res.innerHTML = `<div class="hint">Type to search milestones, findings, claims, experiments, decisions, notebook, skill bank, steering, feed, and slides.</div>`;
+  res.innerHTML = `<div class="hint">Type to search milestones, topics, findings, claims, experiments, decisions, notebook, skill bank, steering, feed, and slides.</div>`;
   dlg.showModal();
   inp.focus();
 }
@@ -873,9 +873,11 @@ $("#search-res")?.addEventListener("click", async (e) => {
   }
   if (tab === "explorer") {
     if (target.startsWith("claim:")) return openClaim(target.slice(6));
+    if (target.startsWith("finding:")) return openFinding(target.slice(8));
+    if (target.startsWith("topic:")) return openTopic(target.slice(6));
     if (target.startsWith("exp:")) return openExperiment(target.slice(4));
     if (target.startsWith("hyp:")) return openHypothesis(target.slice(4));
-    if (target === "decisions" || target === "capabilities" || target === "hypotheses") { xpSel = target; store.set("xp:" + SEL, xpSel); setView("explorer"); return; }
+    if (target === "decisions" || target === "capabilities" || target === "hypotheses" || target === "topics") { xpSel = target; store.set("xp:" + SEL, xpSel); setView("explorer"); return; }
     if (target) return openMilestone(target);
     return setView("explorer");
   }

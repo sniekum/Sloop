@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from . import exploration, guards, skills
+from . import exploration, guards, knowledge, skills
 from .history import must_fix_items as _must_fix_items
 from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
@@ -908,6 +908,7 @@ class CardsMixin:
                   "`## Milestone proposal` section of your report. The human approves or rejects it; until then, plan "
                   "within the current milestones.", ""]
         L += skills.planner_lines(self, self.p.cp(k) / "skills-proposal.json", context=memory)
+        L += knowledge.planner_lines(self, self.p.cp(k) / "knowledge-proposal.json", local=False)
         L += self.write_block(a, self.p.cp(k) / "planner.md", "PLAN", [
             f"`## For the human`: concise checkpoint digest (headline, what we learned, what changed in the plan, "
             f"**Key tension / Overruled concern** whenever you overruled a reviewer, and **### Looming decisions** "
@@ -939,6 +940,7 @@ class CardsMixin:
             L += ["Continue only work essential to the current assignment. Leave the directive empty when it is "
                   "answered or out of budget. A full checkpoint will handle the handoff."]
         L += skills.planner_lines(self, out.with_suffix(".skills-proposal.json"), local=True, context=memory)
+        L += knowledge.planner_lines(self, local=True)
         L += [
             f"Team **{tid}** " + ("needs a course correction" if t.get("prep_streak", 0) >= 3
                                    else "just finished its directive") +

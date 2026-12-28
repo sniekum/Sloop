@@ -8,7 +8,7 @@ import secrets
 import time
 from pathlib import Path
 
-from . import config as cfg
+from . import config as cfg, knowledge
 from .gitops import commit_paths, git, git_ok, is_git
 from .history import corrected_steps, review_excerpts
 from .plain import rewrite_request_plain
@@ -573,6 +573,7 @@ class RecordMixin:
         save_json(self.p.cp(k) / "record-applied.json", {"changes": changes, "skipped": skipped})
         for s in skipped:
             self.ev(f"record: skipped a change ({s})")
+        knowledge.apply_proposal(self, self.p.cp(k) / "knowledge-proposal.json", k)
         if self.commit_record(f"loop: update the project record at checkpoint c{k:02d}"):
             self.ev(f"c{k:02d}: the project record was updated ({len(changes)} change(s)) and committed")
             for tid in self.active_teams():

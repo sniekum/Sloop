@@ -3144,6 +3144,84 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     (toy / "research" / "hypotheses.jsonl").unlink()
     pg.evaluate("() => loadExplorer(true)")
 
+    # Topics & cross-study findings (Stages A1, A2 & B): finding provenance chips, cross-milestone browser,
+    # pinned staleness (Needs review), contrasts, View evidence cross-milestone links, Question this, Suspend/Restore
+    _kb_claims = {c["id"]: c for c in [json.loads(l) for l in (toy / "research" / "claims.jsonl").read_text().splitlines() if l.strip()]}
+    _kb_findings = {f["id"]: f for f in [json.loads(l) for l in (toy / "research" / "findings.jsonl").read_text().splitlines() if l.strip()]}
+    _ba = _kb_claims["base-acc"]
+    _ba_ev = sorted({f"{e.get('kind')}:{e.get('ref')}" for e in (_ba.get("evidence") or []) if e.get("ref")})
+    _ba_sha = hashlib.sha1(" ".join(str(_ba.get("statement") or "").split()).encode("utf-8")).hexdigest()[:12]
+    _cur_entry = {
+        "id": "baseline-topic", "topic": "Baseline accuracy · M1",
+        "takeaway": "Baseline accuracy meets threshold across repeated checks.",
+        "explanation": "Confirmed by independent review across two logged experiments.",
+        "limits": "Toy synthetic split only; leaves out out-of-distribution tests.",
+        "findings": ["base-works"], "claims": ["base-acc"],
+        "contrasts_with": [{"id": "split-clean", "note": "Tests data hygiene rather than baseline accuracy."}],
+        "revision": 1, "checkpoint": 1, "reason": "Synthesize M1 baseline checks.", "retired": False, "history": [],
+        "pins": {
+            "findings": {"base-works": {"status": "established", "dropped": False, "claims": sorted(_kb_findings["base-works"]["claims"])}},
+            "claims": {"base-acc": {"status": _ba["status"], "evidence": _ba_ev, "statement_sha": _ba_sha}},
+            "results": {},
+        },
+    }
+    _stale_entry = {
+        "id": "stale-topic", "topic": "Stale synthesis check",
+        "takeaway": "Old summary whose source changed.",
+        "explanation": "Should show Needs review with preserved wording.",
+        "limits": "Needs recheck.",
+        "findings": ["base-works"], "claims": ["base-acc"],
+        "contrasts_with": [], "revision": 1, "checkpoint": 1, "reason": "Stale test.", "retired": False, "history": [],
+        "pins": {"findings": {"base-works": {"status": "emerging", "dropped": False, "claims": ["base-acc"]}},
+                 "claims": {"base-acc": {"status": "proposed", "evidence": [], "statement_sha": ""}}, "results": {}},
+    }
+    (toy / "research" / "knowledge.jsonl").write_text(json.dumps(_cur_entry) + "\n" + json.dumps(_stale_entry) + "\n")
+    pg.evaluate("() => loadExplorer(true)")
+    pg.wait_for_selector('[data-xsel="topics"]', timeout=5000)
+    top_nav_txt = pg.locator('[data-xsel="topics"]').inner_text()
+    check("1 needs review" in top_nav_txt,
+          f"Topics nav item surfaces needs-review count ({top_nav_txt!r})")
+    pg.click('[data-xsel="topics"]')
+    pg.wait_for_selector(".kb-card[data-topic='baseline-topic']", timeout=5000)
+    stale_txt = pg.locator(".kb-card[data-topic='stale-topic']").inner_text()
+    cur_txt = pg.locator(".kb-card[data-topic='baseline-topic']").inner_text()
+    check("Needs review (withheld from planner)" in stale_txt and "Old summary whose source changed." in stale_txt,
+          f"Stale topic renders under Needs review with reason and preserved wording ({stale_txt[:140]!r})")
+    check("Baseline accuracy meets threshold" in cur_txt and "Limits" in cur_txt
+          and "Contrasts with" in cur_txt and "split-clean" in cur_txt,
+          f"Current topic renders takeaway, limits, contrasts, and evidence links ({cur_txt[:160]!r})")
+    pg.screenshot(path=str(out / "topics.png"))
+    # Suspend -> moves to Suspended drawer -> Restore returns it to active
+    pg.click(".kb-card[data-topic='baseline-topic'] [data-topic-op='suspend']")
+    pg.wait_for_selector("details[data-open='topics-suspended']", timeout=5000)
+    pg.click("details[data-open='topics-suspended'] > summary")
+    pg.click("details[data-open='topics-suspended'] [data-topic-op='restore']")
+    pg.wait_for_function("() => !document.querySelector('details[data-open=\"topics-suspended\"]')", timeout=5000)
+    check(pg.locator(".kb-card[data-topic='baseline-topic']").count() == 1,
+          "Researcher can suspend and restore a topic synthesis without modifying research/")
+    # Question this pre-fills Direct the Planner in Command Center
+    pg.click(".kb-card[data-topic='baseline-topic'] [data-topic-ask]")
+    pg.wait_for_selector("#v-overview:not([hidden])", timeout=5000)
+    check("Baseline accuracy · M1" in pg.input_value("#msg") and "baseline-topic" in pg.input_value("#msg"),
+          f"Question this jumps to Direct the Planner pre-filled ({pg.input_value('#msg')!r})")
+    pg.fill("#msg", "")
+    # Return to Topics, test All findings cross-milestone filter and Open -> jumps to M1 with provenance chips
+    pg.click("#tab-explorer")
+    pg.wait_for_selector('[data-xsel="topics"]', timeout=5000)
+    pg.click('[data-xsel="topics"]')
+    pg.wait_for_selector(".kb-f-row[data-top-finding='base-works']", timeout=5000)
+    pg.fill("#top-q", "baseline")
+    check(pg.locator(".kb-f-row[data-top-finding='base-works']").count() == 1,
+          "All findings browser filters live findings across milestones by keyword")
+    pg.fill("#top-q", "")
+    pg.click(".kb-f-row[data-top-finding='base-works'] .kb-f-jump")
+    pg.wait_for_selector(".finding[data-finding='base-works'] .fprov .prov-chip", timeout=5000)
+    check(pg.locator(".finding[data-finding='base-works'] .fprov .prov-chip").count() >= 1,
+          "Finding cards render mechanical provenance chips and jump cleanly from Topics")
+    (toy / "research" / "knowledge.jsonl").unlink(missing_ok=True)
+    (toy / ".herdr-loop" / "knowledge-state.json").unlink(missing_ok=True)
+    pg.evaluate("() => loadExplorer(true)")
+
     # Explorer summary toolbar: inline Writer/Reviewer model pickers + "Write summaries" before any exist, NO Original mode toggle
     pg.click('[data-xsel="M1"]')
     pg.wait_for_selector(".plbar [data-plain='refresh']", timeout=5000)
