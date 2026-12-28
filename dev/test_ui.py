@@ -3165,7 +3165,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     # Priority 4: Durable Hypotheses panel & Ruled out/closed drawer
     (toy / "research" / "hypotheses.jsonl").write_text(
         json.dumps({
-            "id": "H1", "scope": "M1", "status": "favored",
+            "id": "H1", "scope": "M1", "status": "favored", "aliases": ["H-CA1"],
             "statement": "New loss lowers variance across held-out folds.",
             "next_test": "Run third independent seed.",
             "transitions": [
@@ -3182,6 +3182,12 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
             ],
         }) + "\n"
     )
+    with (toy / "research" / "hypotheses.jsonl").open("a") as ledger:
+        ledger.write(json.dumps({
+            "id": "H-R1", "scope": "M1", "status": "favored", "statement": "An earlier finding",
+            "transitions": [{"t": 400, "eid": "hist-test", "status": "favored", "retrospective": True,
+                             "interpretation": "Reconstructed", "evidence_ids": ["exp-1"]}],
+        }) + "\n")
     pg.evaluate("() => loadExplorer(true)")
     pg.wait_for_selector('[data-xsel="hypotheses"]', timeout=5000)
     pg.click('[data-xsel="hypotheses"]')
@@ -3190,6 +3196,11 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     closed_sum = pg.locator(".hyp-closed > summary").inner_text()
     check("Favored" in h1_txt and "exp-1" in h1_txt and "1 falsified" in closed_sum,
           f"Hypotheses panel renders active hypotheses, evidence chips, and Ruled out drawer ({h1_txt[:120]!r} / {closed_sum!r})")
+    check("H-CA1" in h1_txt and "1 historical" in pg.inner_text('[data-xsel="hypotheses"]')
+          and "Historical interpretation" in pg.inner_text(".hyp-card[data-hyp='H-R1']"),
+          "Notebook aliases resolve to the live record and historical favorites remain separate")
+    pg.evaluate("() => openHypothesis('H-R1', 'hist-test')")
+    pg.wait_for_selector('[data-update="hist-test"]:focus', timeout=5000)
     pg.evaluate("() => openHypothesis('H2', 'closed-test')")
     pg.wait_for_selector('[data-update="closed-test"]:focus', timeout=5000)
     check(pg.is_visible('[data-update="closed-test"]'), "Revision links open both closed drawers and focus evidence")

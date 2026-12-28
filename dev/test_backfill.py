@@ -69,6 +69,11 @@ class Backfill(unittest.TestCase):
         summary = self.fx.loop.record_summary()["hypotheses"]
         self.assertIsNone(summary["latest"])
         self.assertEqual(summary["active_count"], 1)
+        self.assertEqual(summary["historical"], 1)
+        self.assertEqual(summary["counts"], {"active": 1})
+        text = record.working_hypotheses(p)[0]
+        self.assertIn("1 historical hypothesis", text)
+        self.assertNotIn("The old idea", text)
         self.assertEqual({x["id"]: x["retrospective"] for x in record.experiments_view(p.repo)[0]["planner_citations"]},
                          {"H2a": False, "H-R1": True})
         topic = knowledge.knowledge_view(p.repo)[0]

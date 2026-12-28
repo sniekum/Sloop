@@ -593,13 +593,14 @@ function renderHypothesesSummary(s) {
   if (!h || !h.total) { sec.hidden = true; return; }
   sec.hidden = false;
   const closed = (h.counts?.falsified || 0) + (h.counts?.inconclusive || 0) + (h.counts?.abandoned || 0);
-  const meta = [`${h.active_count ?? (h.active || []).length} active`, closed ? `${closed} closed` : ""].filter(Boolean).join(" · ");
+  const meta = [`${h.active_count ?? (h.active || []).length} active`, closed ? `${closed} closed` : "",
+    h.historical ? `${h.historical} historical` : ""].filter(Boolean).join(" · ");
   const change = h.latest;
   const latest = change ? `<p><strong>${esc(change.id)} · ${esc(change.status)}</strong> ${esc(change.why)}
     <button class="link" data-xhyp="${esc(change.id)}" data-revision="${esc(change.eid || "")}">See the comparison</button></p>` : "";
   const items = (h.active || []).map(x => `<li><button type="button" class="link" data-xhyp="${esc(x.id)}"><code>${esc(x.id)}</code></button> <span class="pill hyp-${esc(x.status)}">${esc(x.status)}</span> <span class="hyp-mini-stmt">${esc(x.statement)}</span></li>`).join("");
   const html = `<div class="sec-head"><strong>Working hypotheses</strong><span class="hint">${esc(meta)}</span><button type="button" class="quiet" data-xhyp="" style="margin-left:auto">Open ledger</button></div>`
-    + latest + (items ? `<ul class="hyp-mini-list">${items}</ul>` : `<p class="hint">All ${h.total} hypotheses are closed — open the ledger to review dead ends.</p>`);
+    + latest + (items ? `<ul class="hyp-mini-list">${items}</ul>` : `<p class="hint">No active hypotheses. Open the ledger to see earlier work.</p>`);
   if (setHtml(sec, html)) markTerms(sec);
 }
 function renderCheckpoints(s) {

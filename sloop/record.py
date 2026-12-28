@@ -1308,16 +1308,20 @@ def working_hypotheses(p):
         remainder.append(line)
     if not ledger:
         return notes, unmatched
-    parts = []
+    parts, historical = [], 0
     for hid, h in ledger.items():
         tr = (h.get("transitions") or [{}])[-1]
+        if tr.get("retrospective"):
+            historical += 1
+            continue
         evidence = ", ".join(tr.get("evidence_ids") or [])
         name = " / ".join([hid] + [a for a, key in aliases.items() if key == hid])
-        if tr.get("retrospective"):
-            name += " · retrospective"
         parts.append(f"**{name} · {h.get('status', 'active')}** {h.get('statement', '')}"
                      + (f"  \nEvidence · {evidence}" if evidence else "")
                      + (f"  \nNext test · {h['next_test']}" if h.get("next_test") else ""))
+    if historical:
+        label = "hypothesis" if historical == 1 else "hypotheses"
+        parts.append(f"See {historical} historical {label} in **Explorer → Hypotheses & dead ends**.")
     if unmatched or any(x.strip() and not x.lstrip().startswith("|") for x in remainder):
         parts.append("**Tentative notebook notes**\n\n" + "\n".join(remainder))
     return "\n\n".join(parts), unmatched
