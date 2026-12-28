@@ -1011,104 +1011,48 @@ class SwarmAuthTests(unittest.TestCase):
     def test_eval_swarm_approval_phrases_and_options(self):
         from sloop.swarm import eval_swarm_approval
 
-        opts_q = (
-            "## Options\n"
-            "- **Option A (Recommended):** Build the eval harness in step 1, then run a 3-explorer swarm.\n"
-            "- **Option B:** Continue single-coder iteration on M2.\n"
-        )
-        self.assertEqual(eval_swarm_approval("Option A", question=opts_q), "grant")
-        self.assertEqual(eval_swarm_approval("A", question=opts_q), "grant")
-        self.assertEqual(eval_swarm_approval("1", question=opts_q), "grant")
-        self.assertEqual(eval_swarm_approval("Go with your recommendation", question=opts_q), "grant")
-        self.assertEqual(eval_swarm_approval("Option B", question=opts_q), "")
-        self.assertEqual(eval_swarm_approval("2", question=opts_q), "")
-        self.assertEqual(eval_swarm_approval("No swarm, stay single-path", question=opts_q), "revoke")
-        self.assertEqual(eval_swarm_approval("Option B: single-coder instead of the swarm", question=opts_q), "revoke")
-        # Deferred approval ("don't start yet, finish prep first") should grant rather than revoke
-        self.assertEqual(
-            eval_swarm_approval("Don't start the swarm yet — finish prep first, then run the swarm next checkpoint"),
-            "grant",
-        )
-        # Pure question in Direct the Planner must not grant
-        self.assertEqual(eval_swarm_approval("Should we run a swarm here?"), "")
-        # Unrelated question must not grant
-        self.assertEqual(eval_swarm_approval("Go with M2", question="Should we prioritize M2 or M3?"), "")
-        # Freeform affirmative to a swarm question grants; negative revokes
-        self.assertEqual(eval_swarm_approval("Yes, sounds good", question="Launch a batch of parallel explorers next?"), "grant")
-        self.assertEqual(eval_swarm_approval("No, hold off", question="Launch a batch of parallel explorers next?"), "revoke")
+        q = "Option A: Run a 3-explorer swarm on X.\nOption B: Continue single-coder."
+        for yes in ["A", "Option A", "1", "Option A: Run a 3-explorer swarm on X."]:
+            self.assertEqual(eval_swarm_approval(yes, question=q), "grant")
+        for no in ["B", "Avoid option A", "Explain A", "Don't swarm", "Go with your recommendation",
+                   "Run a 3-explorer swarm on X?", "Yes", "Why option A?", "A: not yet"]:
+            self.assertNotEqual(eval_swarm_approval(no, question=q), "grant")
+        self.assertEqual(eval_swarm_approval("Run a 3-explorer swarm on X"), "grant")
 
-    def test_swarm_approval_persists_across_checkpoints_and_consumes_once(self):
+    def test_scoped_swarm_authorization(self):
+        from sloop.swarm import queue_authorized_swarm
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = _make_loop(Path(tmp) / "repo", teams=2)
+            loop.add_note("Run a 3-explorer swarm on X", by="you")
+            self.assertEqual(loop.swarm_auth_remaining(), 0)
+            cp = {"id": 0, "swarm_authorized": True}
+            body = "### Swarm\n- Explorers: 3\n- Goal: X"
+            def queue(tid="t1", b=body):
+                return queue_authorized_swarm(loop, tid, "ws", b, cp=cp)
+            self.assertFalse(queue())
+            loop.grant_swarm_auth("direct_planner", "run a 3-explorer swarm on X")
+            self.assertFalse(queue("t2") or queue(b=body.replace("X", "Y")))
+            self.assertTrue(queue())
+            loop.st = json.loads(loop.p.state.read_text())
+            self.assertFalse(queue("t2"))
+            loop.team("t1")["directive"] = "D002"
+            self.assertFalse(loop.dispatch_swarm("t1"))
+            self.assertFalse(queue())
+
+    def test_direct_planner_auth_boundaries(self):
         with tempfile.TemporaryDirectory() as tmp:
             loop = _make_loop(Path(tmp) / "repo")
-            # Simulate human answering a swarm-related question at checkpoint c01
-            loop.st["pending"] = [{
-                "id": "q1",
-                "agent": "planner",
-                "reason": "Proposing a 3-explorer swarm after prep",
-                "question": "Option A: Prep eval script first, then run a 3-explorer swarm.\nOption B: Stay single-coder.",
-                "file": ".herdr-loop/checkpoints/c01/planner.md",
-                "since": 1000.0,
-                "thread": [],
-            }]
-            import queue as _q
-            loop.replies["q1"] = _q.Queue()
-            loop.answer("q1", "Option A")
-            self.assertEqual(loop.swarm_auth_remaining(), 1)
-
-            # Checkpoint c01 runs a prep directive WITHOUT ### Swarm -> authorization MUST persist
-            loop.st["checkpoint"] = {"id": 1, "reason": "scheduled", "stage": "apply", "plan_value": "CONTINUE"}
-            loop.p.plan.write_text(
-                "# Plan P002\n\n## Workstream: prep-eval\n### Objective\nPrepare eval harness.\n"
-            )
-            with patch.object(loop, "request_briefing"), patch.object(loop, "ensure_team_agents"), \
-                 patch.object(loop, "archive_old"), patch.object(loop, "storage_hygiene"):
-                loop.cp_apply(1)
-            self.assertIsNone(loop.team("t1").get("pending_swarm"))
-            self.assertEqual(loop.swarm_auth_remaining(), 1)
-
-            # Planner card for c02 tells planner its swarm approval is still active
-            loop.st["checkpoint"] = {"id": 2, "reason": "scheduled", "stage": "planner"}
-            pcard = loop.planner_card(2, fresh=False)
-            self.assertIn("Swarm authorization active", pcard)
-
-            # Checkpoint c02 adds ### Swarm WITHOUT asking NEEDS_HUMAN again -> MUST launch and consume credit
-            loop.st["checkpoint"] = {"id": 2, "reason": "scheduled", "stage": "apply", "plan_value": "CONTINUE"}
-            loop.p.plan.write_text(
-                "# Plan P003\n\n## Workstream: explore-arch\n### Objective\nSolve task.\n"
-                "### Swarm\n- Explorers: 3\n- Eval: pytest dev.py\n"
-            )
-            with patch.object(loop, "request_briefing"), patch.object(loop, "ensure_team_agents"), \
-                 patch.object(loop, "archive_old"), patch.object(loop, "storage_hygiene"):
-                loop.cp_apply(2)
-            ps = loop.team("t1").get("pending_swarm")
-            self.assertIsInstance(ps, dict)
-            self.assertEqual(ps["explorers"], 3)
-            self.assertEqual(loop.swarm_auth_remaining(), 0)
-
-            # Checkpoint c03 tries another unprompted ### Swarm -> MUST be ignored
-            loop.team("t1")["pending_swarm"] = None
-            loop.st["checkpoint"] = {"id": 3, "reason": "scheduled", "stage": "apply", "plan_value": "CONTINUE"}
-            with patch.object(loop, "request_briefing"), patch.object(loop, "ensure_team_agents"), \
-                 patch.object(loop, "archive_old"), patch.object(loop, "storage_hygiene"):
-                loop.cp_apply(3)
-            self.assertIsNone(loop.team("t1").get("pending_swarm"))
-
-    def test_standing_note_and_direct_planner_auth_boundaries(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            loop = _make_loop(Path(tmp) / "repo")
-            # Planner-authored standing note must NOT self-authorize a swarm
-            loop.add_note("**Swarm:** run a 3-explorer swarm on M2", by="planner")
-            self.assertEqual(loop.swarm_auth_remaining(), 0)
-            # Human-authored standing note DOES authorize a swarm
-            loop.add_note("**Swarm:** run a 3-explorer swarm on M2 when ready", by="you")
-            self.assertEqual(loop.swarm_auth_remaining(), 1)
-            # Immediate {"do": "swarm"} action consumes the pending credit (no spare credit left over)
-            done = loop.apply_actions([{"do": "swarm", "team": "t1", "goal": "Solve M2", "explorers": 3}])
-            self.assertTrue(any("queued a 3-explorer swarm" in d for d in done))
+            act = {"do": "swarm", "team": "t1", "goal": "Solve M2", "explorers": 3}
+            loop.apply_actions([act])
+            self.assertFalse(loop.team("t1").get("pending_swarm"))
+            loop.grant_swarm_auth("direct_planner", "run a 3-explorer swarm on Solve M2")
+            done = loop.apply_actions([act, act])
+            self.assertEqual(sum("queued a 3-explorer swarm" in d for d in done), 1)
             self.assertEqual(loop.swarm_auth_remaining(), 0)
             self.assertIsNotNone(loop.team("t1").get("pending_swarm"))
-
             # Planner's retired `note` action must not modify NOTES.md
+            loop.add_note("Keep development data separate", by="you")
             before_notes = loop.p.notes.read_text() if loop.p.notes.exists() else ""
             done_note = loop.apply_actions([{"do": "note", "text": "Never use split B"}])
             self.assertTrue(any("retired" in d for d in done_note))
@@ -1124,11 +1068,8 @@ class SwarmAuthTests(unittest.TestCase):
             self.assertIn("Human constraints", mcard)
             self.assertNotIn('"do": "note"', mcard)
 
-            # Revoking via human standing note clears active auth
-            loop.grant_swarm_auth("direct_planner", detail="launch swarm next")
-            self.assertEqual(loop.swarm_auth_remaining(), 1)
-            loop.add_note("No swarm for M3 — stay single-path", by="you")
-            self.assertEqual(loop.swarm_auth_remaining(), 0)
+            loop.clear_swarm_auth(tid="t1")
+            self.assertIsNone(loop.team("t1").get("pending_swarm"))
 
     def test_status_needs_human_counts_all_actionable_items(self):
         with tempfile.TemporaryDirectory() as tmp:

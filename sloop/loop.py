@@ -29,7 +29,7 @@ from .cards import CardsMixin, review_objection_keys
 from .history import corrected_steps, review_excerpts
 from .refactor import RefactorMixin
 from .phone import agent_name
-from .swarm import SwarmMixin, eval_swarm_approval, parse_swarm_spec, queue_authorized_swarm
+from .swarm import SwarmMixin, parse_swarm_spec, queue_authorized_swarm
 from .cleanup import (SIZES as CLEANUP_SIZES, cited_files, code_size, directive_lines as cleanup_directive,
                       is_cleanup, plan_workstreams as cleanup_workstreams, suggestion as cleanup_suggestion)
 from .gitops import (
@@ -1397,12 +1397,12 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             q = next((x for x in pend if x["id"] == qid), None) if qid else pend[0]
             if not q:
                 raise ValueError(f"no open question {qid} (open: {', '.join(x['id'] for x in pend)})")
+            if q["agent"] == "planner" and not q.get("answered"):
+                cp = self.st.get("checkpoint") or {}
+                if "id" in cp:
+                    self.grant_swarm_auth(f"question {q['id']}", text, q.get("question", ""), cp["id"])
+                q["answered"] = True
             self.replies[q["id"]].put(text)
-        sw_act = eval_swarm_approval(text, question=q.get("question", ""), reason=q.get("reason", ""))
-        if sw_act == "grant":
-            self.grant_swarm_auth(f"question {q['id']}", detail=text)
-        elif sw_act == "revoke":
-            self.clear_swarm_auth(f"declined in {q['id']}")
         self.say_convo("you", f"Answer to {q['id']}: {text}", kind="answer", qid=q["id"])
         self.feed_add({"kind": "answer", "id": q["id"], "agent": q["agent"], "answer": text,
                        "thread": q.get("thread", [])})
@@ -2354,12 +2354,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     continue
                 if (ph == "coder" and t.get("pending_swarm") and not t.get("step") and not t.get("swarm")
                         and t.get("mode") != "confirmation" and not t.get("wait_result") and not t.get("wait_review_wake")):
-                    with self.lock:
-                        ps = t.pop("pending_swarm", None)
-                        self.save()
-                    if ps:
-                        self.start_swarm(tid, **ps)
-                        continue
+                    self.dispatch_swarm(tid)
+                    continue
                 if ph == "coder":
                     self.phase_coder(tid)
                 elif ph == "review":

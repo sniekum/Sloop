@@ -533,8 +533,10 @@ function renderDash(s) {
       }
       swarmBlock = `<div class="swarm-box"><div class="swarm-head"><strong>Swarm · Round ${esc(sw.round)} of ${esc(sw.max_rounds)}</strong><span class="hint">${esc(stgTxt)}</span></div>
         ${(expRows || synthRow) ? `<ul class="agents swarm-agents">${expRows}${synthRow}</ul>` : ""}</div>`;
-    } else if (t.pending_swarm) {
-      swarmBlock = `<div class="note">Swarm exploration queued to start after the current step.</div>`;
+    } else if (t.pending_swarm || s.swarm_auth?.team === t.id) {
+      const grant = t.pending_swarm || s.swarm_auth;
+      swarmBlock = `<div class="note">Swarm ${t.pending_swarm ? "queued" : "approved"} · ${esc(grant.goal)}
+        <button class="small" data-cancel-swarm="${esc(t.id)}">Cancel swarm</button></div>`;
     }
     const teamWait = refactorWait(s, t.id);
     let waitNote = "";
@@ -1254,6 +1256,7 @@ document.addEventListener("click", async (e) => {
   if (d.xopen) { setView("explorer"); return; }
   if (d.cpFeed) { jumpToFeedCheckpoint(d.cpFeed); return; }
   if (d.cpReport) { openPreview("file", d.cpReport); return; }
+  if (d.cancelSwarm) { await runCmd("cancel-swarm", [d.cancelSwarm]); return; }
   if (d.resume) { await runCmd("resume"); return; }
 });
 function setBusy(text, isErr = true) { const b = $("#busy"); b.textContent = text; b.className = "busy" + (isErr ? " err" : ""); }

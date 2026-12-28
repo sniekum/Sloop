@@ -4404,7 +4404,7 @@ def run_swarm_lifecycle(tmp: Path, code: Path, py: str) -> None:
         # Now test Planner-suggests-and-asks path at checkpoint c01 -> human approves swarm -> sw002 runs & promotes s2!
         r.send("checkpoint", "test planner-suggested swarm approval")
         check(r.wait(r"needs you \(q1\)", 120), "planner suggests a swarm via NEEDS_HUMAN at checkpoint c01")
-        r.send("say", "#q1 Yes, approve swarm with option 1")
+        r.send("say", "#q1 Run a 2-explorer swarm on Solve baseline via approved swarm")
         check(r.wait(r"t1 swarm sw002 finished -> PROMOTE", 240),
               "human approval of planner swarm suggestion authorizes sw002 and promotes s2")
         check(len(text(r.dir / "f" / "swarm-ideas.jsonl").splitlines()) == len(calls)

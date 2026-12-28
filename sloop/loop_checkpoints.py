@@ -622,9 +622,11 @@ class CheckpointsMixin:
                             rast["compact"] = False
         retired_swarms = []
         with self.lock:
+            self.st["swarm_auth"] = None
             for tid, t in self.st["teams"].items():
                 if tid not in assigned and t.get("active"):
                     t["active"] = False
+                    t["pending_swarm"] = None
                     if t.get("swarm"):
                         retired_swarms.append((tid, t["swarm"]))
                         t["swarm"] = None
@@ -791,7 +793,8 @@ class CheckpointsMixin:
                 t.pop("skill_selection", None)
                 for key in ("step_mode", "step_directive", "launch_step", "replan_after_wait"):
                     t.pop(key, None)
-                t.update(mode="exploration", wait=None, wait_result=None, wait_review_wake=None,
+                self.st["swarm_auth"] = None
+                t.update(pending_swarm=None, swarm=None, phase="coder", mode="exploration", wait=None, wait_result=None, wait_review_wake=None,
                          prep_streak=0, prep_reason="", review_wake_step=False, phase_head=None,
                          cp_steps=[], cp_modes={}, integrate=[], local_replans_since_cp=0,
                          handoff_floor=max(int(t.get("handoff_floor") or 0), int(t.get("last_step") or 0)))

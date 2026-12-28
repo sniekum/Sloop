@@ -15,7 +15,7 @@ from .gitops import dirty, git_head
 from .feed import checkpoint_list_view, question_for_display
 from .slides_story import story_problems, write_story
 from .storage import storage_alerts_fast
-from .swarm import eval_swarm_approval
+from .swarm import eval_swarm_approval, queue_swarm
 from .util import (
     Agent,
     directive_plain,
@@ -122,12 +122,13 @@ class ControlMixin:
             self.save()
         inbox = self.loop_dir(a.team) / "inbox"
         card, reply, actions = inbox / f"{mid}.task.md", inbox / f"{mid}.reply.md", inbox / f"{mid}.actions.json"
+        grant = None
         if not q:
             self.say_convo("you", (f"@{a.label} " if a.role != "planner" else "") + text, kind="msg", to=a.label)
             if a.role == "planner":
                 sw_act = eval_swarm_approval(text)
                 if sw_act == "grant":
-                    self.grant_swarm_auth("direct_planner", detail=text)
+                    grant = self.grant_swarm_auth("direct_planner", text) if not waiting else None
                 elif sw_act == "revoke":
                     self.clear_swarm_auth("revoked via Direct the Planner")
         if a.lock.locked():
@@ -189,6 +190,12 @@ class ControlMixin:
                     self.recheck.set()
             else:
                 done = self.apply_actions(acts or [])
+        if grant and self.st.get("swarm_auth") is grant:
+            done.extend(self.apply_actions([dict(do="swarm", team=grant["team"], goal=grant["goal"])]))
+            with self.lock:
+                if self.st.get("swarm_auth") is grant:
+                    self.st["swarm_auth"] = None
+                    self.save()
         self.say_convo(a.label, answer + (("\n\nDone: " + "; ".join(done)) if done else ""), kind="msg", done=done,
                        reply=answer[:4000])
         try:
@@ -302,10 +309,8 @@ class ControlMixin:
                         "held_out": str(act.get("held_out") or ""),
                         "authorized_by": "human_direct",
                     }
-                    with self.lock:
-                        self._consume_swarm_auth()  # avoid leaving an extra credit after immediate launch
-                        t["pending_swarm"] = spec
-                        self.save()
+                    if not queue_swarm(self, tid, spec):
+                        raise ValueError("no matching approval for this team, directive, goal and limits")
                     k_eff = max(2, min(cfg.SWARM_MAX_EXPLORERS, int(spec["explorers"] or cfg.SWARM_MAX_EXPLORERS)))
                     done.append(f"queued a {k_eff}-explorer swarm on {tid} ({goal[:80]})")
                 elif do:
@@ -332,12 +337,6 @@ class ControlMixin:
             self.p.notes.write_text(content)
         for tid in self.active_teams():
             self.mirror_shared(tid)
-        if by == "you":
-            sw_act = eval_swarm_approval(text)
-            if sw_act == "grant":
-                self.grant_swarm_auth("standing_note", detail=text)
-            elif sw_act == "revoke":
-                self.clear_swarm_auth("revoked in standing rule")
         return len(items)
 
     def notes_list(self) -> list:
@@ -527,7 +526,7 @@ class ControlMixin:
                               "wait_log": self.wait_log_info(tid, w) if w else None,
                               "error": t.get("error"), "parked": bool(self.parked.get(tid)),
                               "swarm": self.swarm_status(tid),
-                              "pending_swarm": bool(t.get("pending_swarm")),
+                              "pending_swarm": t.get("pending_swarm"),
                               "agents": {r: (self.agents[f"{tid}.{r}"].activity,
                                              int((time.time() - self.agents[f"{tid}.{r}"].since) / 60))
                                          for r in cfg.TEAM_ROLES}})
@@ -895,6 +894,9 @@ class ControlMixin:
                 self.request_checkpoint(f"the human rolled back to checkpoint c{k:02d}", stage="rollback",
                                         rollback_to=k)
                 yield ok(f"Rolling back to c{k:02d} once the teams finish their current steps, then re-planning.")
+            elif cmd == "cancel-swarm":
+                self.clear_swarm_auth("Cancelled by user", args[0])
+                yield ok("Pending swarm cancelled.")
             elif cmd == "swarm":
                 if (self.st.get("code_cleanup") or {}).get("mode") == "refactor":
                     raise ValueError("wait for the refactor to finish before starting a swarm")
@@ -915,7 +917,7 @@ class ControlMixin:
                 if t.get("swarm") or t.get("pending_swarm"):
                     raise ValueError(f"team {tid} already has an active or queued swarm")
                 with self.lock:
-                    t["pending_swarm"] = {
+                    spec = {
                         "goal": str(spec.get("goal") or t.get("title") or t.get("workstream") or "Swarm exploration"),
                         "explorers": spec.get("explorers"),
                         "max_rounds": spec.get("max_rounds"),
@@ -926,7 +928,8 @@ class ControlMixin:
                         "held_out": str(spec.get("held_out") or ""),
                         "authorized_by": "human_cmd",
                     }
-                    self.save()
+                    if not queue_swarm(self, tid, spec, direct=True):
+                        raise ValueError("team no longer eligible")
                 yield ok(f"Queued swarm exploration on {tid}.")
             elif cmd == "log":
                 n = int(args[0]) if args else 40

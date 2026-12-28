@@ -691,7 +691,7 @@ if m and "No-ask mode is on" in text:
     out(agent())
 if m and "answered your question" in text:
     key = re.search(r"one of: (\w+):", text).group(1)
-    if who == "planner" and key == "PLAN" and "approve swarm" in text.lower():
+    if who == "planner" and key == "PLAN" and "run a 2-explorer swarm" in text.lower():
         plan = ("# Plan P099\n## Workstream: baseline\n### Milestone\nM1\n"
                 "### In plain words\nSwarm baseline\nTry two distinct approaches.\n"
                 "### Objective\nSolve baseline via approved swarm.\n### Why\nApproved by human.\n### Done when\nIt works.\n"
