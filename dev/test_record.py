@@ -3594,6 +3594,7 @@ class Run:
         g("add", "-A")
         g("commit", "-q", "-m", "init")
         self.env = dict(os.environ, PATH=f"{code / 'fake-herdr'}{os.pathsep}{os.environ['PATH']}",
+                        SLOOP_AGY_SETTINGS=str(self.dir / "agy-settings.json"),
                         FAKE_DIR=str(self.dir / "f"), XDG_STATE_HOME=str(self.dir / "s"),
                         XDG_CONFIG_HOME=str(self.dir / "c"),
                         HERDR_SOCKET_PATH=str(self.dir / "c" / "herdr" / "herdr.sock"),
@@ -4379,7 +4380,7 @@ def run_swarm_lifecycle(tmp: Path, code: Path, py: str) -> None:
               "synthesized winning code landed on Team 1's branch")
         sw1_worktrees = [d for d in (p / ".herdr-loop" / "swarms" / "sw001").iterdir() if d.is_dir() and (d.name.startswith("r1-s") or d.name.startswith("r2-s") or d.name == "synth")]
         check(not sw1_worktrees, f"all sw001 explorer & synthesizer worktrees cleaned up ({sw1_worktrees})")
-        trusted = json.loads(text(Path(os.environ["SLOOP_AGY_SETTINGS"]))).get("trustedWorkspaces") or []
+        trusted = json.loads(text(Path(r.env["SLOOP_AGY_SETTINGS"]))).get("trustedWorkspaces") or []
         check(not (r.dir / "f" / "trust.jsonl").exists() and str(p.resolve()) in trusted
               and not [t for t in trusted if "/swarms/sw001/" in t],
               "Antigravity agents never stop to ask about their folder: each is trusted before they start, and an "
