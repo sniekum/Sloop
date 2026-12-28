@@ -199,6 +199,7 @@ class SkillTests(unittest.TestCase):
                 event(2, verdict="OK", finalized=True, results=["r2"]),
                 event(3, verdict="OK", finalized=True)]
         self.p.feed.write_text("".join(json.dumps(e) + "\n" for e in rows))
+        self.p.results.write_text('{"id":"r2"}\n')
         self.warning = dict(id="W1", type="warning", scope="ws1", trigger="When testing a shuffle",
                             action="Verify nuisance balance", exception="Paired designs need separate treatment",
                             reason="Observed a mismatch", sources=["r/t1/1"])

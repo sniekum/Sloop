@@ -22,7 +22,7 @@ from .record import (
     parse_capabilities,
     parse_milestones,
     parse_record_lines,
-    registration_valid,
+    registration_valid, result_supersession,
     rename_objective,
     render_claims_md,
     set_capability_field,
@@ -48,19 +48,9 @@ def _result_confirmations(path, repo=None):
     """Unambiguous confirmation result IDs whose registration passes validity and integrity checks."""
     rows = jsonl_dicts(path)
     tampered = _tampered_registrations(rows, repo=repo)
-    by_id = {}
-    dups = set()
-    for r in rows:
-        ref = str(r.get("id") or "")
-        if not ref:
-            continue
-        if ref in by_id:
-            dups.add(ref)
-        else:
-            by_id[ref] = r
+    status = result_supersession(rows)["status"]
     return {
-        ref for ref, r in by_id.items()
-        if ref not in dups and r.get("mode") == "confirmation"
+        str(r["id"]) for r in rows if r.get("id") and status(r["id"]) == "current" and r.get("mode") == "confirmation"
         and registration_valid(r, repo=repo, tampered=tampered)
     }
 

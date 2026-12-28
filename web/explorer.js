@@ -907,6 +907,8 @@ function sourceHtml(e, claimId = "", evIdx = -1) {
   let h = e.shows ? `<p>${mdInline(e.shows)}</p>` : "";
   if (e.kind === "result") {
     const r = e.result;
+    if (e.evidence_status && e.evidence_status !== "current")
+      h += `<p class="note bad">Evidence is ${esc(e.evidence_status)}. Reassess this conclusion.</p>`;
     h += row("Experiment", `<code>${esc(e.ref)}</code> <button type="button" class="quiet" data-xexp="${esc(e.ref)}">Open in Experiments</button> <button type="button" class="quiet" data-code="experiment" data-codeid="${esc(e.ref)}">Code</button> <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.ref)}">Visualize in DataViz</button>`) + (!r ? `<p class="hint">It's no longer in the experiment registry.</p>`
       : row("Research mode", esc(r.mode || "unknown")) + row("Hypothesis", esc(r.hypothesis)) + row("Expected", esc(r.expected)) + row("Measured", r.metrics && `<code>${esc(r.metrics)}</code>`)
         + row("Notes", esc(r.notes)) + row("Command", r.command && `<code>${esc(r.command)}</code>`)

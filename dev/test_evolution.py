@@ -113,3 +113,14 @@ class Evolution(unittest.TestCase):
         for name in ("pass1", "pass2"):
             save_json(root / "learned.json", dict(local, id=name))
             self.assertEqual(len(skills.history_drafts(self.p, rows)["drafts"]), 2)
+
+    def test_lineage_excludes_only_affected_results(self):
+        from sloop.record import result_supersession
+        from sloop import skills
+        rows = [dict(id="r2"), dict(id="new", corrects_id="r2"), dict(id="old", retracted=True),
+                dict(id="dup"), dict(id="dup")]
+        status = result_supersession(rows)["status"]
+        self.assertEqual([status(x) for x in ("r2", "new", "old", "none", "dup")],
+                         ["corrected", "current", "withdrawn", "missing", "ambiguous"])
+        self.p.results.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.assertFalse(skills._valid(self.fx.strategy, skills.evidence(self.p)))

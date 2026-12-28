@@ -726,7 +726,20 @@ def result_supersession(rows) -> dict:
             cur = corrects[cur]
         return CORRECTION_RE.sub("", cur) or cur
 
-    return {"corrects": corrects, "superseded_by": superseded_by, "root": root}
+    counts = Counter(str(r["id"]) for r in items if isinstance(r, dict) and r.get("id") is not None)
+
+    def status(rid):
+        rid = str(rid)
+        row = by_id.get(rid)
+        if row is None:
+            return "missing"
+        if counts[rid] > 1:
+            return "ambiguous"
+        if row.get("retracted") or str(row.get("status", "")).lower() in ("retracted", "withdrawn"):
+            return "withdrawn"
+        return "corrected" if rid in superseded_by else "current"
+
+    return {"corrects": corrects, "superseded_by": superseded_by, "root": root, "status": status}
 
 
 def result_lineage_head(rid: str, sup: dict) -> str:
@@ -883,14 +896,16 @@ def _preregistered(r, repo=None, tampered=None):
     return registration_valid(r, repo=repo, tampered=tampered)
 
 
-def claim_badges(c: dict, results: dict, repo: Path = None) -> list:
+def claim_badges(c: dict, results: dict, repo: Path = None, lineage=None) -> list:
     """Evidence-quality badges:
     - pre-registered: an experiment stated its hypothesis and expected result before running (with valid registration in confirmation)
     - independently reviewed: marked supported by a different agent than the one who proposed it
     - replicated: backed by at least two distinct, non-retracted, non-correction experiment lineages in the registry
     """
     ev = [e for e in c.get("evidence", []) if e.get("kind") == "result"]
-    regs = [results[e["ref"]] for e in ev if e["ref"] in results]
+    sup = lineage or result_supersession(results)
+    ev = [e for e in ev if sup["status"](e.get("ref")) == "current"]
+    regs = [results[e["ref"]] for e in ev]
     tampered = _tampered_registrations(results, repo=repo)
     out = []
     if any(_preregistered(r, repo=repo, tampered=tampered) for r in regs):
@@ -1055,7 +1070,9 @@ def _mark_best_feasible(exps: list) -> None:
         e["best_feasible"] = False
         grp = str(e.get("comparison_group") or "").strip()
         if grp:
-            groups.setdefault(grp, []).append(e)
+            basis = tuple(json.dumps(e.get(k), sort_keys=True) for k in
+                          ("mode", "dataset", "split", "target", "budget"))
+            groups.setdefault((grp, basis), []).append(e)
     for grp, rows in groups.items():
         pms = {str(r.get("primary_metric") or "").strip() for r in rows if str(r.get("primary_metric") or "").strip()}
         dirs = {str(r.get("metric_direction") or "").strip().lower() for r in rows if str(r.get("metric_direction") or "").strip()}
@@ -1068,10 +1085,12 @@ def _mark_best_feasible(exps: list) -> None:
         direction = next(iter(norm_dirs))
         # Use a shared group constraint dict if unambiguously declared on one or more rows
         cdicts = [r.get("constraints") for r in rows if isinstance(r.get("constraints"), dict) and r.get("constraints")]
-        shared_c = cdicts[0] if cdicts and all(c == cdicts[0] for c in cdicts) else None
+        if cdicts and any(c != cdicts[0] for c in cdicts):
+            continue
+        shared_c = cdicts[0] if cdicts else None
         scored = []
         for r in rows:
-            if r.get("superseded_by") or r.get("retracted"):
+            if r.get("evidence_status", "current") != "current" or r.get("superseded_by") or r.get("retracted"):
                 r["eligible"] = False
                 continue
             if r.get("is_baseline"):
@@ -1172,6 +1191,8 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "declared_claims": r.get("claims") or [],
             "corrects_id": cid,
             "superseded_by": sup["superseded_by"].get(rid, ""),
+            "evidence_status": sup["status"](rid),
+            **{k: r.get(k) for k in ("dataset", "split", "target", "budget")},
             "is_correction": bool(cid or CORRECTION_RE.search(rid)),
         })
     _mark_best_feasible(out)
@@ -1207,6 +1228,7 @@ def hypotheses_view(repo: Path, experiments: list = None) -> list:
         linked_exps = [{
             "id": eid,
             "in_registry": eid in exp_by_id,
+            "evidence_status": exp_by_id.get(eid, {}).get("evidence_status", "missing"),
             "mode": exp_by_id[eid].get("mode") if eid in exp_by_id else None,
             "metrics_text": exp_by_id[eid].get("metrics_text") if eid in exp_by_id else "",
         } for eid in ev_ids]
@@ -1306,7 +1328,10 @@ def record_view(repo: Path) -> dict:
     subjects = batch_commit_subjects(repo, commits) if commits else {}
 
     def source(e):  # what the Explorer can show of a piece of evidence, besides its sentence
-        if e.get("kind") == "result" and e.get("ref") in results:
+        if e.get("kind") == "result":
+            e["evidence_status"] = res_sup["status"](e.get("ref"))
+            if e["evidence_status"] in ("ambiguous", "missing"):
+                return
             r = results[e["ref"]]
             e["result"] = {k: r[k] for k in ("mode", "hypothesis", "expected", "metrics", "command", "commit", "step",
                                              "team", "notes", "artifacts") if r.get(k) not in (None, "", [], {})}
@@ -1351,7 +1376,9 @@ def record_view(repo: Path) -> dict:
         return [dict(w, steps=sorted(w["steps"])) for w in works.values()]
 
     for c in claims.values():
-        c["badges"] = claim_badges(c, results, repo=repo)
+        c["needs_review"] = any(res_sup["status"](e.get("ref")) != "current"
+                                for e in c.get("evidence", []) if e.get("kind") == "result")
+        c["badges"] = claim_badges(c, results, repo=repo, lineage=res_sup)
         for e in c.get("evidence", []):
             source(e)
         c["pending"] = [brief(x) for x in pend if x.get("claim") == c["id"] and x.get("do") != "claim_new"]

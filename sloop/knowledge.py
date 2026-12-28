@@ -209,6 +209,11 @@ def evaluate_entry(entry: dict, claims: dict, findings: dict, results: dict, sup
                 wording_changed.append(cid)
 
     for rid, pr in pin_results.items():
+        status = "ambiguous" if rid in dup_ids else sup["status"](rid)
+        if status not in ("current", "corrected"):
+            reasons.append(f"Result `{rid}` is {status}.")
+        elif status == "current" and (results[rid].get("mode") or "unknown") != pr.get("mode", "unknown"):
+            reasons.append(f"Result `{rid}` changed research mode.")
         live_head = result_lineage_head(rid, sup)
         pinned_head = str(pr.get("lineage_head") or rid)
         if live_head != pinned_head:

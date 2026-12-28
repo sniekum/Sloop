@@ -13,7 +13,7 @@ from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
 from .heavy_lock import machine_specs_summary
 from .prompts import NO_ASK_GUIDANCE, marker_lines, rules_dir
-from .record import placed_claims, step_mode as _step_mode
+from .record import result_supersession, placed_claims, step_mode as _step_mode
 from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
 from .slides_story import TASK_FLOW, deck_rules, format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
@@ -614,6 +614,14 @@ class CardsMixin:
         light = exploration.active(t, self.st.get("code_cleanup"))
         L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} (team {tid}), step {n}", fresh, brief_review=light)
         L[2:2] = [_mode_banner(t), ""]
+        if role == "science":
+            sup = result_supersession(jsonl_dicts(self.p.results))
+            flagged = [f"{c['id']}: {e.get('ref')} ({sup['status'](e.get('ref'))})"
+                       for c in jsonl_dicts(self.p.claims) if c.get("id") and c.get("status") == "supported"
+                       for e in c.get("evidence", []) if e.get("kind") == "result"
+                       and sup["status"](e.get("ref")) != "current"]
+            if flagged:
+                L.append("Reassess affected support. Check corrections independently. " + ", ".join(flagged[:4]))
         if light:
             L[3:3] = [*exploration.notice(t),
                       "**Quick independent review.** Verify the step diff and only the evidence needed to "

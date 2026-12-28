@@ -9,7 +9,7 @@ from collections import Counter
 
 from . import research_sources, skill_tools
 from .history import extract_trials, reviewed_history
-from .record import step_mode
+from .record import result_supersession, step_mode
 from .util import Paths, clip_words, jsonl_dicts, load_json, mtime, read_text, save_json, section, state_dir
 
 LEARNING_MODES = ("auto", "inspect", "pilot")
@@ -142,7 +142,11 @@ def _normalize_swarm_event(e: dict, sw_results: dict) -> dict:
 def evidence(p):
     rows, _ = reviewed_history(p)
     sw_results = {}
-    for r in jsonl_dicts(p.results):
+    registry = jsonl_dicts(p.results)
+    status = result_supersession(registry)["status"]
+    for r in registry:
+        if status(r.get("id")) != "current":
+            continue
         if r.get("id") and r.get("swarm"):
             key = tuple(r.get(k) for k in ("run", "team", "swarm", "swarm_round", "swarm_slot"))
             sw_results.setdefault(key, []).append(str(r["id"]))
@@ -151,7 +155,7 @@ def evidence(p):
         if not e.get("run"):
             continue
         if e["kind"] == "step":
-            out[_source(e)] = e
+            out[_source(e)] = dict(e, current_results=[rid for rid in e.get("results") or [] if status(rid) == "current"])
         elif e["kind"] == "swarm" and e.get("swarm_id"):
             out[_source(e)] = _normalize_swarm_event(e, sw_results)
     return out
@@ -222,7 +226,7 @@ def _valid(entry, rows):
             return False
     comparison = entry.get("comparison")
     if comparison:
-        return any(comparison in (e.get("results") or []) or
+        return any(comparison in (e.get("current_results", e.get("results")) or []) or
                    any(c.split(" ")[0] == comparison for c in e.get("commits", [])) for e in cases)
     non_swarm = [e for e in cases if e.get("kind") != "swarm"]
     return project or len({(e["run"], e.get("workstream"), e["directive"]) for e in non_swarm if e.get("directive")}) >= 2
