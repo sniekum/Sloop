@@ -155,3 +155,30 @@ class Evolution(unittest.TestCase):
         f.write_text("### Objective\nExplore H3")
         self.assertFalse(assignment_source(self.p.repo, a["file"], a["sha256"]))
         self.assertEqual(pin_assignment(self.p, "run", "t1", t)["kind"], "context")
+
+    def test_revision_is_immutable_on_replay(self):
+        h = {}
+        def apply(**kw):
+            self.loop.apply_change(dict(hypothesis="H1", checkpoint=1, **kw), {}, "", [], {}, hypotheses=h)
+        apply(do="hypothesis_set", statement="first", eid="a", next_test="A")
+        for _ in range(2):
+            apply(do="hypothesis_status", status="active", interpretation="tied", eid="b", next_test="B")
+        tr = h["H1"]["transitions"]
+        self.assertEqual(len(tr), 2)
+        self.assertEqual((tr[0]["next_test"], tr[1]["next_test"], tr[1]["previous_test"]), ("A", "B", "A"))
+        self.assertEqual(tr[1]["run"], self.loop.st["run_id"])
+
+    def test_planner_comparison_budget(self):
+        from sloop.cards import _checkpoint_comparisons
+        loop = self.loop
+        rows = []
+        for i in range(1, 4):
+            tid = f"t{i}"
+            if i > 1:
+                loop.add_team(tid)
+            loop.team(tid)["cp_steps"] = list(range(1, 6))
+            rows += [memory.event(n, run=loop.st["run_id"], team=tid, finalized=True,
+                                  objections={"science": ["weak control"]}) for n in range(1, 6)]
+        self.p.feed.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        pointers, comparisons = _checkpoint_comparisons(loop, loop.st["teams"])
+        self.assertEqual((len(pointers), len(comparisons)), (15, 3))

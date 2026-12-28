@@ -13,7 +13,7 @@ from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
 from .heavy_lock import machine_specs_summary
 from .prompts import NO_ASK_GUIDANCE, marker_lines, rules_dir
-from .record import result_supersession, placed_claims, step_mode as _step_mode
+from .record import ResultLinks, result_supersession, placed_claims, step_mode as _step_mode
 from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
 from .slides_story import TASK_FLOW, deck_rules, format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
@@ -64,10 +64,36 @@ def _mode_rules(loop, role, mode):
         yield line
 
 
-def _checkpoint_steps(loop, a, tid, team):
+def _checkpoint_steps(loop, a, tid, team, summaries=None):
     modes = team.get("cp_modes", {})
-    return ", ".join(f"`{loop.R(a, loop.step_dir(tid, n))}` ({modes.get(str(n), 'unknown')})"
-                     for n in team.get("cp_steps") or []) or "none"
+    def describe(n):
+        base = f"`{loop.R(a, loop.step_dir(tid, n))}` ({modes.get(str(n), 'unknown')})"
+        return base + ((" " + summaries[tid, n]) if summaries and (tid, n) in summaries else "")
+    return ", ".join(describe(n) for n in team.get("cp_steps") or []) or "none"
+
+
+def _checkpoint_comparisons(loop, teams):
+    from .history import published
+    wanted = {(tid, n) for tid in teams for n in loop.team(tid).get("cp_steps") or []}
+    if not wanted:
+        return {}, []
+    events = [e for e in published(loop.p) if e.get("kind") == "step" and e.get("run") == loop.st.get("run_id")
+              and (e.get("team"), e.get("step")) in wanted]
+    summaries = {(e["team"], e["step"]): clip_words(e.get("summary") or e.get("status") or "", 85)
+                 for e in events}
+    links = ResultLinks(loop.p, jsonl_dicts(loop.p.results))
+    expanded, covered = [], set()
+    choices = [e for e in reversed(events) if e.get("objections") or len(e.get("results") or []) >= 2]
+    while choices and len(expanded) < 3:
+        e = max(choices, key=lambda x: (x["team"] not in covered, bool(x.get("objections"))))
+        choices.remove(e)
+        covered.add(e["team"])
+        facts = [f"{rid} {clip_words(str(links.rows[rid].get('metrics', '')), 75)}"
+                 for rid in links.preview(e, 3)]
+        if e.get("objections"):
+            facts.append("review " + clip_words(str(e["objections"]), 100))
+        expanded.append(f"- {e['team']} step {e['step']}: " + " / ".join(facts))
+    return summaries, expanded
 
 
 def _assignment(t):
@@ -763,12 +789,13 @@ class CardsMixin:
                "Parallel workstreams aren't available here (they need a git repository with at least one commit on "
                "a branch), so write exactly one workstream.")
         teams = [tid for tid in self.active_teams()]
+        summaries, comparisons = _checkpoint_comparisons(self, teams)
         L += [f"## Checkpoint c{k:02d}: " + ("starting plan" if k == 0 else "re-plan"),
               f"Why now: {cp['reason']}.", "", "### The teams"]
         for tid in teams:
             t = self.team(tid)
             reviews = "no new research since last review" if cp.get("planner_only") else ", ".join(f"`{self.R(a, self.cp_dir(tid, k) / f'review-{r}.md')}`" for r in cfg.REVIEW_ROLES)
-            steps = _checkpoint_steps(self, a, tid, t)
+            steps = _checkpoint_steps(self, a, tid, t, summaries)
             for flag in t.get("assessment_flags", {}).values():
                 L.append(f"- {tid} {flag}. Choose a diagnostic or redirect. Reset only for context problems.")
             if t.get("prep_streak") and exploration.active(t, self.st.get("code_cleanup")):
@@ -781,6 +808,7 @@ class CardsMixin:
                      f"checkpoint: {steps}. Health: unusable outputs {mal}; steps without a commit in a row "
                      f"{h['no_commit_streak']}; consecutive CHANGES streaks ({chg}); both-CHANGES streak "
                      f"{h['both_changes_streak']}.")
+        L += comparisons
         for note in cp.get("merge_notes") or []:
             L.append(f"- Merge: {note}")
         L += ["", "### Inputs"] + self.goal_lines(a)
@@ -874,11 +902,11 @@ class CardsMixin:
         L += self.orders_block()
         L += _hypotheses_context_lines(self)
         hyp_line = (
-            "Reconcile conflicting observations across teams. Track durable competing explanations in "
-            "`research/hypotheses.jsonl` via `HYPOTHESIS_SET` / `HYPOTHESIS_STATUS` in `## Record` (distinguishing "
-            "`falsified` vs `inconclusive` vs `abandoned`, and recording why beliefs changed with evidence IDs), "
-            "and keep `## Working hypotheses` in `NOTEBOOK.md` as a concise working summary. A broken test cannot "
-            "falsify a hypothesis. Separate tentative explanations from claims."
+            "Reconcile conflicting observations across teams. You alone revise research/hypotheses.jsonl through "
+            "HYPOTHESIS_SET / HYPOTHESIS_STATUS in ## Record. Cite both arms, dissent, uncertainty and next test. "
+            "Record material evidence even at unchanged status. New explanation, new ID. Distinguish falsified, "
+            "inconclusive and abandoned. A broken test cannot falsify a hypothesis. Topics synthesize across studies. "
+            "Keep ## Working hypotheses in NOTEBOOK.md concise."
             if rec else
             "Reconcile conflicting observations across teams. Keep a concise `## Working hypotheses` table in "
             "`NOTEBOOK.md` (stable ID, explanation, status, evidence ID, next distinguishing test). A broken test "

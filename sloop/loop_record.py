@@ -351,6 +351,14 @@ class RecordMixin:
         do = c["do"]
         stamp = {"by": c.get("by", "human"), "t": c.get("t", time.time())}
         stamp.update({k: c[k] for k in ("team", "step", "checkpoint", "role") if c.get(k) is not None})
+        if c.get("eid"):
+            stamp["eid"] = c["eid"]
+        if do in ("hypothesis_set", "hypothesis_status"):
+            old = hypotheses.get(c["hypothesis"], {})
+            if c.get("eid") and any(x.get("eid") == c["eid"] for x in old.get("transitions", [])):
+                return ms_text
+            stamp.update(run=c.get("run") or self.st.get("run_id"), previous_status=old.get("status"),
+                         previous_statement=old.get("statement"), previous_test=old.get("next_test"))
         if do == "claim_new":
             if c["claim"] in claims:
                 raise ValueError(f"claim {c['claim']} already exists")
@@ -443,10 +451,12 @@ class RecordMixin:
                     h["scope"] = c["scope"]
                 if c.get("next_test"):
                     h["next_test"] = c["next_test"]
-                if c.get("status") and c["status"] != h.get("status"):
+                if c.get("status"):
                     h["status"] = c["status"]
+                if (stamp["previous_status"] != h["status"] or stamp["previous_statement"] != h["statement"]
+                        or stamp["previous_test"] != h.get("next_test")):
                     h.setdefault("transitions", []).append(
-                        dict(stamp, status=c["status"], prediction="", observation="",
+                        dict(stamp, status=h["status"], prediction="", observation="",
                              interpretation=c["statement"], evidence_ids=[])
                     )
         elif do == "hypothesis_status":
@@ -469,6 +479,10 @@ class RecordMixin:
                                                                "milestone", "proposal", "why") if k in c}))
         else:
             raise ValueError(f"unknown change '{do}'")
+        if do in ("hypothesis_set", "hypothesis_status") and h.get("transitions"):
+            last = h["transitions"][-1]
+            if last.get("t") == stamp["t"] and last.get("eid") == stamp.get("eid"):
+                last.update(statement=h["statement"], next_test=h.get("next_test", ""))
         return ms_text
 
     def apply_record(self, k: int) -> list:
@@ -516,6 +530,7 @@ class RecordMixin:
                 if c.get("do") == "capability_approach":
                     caps_text = set_capability_field(caps_text, c["capability"], "Approach", c["text"])
                     continue
+                c.setdefault("checkpoint", k)
                 ms_text = self.apply_change(c, claims, ms_text, decisions, progress, findings, hypotheses)
             except (ValueError, KeyError) as e:
                 skipped.append(f"{c.get('line') or c.get('do')}: {e}")
