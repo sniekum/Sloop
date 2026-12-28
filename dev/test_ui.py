@@ -245,15 +245,33 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         check(pg.locator("#teams [data-restart], #teams [data-respawn], #planner [data-restart]").count() == 0,
               "Command Center Teams card has no redundant Reset/Restart action buttons")
         check(pg.locator(QSEL).count() == 1, "the question shows on Command Center")
-        check(pg.locator("#pause").is_enabled() and pg.locator("#resume").is_disabled() and pg.locator("#controls .menu.off").count() == 0,
-              "while the run goes, Pause, Schedule and Stop work, and Resume is greyed out")
-        pg.click("#pause")
-        pg.wait_for_selector("#resume:not([disabled])", timeout=15000)
-        check(pg.locator("#pause").is_disabled() and pg.locator("#state").inner_text() == "Paused",
-              f"Pause pauses the run, then is greyed out while Resume isn't ({pg.locator('#state').inner_text()!r})")
-        pg.click("#resume")
-        pg.wait_for_selector("#pause:not([disabled])", timeout=15000)
-        check(pg.locator("#resume").is_disabled(), "Resume carries the paused run on")
+        check(pg.locator("#run-toggle").is_enabled() and pg.locator("#run-toggle").inner_text() == "Pause"
+              and pg.locator("#stop").is_enabled() and pg.locator("#stop").inner_text() == "Stop run"
+              and pg.locator("#stopmenu").count() == 0
+              and pg.locator('#schedmenu [data-sched="next_checkpoint:stop"]').count() == 0
+              and pg.locator("#controls .menu.off").count() == 0,
+              "while the run goes, header shows unified Pause, Schedule (without Stop at checkpoint) and Stop run")
+        pg.click("#run-toggle")
+        pg.wait_for_selector("#run-toggle:has-text('Resume')", timeout=15000)
+        check(pg.locator("#run-toggle").is_enabled() and pg.locator("#state").inner_text() == "Paused",
+              f"Pause pauses the run and switches the button to Resume ({pg.locator('#state').inner_text()!r})")
+        pg.click("#run-toggle")
+        pg.wait_for_selector("#run-toggle:has-text('Pause')", timeout=15000)
+        check(pg.locator("#run-toggle").is_enabled(), "Resume carries the paused run on and switches back to Pause")
+        pg.click("#stop")
+        pg.wait_for_selector("#dlg[open]", timeout=5000)
+        check(pg.locator("#dlg-title").inner_text() == "Stop this run?"
+              and pg.locator("#dlg-ok").inner_text() == "Stop after current turns"
+              and pg.locator("#dlg-stop-now").count() == 1,
+              "Stop run opens one dialog offering graceful stop plus a Stop immediately link")
+        pg.click("#dlg-cancel")
+        stopping_ui = pg.evaluate("""() => { const keep = ST;
+          ST = {...keep, state: {...keep.state, stopping: true}}; renderHeader();
+          const res = {stopTxt: $("#stop").textContent, stopDanger: $("#stop").classList.contains("danger"),
+                       rtDisabled: $("#run-toggle").disabled, schedOff: $("#schedmenu").classList.contains("off")};
+          ST = keep; renderHeader(); return res; }""")
+        check(stopping_ui == {"stopTxt": "Stop now", "stopDanger": True, "rtDisabled": True, "schedOff": True},
+              f"while stopping, Stop run becomes danger Stop now and disables Pause/Schedule ({stopping_ui})")
         if pg.locator("#reqs").count():
             check(pg.locator('#reqs [data-key="p:mp1"]').count() == 1, "the milestone proposal is a request too")
         pg.click("#tab-agents")
@@ -318,17 +336,17 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             !$("#convo").textContent.includes("obsolete") && $("#live-cadence").value === "on";
           renderInstructions({convo:[]}); return ok;
         }"""), "The active answer is never clamped or dismissed and offers to start the pending task")
-        check(pg.locator("#controls").is_visible() and pg.locator("#pause").is_disabled() and pg.locator("#resume").is_disabled()
-              and pg.locator("#schedmenu.off").count() == 1 and pg.locator("#stopmenu.off").count() == 1,
-              "with no run, Pause, Resume, Schedule and Stop stay in the header, greyed out")
+        check(pg.locator("#controls").is_visible() and pg.locator("#run-toggle").is_disabled()
+              and pg.locator("#stop").is_disabled() and pg.locator("#schedmenu.off").count() == 1,
+              "with no run, Pause, Schedule and Stop run stay in the header, greyed out")
         pg.click("#schedmenu > summary")
         check(pg.locator("#schedmenu[open]").count() == 0, "a greyed-out menu doesn't open")
         got = pg.evaluate("""() => { const keep = ST, r = [];
           ST = {...keep, setup: {...keep.setup, run: {id: "20261216-1200", phase: "plan", teams: []}, starting: false, old_loop: false}};
-          renderHeader(); r.push($("#pause").disabled, $("#resume").disabled, $("#stopmenu").classList.contains("off"));
-          ST = {...ST, setup: {...ST.setup, run: {...ST.setup.run, phase: "done"}}}; renderHeader(); r.push($("#resume").disabled);
+          renderHeader(); r.push($("#run-toggle").textContent, $("#run-toggle").disabled, $("#stop").disabled);
+          ST = {...ST, setup: {...ST.setup, run: {...ST.setup.run, phase: "done"}}}; renderHeader(); r.push($("#run-toggle").disabled);
           ST = keep; renderHeader(); return r; }""")
-        check(got == [True, False, True, True], f"a stopped run can be resumed from the header, a finished one can't ({got})")
+        check(got == ["Resume", False, True, True], f"a stopped run can be resumed from the header, a finished one can't ({got})")
         # Preflight blocking banner + quiet fallback hint on Start card, and greyed-out uninstalled CLIs in model pickers
         pf_ui = pg.evaluate("""() => {
           const keep = ST, res = {};

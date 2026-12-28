@@ -325,6 +325,7 @@ pre.out{font:12px/1.45 var(--mono);background:var(--paper);border:1px solid var(
 .req .thread .m{margin:0 0 10px}.req .thread .m .who{font-size:13px;color:var(--soft);margin-bottom:2px}.req .thread .m .who strong{color:var(--ink)}
 .req textarea{width:100%}.req p{margin:6px 0}
 button.link{border:none;background:none;padding:0;color:var(--work);font:inherit;cursor:pointer;text-align:left}
+button.link.danger-link{color:var(--bad);text-decoration:underline}
 button.link:hover{text-decoration:underline}
 .menu-sep{border:none;border-top:1px solid var(--rule);margin:4px 0}
 .rcol{min-width:0}

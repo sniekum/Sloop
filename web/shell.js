@@ -112,11 +112,33 @@ function renderHeader() {
   noAsk.disabled = !!noAsk.dataset.saving || u.old_loop || (!s && (!u.exists || u.starting)) || typeof mode !== "boolean";
   noAsk.parentElement.title = s && mode == null ? "Stop and resume the loop to use No-ask." :
     "All teams decide within existing permissions, including open questions. Stays on for this project until switched off.";
-  $("#pause").disabled = !s || !!s.paused;
-  $("#resume").disabled = s ? !(s.paused || (s.teams || []).some(t => t.error)) : !(u.run && u.run.phase !== "done" && !u.starting && !u.old_loop);
-  for (const m of [$("#schedmenu"), $("#stopmenu")]) {
-    m.classList.toggle("off", !s); m.querySelector("summary").setAttribute("aria-disabled", String(!s));
-    if (!s) m.open = false;
+  const rt = $("#run-toggle");
+  const canResumeLive = !!(s && (s.paused || (s.teams || []).some(t => t.error)));
+  const canResumeStopped = !!(!s && u.run && u.run.phase !== "done" && !u.starting && !u.old_loop);
+  if (s && canResumeLive) {
+    rt.textContent = "Resume"; rt.dataset.mode = "resume"; rt.className = "primary"; rt.disabled = !!s.stopping;
+    rt.title = "Continue the paused run.";
+  } else if (s) {
+    rt.textContent = "Pause"; rt.dataset.mode = "pause"; rt.className = ""; rt.disabled = !!s.stopping;
+    rt.title = "Hold new steps and checkpoints after active turns finish. Keep steering the planner and resume instantly.";
+  } else if (canResumeStopped) {
+    rt.textContent = "Resume"; rt.dataset.mode = "start-resume"; rt.className = "primary"; rt.disabled = false;
+    rt.title = "Restart the loop coordinator and reconnect to this run.";
+  } else {
+    rt.textContent = u.run ? "Resume" : "Pause"; rt.dataset.mode = ""; rt.className = ""; rt.disabled = true;
+    rt.title = "";
+  }
+  const sched = $("#schedmenu");
+  sched.classList.toggle("off", !s || !!s.stopping);
+  sched.querySelector("summary").setAttribute("aria-disabled", String(!s || !!s.stopping));
+  if (!s || s.stopping) sched.open = false;
+  const stopBtn = $("#stop");
+  if (s && s.stopping) {
+    stopBtn.textContent = "Stop now"; stopBtn.className = "danger"; stopBtn.disabled = false;
+    stopBtn.title = "Exit the coordinator immediately without waiting for active turns to finish.";
+  } else {
+    stopBtn.textContent = "Stop run"; stopBtn.className = ""; stopBtn.disabled = !s;
+    stopBtn.title = "Exit the loop coordinator after active turns finish. Agents stay alive in herdr; resume any time.";
   }
   $("#controls").hidden = false; $("#controls-off").hidden = false;
   $("#reveal").textContent = navigator.platform.startsWith("Mac") ? "Show in Finder" : "Open folder";
@@ -226,24 +248,42 @@ $("#no-ask").onchange = async ({target}) => {
     await refreshProject();
   }
 };
-$("#pause").onclick = () => runCmd("pause");
-$("#resume").onclick = async () => {   // a paused run carries on; a stopped one starts again, as Command Center's Resume run
-  if (ST && ST.running) return runCmd("resume");
-  $("#resume").disabled = true;
-  toast("Resuming. This can take a minute while herdr starts the agents.");
-  const r = await post("/api/start", {repo: SEL, mode: "resume"});
-  if (!r.ok) tell("Couldn't resume the run", `<p>${esc(r.msg || "Something went wrong.")}</p>`);
-  startSig = ""; await refreshAll();
+$("#run-toggle").onclick = async () => {
+  const rt = $("#run-toggle"), mode = rt.dataset.mode;
+  if (mode === "pause") return runCmd("pause");
+  if (mode === "resume") return runCmd("resume");
+  if (mode === "start-resume") {
+    rt.disabled = true;
+    toast("Resuming. This can take a minute while herdr starts the agents.");
+    const r = await post("/api/start", {repo: SEL, mode: "resume"});
+    if (!r.ok) tell("Couldn't resume the run", `<p>${esc(r.msg || "Something went wrong.")}</p>`);
+    startSig = ""; await refreshAll();
+  }
 };
-for (const m of [$("#schedmenu"), $("#stopmenu")])   // greyed out while no run is going
-  m.querySelector("summary").addEventListener("click", (e) => { if (m.classList.contains("off")) e.preventDefault(); });
+$("#schedmenu").querySelector("summary").addEventListener("click", (e) => { if ($("#schedmenu").classList.contains("off")) e.preventDefault(); });
 $("#replan").onclick = async () => {
   $("#schedmenu").open = false;
   const r = await runCmd("checkpoint", []); setBusy(r.msg, !r.ok); toast(r.ok ? "Checkpoint scheduled" : "Couldn't schedule checkpoint"); };
-$("#stop").onclick = async () => { $("#stopmenu").open = false;
-  if (await ask({title: "Stop after the current turns?", body: "<p>The agents finish what they're doing, then the loop stops. The agents stay up in herdr, and you can resume any time.</p>", ok: "Stop"})) { const r = await runCmd("stop"); setBusy(r.msg, !r.ok); } };
-$("#stopnow").onclick = async () => { $("#stopmenu").open = false;
-  if (await ask({title: "Stop right now?", body: "<p>Sloop stops coordinating now. Agents can keep working in herdr. When you resume, Sloop checks for finished reports and asks agents to continue unfinished steps.</p>", ok: "Stop now", danger: true})) { try { await runCmd("stop", ["now"]); } catch (e) {} } };
+$("#stop").onclick = async () => {
+  if (ST?.running && ST.state?.stopping) {
+    if (await ask({title: "Stop right now?", body: "<p>Sloop exits immediately without waiting for active turns. Agents stay alive in herdr, and resuming reconciles any finished reports.</p>", ok: "Stop now", danger: true})) {
+      try { await runCmd("stop", ["now"]); } catch (e) {}
+    }
+    return;
+  }
+  let immediate = false;
+  const p = ask({
+    title: "Stop this run?",
+    body: "<p>Sloop waits for any active agent turns to finish, then exits the coordinator process. Agents stay alive in herdr, and you can resume any time (or start a new run).</p>"
+      + "<p class=\"hint\">Need to exit mid-turn (e.g. a hung turn or immediate Sloop restart)? <button type=\"button\" class=\"link danger-link\" id=\"dlg-stop-now\">Stop immediately instead</button></p>",
+    ok: "Stop after current turns",
+  });
+  const nowBtn = $("#dlg-stop-now");
+  if (nowBtn) nowBtn.onclick = () => { immediate = true; $("#dlg").close("now"); };
+  const ok = await p;
+  if (immediate) { try { await runCmd("stop", ["now"]); } catch (e) {} return; }
+  if (ok) { const r = await runCmd("stop"); setBusy(r.msg, !r.ok); }
+};
 $("#reveal").onclick = () => post("/api/reveal", {repo: SEL});
 $("#composer").onsubmit = async (e) => {
   e.preventDefault();

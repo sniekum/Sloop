@@ -30,20 +30,16 @@
     <div class="title"><h1 id="pname"></h1><span id="state" class="state"></span><span id="sub" class="sub"></span></div>
     <div class="controls" id="controls">
      <label class="no-ask"><input id="no-ask" type="checkbox" class="switch" role="switch" disabled>No-ask</label>
-     <button id="pause">Pause</button>
-     <button id="resume" disabled>Resume</button>
+     <button id="run-toggle" disabled>Pause</button>
      <details class="menu" id="schedmenu"><summary>Schedule</summary><div>
       <button type="button" id="replan" title="Merge teams, apply pending record changes, re-plan, and update slides after the current steps">Run checkpoint after current steps</button>
       <hr class="menu-sep">
       <button type="button" data-sched="next_checkpoint:pause">Pause after next checkpoint</button>
-      <button type="button" data-sched="next_checkpoint:stop">Stop after next checkpoint</button>
       <button type="button" data-sched="step_done:pause">Pause after next step</button>
       <button type="button" data-sched="step_done:notify">Notify after next step</button>
       <hr class="menu-sep">
       <button type="button" id="watch-add">Custom watchpoint…</button></div></details>
-     <details class="menu" id="stopmenu"><summary>Stop</summary><div>
-      <button id="stop">Stop after the current turns</button>
-      <button id="stopnow" class="danger">Stop now</button></div></details>
+     <button id="stop" disabled>Stop run</button>
     </div>
     <div class="controls" id="controls-off">
      <button class="quiet" id="search-btn" title="Search milestones, claims, experiments, feed and slides (⌘K)">Search</button>
