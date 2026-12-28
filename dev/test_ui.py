@@ -2734,7 +2734,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
         }],
       });
       renderRequests(fakeState);
-      const rq = document.querySelector('#reqs .rq[data-key="q:q99"]');
+      const rq = document.querySelector("#reqs .rq");
       const visibleText = rq.innerText;
       const optBox = rq.querySelector('.opt-cards');
       const qtext = rq.querySelector('.qtext');
@@ -2753,7 +2753,21 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
         hasRec: optBox.innerText.toLowerCase().includes("recommendation") && optBox.innerText.includes("Choose Option 2"),
       };
     }""")
-    pg.locator('#reqs .rq[data-key="q:q99"]').screenshot(path=str(out / "request-clean.png"))
+    check(pg.evaluate("""() => {
+      const el = document.createElement("div"), q = {id: "q1", agent: "planner", since: Date.now()/1000};
+      el.dataset.key = "demo:run-1:q1";
+      buildQuestion(el, q);
+      el.querySelector("textarea").value = "I need a comparison";
+      el.querySelector("textarea").oninput();
+      updateQuestion(el, {...q, plain_question: "Which baseline?"});
+      if (el.querySelector("textarea").value !== "I need a comparison") return false;
+      buildQuestion(el, q);
+      if (el.querySelector("textarea").value !== "I need a comparison") return false;
+      el.dataset.key = "demo:run-2:q1";
+      buildQuestion(el, q);
+      return el.querySelector("textarea").value === "";
+    }"""), "a draft survives a late rewrite and reconnection, and stays private to its run")
+    pg.locator('#reqs .rq').screenshot(path=str(out / "request-clean.png"))
     pg.evaluate("renderRequests(ST.state)")
     check(req_chk["optVisible"] and req_chk["qtextHidden"] and req_chk["rawPresent"]
           and req_chk["cruxCount"] == 1 and req_chk["titleCount"] == 1 and not req_chk["hasEllipsis"]

@@ -737,6 +737,8 @@ $("#cps-box")?.addEventListener("toggle", () => {
 });
 
 // ── requests: everything that needs the human, from any agent (including fail-closed review outages) ──
+// Keep drafts only in this window. A restarted coordinator can reuse a question number in a new run.
+const requestDrafts = new Map();
 function renderRequests(s) {
   const box = $("#reqs"), want = [];
   // Fail-closed review outages appear at the very top so they are never missed
@@ -753,7 +755,7 @@ function renderRequests(s) {
         ${re.scope === "refactor" ? "" : `<button class="danger" data-rev-skip="${esc(re.id)}">Proceed single-reviewed once</button>`}
       </div>`]);
   }
-  for (const q of s.requests || []) want.push(["q:" + q.id, null, q]);
+  for (const q of s.requests || []) want.push([JSON.stringify([SEL, s.run, q.id]), null, q]);
   for (const p of (s.record && s.record.proposals) || []) {
     const whyTxt = p.plain_why || p.why || "";
     const rawWhy = p.plain_why && p.why && p.plain_why.trim() !== p.why.trim()
@@ -828,12 +830,27 @@ function buildQuestion(el, q) {
     <div class="row end"><span class="hint">A follow-up gets a reply without ending the wait. Or talk it through in its <button class="quiet" data-term="${esc(q.agent)}" style="padding:0">terminal</button>.</span>
       <button data-fu>Ask a follow-up</button><button class="primary" data-ans>Send answer</button></div>`;
   const ta = el.querySelector("textarea"), ans = el.querySelector("[data-ans]"), fu = el.querySelector("[data-fu]");
-  const send = async () => { const text = ta.value.trim(); if (!text) return; ans.disabled = true;
-    const r = await runCmd("say", ["#" + q.id + " " + text]); if (!r.ok) { ans.disabled = false; tell("Couldn't send it", `<p>${esc(r.msg)}</p>`); } };
-  const follow = async () => { const text = ta.value.trim(); if (!text) return; fu.disabled = true; ta.value = "";
-    const r = await runCmd("followup", [q.id, text]); fu.disabled = false;
-    if (!r.ok) { ta.value = text; tell("Couldn't ask it", `<p>${esc(r.msg)}</p>`); } };
-  ans.onclick = send; fu.onclick = follow;
+  const key = el.dataset.key;
+  ta.value = requestDrafts.get(key) || "";
+  ta.oninput = () => {
+    if (!key) return;
+    if (ta.value) requestDrafts.set(key, ta.value);
+    else requestDrafts.delete(key);
+  };
+  const submit = async follow => {
+    const draft = ta.value, text = draft.trim();
+    if (!text || ans.disabled || fu.disabled) return;
+    ans.disabled = fu.disabled = true;
+    const r = await (follow ? runCmd("followup", [q.id, text]) : runCmd("say", ["#" + q.id + " " + text]))
+      .catch(() => ({ok: false, msg: "Connection lost. Check whether your message arrived before sending again."}));
+    fu.disabled = ans.disabled = false;
+    if (!r.ok) { tell(follow ? "Couldn't ask it" : "Couldn't send it", `<p>${esc(r.msg)}</p>`); return; }
+    if (requestDrafts.get(key) === draft) requestDrafts.delete(key);
+    if (follow && ta.value === draft) ta.value = "";
+    if (!follow) ans.disabled = true;
+  };
+  const send = () => submit(false);
+  ans.onclick = send; fu.onclick = () => submit(true);
   ta.onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send(); };
   // Clickable structured option cards pre-fill the answer so user can confirm or add a note
   const optBox = el.querySelector(".opt-cards");
@@ -841,6 +858,7 @@ function buildQuestion(el, q) {
     for (const c of el.querySelectorAll(".opt-card")) c.classList.toggle("sel", c === card);
     const val = card.dataset.optval || "";
     ta.value = val;
+    ta.oninput();
     if (sendNow) send(); else ta.focus();
   };
   optBox.addEventListener("click", (e) => {
