@@ -334,8 +334,7 @@ class CardsMixin:
         'ONLY when the human explicitly asks. Leave approaches open for independent brainstorming unless the human '
         'requires particular methods. Include only those as approaches=["Name A: charter", ...]. '
         'Optional settings include explorers, max_rounds, models="diverse_frontier"|"same", dev_eval, held_out, '
-        'and max_local_heavy (1..K concurrent heavy local GPU/RAM runs, or 0 for unlimited, sized for the local '
-        'machine specs and job footprint).',
+        'and max_local_heavy=1. Repeat the requested team, goal and explorer count exactly.',
     ]
 
     def header(self, a: Agent, title: str, fresh: bool, *, brief_review=False) -> list:
@@ -861,10 +860,12 @@ class CardsMixin:
               *(["- " + _CONTINUATION_RULE] if cfg.DEFER_ROUTINE_CHECKPOINT else []),
               *(["- **Swarm authorization active ("
                  + str(self.swarm_auth_remaining())
-                 + " launch remaining, from " + str((self.st.get("swarm_auth") or {}).get("source") or "human")
-                 + "):** The human has already approved launching a swarm"
-                 + (f" ({(self.st.get('swarm_auth') or {}).get('detail')})" if (self.st.get("swarm_auth") or {}).get("detail") else "")
-                 + ". Use the exact authorized team, goal and explorer count for this assignment only."]
+                 + " launch remaining). Use a `### Swarm` block only for "
+                 + str(self.st["swarm_auth"].get("team")) + " on " + str(self.st["swarm_auth"].get("directive"))
+                 + ".** Repeat these exact values, without asking again.\n"
+                 + "\n".join(f"- {label}: {self.st['swarm_auth'].get(key)}" for label, key in
+                             (("Goal", "goal"), ("Explorers", "explorers"), ("Max rounds", "max_rounds"),
+                              ("Local heavy max", "max_local_heavy")))]
                 if (getattr(self, "swarm_auth_remaining", lambda: 0)() > 0 and self.can_parallel()) else
                 ["- **Swarm exploration (opt-in" + (" · early hypothesis branching enabled" if cfg.SWARM_ALLOW_EARLY_BRANCHING else " only") + "):** Never start a swarm unprompted. "
                  + ("You may propose a bounded 2–3 way swarm via `PLAN: NEEDS_HUMAN` either when a major line of inquiry is deadlocked OR early when testing genuinely competing scientific hypotheses in parallel would be decisively more informative than sequential trials (still preserving compute limits, `Local heavy max`, and human authorization). "
@@ -872,8 +873,7 @@ class CardsMixin:
                     "Only if a major line of inquiry is genuinely deadlocked across serious attempts and 2–" + str(cfg.SWARM_MAX_EXPLORERS) + " diverse parallel approaches to the *same* task would break the impasse, end with `PLAN: NEEDS_HUMAN` proposing a swarm (with concrete option cards describing the fork and shared evaluation vs. continuing single-path). ")
                  + "Title the launch option exactly `Run a 3-explorer swarm on t1 for <goal>` (adjust team and count). "
                  "Approval is for this checkpoint only. In `### Swarm` repeat the exact `Goal:`, `Explorers:`, `Eval:`, `Held-out:`, "
-                 "and `Local heavy max:` (`1`..`K` or `unlimited`, sized for the local machine specs above and the job's "
-                 "GPU/RAM footprint; defaults safely to `1`). Leave approaches open for independent brainstorming. Only list "
+                 "and `Local heavy max: 1`. Leave approaches open for independent brainstorming. Only list "
                  "methods explicitly required by the human (`- s1: <name> — <charter>`)."]
                 if (not self.p.no_ask and cfg.SWARM_ALLOW_SUGGESTIONS and self.can_parallel()) else []), ""]
         if k == 0 and rec and not opened and pw.get("needs_backfill"):

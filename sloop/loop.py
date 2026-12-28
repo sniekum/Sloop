@@ -1415,9 +1415,9 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 raise ValueError(f"no open question {qid} (open: {', '.join(x['id'] for x in pend)})")
             if q["agent"] == "planner" and not q.get("answered"):
                 cp = self.st.get("checkpoint") or {}
+                q["answered"] = True  # persist with the grant, including on restart before the reply is consumed
                 if "id" in cp:
                     self.grant_swarm_auth(f"question {q['id']}", text, q.get("question", ""), cp["id"])
-                q["answered"] = True
             self.replies[q["id"]].put(text)
         self.say_convo("you", f"Answer to {q['id']}: {text}", kind="answer", qid=q["id"])
         self.feed_add({"kind": "answer", "id": q["id"], "agent": q["agent"], "answer": text,

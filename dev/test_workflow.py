@@ -1019,6 +1019,13 @@ class SwarmAuthTests(unittest.TestCase):
             self.assertNotEqual(eval_swarm_approval(no, question=q), "grant")
         self.assertEqual(eval_swarm_approval("Run a 3-explorer swarm on X"), "grant")
 
+    def test_charter_respects_approved_ceiling(self):
+        from sloop.swarm import charter_heavy_limit
+        for requested in (None, 0, 1, 3):
+            self.assertEqual(charter_heavy_limit(1, requested), 1)
+        self.assertEqual(charter_heavy_limit(3, 2), 2)
+        self.assertEqual(charter_heavy_limit(0, 2), 2)
+
     def test_scoped_swarm_authorization(self):
         from sloop.swarm import queue_authorized_swarm
         import json

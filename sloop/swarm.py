@@ -189,6 +189,13 @@ def parse_max_local_heavy(raw):
     return None
 
 
+def charter_heavy_limit(approved, requested):
+    """A charter can lower a positive ceiling. Zero means unlimited."""
+    if approved and (not requested or requested > approved):
+        return approved
+    return requested if requested is not None else approved
+
+
 def parse_max_local_heavy_line(text: str):
     """Extract optional `Local heavy max: <N|unlimited>` from a Planner charter or directive."""
     for line in str(text or "").splitlines():
@@ -484,7 +491,7 @@ def queue_swarm(loop, tid: str, spec: dict, *, direct=False) -> bool:
                 n = spec.get(k)
                 if n is None:
                     n = auth[k]
-                if not isinstance(n, int) or not 1 <= n <= auth[k]:
+                if type(n) is not int or not (2 if k == "explorers" else 1) <= n <= auth[k]:
                     return False
                 spec[k] = n
             spec["authorized_by"] = "human:" + auth["source"]
@@ -1021,7 +1028,7 @@ class SwarmMixin:
                     raise RuntimeError(f"Invalid swarm selection: {exc}. Correct {self.R(a, out)} and resume")
                 self.followup(a, f"{exc}. Correct `{self.R(a, out)}` per `{self.R(a, card)}` and stop.")
                 v, det = read_marker(out, "PLAN") or ("CONTINUE", "")
-        chosen_mlh = parse_max_local_heavy_line(text)
+        chosen_mlh = charter_heavy_limit(sw.get("max_local_heavy"), parse_max_local_heavy_line(text))
         contract = self.swarm_dir(sw["id"]) / "SWARM.md" if sw["round"] == 1 else rdir / "SWARM.md"
         contract.write_text(render_swarm_contract(
             sw["id"], sw["goal"], dev, held, approaches, tid,
