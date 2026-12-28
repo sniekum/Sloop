@@ -74,3 +74,26 @@ class Evolution(unittest.TestCase):
         self.assertIn("weak proxy", loop.planner_card(1, False))
         self.assertIn("STUCK", str(loop.status()["teams"][0]["assessments"]))
         self.assertFalse(loop.team("t1").get("rot_flag"))
+
+    def test_credit_follows_delivered_revision_only(self):
+        from sloop import skills
+        self.fx.mode("auto")
+        self.fx.apply(1, [self.fx.warning])
+        t = self.loop.team("t1")
+        t.update(step=4)
+        self.loop.coder_card("t1", 4, fresh=False)
+        t["skill_selection"]["offered_steps"] = [3, 4]
+        skills.card_written(self.loop, self.loop.agent_of("t1", "coder"))
+        src = self.loop.st["run_id"] + "/t1/4"
+        offers = skills._all_offers(self.p)
+        self.assertEqual(list(offers), [src])
+        for k in (2, 3):
+            a = dict(offers[src]["W1"], checkpoint=k, source=src, skill_id="W1", status="helped")
+            skills._save_assessments(self.p, k, [a])
+        item = skills._snapshot(self.p, self.loop.st["skill_version"])["entries"]["W1"]
+        def count(rows):
+            return skills._skill_stats(self.p, rows, {"W1": item})["W1"]["helped"]
+        self.assertEqual(count({src: {}}), 1)
+        self.assertEqual(count({}), 0)
+        item["action"] = "Revised"
+        self.assertEqual(count({src: {}}), 0)

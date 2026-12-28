@@ -300,34 +300,29 @@ def candidate_prompt(p):
 
 
 def _all_offers(p):
-    """Read mechanical skill delivery logs across runs: (by_source_key, offered_counts_by_skill)."""
-    by_source = {}
-    counts = Counter()
+    """One card per step. offered_steps is scheduling history, never evidence of delivery."""
     root = _root(p)
-    if p.root.is_symlink() or root.is_symlink() or not root.is_dir():
-        return by_source, counts
+    by_source, versions = {}, {}
+    if p.root.is_symlink() or root.is_symlink():
+        return {}
     for path in sorted(root.glob("*/offers/*.json")):
         if path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink():
             continue
         offer = load_json(path, {})
         if not isinstance(offer, dict):
             continue
-        offered = [k for k in (offer.get("offered") or []) if isinstance(k, str)]
-        if not offered:
+        version = offer.get("version")
+        if (not isinstance(version, str) or offer.get("run") != path.parent.parent.name
+                or path.stem != f"{offer.get('team')}-{offer.get('step')}"):
             continue
-        run = offer.get("run") or path.parent.parent.name
-        team = offer.get("team")
-        steps = offer.get("offered_steps") or ([offer["step"]] if offer.get("step") is not None else [])
-        for st_n in steps:
-            if team and st_n is not None:
-                src = f"{run}/{team}/{st_n}"
-                cur = by_source.setdefault(src, [])
-                for kid in offered:
-                    if kid not in cur:
-                        cur.append(kid)
-        for kid in offered:
-            counts[kid] += 1
-    return by_source, counts
+        if version not in versions:
+            versions[version] = _snapshot(p, version).get("entries", {})
+        entries = versions[version]
+        for kid in offer.get("offered") or []:
+            if isinstance(kid, str) and kid in entries:
+                by_source.setdefault(_source(offer), {})[kid] = dict(
+                    version=version, revision=_fingerprint(entries[kid]))
+    return by_source
 
 
 def _assessments_path(p):
@@ -369,17 +364,23 @@ def _save_assessments(p, checkpoint: int, items: list) -> int:
         return added
 
 
-def _skill_stats(p) -> dict:
-    """Private rollup combining mechanical `offered` counts with planner-assessed usefulness signals."""
-    _, offered_counts = _all_offers(p)
-    assessments = _load_assessments(p)
-    ids = set(offered_counts) | {a["skill_id"] for a in assessments}
+def _skill_stats(p, rows, entries) -> dict:
+    offers = _all_offers(p)
     stats = {}
-    for kid in sorted(ids):
-        rel = [a for a in assessments if a["skill_id"] == kid]
+    latest = {}
+    for a in _load_assessments(p):
+        src, kid = a.get("source"), a["skill_id"]
+        delivered = offers.get(src, {}).get(kid)
+        if src in rows and delivered and all(a.get(k) == v for k, v in delivered.items()):
+            latest[src, kid] = a
+    for kid, entry in entries.items():
+        revision = _fingerprint(entry)
+        count = sum(1 for src, items in offers.items() if src in rows and
+                    items.get(kid, {}).get("revision") == revision)
+        rel = [a for (src, key), a in latest.items() if key == kid and a["revision"] == revision]
         by_st = Counter(a["status"] for a in rel)
         stats[kid] = {
-            "offered": int(offered_counts.get(kid, 0)),
+            "offered": count,
             **{st: int(by_st.get(st, 0)) for st in ASSESSMENT_STATUSES},
             "recent": [{"checkpoint": a.get("checkpoint"), "source": a.get("source"),
                         "status": a.get("status"), "note": a.get("note", "")} for a in rel[-4:]],
@@ -392,7 +393,7 @@ def _facts(p, rows, priority=()):
     sharing learning.py's trial extractor and joining offered skills + exploration_progress."""
     values = list(rows.items())
     trials = extract_trials(p, rows)
-    offers_by_src, _ = _all_offers(p)
+    offers_by_src = _all_offers(p)
     selected = dict(values[-8:])
     for source in priority:
         if source in rows and len(selected) < MAX_DRAFTS + 8:
@@ -435,7 +436,8 @@ def _facts(p, rows, priority=()):
         if e.get("exploration_progress"):
             fact["exploration_progress"] = e["exploration_progress"]
         if src in offers_by_src:
-            fact["offered_skills"] = offers_by_src[src]
+            fact["offered_skills"] = list(offers_by_src[src])
+            fact["offered_version"] = next(iter(offers_by_src[src].values()))["version"]
         yield fact
 
 
@@ -693,12 +695,13 @@ def planner_lines(loop, proposal, local=False, context=None, tid=None):
         "with optional tool {path,usage} (relative committed file and short single-line usage hint). Verify review "
         "history yourself. Replace entries in full. Retire contradicted entries with id, retire=true and reason. "
         "Optional assessments (private, never shown to reviewers or coders): for skills listed in offered_skills on "
-        "recent reviewed steps, you may record usefulness assessments with source, skill_id, status "
+        "recent reviewed steps, assess the delivered revision only. Mark applied or declined for reported use, "
+        "helped for evidence that advice changed a decision, otherwise leave unknown. Include source, skill_id, status "
         "(applied | declined | helped | challenged | inconclusive) and a brief 1-line note inferred from reviewed "
         "reports, reviewer objections and outcomes. Offering a warning on a hard step that still gets CHANGES does "
         "not mean the warning was wrong — judge usefulness on evidence.",
     ]
-    stats = _skill_stats(p)
+    stats = _skill_stats(p, rows, ctx["entries"])
     active_stats = {k: {f: v[f] for f in ("offered", *ASSESSMENT_STATUSES) if v.get(f)}
                     for k, v in stats.items() if k in ctx.get("entries", {}) and (v.get("offered") or any(v.get(s) for s in ASSESSMENT_STATUSES))}
     if active_stats:
@@ -860,6 +863,7 @@ def prepare(loop, path, k=None, tid=None):
                 save_json(dest, bank)
         if k is not None and isinstance(proposal.get("assessments"), list):
             known_ids = set(bank.get("entries", {})) | set(entries)
+            deliveries = _all_offers(p)
             valid_assess = []
             for raw_a in proposal["assessments"][:24]:
                 if not isinstance(raw_a, dict):
@@ -868,8 +872,10 @@ def prepare(loop, path, k=None, tid=None):
                 sid = str(raw_a.get("skill_id") or raw_a.get("id") or "").strip()
                 ast = str(raw_a.get("status") or "").strip().lower()
                 note = clip_words(str(raw_a.get("note") or "").strip(), 280)
-                if src in rows and sid in known_ids and ast in ASSESSMENT_STATUSES:
-                    valid_assess.append({"checkpoint": k, "source": src, "skill_id": sid, "status": ast, "note": note})
+                delivered = deliveries.get(src, {}).get(sid)
+                if (src in rows and sid in known_ids and ast in ASSESSMENT_STATUSES and delivered
+                        and all(raw_a.get(key, val) == val for key, val in delivered.items())):
+                    valid_assess.append(dict(delivered, checkpoint=k, source=src, skill_id=sid, status=ast, note=note))
             _save_assessments(p, k, valid_assess)
         eligible = _eligible(bank, rows, spec, skipped)
         if skipped and not changes:
@@ -1033,7 +1039,7 @@ def view(repo, *, include_drafts=True):
             "suspended": spec.get("suspended", []), "rejected_drafts": spec.get("rejected_drafts", []),
             **overview, "cap": _MAX_ENTRIES, "project_cap": _MAX_PROJECT, "version": version,
             "history": history, "entries": bank.get("entries", {}), "offers": offers,
-            "skill_stats": _skill_stats(p), "global_library_count": global_count,
+            "skill_stats": _skill_stats(p, rows, bank.get("entries", {})), "global_library_count": global_count,
             "notebook": notebook, "notebook_mtime": nb_mtime,
             "human_constraints": human_constraints, "legacy_notes": legacy_notes,
             "hypotheses": section(notebook, "Working hypotheses"),
