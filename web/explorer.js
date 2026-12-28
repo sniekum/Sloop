@@ -88,7 +88,7 @@ function openClaim(id) { xpFocus = id; setView("explorer"); }
 function openFinding(id) { xpFindingFocus = id; if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
 function openTopic(id) { xpSel = "topics"; xpTopicFocus = id || null; store.set("xp:" + SEL, xpSel); if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
 function openExperiment(id) { xpSel = "experiments"; xpExpFocus = id; store.set("xp:" + SEL, xpSel); setView("explorer"); }
-function openHypothesis(id) { xpSel = "hypotheses"; xpHypFocus = id || null; store.set("xp:" + SEL, xpSel); setView("explorer"); }
+function openHypothesis(id, eid) { xpSel = "hypotheses"; xpHypFocus = id ? {id, eid} : null; store.set("xp:" + SEL, xpSel); setView("explorer"); }
 function resetExplorer() { XP = null; xpSig = ""; xpRepo = null; $("#explorer").innerHTML = ""; }
 
 function renderExplorer() {
@@ -182,9 +182,14 @@ function renderExplorer() {
   }
   if (xpExpFocus && xpSel === "experiments") { const el = box.querySelector(`[data-exp="${CSS.escape(xpExpFocus)}"]`); if (el) { el.classList.add("flash"); el.scrollIntoView({block: "center"}); } xpExpFocus = null; }
   if (xpHypFocus && xpSel === "hypotheses") {
-    const el = box.querySelector(`[data-hyp="${CSS.escape(xpHypFocus)}"]`);
+    const card = box.querySelector(`[data-hyp="${CSS.escape(xpHypFocus.id)}"]`);
+    const el = (xpHypFocus.eid && card?.querySelector(`[data-update="${CSS.escape(xpHypFocus.eid)}"]`)) || card;
     if (el) {
-      const det = el.closest("details"); if (det) det.open = true;
+      for (let node = el; node && node !== box; node = node.parentElement) {
+        if (node.tagName === "DETAILS") { node.open = true; xpOpen.add(node.dataset.open); }
+      }
+      el.tabIndex = -1;
+      el.focus({preventScroll: true});
       el.classList.add("flash"); el.scrollIntoView({block: "center"});
     }
     xpHypFocus = null;
@@ -539,20 +544,30 @@ function hypCardHtml(h) {
     : `<code>${esc(e.id)}</code>`).join(" ");
   const lastHtml = last && (last.prediction || last.observation || (last.interpretation && last.interpretation !== "Opened hypothesis"))
     ? `<div class="hyp-latest">
-        ${last.prediction ? `<div><span class="lbl">Prediction</span> ${esc(last.prediction)}</div>` : ""}
+        ${last.prediction ? `<div><span class="lbl">Planner’s account of the prediction</span> ${esc(last.prediction)}</div>` : ""}
         ${last.observation ? `<div><span class="lbl">Observation</span> ${esc(last.observation)}</div>` : ""}
         ${last.interpretation ? `<div><span class="lbl">Why belief changed</span> ${esc(last.interpretation)}</div>` : ""}
       </div>` : "";
   const trKey = "hyp-tr:" + h.id;
-  const histHtml = trs.length > 1 ? `<details class="hyp-hist" data-open="${esc(trKey)}"${xpOpen.has(trKey) ? " open" : ""}>
+  const histHtml = trs.length ? `<details class="hyp-hist" data-open="${esc(trKey)}"${xpOpen.has(trKey) ? " open" : ""}>
     <summary>Belief history (${trs.length} updates)</summary>
-    <ol class="hyp-tr-list">${[...trs].reverse().map(tr => `<li>
+    <ol class="hyp-tr-list">${[...trs].reverse().map(tr => `<li data-update="${esc(tr.eid || "")}">
+      ${tr.statement ? `<p>${esc(tr.statement)}</p>` : ""}
+      ${tr.previous_status ? `${esc(tr.previous_status)} → ` : ""}
       <div class="hyp-tr-h">${pill("hyp-" + (tr.status || "active"), HYP_STATUS[tr.status] || tr.status)}
         <span class="hint">${esc([tr.checkpoint != null ? "c" + String(tr.checkpoint).padStart(2, "0") : "", tr.t ? when(tr.t) : ""].filter(Boolean).join(" · "))}</span></div>
-      ${tr.prediction ? `<div class="hyp-tr-line"><strong>Predicted:</strong> ${esc(tr.prediction)}</div>` : ""}
+      ${tr.prediction ? `<div class="hyp-tr-line"><strong>Planner’s account of the prediction</strong> ${esc(tr.prediction)}</div>` : ""}
       ${tr.observation ? `<div class="hyp-tr-line"><strong>Observed:</strong> ${esc(tr.observation)}</div>` : ""}
       ${tr.interpretation ? `<div class="hyp-tr-line">${esc(tr.interpretation)}</div>` : ""}
-      ${(tr.evidence_ids || []).length ? `<div class="hyp-tr-ev">${tr.evidence_ids.map(eid => `<button type="button" class="src" data-xexp="${esc(eid)}">${esc(eid)}</button>`).join(" ")}</div>` : ""}
+      ${(tr.evidence_ids || []).map(id => {
+        const evidence = (h.experiments || []).find(e => e.id === id) || {};
+        const a = evidence.assignment;
+        return `<div class="hyp-tr-ev"><button class="src" data-xexp="${esc(id)}">${esc(id)}</button>
+          ${evidence.evidence_status !== "current" ? esc(evidence.evidence_status || "") : ""}
+          ${esc(evidence.metrics_text || "")}${assignmentHtml(a)}
+          ${Object.values(evidence.objections || {}).flat().map(x => `<p>Review · ${esc(x)}</p>`).join("")}</div>`;
+      }).join("")}
+      ${tr.next_test ? `<div>Next test · ${esc(tr.next_test)}</div>` : ""}
     </li>`).join("")}</ol></details>` : "";
   return `<article class="hyp-card hyp-st-${esc(h.status)}" data-hyp="${esc(h.id)}">
     <div class="hyp-h"><code>${esc(h.id)}</code>${pill("hyp-" + h.status, HYP_STATUS[h.status] || h.status)}${scopeEl}</div>
@@ -1061,7 +1076,7 @@ document.addEventListener("click", async (e) => {
     renderExplorer(); return;
   }
   if (d.expCmpClear !== undefined) { xpExpCompare = []; renderExplorer(); return; }
-  if (d.xhyp !== undefined) { if ($("#dlg").open) $("#dlg").close(); openHypothesis(d.xhyp); return; }
+  if (d.xhyp !== undefined) { if ($("#dlg").open) $("#dlg").close(); openHypothesis(d.xhyp, d.revision); return; }
   if (d.xexp) { if ($("#dlg").open) $("#dlg").close(); openExperiment(d.xexp); return; }
   if (d.work) { const s = XP && XP.subgoals[d.work]; if (s) tell(workTitle(s), workHtml(s)); return; }
   if (d.src) { const ev = XP && XP.claims[d.src] && XP.claims[d.src].evidence[+d.srci]; if (ev) tell(`The ${srcKind(ev)} behind it`, sourceHtml(ev, d.src, +d.srci)); return; }

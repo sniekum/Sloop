@@ -182,3 +182,19 @@ class Evolution(unittest.TestCase):
         self.p.feed.write_text("".join(json.dumps(x) + "\n" for x in rows))
         pointers, comparisons = _checkpoint_comparisons(loop, loop.st["teams"])
         self.assertEqual((len(pointers), len(comparisons)), (15, 3))
+
+    def test_closed_latest_and_unmatched_notebook(self):
+        from sloop.record import working_hypotheses
+        p = self.p
+        p.record.mkdir(exist_ok=True)
+        p.milestones.write_text("## M1: Test\n")
+        p.notebook.write_text("## Working hypotheses\nH1 old explanation\nH99 unknown\n")
+        events = [dict(id=f"H{n}", status="active", statement="current") for n in range(1, 8)]
+        events.append(dict(id="H8", status="falsified", transitions=[
+            dict(t=3, eid="unique", status="falsified", interpretation="Control failed to match")]))
+        p.hypotheses.write_text("".join(json.dumps(x) + "\n" for x in events))
+        h = self.loop.record_summary()["hypotheses"]
+        self.assertEqual((h["active_count"], len(h["active"]), h["latest"]["eid"]), (7, 5, "unique"))
+        text, todo = working_hypotheses(p)
+        self.assertEqual(todo, ["H99"])
+        self.assertNotIn("old explanation", text)

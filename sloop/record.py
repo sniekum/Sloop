@@ -1258,6 +1258,33 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
 _HYP_ORDER = {"favored": 0, "active": 1, "weakened": 2, "inconclusive": 3, "falsified": 4, "abandoned": 5}
 
 
+def working_hypotheses(p):
+    """Keep unmatched notes tentative, while the ledger owns every recognized ID."""
+    from .util import section
+    notes = section(read_text(p.notebook), "Working hypotheses")
+    ledger = {norm_hypothesis_id(x["id"]): x for x in jsonl_dicts(p.hypotheses) if x.get("id")}
+    unmatched, remainder = [], []
+    for line in notes.splitlines():
+        match = re.match(r"^\s*(?:[-*|>`\s]+)?(H\d+)\b", line, re.I)
+        if match and match[1].upper() in ledger:
+            continue
+        if match:
+            unmatched.append(match[1].upper())
+        remainder.append(line)
+    if not ledger:
+        return notes, unmatched
+    parts = []
+    for hid, h in ledger.items():
+        tr = (h.get("transitions") or [{}])[-1]
+        evidence = ", ".join(tr.get("evidence_ids") or [])
+        parts.append(f"**{hid} · {h.get('status', 'active')}** {h.get('statement', '')}"
+                     + (f"  \nEvidence · {evidence}" if evidence else "")
+                     + (f"  \nNext test · {h['next_test']}" if h.get("next_test") else ""))
+    if unmatched or any(x.strip() and not x.lstrip().startswith("|") for x in remainder):
+        parts.append("**Tentative notebook notes**\n\n" + "\n".join(remainder))
+    return "\n\n".join(parts), unmatched
+
+
 def hypotheses_view(repo: Path, experiments: list = None) -> list:
     """Structured view of research/hypotheses.jsonl joined with many-to-many linked experiments."""
     p = Paths(repo)
@@ -1266,6 +1293,12 @@ def hypotheses_view(repo: Path, experiments: list = None) -> list:
         return []
     if experiments is None:
         experiments = experiments_view(repo)
+    from .history import published
+    context = {}
+    for event in published(p):
+        if event.get("kind") == "step":
+            for rid in event.get("results") or []:
+                context[rid] = dict(assignment=event.get("assignment"), objections=event.get("objections"))
     exp_by_id = {e["id"]: e for e in experiments}
     exps_by_hyp: dict = {}
     for e in experiments:
@@ -1284,6 +1317,7 @@ def hypotheses_view(repo: Path, experiments: list = None) -> list:
         linked_exps = [{
             "id": eid,
             "in_registry": eid in exp_by_id,
+            **context.get(eid, {}),
             "evidence_status": exp_by_id.get(eid, {}).get("evidence_status", "missing"),
             "mode": exp_by_id[eid].get("mode") if eid in exp_by_id else None,
             "metrics_text": exp_by_id[eid].get("metrics_text") if eid in exp_by_id else "",

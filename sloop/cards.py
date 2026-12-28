@@ -13,7 +13,7 @@ from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
 from .heavy_lock import machine_specs_summary
 from .prompts import NO_ASK_GUIDANCE, marker_lines, rules_dir
-from .record import ResultLinks, result_supersession, placed_claims, step_mode as _step_mode
+from .record import working_hypotheses, ResultLinks, result_supersession, placed_claims, step_mode as _step_mode
 from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
 from .slides_story import TASK_FLOW, deck_rules, format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
@@ -901,6 +901,10 @@ class CardsMixin:
             L += [dn, ""]
         L += self.orders_block()
         L += _hypotheses_context_lines(self)
+        unmatched = working_hypotheses(self.p)[1] if rec else []
+        if unmatched:
+            L.append("Reconcile tentative notebook IDs against the ledger without inventing history: "
+                     + ", ".join(unmatched[:3]))
         hyp_line = (
             "Reconcile conflicting observations across teams. You alone revise research/hypotheses.jsonl through "
             "HYPOTHESIS_SET / HYPOTHESIS_STATUS in ## Record. Cite both arms, dissent, uncertainty and next test. "

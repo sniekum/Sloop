@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import config as cfg
 from .slides_lint import section_key, section_label
-from .record import open_ended_project
+from .record import open_ended_project, working_hypotheses
 from .util import Paths, clip_words, heading_body, jsonl_dicts, load_json, objective_file, read_text, save_json, section, strip_markers
 
 STATUS_USE = [
@@ -1245,7 +1245,7 @@ def _build(repo: Path, since: float) -> Path:
     obj_body = re.sub(r"(?im)^##\s+Terms\b[\s\S]*$", "", obj_raw).strip()
     if rv.get("open_ended"):
         L += [TASK_FLOW, "", "## Current assignment", section(read_text(p.notebook), "Current assignment"),
-              "", "## Working hypotheses (tentative)", section(read_text(p.notebook), "Working hypotheses"), ""]
+              "", "## Working hypotheses", working_hypotheses(p)[0], ""]
     if obj_body:
         L += ["## The scientific objective (from research/OBJECTIVE.md)", "",
               "_Use this for **Slide 1's cover title** (the project's overarching scientific objective) and "

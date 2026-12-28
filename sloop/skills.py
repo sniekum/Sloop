@@ -9,7 +9,7 @@ from collections import Counter
 
 from . import research_sources, skill_tools
 from .history import extract_trials, reviewed_history
-from .record import ResultLinks, result_supersession, step_mode
+from .record import working_hypotheses, ResultLinks, result_supersession, step_mode
 from .util import Paths, clip_words, jsonl_dicts, load_json, mtime, read_text, save_json, section, state_dir
 
 LEARNING_MODES = ("auto", "inspect", "pilot")
@@ -1047,7 +1047,7 @@ def view(repo, *, include_drafts=True):
             "skill_stats": _skill_stats(p, rows, bank.get("entries", {})), "global_library_count": global_count,
             "notebook": notebook, "notebook_mtime": nb_mtime,
             "human_constraints": human_constraints, "legacy_notes": legacy_notes,
-            "hypotheses": section(notebook, "Working hypotheses"),
+            "hypotheses": working_hypotheses(p)[0] if nb_ok or p.hypotheses.exists() else "",
             "skipped": [{"checkpoint": cp["id"], "reason": cp.get("skill_error"), "lessons": cp.get("skill_skipped", {})}
                         for cp in st.get("checkpoints", []) if cp.get("skill_error") or cp.get("skill_skipped")][-6:],
             "teams": sorted(st.get("teams", {})) or ["t1"]}

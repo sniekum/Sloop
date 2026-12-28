@@ -350,6 +350,14 @@ class SlidesMixin:
         for c in self.load_claims().values():
             counts[c.get("status", "?")] = counts.get(c.get("status", "?"), 0) + 1
         hyps = list(self.load_hypotheses().values()) if hasattr(self, "load_hypotheses") else []
+        revisions = [(t.get("t") or 0, h["id"], t) for h in hyps for t in h.get("transitions", [])
+                     if t.get("interpretation") != "Opened hypothesis" and
+                     (t.get("interpretation") or t.get("observation"))]
+        latest = None
+        if revisions:
+            _, hid, tr = max(reversed(revisions), key=lambda x: x[0])
+            latest = dict(id=hid, eid=tr.get("eid"), status=tr.get("status"),
+                          why=(tr.get("interpretation") or tr.get("observation"))[:260])
         h_counts: dict = {}
         h_live = []
         for h in hyps:
@@ -361,7 +369,7 @@ class SlidesMixin:
         h_live.sort(key=lambda x: (h_order.get(x["status"], 9), x["id"]))
         return {"on": True, "open_ended": self.is_open_ended(), "milestones": [{k: m[k] for k in ("id", "title", "status")} for m in self.milestones()],
                 "claims": counts, "pending": len(self.pending_record()),
-                "hypotheses": {"total": len(hyps), "counts": h_counts, "active": h_live[:5]},
+                "hypotheses": {"total": len(hyps), "counts": h_counts, "active": h_live[:5], "active_count": len(h_live), "latest": latest},
                 "proposals": [dict({k: p[k] for k in ("id", "checkpoint", "why", "plain_why") if k in p},
                                    changes=milestones_diff(p.get("base", ""), p.get("text", "")))
                               for p in self.st.get("proposals", [])
