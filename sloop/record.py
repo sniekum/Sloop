@@ -11,6 +11,7 @@ from pathlib import Path
 from . import config as cfg
 from .gitops import batch_commit_subjects, commit_paths, discover_goal_files, is_git
 from .util import (
+    HYPOTHESIS_ID,
     Paths,
     clip_words,
     directive_plain,
@@ -414,14 +415,15 @@ def plan_milestone(body: str):
     return None
 
 
-_HYP_ID_RE = re.compile(r"^H\d+(?:[a-z0-9_-]{0,24})?$", re.I)
+_HYP_ID_RE = re.compile(HYPOTHESIS_ID, re.I)
+_NOTE_HYPOTHESIS = re.compile(rf"^\s*[-*|>`\s]*({HYPOTHESIS_ID})(?![\w-])", re.I)
 
 
 def norm_hypothesis_id(raw) -> str:
     s = str(raw or "").strip()
     if not s:
         return ""
-    if s[0] in ("h", "H") and len(s) > 1 and s[1].isdigit():
+    if _HYP_ID_RE.fullmatch(s):
         return "H" + s[1:]
     return s
 
@@ -438,7 +440,7 @@ def _validate_record_change(c: dict):
     if "capability" in c and not re.fullmatch(r"C\d+", c["capability"]):
         return "a capability is named by its id, like C1"
     if "hypothesis" in c and not _HYP_ID_RE.fullmatch(c["hypothesis"]):
-        return "a hypothesis id starts with H followed by a number, like H1 or H2a"
+        return "use a hypothesis ID such as H1, H2a or H-CA2n"
     if key == "CLAIM_STATUS" and c["status"] not in cfg.CLAIM_STATUSES:
         return f"a claim's status is one of {', '.join(cfg.CLAIM_STATUSES)}"
     if key == "MILESTONE_STATUS" and c["status"] not in cfg.MILESTONE_STATUSES:
@@ -1286,11 +1288,12 @@ def working_hypotheses(p):
     ledger = {norm_hypothesis_id(x["id"]): x for x in jsonl_dicts(p.hypotheses) if x.get("id")}
     unmatched, remainder = [], []
     for line in notes.splitlines():
-        match = re.match(r"^\s*(?:[-*|>`\s]+)?(H\d+)\b", line, re.I)
-        if match and match[1].upper() in ledger:
-            continue
+        match = _NOTE_HYPOTHESIS.match(line)
         if match:
-            unmatched.append(match[1].upper())
+            hid = norm_hypothesis_id(match[1])
+            if hid in ledger:
+                continue
+            unmatched.append(hid)
         remainder.append(line)
     if not ledger:
         return notes, unmatched

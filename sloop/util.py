@@ -193,6 +193,11 @@ def heading_body(body: str, heading: str) -> str:
     return "\n".join(out).strip()
 
 
+# Numeric labels (H2a) and scoped notebook labels (H-CA2n). Suffixes are case-sensitive.
+HYPOTHESIS_ID = r"H(?:-[A-Za-z][A-Za-z_-]{0,15})?\d+[a-zA-Z0-9_-]{0,24}"
+_HYPOTHESIS_REF = re.compile(rf"(?<![\w-]){HYPOTHESIS_ID}(?![\w-])", re.I)
+
+
 def pin_assignment(p, run, tid, team):
     """An assignment is evidence of context at dispatch, never of formal registration."""
     label = team.get("step_directive")
@@ -206,13 +211,13 @@ def pin_assignment(p, run, tid, team):
         return None
     # Long unpunctuated preambles must not crowd out the comparison. Use one short excerpt per
     # distinct hypothesis and leave multi-stage or truncated passages labeled as context.
-    references = list(re.finditer(r"\bH\d+\b", block, re.I))
-    ids = {m[0].upper() for m in references}
+    references = list(_HYPOTHESIS_REF.finditer(block))
+    ids = {m[0][1:] for m in references}
     excerpt = block
     if len(block) > 500 and references:
         parts = []
         for sentence in re.split(r"\n+|(?<=[.!?])\s+", block):
-            match = re.search(r"\bH\d+\b", sentence, re.I)
+            match = _HYPOTHESIS_REF.search(sentence)
             if match:
                 if len(sentence) > 160 and match.start() >= 120:
                     sentence = sentence[match.start():]

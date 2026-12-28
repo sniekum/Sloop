@@ -113,7 +113,7 @@ To change the record, put record lines in a `## Record` section of your report, 
     FINDING_DROP: <finding-id>: <why: wrong, or folded into another finding>
     CAPABILITY_STATUS: <capability, e.g. C1>: <{' | '.join(cfg.CAPABILITY_STATUSES)}>: <one-line plain reason>
     CAPABILITY_APPROACH: <capability, e.g. C1>: <current implemented or planned technical method/algorithm in 1–3 clear sentences>
-    HYPOTHESIS_SET: <id, e.g. H1>: <scope, e.g. M1 or workstream>: <competing explanation; optional '; Next test: ...'>
+    HYPOTHESIS_SET: <stable id, e.g. H1 or H-CA2n, preserve notebook spelling>: <scope, e.g. M1 or workstream>: <competing explanation; optional '; Next test: ...'>
     HYPOTHESIS_STATUS: <id>: <{' | '.join(cfg.HYPOTHESIS_STATUSES)}>: <why belief changed (optional [evidence: exp-1, exp-2]); or use a fenced ```record JSON object with prediction, observation, interpretation, evidence_ids>
 - A claim id is short, lowercase, with dashes (for example `heldout-acc-beats-baseline`). A new claim needs a new id; put its CLAIM_NEW line before any other line about it.
 - The last part of a CLAIM_EVIDENCE line is for the human, who reads it under the claim with the source a click away: say what this source shows for the claim, in plain words and with the numbers that matter (for example: `Random directions of the same size changed the answer on only 4% of held-out inputs.`). Linking a source again replaces that sentence.

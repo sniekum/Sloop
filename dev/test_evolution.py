@@ -217,6 +217,27 @@ class Evolution(unittest.TestCase):
         pointers, comparisons = _checkpoint_comparisons(loop, loop.st["teams"])
         self.assertEqual((len(pointers), len(comparisons)), (15, 3))
 
+    def test_scoped_notebook_ids(self):
+        from sloop.record import parse_record_lines, working_hypotheses
+        from sloop.util import pin_assignment
+        p = self.p
+        p.record.mkdir(exist_ok=True)
+        p.notebook.write_text("## Working hypotheses\n| `H-CA2n` | old |\n- H2a one\n- H-CA2b two\n")
+        self.assertEqual(working_hypotheses(p)[1], ["H-CA2n", "H2a", "H-CA2b"])
+        good, bad = parse_record_lines("HYPOTHESIS_SET: h-CA2n: M1: compare inputs\n"
+                                       "HYPOTHESIS_STATUS: H-CA2n: active: test needed")
+        self.assertFalse(bad)
+        self.assertEqual([r["hypothesis"] for r in good], ["H-CA2n"] * 2)
+        for hid in ("H-", "H-word", "H-CA/1", "H2a!"):
+            self.assertTrue(parse_record_lines(f"HYPOTHESIS_SET: {hid}: M1: text")[1])
+        p.hypotheses.write_text('{"id":"H-CA2n","statement":"ledger"}\n')
+        text, unmatched = working_hypotheses(p)
+        self.assertNotIn("old", text)
+        self.assertEqual(unmatched, ["H2a", "H-CA2b"])
+        (p.directives / "D001-t1.md").write_text("### Hypotheses & test\nH-CA2n vs H-CA2b")
+        pin = pin_assignment(p, "r", "t1", dict(step=3, step_directive="D001", step_mode="exploration"))
+        self.assertEqual(pin["kind"], "expected")
+
     def test_closed_latest_and_unmatched_notebook(self):
         from sloop.record import working_hypotheses
         p = self.p
