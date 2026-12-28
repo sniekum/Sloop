@@ -78,13 +78,14 @@
       <div id="handoff" aria-live="polite"></div>
       <div id="convo" class="convo"></div>
       <form id="composer">
-       <textarea id="msg" rows="2" placeholder="Tell the planner what to change, e.g. “focus on the baseline” or “try approach B in parallel”"></textarea>
-       <div class="row end"><span id="busy" class="busy"></span>
-        <button type="submit" class="primary" id="send">Send</button></div>
+       <textarea id="msg" rows="2" aria-label="Message to the planner" placeholder="Try “focus on the baseline” or “test B in parallel”"></textarea>
+       <button type="submit" class="primary" id="send">Send</button>
+       <span id="busy" class="busy" role="status"></span>
       </form>
       <div id="proj-inst-slot"></div>
      </section>
     </div>
+    <div id="briefing-slot"></div>
     <div id="dash" hidden>
      <div class="cols">
       <div class="lcol">
@@ -100,7 +101,6 @@
     </div>
     <div id="start" class="start" hidden></div>
     <div id="start-inst-slot" class="start-inst-slot" hidden></div>
-    <div id="briefing-slot"></div>
     <section id="feedsec" class="feedsec" hidden>
      <div class="feedhead"><h2>Research Feed <span id="feed-new" class="newcount"></span></h2>
       <div class="row filters"><select id="f-team" aria-label="Team"></select><select id="f-kind" aria-label="Kind">

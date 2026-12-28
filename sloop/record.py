@@ -428,12 +428,17 @@ def norm_hypothesis_id(raw) -> str:
     return s
 
 
+_HYP_STMT_MAX = 260
 _HYP_TASK_PLAN_RE = re.compile(
     r"^(?:"
     r"(?:test|check|see|verify|determine|investigate|explore|find\s+out)\s+(?:whether|if)\b"
     r"|(?:run|implement|build|add|create|refactor|measure|evaluate|benchmark|sweep|profile)\s+(?:a|an|the|our|\d+)\b"
     r"|(?:next\s+(?:step|turn)|we\s+will|team\s+\w+\s+will|plan\s+to|going\s+to)\b"
     r")",
+    re.I,
+)
+_HYP_UNFALSIFIABLE_RE = re.compile(
+    r"(?:—|--|\s-\s)\s*or\s+(?:identif(?:y|ies)|determines?|measures?|reveals?|shows?|finds?)\b",
     re.I,
 )
 
@@ -461,9 +466,16 @@ def _validate_record_change(c: dict):
         return f"a hypothesis status is one of {', '.join(cfg.HYPOTHESIS_STATUSES)}"
     if key == "HYPOTHESIS_SET" and c.get("status") and c["status"] not in cfg.HYPOTHESIS_STATUSES:
         return f"a hypothesis status is one of {', '.join(cfg.HYPOTHESIS_STATUSES)}"
-    if key == "HYPOTHESIS_SET" and _HYP_TASK_PLAN_RE.search(str(c.get("statement") or "").strip()):
-        return ("statement reads like a task or next-turn action plan, not a falsifiable claim; "
-                "state what you expect to be true about the system/mechanism in statement and put the experiment in next_test")
+    if key == "HYPOTHESIS_SET":
+        stmt = str(c.get("statement") or "").strip()
+        if len(stmt) > _HYP_STMT_MAX:
+            return (f"statement is too long ({len(stmt)} chars; max {_HYP_STMT_MAX}): keep it to 1–2 concise sentences "
+                    "stating the core falsifiable claim and move implementation/harness details into next_test")
+        if _HYP_TASK_PLAN_RE.search(stmt):
+            return ("statement reads like a task or next-turn action plan, not a falsifiable claim; "
+                    "state what you expect to be true about the system/mechanism in statement and put the experiment in next_test")
+        if _HYP_UNFALSIFIABLE_RE.search(stmt):
+            return ("remove the unfalsifiable '—or identifies/determines…' escape clause so the claim can actually be falsified")
     if key == "MILESTONE_CHECK" and not str(c["n"]).isdigit():
         return "name the criterion by its number in the milestone's \"Done when\" list, from 1"
     if key == "MILESTONE_CHECK" and c["state"] not in cfg.CHECK_STATES:

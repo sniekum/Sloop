@@ -2482,13 +2482,13 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     instr_box = pg.locator("#instr").bounding_box()
     teams_box = pg.locator("#teams-sec").bounding_box()
     brief_box = pg.locator("#briefing-slot > .briefing").bounding_box()
-    check(req_box and status_box and instr_box and teams_box and brief_box
+    check(req_box and status_box and instr_box and brief_box and teams_box
           and req_box["y"] < status_box["y"]
           and status_box["y"] + status_box["height"] <= instr_box["y"] + 2
-          and instr_box["y"] + instr_box["height"] <= teams_box["y"] + 40
-          and teams_box["y"] < brief_box["y"]
+          and instr_box["y"] + instr_box["height"] <= brief_box["y"] + 2
+          and brief_box["y"] + brief_box["height"] <= teams_box["y"] + 40
           and instr_box["width"] >= brief_box["width"] - 4,
-          f"Direct the Planner spans full width right below Requests & Current Status, above Teams & Project Brief ({status_box}, {instr_box}, {teams_box}, {brief_box})")
+          f"Command Center flows Requests -> Current Status -> Direct the Planner -> Project Brief -> Teams ({status_box}, {instr_box}, {brief_box}, {teams_box})")
     br_txt = pg.locator("#briefing-slot .briefing").text_content() or ""
     check("Project Brief" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
           and "Coming next" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
@@ -2844,6 +2844,12 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
 
     # Direct the Planner: conversation sits above the blank reply box, shows single dismissible receipt; queued message appears inline
     check(pg.locator("#to").count() == 0, "Direct the Planner targets the planner directly without an agent dropdown")
+    msg_box = pg.locator("#msg").bounding_box()
+    send_box = pg.locator("#send").bounding_box()
+    check(send_box["x"] >= msg_box["x"] + msg_box["width"]
+          and msg_box["y"] <= send_box["y"] < msg_box["y"] + msg_box["height"]
+          and pg.locator("#composer").bounding_box()["height"] <= msg_box["height"] + 1,
+          "Send sits beside the planner message without reserving an empty row below it")
     pg.fill("#msg", "Please remind the planner to keep the ablation small.")
     pg.click("#send")
     pg.wait_for_selector("#convo .receipt li:has-text('queued a message')", timeout=60000)

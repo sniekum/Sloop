@@ -441,16 +441,18 @@ class ResearchModeTests(unittest.TestCase):
         # Searchable via public search_project
         hits = H.search_project(loop.repo, "Spectral norm")["hits"]
         self.assertTrue(any(h["kind"] == "hypothesis" and h["target"] == "hyp:H1" for h in hits), hits)
-        # Task/action-plan descriptions are rejected as HYPOTHESIS_SET statements; falsifiable claims pass
-        for bad_stmt in (
-            "Test whether freezing normalization fixes drift",
-            "Run a 3-seed sweep of layer 8",
-            "We will evaluate approach B on split Z",
-            "Next step: compare weight decay vs BN",
+        # Task/action-plan descriptions, oversized specs, and unfalsifiable hedges are rejected; concise falsifiable claims pass
+        for bad_stmt, needle in (
+            ("Test whether freezing normalization fixes drift", "falsifiable claim"),
+            ("Run a 3-seed sweep of layer 8", "falsifiable claim"),
+            ("We will evaluate approach B on split Z", "falsifiable claim"),
+            ("Next step: compare weight decay vs BN", "falsifiable claim"),
+            ("Proportional caps unlock 80% power—or identifies the exact minimum sample size required", "unfalsifiable"),
+            ("A " + "detailed harness spec " * 15 + "clears all gates", "too long"),
         ):
             good, probs = H.parse_record_lines(f"HYPOTHESIS_SET: H9: M1: {bad_stmt}")
             self.assertFalse(good, bad_stmt)
-            self.assertTrue(probs and "falsifiable claim" in probs[0][1], (bad_stmt, probs))
+            self.assertTrue(probs and needle in probs[0][1], (bad_stmt, probs))
         good_ok, probs_ok = H.parse_record_lines("HYPOTHESIS_SET: H9: M1: Freezing BN stats alone cuts drift below 0.05")
         self.assertEqual(len(good_ok), 1)
         self.assertFalse(probs_ok)

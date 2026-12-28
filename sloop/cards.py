@@ -919,17 +919,19 @@ class CardsMixin:
                      + ", ".join(unmatched[:3]))
         hyp_line = (
             "Reconcile conflicting observations across teams. You alone revise research/hypotheses.jsonl through "
-            "HYPOTHESIS_SET / HYPOTHESIS_STATUS in ## Record. Write each hypothesis statement as a falsifiable "
-            "claim about the mechanism, system, or data — never as a task or description of next-turn work (put "
-            "the planned experiment in next_test; skip HYPOTHESIS_SET for routine engineering or unframed sweeps). "
+            "HYPOTHESIS_SET / HYPOTHESIS_STATUS in ## Record. Keep each hypothesis statement to 1–2 concise sentences "
+            "(<=260 chars) stating a falsifiable claim about the mechanism, data, or failure cause — never a task plan, "
+            "an 'Adding/Pairing/Replacing <spec> unlocks passing <gate>' engineering recipe, harness parentheticals, "
+            "or unfalsifiable '—or identifies…' hedges (put the concrete experiment/change in next_test; skip "
+            "HYPOTHESIS_SET for routine engineering or unframed sweeps). "
             "Cite both arms, dissent, uncertainty and next test. "
             "Record material evidence even at unchanged status. New explanation, new ID. Distinguish falsified, "
             "inconclusive and abandoned. A broken test cannot falsify a hypothesis. Topics synthesize across studies. "
             "Keep ## Working hypotheses in NOTEBOOK.md concise."
             if rec else
             "Reconcile conflicting observations across teams. Keep a concise `## Working hypotheses` table in "
-            "`NOTEBOOK.md` (stable ID, falsifiable claim — not a task description, status, evidence ID, next distinguishing test). "
-            "A broken test cannot falsify a hypothesis."
+            "`NOTEBOOK.md` (stable ID, concise falsifiable claim — not an engineering recipe or task plan, status, "
+            "evidence ID, next distinguishing test). A broken test cannot falsify a hypothesis."
         )
         L += ["**Current assignment and working hypotheses**",
               "Read the notebook, including after resets. Keep `## Current assignment` near the top with the "
