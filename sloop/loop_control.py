@@ -15,7 +15,7 @@ from .gitops import dirty, git_head
 from .feed import checkpoint_list_view, question_for_display
 from .slides_story import story_problems, write_story
 from .storage import storage_alerts_fast
-from .swarm import eval_swarm_approval, queue_swarm
+from .swarm import eval_swarm_approval, queue_swarm, swarm_command
 from .util import (
     Agent,
     directive_plain,
@@ -123,12 +123,16 @@ class ControlMixin:
         inbox = self.loop_dir(a.team) / "inbox"
         card, reply, actions = inbox / f"{mid}.task.md", inbox / f"{mid}.reply.md", inbox / f"{mid}.actions.json"
         grant = None
+        next_swarm = False
         if not q:
             self.say_convo("you", (f"@{a.label} " if a.role != "planner" else "") + text, kind="msg", to=a.label)
             if a.role == "planner":
                 sw_act = eval_swarm_approval(text)
                 if sw_act == "grant":
-                    grant = self.grant_swarm_auth("direct_planner", text) if not waiting else None
+                    if waiting:
+                        next_swarm = swarm_command(text)["team"] in self.st["teams"]
+                    else:
+                        grant = self.grant_swarm_auth("direct_planner", text)
                 elif sw_act == "revoke":
                     self.clear_swarm_auth("revoked via Direct the Planner")
         if a.lock.locked():
@@ -150,9 +154,9 @@ class ControlMixin:
             yield {"ok": True, "msg": f"{a.label}: {answer}"}
             return
         done = []
-        if a.role == "planner" and actions.exists():
+        if a.role == "planner" and (actions.exists() or next_swarm):
             acts = None
-            for attempt in range(2):
+            for attempt in range(2 if actions.exists() else 0):
                 try:
                     data = json.loads(read_text(actions))
                     acts = data.get("actions", []) if isinstance(data, dict) else data
@@ -176,9 +180,14 @@ class ControlMixin:
                         self.st.pop("suggested_task", None)
                         if "stop" in types:
                             done.extend(self.apply_actions([{"do": "stop"}]))
-                        elif "resume" in types and "pause" not in types:
+                        elif ("resume" in types or next_swarm) and "pause" not in types:
                             try:
                                 done.append(self.resume_assignment(text))
+                                cp = self.st["checkpoint"]
+                                if next_swarm and cp.get("stage") != "rollback":
+                                    auth = self.grant_swarm_auth("direct_planner", text, checkpoint=cp["id"])
+                                    done.append("Approved one swarm for the new assignment." if auth
+                                                else "No swarm permission issued for that team.")
                                 resumed_now = True
                             except ValueError as exc:
                                 done.append(f"couldn't resume: {exc}")

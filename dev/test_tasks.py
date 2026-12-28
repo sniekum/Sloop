@@ -174,6 +174,23 @@ class TaskTests(unittest.TestCase):
         self.assertFalse(l.st["paused"])
         self.assertTrue(l.recheck.is_set())
 
+    def test_checkin_direct_swarm_uses_only_the_new_assignment(self):
+        l = self.loop
+        self.handoff()
+        def answer(agent, card, *args, **kwargs):
+            card.parent.mkdir(parents=True, exist_ok=True)
+            card.with_name(card.name.replace("task.md", "reply.md")).write_text("Replanning.")
+        with patch.object(l, "turn", side_effect=answer):
+            for message in ("Run a 3-explorer swarm on t2", "Run a 3-explorer swarm on t99 for X", "Run a swarm on X?"):
+                list(l.converse(l.agents["planner"], message))
+                self.assertTrue(l.st["paused"])
+            list(l.converse(l.agents["planner"], "Run a 3-explorer swarm on X"))
+        self.assertFalse(l.st["paused"])
+        self.assertFalse(l.team("t1").get("pending_swarm"))
+        auth = json.loads(self.p.state.read_text())["swarm_auth"]
+        self.assertEqual((auth["goal"], auth["team"], auth["explorers"], auth["directive"]),
+                         ("X", "t1", 3, f"D{l.st['checkpoint']['id'] + 1:03d}"))
+
     def test_edit_goal_keeps_evidence_and_status(self):
         prior = self.p.objective.read_text()
         self.p.milestones.write_text(self.p.milestones.read_text() + "- Where it stands: see E1\n")

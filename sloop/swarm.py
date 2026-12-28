@@ -57,6 +57,8 @@ def swarm_command(reply: str, question: str = "") -> dict:
                      r"(?: (?:for |on )?(t\d+))? (?:on|to|for) ([^?\n;]+?)\.?", text, re.I)
     if not m or re.search(r"\b(?:unless|instead|don't|avoid|if|later|not|then|cancel|wait)\b", text, re.I):
         return {}
+    if re.fullmatch(r"t\d+", m[3], re.I):
+        return {}  # a team name alone is not a goal
     count = int(m[1] or cfg.SWARM_MAX_EXPLORERS)
     if not 2 <= count <= cfg.SWARM_MAX_EXPLORERS:
         return {}
