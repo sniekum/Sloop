@@ -217,7 +217,11 @@ class Evolution(unittest.TestCase):
     def test_correction_during_status_refresh(self):
         from sloop import briefing
         p = self.p
-        p.results.write_text('{"id":"x","metrics":{"score":0.96}}\n')
+        p.results.write_text('{"id":"x","metrics":{"score":0.96}}\n{"id":"pending","metrics":{"score":0.89}}\n')
+        p.feed.write_text(json.dumps(memory.event(1, finalized=True, results=["x"])) + "\n")
+        context, sources = briefing._grounding(p.repo)
+        self.assertIn("0.96", sources)
+        self.assertNotIn("0.89", sources)
         with self.assertRaises(ValueError):
             briefing._check_status("Accuracy was 81%.", "0.96")
         briefing._check_status("Accuracy was 96%.", "0.96")

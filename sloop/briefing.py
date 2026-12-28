@@ -369,9 +369,13 @@ def _grounding(repo):
                "Treat corrected or unavailable evidence as needing reassessment. Lead with the change or blocker. "
                "In a full brief explain the comparison, strongest contrary evidence and what could reverse the decision.\n"
                + json.dumps(comparisons, ensure_ascii=False)[:4800] + "\nReviews: " + ", ".join(reviews))
-    sources = [r.get("metrics") for k, r in links.rows.items() if links.status(k) == "current"]
+    # Never use an arbitrary matching value from an in-flight or rolled-back experiment.
+    cited = {rid for e in events if e.get("kind") == "step" for rid in e.get("results") or []}
+    cited.update(links.citations)
+    cited.update(links.support)
+    sources = [r.get("metrics") for k, r in links.rows.items() if k in cited and links.status(k) == "current"]
     sources += [e.get("summary") or e.get("digest") for e in events[-20:]
-                if all(links.status(k) == "current" for k in e.get("results") or [])]
+                if e.get("kind") in ("step", "checkpoint") and all(links.status(k) == "current" for k in e.get("results") or [])]
     sources += [read_text(repo / f)[:4000] for f in reviews]
     return context, json.dumps(sources, ensure_ascii=False)
 
