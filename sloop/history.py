@@ -291,38 +291,29 @@ def extract_trials(p, rows: dict) -> dict:
     """Shared results.jsonl trial extractor for learning.py and skills._facts().
     Matches unambiguous reviewed result IDs, preserving hypothesis, expected, metrics, notes,
     and corrects_id / superseded_by lineage."""
-    from .record import CORRECTION_RE
+    from .record import result_supersession
     from .util import clip_words
 
     linked = {key for e in rows.values() for key in e.get("results") or []}
-    swarm_ids = {str(e.get("swarm_id")) for e in rows.values() if e.get("kind") == "swarm" and e.get("swarm_id")}
-    results, corrected = {}, {}
     try:
         regular = p.results.resolve() == p.repo.resolve() / p.results.relative_to(p.repo)
     except (OSError, ValueError):
         regular = False
-    if regular:
-        for r in jsonl_dicts(p.results):
-            key = r.get("id")
-            if isinstance(key, str) and (key in linked or (r.get("swarm") and str(r.get("swarm")) in swarm_ids)):
-                linked.add(key)
-                results[key] = r if key not in results else None
-    for key, r in results.items():
-        if not r:
-            continue
-        old = r.get("corrects_id") or CORRECTION_RE.sub("", key)
-        if isinstance(old, str) and old != key and old in linked:
-            corrected[old] = key
+    registry = jsonl_dicts(p.results) if regular else []
+    sup = result_supersession(registry)
+    results = {r["id"]: r for r in registry if isinstance(r.get("id"), str) and r["id"] in linked}
     trials = {}
     for key in linked:
-        r = results.get(key) or {}
+        state = sup["status"](key)
+        r = (results.get(key) or {}) if state in ("current", "corrected") else {}
         trial = {
             k: clip_words(r[k] if isinstance(r[k], str) else json.dumps(r[k], ensure_ascii=False, separators=(",", ":")), 260)
             for k in ("hypothesis", "expected", "metrics", "notes", "corrects_id", "step") if k in r
         }
         if not r:
             trial["unavailable"] = True
-        if key in corrected:
-            trial["superseded_by"] = corrected[key]
+        if state == "corrected":
+            successor = sup["superseded_by"][key]
+            trial["superseded_by"] = successor if successor in linked else "unreviewed correction"
         trials[key] = dict(trial, id=key)
     return trials

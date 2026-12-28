@@ -1420,7 +1420,11 @@ class SkillTests(unittest.TestCase):
         self.assertEqual({e["swarm_id"] for e in pub_swarms}, {"sw001", "sw002", "sw003"})
         ev = skills.evidence(self.p)
         self.assertIn(f"{run}/t1/sw002-r1", ev)
-        cases = list(learning._cases(ev, learning._results(self.p, ev)))
+        eligible_trials = learning._results(self.p, ev)
+        self.assertEqual({k for k in eligible_trials if k.startswith("sw-")}, {"sw-r3-s2"})
+        cases = list(learning._cases(ev, eligible_trials))
+        skipped = next(c for c in cases if c.get("swarm_id") == "sw001")
+        self.assertFalse(skipped["reviewed"] or skipped["verdicts"] or skipped["results"])
         self.assertTrue(any(c.get("kind") == "swarm" and c.get("swarm_id") == "sw002" for c in cases))
         hits = rec_mod.search_project(self.p.repo, "Platt scaling")["hits"]
         self.assertTrue(any(h["kind"] == "swarm" for h in hits), hits)

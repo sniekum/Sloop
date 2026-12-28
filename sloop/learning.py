@@ -77,7 +77,7 @@ def _cases(rows, trials):
                       for k in ("slot", "approach", "status", "metrics", "bug_note", "science_note") if c.get(k)}
                      for c in (e.get("candidates") or [])[:8]]
             case = {k: e.get(k) for k in ("workstream", "milestone", "swarm_id", "round", "decision",
-                                          "winner", "reviewed", "disqualified") if e.get(k) is not None}
+                                          "winner", "reviewed", "verdicts", "disqualified") if e.get(k) is not None}
             case.update(kind="swarm", source=src, goal=clip_words(e.get("goal"), 400),
                         summary=clip_words(e.get("summary"), 2400), candidates=cands,
                         objections={k: clip_words(" ".join(v), 2200) for k, v in (e.get("objections") or {}).items()})
