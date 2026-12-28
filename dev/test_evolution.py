@@ -52,3 +52,13 @@ class Evolution(unittest.TestCase):
         with patch.object(loop, "alert"):
             self.fx.apply(1, [])
         loop.storage_hygiene.assert_called_once()
+
+    def test_invalid_decision_retains_candidates(self):
+        loop = self.loop
+        sw = dict(id="sw001", round=1, max_rounds=1, explorers={"s3": {"status": "ready"}})
+        for decision in [("NO_WINNER", "", True), ("PROMOTE", "s2", False), ("NEXT_ROUND", "", False)]:
+            with patch.object(loop, "marker_turn", return_value=decision), patch.object(loop, "followup"), \
+                 patch.object(loop, "_promote_branch") as promote, patch.object(loop, "_cleanup_round_worktrees") as clean:
+                with self.assertRaisesRegex(RuntimeError, "Candidates retained"):
+                    loop._swarm_stage_decide("t1", sw)
+                self.assertFalse(promote.called or clean.called)

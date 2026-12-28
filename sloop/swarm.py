@@ -432,12 +432,14 @@ def parse_swarm_decision(action: str, detail: str, valid_slots: list) -> dict:
     found = []
     for m in re.finditer(r"\b(?:s|explorer\s*)(\d+)\b", det, re.I):
         cand = f"s{m.group(1)}"
-        if cand in valid and cand not in found:
+        if cand not in valid:
+            return {"action": act, "reason": det}
+        if cand not in found:
             found.append(cand)
     if act == "PROMOTE":
-        return {"action": "PROMOTE", "slot": found[0] if found else None, "reason": det}
+        return {"action": "PROMOTE", "slot": found[0] if len(found) == 1 and re.match(r"^(s|explorer\s*)\d+\b", det, re.I) else None, "reason": det}
     if act == "SYNTHESIZE":
-        return {"action": "SYNTHESIZE", "slots": found[:2], "reason": det}
+        return {"action": "SYNTHESIZE", "slots": found, "reason": det}
     if act == "NEXT_ROUND":
         return {"action": "NEXT_ROUND", "reason": det}
     if act == "NO_WINNER":
@@ -1381,12 +1383,13 @@ class SwarmMixin:
 
         v, det, bad = self.marker_turn(
             a, card, lambda f: self.swarm_decide_card(tid, sw, out, next_app_file, f),
-            out, "SWARM_DECISION", "NO_WINNER", f"swarm {sw['id']} r{rnd} decision",
+            out, "SWARM_DECISION", "NO_WINNER", f"swarm {sw['id']} r{rnd} decision", fail_closed=True,
         )
         if bad and self.stop_req.is_set():
             raise StopLoop("stopped during swarm decision")
+        if bad:
+            raise RuntimeError("Invalid swarm decision after retry. Candidates retained. Resume to retry.")
         v, det = self.resolve_human(a, card, out, "SWARM_DECISION", v, det, "NO_WINNER")
-        self.scan_record(a, out, {"team": tid, "swarm": sw["id"], "round": rnd})
 
         slots = sorted((sw.get("explorers") or {}).keys(), key=lambda s: int(re.sub(r"\D", "", s) or 0))
         ready_slots = [s for s in slots if sw["explorers"][s].get("status") == "ready"]
@@ -1413,7 +1416,7 @@ class SwarmMixin:
             if d["action"] == "SYNTHESIZE":
                 chosen = d.get("slots") or []
                 bad_slots = [s for s in chosen if s not in valid_ready]
-                if len(chosen) < 2 or bad_slots:
+                if len(chosen) != 2 or bad_slots:
                     opts = ", ".join(valid_ready) if len(valid_ready) >= 2 else "none (fewer than two valid ready slots — use PROMOTE or NO_WINNER)"
                     return f"`SYNTHESIZE` requires two distinct valid (non-disqualified, ready) slots ({opts})."
             return ""
@@ -1425,21 +1428,9 @@ class SwarmMixin:
             if m:
                 v, det = m
                 dec = parse_swarm_decision(v, det, slots)
-            if _decision_problem(dec):
-                if dec["action"] == "NEXT_ROUND" and is_final:
-                    dec = {"action": "PROMOTE", "slot": valid_ready[0], "reason": "final round fallback to top valid ready candidate"} if valid_ready else {"action": "NO_WINNER", "reason": "final round reached without a valid (non-disqualified) winner"}
-                elif dec["action"] == "PROMOTE":
-                    dec = {"action": "PROMOTE", "slot": valid_ready[0], "reason": det} if valid_ready else {"action": "NO_WINNER", "reason": det or "no valid (non-disqualified) slot available"}
-                elif dec["action"] == "SYNTHESIZE":
-                    kept = [s for s in (dec.get("slots") or []) if s in valid_ready]
-                    if len(kept) >= 2:
-                        dec["slots"] = kept[:2]
-                    elif len(valid_ready) >= 2:
-                        dec["slots"] = valid_ready[:2]
-                    elif valid_ready:
-                        dec = {"action": "PROMOTE", "slot": valid_ready[0], "reason": det}
-                    else:
-                        dec = {"action": "NO_WINNER", "reason": det or "fewer than two valid (non-disqualified) candidates to synthesize"}
+            if not m or v == "NEEDS_HUMAN" or _decision_problem(dec):
+                raise RuntimeError(f"Invalid swarm decision after retry. Candidates retained. {need_fix}")
+        self.scan_record(a, out, {"team": tid, "swarm": sw["id"], "round": rnd})
 
         human_summary = strip_markers(section(read_text(out), "For the human") or read_text(out))
         act = dec["action"]

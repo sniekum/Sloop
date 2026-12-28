@@ -305,8 +305,11 @@ class CheckpointsMixin:
         if cp.get("handoff") and "previous_plan_time" not in cp:
             cp["previous_plan_time"] = mtime(self.p.plan)
             self.save()
-        v, det, _ = self.marker_turn(a, card, lambda f: self.planner_card(k, f), out, "PLAN", "CONTINUE",
-                                     f"checkpoint c{k:02d} plan")
+        v, det, bad = self.marker_turn(a, card, lambda f: self.planner_card(k, f), out, "PLAN", "CONTINUE",
+                                     f"checkpoint c{k:02d} plan", fail_closed=True)
+        if bad:
+            self.p.plan.write_text(read_text(previous))
+            raise NoAskBlocked("Invalid planner decision after retry. Resume to retry planning.")
         v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
         self.scan_record(a, out, {"checkpoint": k})
         if not self.is_open_ended():
@@ -406,14 +409,9 @@ class CheckpointsMixin:
                 self.followup(a, f"Problem with your plan: {prob}. Fix `{self.R(a, self.p.plan)}` (format in "
                                  "PROTOCOL.md), then stop.")
                 continue
-            if cp.get("handoff") or self.is_open_ended():
-                raise NoAskBlocked(f"No usable new plan ({prob}). Resume to retry without running old work.")
-            if k > 0 and self.active_teams() and self.team(cfg.LEAD).get("workstream"):
-                # Local replans can be newer than the last global plan. Retain the actual assignments.
-                self.st["checkpoint"]["keep_assignments"] = True
+            if k or cp.get("handoff") or self.is_open_ended():
                 self.p.plan.write_text(read_text(previous))
-                self.ev(f"the planner's new plan is unusable ({prob}); keeping the current assignments")
-                return v
+                raise NoAskBlocked(f"No usable new plan ({prob}). Resume to retry without running old work.")
             reply = self.wait_for_human(a, f"the planner's plan is unusable: {prob}. Give it guidance, or fix "
                                            f"{rel(self.p.plan, self.repo)} yourself and answer 'done'", self.p.plan, None)
             if reply is NO_ASK:

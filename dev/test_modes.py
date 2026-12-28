@@ -77,14 +77,15 @@ class ResearchModeTests(unittest.TestCase):
         self.team.update(workstream="local", directive="D003L1", mode="confirmation")
         self.checkpoint(3)
 
-        def broken(*args):
+        def broken(*args, **kwargs):
             self.p.plan.write_text(original + "\n### Mode\nbogus")
             return "CONTINUE", "", False
 
         with patch.object(loop, "marker_turn", side_effect=broken), patch.object(loop, "followup") as retry:
-            loop.cp_planner(3)
+            from sloop.prompts import NoAskBlocked
+            with self.assertRaises(NoAskBlocked):
+                loop.cp_planner(3)
             self.assertEqual(retry.call_count, 1)
-        loop.cp_apply(3)
         self.assertEqual(self.p.plan.read_text(), original)
         self.assertEqual((self.team["directive"], self.team["mode"]), ("D003L1", "confirmation"))
 
