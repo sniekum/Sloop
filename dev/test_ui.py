@@ -2759,6 +2759,15 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and req_chk["cruxCount"] == 1 and req_chk["titleCount"] == 1 and not req_chk["hasEllipsis"]
           and req_chk["hasStance"] and req_chk["hasRec"],
           f"structured Request shows ONE complete untruncated copy with hidden .qtext and collapsed raw wording ({req_chk})")
+    check(pg.evaluate("""() => {
+        const state = (teams, more = {}, disconnected = false) =>
+          headerState({running: true, state: {teams, ...more}}, disconnected)[0];
+        const wait = {phase: "wait", wait: {}}, active = {phase: "review"}, error = {error: "failed"};
+        return state([wait]) === "Waiting for jobs" && state([active, wait]) === "Running" &&
+          state([error]) === "Blocked" && state([active, error]).includes("1 blocked") &&
+          state([wait], {requests: [{}]}) === "Waiting for you" &&
+          state([wait], {stopping: true}) === "Stopping" && state([active], {}, true).startsWith("Reconnecting");
+    }"""), "the header distinguishes active teams, external jobs, requests, errors, stopping and a lost connection")
     check(req_chk["reasonHidden"], "a request rewritten in plain words doesn't repeat the agent's own one-line reason")
     check(pg.evaluate("""() => {
       const el = document.createElement("div");
@@ -2897,7 +2906,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check("Get the baseline right" in pg.locator(".fe.step .ws").all_inner_texts()
           and "Get the baseline right" in pg.locator(".team .ws").all_inner_texts(),
           "steps in the feed and the team cards name the work in plain words")
-    check(pg.locator(".fe:has-text('You changed the record')").count() == 1, "your challenge of a claim is in the feed")
+    check(pg.locator(".fe:has-text('You requested a record change')").count() == 1, "your challenge of a claim is in the feed")
     pg.select_option("#f-team", "t2")
     pg.wait_for_function("() => [...document.querySelectorAll('.fe.step .fteam')].every(x => x.textContent === 'Team 2')",
                          timeout=10000)

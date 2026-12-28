@@ -51,9 +51,11 @@ $("#side-toggle").onclick = () => setSide(!$(".app").classList.contains("side-of
 setSide(store.get("sideOff", false));
 
 // ── header ──
-function headerState() {
-  if (ST.running) {
-    const s = ST.state;
+let disconnectedRepo = null;
+function headerState(snapshot = ST, disconnected = disconnectedRepo === SEL && !!SEL) {
+  if (disconnected) return ["Reconnecting…", "paused"];
+  if (snapshot.running) {
+    const s = snapshot.state;
     if (s.starting) return ["Starting", "starting"];
     if (s.stopping) return ["Stopping", "stopping"];
     const c = s.cleanup?.now;
@@ -61,19 +63,21 @@ function headerState() {
     if (s.waiting_checkin) return ["Ready for your next task", "paused"];
     if (s.paused) return ["Paused", "paused"];
     if ((s.review_errors || []).length) return ["Review outage", "failed"];
-    if (s.pending.length) return ["Waiting for you", "you"];
+    if (s.pending?.length || s.requests?.length || s.blocked?.length) return ["Waiting for you", "you"];
     if (s.phase === "done") return ["Done", "running"];
     if (c?.mode === "refactor") {
       if (c.error || s.teams?.some(t => t.error)) return ["Refactor blocked", "failed"];
-      if (s.blocked?.length) return ["Waiting for you", "you"];
       if (c.stage === "complete") return ["Wrapping up refactor", "running"];
       if (c.stage === "inspect" || refactorWait(s)?.baseline) return ["Pre-refactor baselines running", "running"];
       return [c.stage === "drain" ? "Preparing to refactor" : "Code refactoring", "running"];
     }
+    const teams = s.teams || [], blocked = teams.filter(t => t.error).length;
+    if (blocked) return [blocked === teams.length ? "Blocked" : "Running · " + blocked + " blocked", "failed"];
     if (s.checkpoint) return [`Checkpoint c${String(s.checkpoint.id).padStart(2, "0")}`, "checkpoint"];
+    if (teams.length && teams.every(t => t.phase === "wait" && t.wait)) return ["Waiting for jobs", "paused"];
     return ["Running", "running"];
   }
-  const u = ST.setup;
+  const u = snapshot.setup;
   if (u.old_loop) return ["Running (older version)", "paused"];
   if (u.starting) return ["Starting", "starting"];
   if (u.failed) return ["Couldn't start", "failed"];
@@ -105,7 +109,7 @@ function renderHeader() {
   // the run's controls stay in place, greyed out when they can't act; Resume continues a paused or stopped run, or
   // a team an error stopped
   const s = ST.running ? ST.state : null, u = ST.setup || {};
-  $("#sub").textContent = s && s.starting ? "Setting up agents…" : "";
+  $("#sub").textContent = disconnectedRepo === SEL ? "Showing the last update" : s && s.starting ? "Setting up agents…" : "";
   const noAsk = $("#no-ask"), mode = (s || u).no_ask;
   setRecordLayout(s ? s.record?.open_ended : u.open_ended);
   if (!noAsk.dataset.saving) noAsk.checked = !!mode;
@@ -1606,8 +1610,17 @@ async function refreshProject() {
   try {
     do {
       refreshAgain = false;
-      const want = SEL, r = await get("/api/state?repo=" + encodeURIComponent(want));
-      if (want === SEL && r && (r.state || r.setup)) { ST = r; renderProject(); }
+      const want = SEL;
+      const r = await get("/api/state?repo=" + encodeURIComponent(want)).catch(() => null);
+      if (want !== SEL) continue;
+      if (r?.state || r?.setup) {
+        disconnectedRepo = null;
+        ST = r;
+        renderProject();
+      } else if (ST && !SNAP) {
+        disconnectedRepo = want;
+        renderHeader();
+      }
     } while (refreshAgain && SEL);
   } catch (e) { } finally { refreshing = false; }
 }
