@@ -45,6 +45,7 @@ Or from a terminal:
     /status /brief /pause /resume /stop [now] /checkpoint [reason] /orders /cancel O2
     /restart <agent> /respawn <agent> /wake <team> /rollback cNN /log /help
   From another terminal:  python3 herdr_loop.py say "..." | msg <agent> "..." | status | pause | ...
+  Historical review:      python3 herdr_loop.py backfill --repo PATH [--model claude:opus@high | --apply]
   The text panel:         python3 herdr_loop.py panel
   Your phone, through Apple Reminders:   python3 herdr_loop.py phone   (phone setup | phone clear)
                                          (Mac only, with an iPhone on the same iCloud account)
@@ -540,6 +541,17 @@ def main() -> int:
         sys.path.insert(0, str(cfg.BASE_DIR))
         import herdr_app
         return herdr_app.main(argv[1:])
+    if cmd == "backfill":
+        from . import backfill
+        ap = argparse.ArgumentParser(description="Preview retrospective research memory without changing the record.")
+        ap.add_argument("--repo", type=find_repo, default=Path.cwd())
+        action = ap.add_mutually_exclusive_group()
+        action.add_argument("--model", help="Send research excerpts to the chosen Claude CLI for one local draft.")
+        action.add_argument("--apply", action="store_true", help="Commit the inspected draft locally while idle.")
+        try:
+            return backfill.main(ap.parse_args(argv[1:]))
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
+            ap.error(str(exc))
     if cmd == "phone":
         from .phone import main as phone_main
         return phone_main(argv[1:])

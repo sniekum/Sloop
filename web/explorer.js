@@ -124,9 +124,10 @@ function renderExplorer() {
   const un = XP.unlinked, nUn = un.steps_total + un.results_total + un.claims.length + un.subgoals.length;
   const nExp = (XP.experiments || []).length;
   const hyps = XP.hypotheses || [];
-  const nHypLive = hyps.filter(h => ["favored", "active", "weakened"].includes(h.status)).length;
-  const nHypClosed = hyps.length - nHypLive;
-  const hypMeta = hyps.length ? [nHypLive ? `${nHypLive} active` : "", nHypClosed ? `${nHypClosed} closed` : ""].filter(Boolean).join(" · ") : "none yet";
+  const nHist = hyps.filter(h => h.latest_transition?.retrospective).length;
+  const nHypLive = hyps.filter(h => !h.latest_transition?.retrospective && ["favored", "active", "weakened"].includes(h.status)).length;
+  const nHypClosed = hyps.length - nHist - nHypLive;
+  const hypMeta = hyps.length ? [nHypLive ? `${nHypLive} active` : "", nHypClosed ? `${nHypClosed} closed` : "", nHist ? `${nHist} historical` : ""].filter(Boolean).join(" · ") : "none yet";
   const topics = XP.knowledge || [];
   const nTopCur = topics.filter(t => t.state === "current").length;
   const nTopRev = topics.filter(t => t.state === "needs_review").length;
@@ -498,7 +499,7 @@ function experimentsHtml() {
         </div>
       </div>
       ${(e.declared_hypotheses || e.hypothesis_ids || []).map(id => `<button class="src" data-xhyp="${esc(id)}">Tested ${esc(id)}</button>`).join(" ")}
-      ${(e.planner_citations || []).map(c => `<button class="link" data-xhyp="${esc(c.id)}" data-revision="${esc(c.eid || "")}">Cited by ${esc(c.id)}${c.checkpoint != null ? " at c" + esc(c.checkpoint) : ""}</button>`).join(" ")}
+      ${(e.planner_citations || []).map(c => `<button class="link" data-xhyp="${esc(c.id)}" data-revision="${esc(c.eid || "")}">${c.retrospective ? "Retrospective link to" : "Cited by"} ${esc(c.id)}${c.checkpoint != null ? " at c" + esc(c.checkpoint) : ""}</button>`).join(" ")}
       ${linked ? `<div class="exp-meta"><span class="lbl">Claims:</span> ${linked}</div>` : ""}
       ${files ? `<div class="exp-meta"><span class="lbl">Artifacts:</span> ${files}</div>` : ""}
       ${imgs ? `<div class="exp-imgs">${imgs}</div>` : ""}
@@ -546,7 +547,7 @@ function hypCardHtml(h) {
     ? `<div class="hyp-latest">
         ${last.prediction ? `<div><span class="lbl">Planner’s account of the prediction</span> ${esc(last.prediction)}</div>` : ""}
         ${last.observation ? `<div><span class="lbl">Observation</span> ${esc(last.observation)}</div>` : ""}
-        ${last.interpretation ? `<div><span class="lbl">Why belief changed</span> ${esc(last.interpretation)}</div>` : ""}
+        ${last.interpretation ? `<div><span class="lbl">${last.retrospective ? "Historical interpretation" : "Why belief changed"}</span> ${esc(last.interpretation)}</div>` : ""}
       </div>` : "";
   const trKey = "hyp-tr:" + h.id;
   const histHtml = trs.length ? `<details class="hyp-hist" data-open="${esc(trKey)}"${xpOpen.has(trKey) ? " open" : ""}>
@@ -555,7 +556,8 @@ function hypCardHtml(h) {
       ${tr.statement ? `<p>${esc(tr.statement)}</p>` : ""}
       ${tr.previous_status ? `${esc(tr.previous_status)} → ` : ""}
       <div class="hyp-tr-h">${pill("hyp-" + (tr.status || "active"), HYP_STATUS[tr.status] || tr.status)}
-        <span class="hint">${esc([tr.checkpoint != null ? "c" + String(tr.checkpoint).padStart(2, "0") : "", tr.t ? when(tr.t) : ""].filter(Boolean).join(" · "))}</span></div>
+        <span class="hint">${esc([tr.retrospective ? "Reviewed retrospectively" : "", tr.checkpoint != null ? "c" + String(tr.checkpoint).padStart(2, "0") : "", tr.t ? when(tr.t) : ""].filter(Boolean).join(" · "))}</span></div>
+      ${(tr.findings || []).map(id => `<button class="src" data-xfinding="${esc(id)}">${esc(id)}</button>`).join(" ")}
       ${tr.prediction ? `<div class="hyp-tr-line"><strong>Planner’s account of the prediction</strong> ${esc(tr.prediction)}</div>` : ""}
       ${tr.observation ? `<div class="hyp-tr-line"><strong>Observed:</strong> ${esc(tr.observation)}</div>` : ""}
       ${tr.interpretation ? `<div class="hyp-tr-line">${esc(tr.interpretation)}</div>` : ""}
@@ -584,8 +586,10 @@ function hypothesesHtml() {
   if (!all.length) {
     return h + `<p class="hint">No durable hypotheses recorded yet. The planner logs competing explanations and belief updates to <code>research/hypotheses.jsonl</code> via <code>HYPOTHESIS_SET</code> and <code>HYPOTHESIS_STATUS</code> at checkpoints.</p>`;
   }
-  const live = all.filter(x => ["favored", "active", "weakened"].includes(x.status));
-  const closed = all.filter(x => !["favored", "active", "weakened"].includes(x.status));
+  const historical = all.filter(x => x.latest_transition?.retrospective);
+  const current = all.filter(x => !x.latest_transition?.retrospective);
+  const live = current.filter(x => ["favored", "active", "weakened"].includes(x.status));
+  const closed = current.filter(x => !["favored", "active", "weakened"].includes(x.status));
   h += `<p class="hint">Authoritative ledger of what the team currently believes, what evidence would change its mind, and why ruled-out ideas were falsified, inconclusive, or abandoned.</p>`;
   if (live.length) {
     h += `<h3>Active &amp; contending (${live.length})</h3>` + live.map(hypCardHtml).join("");
@@ -601,6 +605,11 @@ function hypothesesHtml() {
       <summary>Ruled out &amp; closed (${closed.length}${counts ? ` — ${counts}` : ""})</summary>
       ${closed.map(hypCardHtml).join("")}
     </details>`;
+  }
+  if (historical.length) {
+    h += `<h3>Historical review (${historical.length})</h3>
+      <p class="hint">Reconstructed from earlier findings. Dates show when the evidence was reviewed.</p>`
+      + historical.map(hypCardHtml).join("");
   }
   return h;
 }
@@ -637,7 +646,7 @@ function findingProvChips(prov) {
 function topicCardHtml(k) {
   const needs = k.state === "needs_review", susp = k.state === "suspended";
   const prov = findingProvChips(k.provenance);
-  const revMeta = [k.revision ? `rev ${k.revision}` : "", k.checkpoint != null ? `c${String(k.checkpoint).padStart(2, "0")}` : ""].filter(Boolean).join(" · ");
+  const revMeta = [k.retrospective ? "Retrospective" : "", k.revision ? `rev ${k.revision}` : "", k.checkpoint != null ? `c${String(k.checkpoint).padStart(2, "0")}` : ""].filter(Boolean).join(" · ");
   const wordingChip = (k.wording_changed || []).length
     ? `<span class="prov-chip prov-unk" tabindex="0" data-tip="Claim text changed since publication while status and evidence links stayed identical: ${esc(k.wording_changed.join(", "))}." data-tip-title="Wording edited">Claim wording edited</span>`
     : "";

@@ -274,6 +274,20 @@ A read-only chat, opened with **Advisor** at the right of the tabs, for understa
 
 The planner records changes in understanding in the hypothesis ledger. **Memory** also shows tentative ideas that appear only in the planner’s notebook. The Feed distinguishes the team's assignment at launch, predictions reported alongside a result, and the planner's later interpretation. A long job keeps its original assignment across replanning and restart.
 
+#### Bringing earlier work into Hypotheses and Topics
+
+Existing projects keep their run and project record. You can preview what is eligible for a one-time historical review from the Sloop directory.
+
+```sh
+python3 herdr_loop.py backfill --repo /path/to/project
+```
+
+To request a draft, add `--model claude:opus@high`. This sends the working hypotheses, ledger summaries, Topic titles, established findings and brief result labels to your Claude CLI in one tool-free call. It uses your quota. Only current results from steps approved by both reviewers qualify. The review covers up to ten explanations and eight Topics. Large records exceeding the single-call limit can use ordinary planner checkpoints instead.
+
+Read `.herdr-loop/backfill-proposal.json`. Check that the chosen comparisons support each interpretation and that suggested notebook aliases refer to the same explanations. Delete unwanted entries from the arrays. The preview command rechecks the draft without calling a model. Once the loop is idle and paused or stopped, run the same command with `--apply`. Sloop checks for changed sources and makes a local commit limited to the two ledgers. It leaves the notebook, original predictions, results, claims and milestone decisions intact. Move the draft aside before requesting another review.
+
+**Explorer → Hypotheses & dead ends** separates retrospective entries from current assignments. Their dates identify the review, and they never count as advance predictions. A planner can revisit a historical entry through a new update. Topics link back to the original findings. **Settings → Memory → Reanalyze project history** separately prepares reusable lessons for the planner.
+
 A single informal prediction can cover a sweep. Compare the outcome with the expectation and diagnose surprises before trying more variants. Initial observations can help form a hypothesis.
 
 Each research team starts in **exploration**. Reuse authorized development data, sanity-check the measurement before sweeping, and log the full trial table behind one development result. Both reviewers check each step, including background launches. A useful negative can finish a directive. Pre-registration is optional for routine probes. Project instructions in `.herdr-loop/NOTES.md` and existing data restrictions still apply.

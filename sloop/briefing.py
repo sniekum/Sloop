@@ -350,7 +350,7 @@ def _grounding(repo):
     reviews = public_reviews(p, load_json(p.state, {}), events)
     links = ResultLinks(p, jsonl_dicts(p.results))
     updates = [dict(tr, hypothesis=h.get("id")) for h in jsonl_dicts(p.hypotheses)
-               for tr in h.get("transitions", [])]
+               for tr in h.get("transitions", []) if not tr.get("retrospective")]
     updates.sort(key=lambda tr: tr.get("t") or 0, reverse=True)
     comparisons = []
     for tr in updates[:3]:

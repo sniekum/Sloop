@@ -1162,7 +1162,7 @@ class ResultLinks:
                     if self.status(rid) not in ("missing", "ambiguous"):
                         self.citations.setdefault(str(rid), []).append(dict(
                             id=norm_hypothesis_id(h["id"]), checkpoint=tr.get("checkpoint"), eid=tr.get("eid"),
-                            t=tr.get("t") or 0, run=tr.get("run")))
+                            t=tr.get("t") or 0, run=tr.get("run"), retrospective=bool(tr.get("retrospective"))))
         for c in claims if claims is not None else jsonl_dicts(p.claims):
             reviews = [x for x in c.get("history", []) if visible(x)]
             if (reviews[-1].get("status") if reviews else c.get("status") if as_of is None else "") == "supported":
@@ -1313,6 +1313,8 @@ def working_hypotheses(p):
         tr = (h.get("transitions") or [{}])[-1]
         evidence = ", ".join(tr.get("evidence_ids") or [])
         name = " / ".join([hid] + [a for a, key in aliases.items() if key == hid])
+        if tr.get("retrospective"):
+            name += " · retrospective"
         parts.append(f"**{name} · {h.get('status', 'active')}** {h.get('statement', '')}"
                      + (f"  \nEvidence · {evidence}" if evidence else "")
                      + (f"  \nNext test · {h['next_test']}" if h.get("next_test") else ""))

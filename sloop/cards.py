@@ -271,7 +271,8 @@ def _hypotheses_context_lines(loop) -> list:
                 active_scopes.add(str(t[k]).strip().lower())
     active_scopes.add("project")
     order = {"favored": 0, "active": 1, "weakened": 2}
-    live = [h for h in hyps if str(h.get("status") or "active").lower() in order]
+    live = [h for h in hyps if str(h.get("status") or "active").lower() in order
+            and not (h.get("transitions") or [{}])[-1].get("retrospective")]
     live.sort(key=lambda h: (
         0 if str(h.get("scope") or "").strip().lower() in active_scopes else 1,
         order.get(str(h.get("status") or "active").lower(), 9),
@@ -281,7 +282,9 @@ def _hypotheses_context_lines(loop) -> list:
     closed = [h for h in hyps if str(h.get("status") or "").lower() in ("falsified", "inconclusive", "abandoned")]
     def _last_t(h):
         trs = h.get("transitions") or []
-        return float(trs[-1].get("t") or 0) if trs and isinstance(trs[-1], dict) else 0.0
+        if not trs or not isinstance(trs[-1], dict) or trs[-1].get("retrospective"):
+            return 0.0
+        return float(trs[-1].get("t") or 0)
     scoped_closed = [h for h in closed if str(h.get("scope") or "").strip().lower() in active_scopes]
     scoped_closed.sort(key=_last_t, reverse=True)
     ruled_out = scoped_closed[:5]
@@ -303,7 +306,7 @@ def _hypotheses_context_lines(loop) -> list:
             line += f" · Latest: {why}" + (f" ({evs})" if evs else "")
         lines.append(line)
     if ruled_out:
-        lines.append("- Recently ruled-out / closed (in active scope — don't re-test without a new mechanism):")
+        lines.append("- Ruled out / closed (in active scope — don't re-test without a new mechanism):")
         for h in ruled_out:
             tr = (h.get("transitions") or [None])[-1] or {}
             why = clip_words(str(tr.get("interpretation") or ""), 110)

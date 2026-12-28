@@ -268,6 +268,7 @@ def evaluate_entry(entry: dict, claims: dict, findings: dict, results: dict, sup
         "contrasts_with": list(entry.get("contrasts_with") or []),
         "revision": int(entry.get("revision") or 1),
         "checkpoint": entry.get("checkpoint"),
+        "retrospective": bool(entry.get("retrospective")),
         "reason": str(entry.get("reason") or ""),
         "history": list(entry.get("history") or []),
         "state": state,

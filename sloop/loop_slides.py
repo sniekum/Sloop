@@ -351,7 +351,7 @@ class SlidesMixin:
             counts[c.get("status", "?")] = counts.get(c.get("status", "?"), 0) + 1
         hyps = list(self.load_hypotheses().values()) if hasattr(self, "load_hypotheses") else []
         revisions = [(t.get("t") or 0, h["id"], t) for h in hyps for t in h.get("transitions", [])
-                     if t.get("interpretation") != "Opened hypothesis" and
+                     if not t.get("retrospective") and t.get("interpretation") != "Opened hypothesis" and
                      (t.get("interpretation") or t.get("observation"))]
         latest = None
         if revisions:
@@ -363,7 +363,7 @@ class SlidesMixin:
         for h in hyps:
             st = str(h.get("status") or "active").lower()
             h_counts[st] = h_counts.get(st, 0) + 1
-            if st in ("favored", "active", "weakened"):
+            if st in ("favored", "active", "weakened") and not (h.get("transitions") or [{}])[-1].get("retrospective"):
                 h_live.append({"id": h["id"], "status": st, "scope": h.get("scope", ""), "statement": h.get("statement", "")[:180]})
         h_order = {"favored": 0, "active": 1, "weakened": 2}
         h_live.sort(key=lambda x: (h_order.get(x["status"], 9), x["id"]))
