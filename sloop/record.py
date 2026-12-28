@@ -1119,6 +1119,56 @@ def _mark_best_feasible(exps: list) -> None:
                 r["best_feasible"] = True
 
 
+class ResultLinks:
+    """Exact joins on one registry and applied ledger snapshot. Pass as_of for chronological replay."""
+    def __init__(self, p, results, claims=None, as_of=None):
+        self.rows = {str(r["id"]): r for r in results if r.get("id")}
+        self.status = result_supersession(results)["status"]
+        self.citations, self.support, self.order = {}, set(), {k: i for i, k in enumerate(self.rows)}
+
+        def visible(event):
+            return as_of is None or (event.get("t") is not None and event["t"] <= as_of)
+
+        for h in jsonl_dicts(p.hypotheses):
+            if not h.get("id"):
+                continue
+            for tr in h.get("transitions", []):
+                if not visible(tr):
+                    continue
+                for rid in tr.get("evidence_ids") or []:
+                    if self.status(rid) not in ("missing", "ambiguous"):
+                        self.citations.setdefault(str(rid), []).append(dict(
+                            id=norm_hypothesis_id(h["id"]), checkpoint=tr.get("checkpoint"), eid=tr.get("eid"),
+                            t=tr.get("t") or 0, run=tr.get("run")))
+        for c in claims if claims is not None else jsonl_dicts(p.claims):
+            reviews = [x for x in c.get("history", []) if visible(x)]
+            if (reviews[-1].get("status") if reviews else c.get("status") if as_of is None else "") == "supported":
+                self.support.update(e["ref"] for e in c.get("evidence", [])
+                                    if e.get("kind") == "result" and e.get("ref") and visible(e))
+
+    def preview(self, event, limit):
+        """Use saved summaries and objections only. Group explicit comparators with the reported arm."""
+        keys = [str(k) for k in event.get("results") or [] if self.status(k) == "current"]
+        keys = [k for k in keys if all(not self.rows[k].get(f) or not event.get(f)
+                                     or self.rows[k][f] == event[f] for f in ("run", "team", "step"))]
+        text = str(event.get("summary") or "") + " " + json.dumps(event.get("objections") or {})
+        def rank(k):
+            refs = self.citations.get(k)
+            if refs:
+                return (0, -max((x["t"] or x["checkpoint"] or 0) for x in refs), self.order[k])
+            mention = re.search(r"(?<![\w.-])" + re.escape(k) + r"(?![\w.-])", text)
+            return (1 if k in self.support else 2 if mention else 3, 0, self.order[k])
+        chosen = []
+        for k in sorted(keys, key=rank):
+            r = self.rows[k]
+            for rid in (k, r.get("baseline_id"), r.get("comparator_id"), r.get("counterexample_id")):
+                if rid in keys and rid not in chosen:
+                    chosen.append(rid)
+                if len(chosen) == limit:
+                    return chosen
+        return chosen
+
+
 def experiments_view(repo: Path, claims: dict = None) -> list:
     """Structured list of experiments from results.jsonl, newest first, with pre-registration & claim links."""
     p = Paths(repo)
@@ -1133,6 +1183,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
                     "id": cid, "status": c.get("status"), "milestone": c.get("milestone"),
                     "shows": e.get("shows", ""),
                 })
+    links = ResultLinks(p, raw_results, claims.values())
     external = {rid for c in claims.values() for rid in reviewed_ids(c, "external_registration_ids")}
     sup = result_supersession(raw_results)
     tampered = _tampered_registrations(raw_results, repo=repo)
@@ -1174,7 +1225,8 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "seed": r.get("seed"),
             "config": cfg_val if isinstance(cfg_val, (dict, str)) else None,
             "hypothesis": hyp,
-            "hypothesis_ids": hids,
+            "declared_hypotheses": hids, "planner_citations": links.citations.get(rid, []),
+            "hypothesis_ids": list(dict.fromkeys(hids + [x["id"] for x in links.citations.get(rid, [])])),
             "expected": exp,
             "mode": r.get("mode"),
             "registration": str(r.get("registration") or ""),

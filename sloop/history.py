@@ -63,9 +63,9 @@ def event_key(e):
     return (e.get("run"), e.get("team"), e.get("step"))
 
 
-def published(p: Paths) -> list:
+def published(p: Paths, events=None) -> list:
     """Chronological eligible events (steps, checkpoints, and finalized swarms). Keep feed ordinal for navigation."""
-    rows = jsonl_dicts(p.feed)
+    rows = jsonl_dicts(p.feed) if events is None else [dict(e) for e in events]
     state = load_json(p.state, {})
     history, covered, seen = [], set(), set()
     for i, e in enumerate(rows):

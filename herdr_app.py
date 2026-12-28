@@ -267,10 +267,11 @@ def project_fingerprint(repo: Path) -> dict:
         "state": f"{live['pid'] if live else 0}:{sig(root / 'state.json')}:{sig(root / 'NOTES.md')}",
         "record": ":".join(sig(p) for p in (
             rec / "MILESTONES.md", rec / "OBJECTIVE.md", rec / "GOALS.md", rec / H._config.CAPABILITIES_FILE,
-            rec / "claims.jsonl", rec / "findings.jsonl", rec / "decisions.jsonl",
+            rec / "claims.jsonl", rec / "hypotheses.jsonl", rec / "findings.jsonl", rec / "decisions.jsonl",
             rec / "progress.json", root / "record-pending.json", repo / H.RESULTS_FILE,
         )),
-        "feed": sig(root / "feed.jsonl"),
+        "feed": ":".join(sig(f) for f in (root / "feed.jsonl", repo / H.RESULTS_FILE,
+                                            rec / "claims.jsonl", rec / "hypotheses.jsonl")),
         "briefing": ":".join(sig(root / name) for name in (
             "briefing.json", "briefing.busy", "briefing-status.json", "briefing-status.busy")),
         "glossary": sig(root / "glossary.json"),

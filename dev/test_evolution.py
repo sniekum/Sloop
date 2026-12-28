@@ -124,3 +124,21 @@ class Evolution(unittest.TestCase):
                          ["corrected", "current", "withdrawn", "missing", "ambiguous"])
         self.p.results.write_text("".join(json.dumps(r) + "\n" for r in rows))
         self.assertFalse(skills._valid(self.fx.strategy, skills.evidence(self.p)))
+
+    def test_reverse_citations_and_as_of_cutoff(self):
+        from sloop import feed, record, skills
+        p = self.p
+        p.record.mkdir(exist_ok=True)
+        rows = [dict(id="r" + str(i), metrics={"score": i}) for i in range(1, 13)]
+        p.results.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        ev = memory.event(5, finalized=True, results=[r["id"] for r in rows])
+        p.feed.write_text(json.dumps(ev) + "\n")
+        def ids():
+            return [r["id"] for r in feed.feed_view(p.repo)["entries"][0]["poe"]]
+        self.assertEqual(ids(), ["r1", "r2", "r3", "r4"])
+        tr = dict(checkpoint=3, evidence_ids=["r6", "r7"], t=5)
+        p.hypotheses.write_text("".join(json.dumps(dict(id=k, transitions=[tr])) + "\n" for k in ("H1", "H2")))
+        self.assertEqual(ids()[:2], ["r6", "r7"])
+        self.assertEqual(record.ResultLinks(p, rows,  as_of=4).preview(ev, 2), ["r1", "r2"])
+        self.assertEqual(record.experiments_view(p.repo)[-6]["hypothesis_ids"], ["H1", "H2"])
+        self.assertIn("r7", next(skills._facts(p, skills.evidence(p)))["results"])

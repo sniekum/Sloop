@@ -93,6 +93,7 @@ function poeMiniHtml(poe) {
   if (!poe || !poe.length) return "";
   return `<div class="poe-strip">${poe.map(p => `<div class="poe-card">
     <div class="poe-id"><button class="link" data-xexp="${esc(p.id)}"><code>${esc(p.id)}</code></button></div>
+    ${(p.planner_citations || []).map(c => `<button class="link" data-xhyp="${esc(c.id)}" data-revision="${esc(c.eid || "")}">Cited by ${esc(c.id)}${c.checkpoint != null ? " at c" + esc(c.checkpoint) : ""}</button>`).join(" ")}
     <div class="poe-cols">
       ${p.hypothesis ? `<div><span class="poe-lbl">Working hypothesis</span><div>${esc(p.hypothesis)}</div></div>` : ""}
       ${p.expected ? `<div><span class="poe-lbl">${p.mode === "exploration" ? "Expected (informal)" : "Predicted"}</span><div>${esc(p.expected)}</div></div>` : ""}

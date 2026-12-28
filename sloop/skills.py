@@ -9,7 +9,7 @@ from collections import Counter
 
 from . import research_sources, skill_tools
 from .history import extract_trials, reviewed_history
-from .record import result_supersession, step_mode
+from .record import ResultLinks, result_supersession, step_mode
 from .util import Paths, clip_words, jsonl_dicts, load_json, mtime, read_text, save_json, section, state_dir
 
 LEARNING_MODES = ("auto", "inspect", "pilot")
@@ -382,6 +382,7 @@ def _facts(p, rows, priority=()):
     sharing learning.py's trial extractor and joining offered skills + exploration_progress."""
     values = list(rows.items())
     trials = extract_trials(p, rows)
+    links = ResultLinks(p, jsonl_dicts(p.results))
     offers_by_src = _all_offers(p)
     selected = dict(values[-8:])
     for source in priority:
@@ -399,7 +400,7 @@ def _facts(p, rows, priority=()):
             if key in rows and len(selected) < 20:
                 selected[key] = rows[key]
     for src, e in selected.items():
-        step_trials = [trials[k] for k in (e.get("results") or [])[:3] if k in trials]
+        step_trials = [trials[k] for k in links.preview(e, 3) if k in trials]
         objections = [x for v in (e.get("objections") or {}).values() for x in v]
         fact = {
             "source": src, "scope": e.get("workstream"), "directive": e.get("directive"),

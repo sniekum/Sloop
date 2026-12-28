@@ -492,7 +492,8 @@ function experimentsHtml() {
           ${!e.metrics_text && !e.notes ? `<div class="hint">No metrics recorded</div>` : ""}
         </div>
       </div>
-      ${(e.hypothesis_ids || []).length ? `<div class="exp-meta"><span class="lbl">Hypotheses:</span> ${e.hypothesis_ids.map(hid => `<button type="button" class="src" data-xhyp="${esc(hid)}">${esc(hid)}</button>`).join(" ")}</div>` : ""}
+      ${(e.declared_hypotheses || e.hypothesis_ids || []).map(id => `<button class="src" data-xhyp="${esc(id)}">Tested ${esc(id)}</button>`).join(" ")}
+      ${(e.planner_citations || []).map(c => `<button class="link" data-xhyp="${esc(c.id)}" data-revision="${esc(c.eid || "")}">Cited by ${esc(c.id)}${c.checkpoint != null ? " at c" + esc(c.checkpoint) : ""}</button>`).join(" ")}
       ${linked ? `<div class="exp-meta"><span class="lbl">Claims:</span> ${linked}</div>` : ""}
       ${files ? `<div class="exp-meta"><span class="lbl">Artifacts:</span> ${files}</div>` : ""}
       ${imgs ? `<div class="exp-imgs">${imgs}</div>` : ""}

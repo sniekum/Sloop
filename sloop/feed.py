@@ -7,7 +7,8 @@ from pathlib import Path
 
 from . import config as cfg
 from .gitops import git, is_git
-from .record import parse_milestones
+from .record import ResultLinks, parse_milestones
+from .history import published
 from .util import (
     Paths,
     clip_words,
@@ -34,11 +35,14 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
     Filters: a team, a kind of entry (FEED_KINDS), a milestone; checkpoints stay in every filtered view, as dividers."""
     p = Path(repo) / cfg.LOOP / "feed.jsonl"
     res_p = Path(repo) / cfg.RESULTS_FILE
-    key = (mtime(p), p.stat().st_size if p.exists() else 0, mtime(res_p))
+    paths = Paths(repo)
+    key = tuple((mtime(f), f.stat().st_size if f.exists() else 0)
+                for f in (p, res_p, paths.claims, paths.hypotheses))
     hit = _feed_cache.get(str(p))
     if not hit or hit[0] != key:
         rows = jsonl_dicts(p)
-        results = {str(r["id"]): r for r in jsonl_dicts(res_p) if r.get("id") is not None}
+        links = ResultLinks(paths, jsonl_dicts(res_p))
+        eligible = {e["n"] for e in published(paths, rows)}
         plain = {}  # the planner's title for each directive, in place of the workstream's short name
 
         def title(d, tid):
@@ -52,13 +56,14 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
                     e["plain"] = title(e.get("directive"), e.get("team"))
                 # Attach Predict-Observe-Explain (POE) snippets for linked results
                 poe = []
-                for rid in (e.get("results") or [])[:4]:
-                    r = results.get(str(rid))
+                for rid in links.preview(e, 4) if i in eligible else []:
+                    r = links.rows[rid]
                     if r and (r.get("hypothesis") or r.get("expected") or r.get("metrics")):
                         m = r.get("metrics")
                         m_str = json.dumps(m)[:240] if isinstance(m, (dict, list)) else str(m or "")[:240]
                         poe.append({
                             "id": str(rid), "mode": r.get("mode"),
+                            "planner_citations": links.citations.get(rid, []),
                             "hypothesis": str(r.get("hypothesis") or "")[:300],
                             "expected": str(r.get("expected") or "")[:300],
                             "metrics": m_str,
