@@ -295,7 +295,7 @@ function renderRecordChat() {
       ? `<div class="cm empty"><p>Edit the form yourself, or ask a model for help, e.g. “split M2 into two milestones” or “make the criteria for M1 checkable”. It drafts the change into the editor; you review it and save.</p></div>`
       : `<div class="cm empty"><p>The model reads the project, asks what it needs to know, and drafts the objective and milestones into the editor. It can't change the project; you edit and save.</p></div>`)
     + msgs.map((m, i) => m.who === "you"
-      ? `<div class="cm me"><div class="who"><strong>You</strong> at ${esc(clock(m.t))}</div><div class="prose">${md(m.text)}</div></div>`
+      ? `<div class="cm me"><div class="who"><strong>You</strong> at ${esc(clock(m.t))}</div><div class="prose">${md(m.text, {verbatim: true})}</div></div>`
       : `<div class="cm"><div class="who"><strong>${esc(m.who)}</strong>${m.busy ? "" : ` at ${esc(clock(m.t))}`}</div>
          ${m.busy ? `<div class="hint thinking">Reading the project and thinking. This can take a few minutes. <button class="quiet" data-rcstop>Stop</button></div>`
            : m.text ? `<div class="prose">${md(m.text, {repo: SEL, base: ""})}</div>` : (m.drafts || []).length ? "" : `<div class="err">${esc(m.error || "No reply.")}</div>`}

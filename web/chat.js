@@ -267,6 +267,71 @@ selAsk.onclick = () => {
   askAbout({kind: "other", label: `“${clip(t, 60)}”`, detail: `Text they selected in the app, on ${chatLooking()}:\n\n${t.split("\n").map(x => "> " + x).join("\n")}`});
 };
 
+// The two panels share one width preference. Clamping it for a smaller window is temporary.
+function initDrawerResize() {
+  const host = $(".pbody"), grips = document.querySelectorAll(".drawer-grip");
+  let preferred = store.get("drawerWidth", null), min, max, normal, current;
+  function show(width) {
+    const px = Math.round(Math.max(min, Math.min(max, Number.isFinite(width) ? width : normal)));
+    if (px === current) return;
+    const msgs = $("#chat-msgs");
+    const follow = chOpen && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
+    current = px;
+    host.style.setProperty("--drawer-width", px + "px");
+    for (const grip of grips) {
+      grip.setAttribute("aria-valuenow", px);
+      grip.setAttribute("aria-valuetext", px + " pixels");
+    }
+    if (follow) msgs.scrollTop = msgs.scrollHeight;
+  }
+  function save(width) {
+    show(width);
+    preferred = width === null ? null : current;
+    store.set("drawerWidth", preferred);
+  }
+  new ResizeObserver(() => {
+    const space = host.clientWidth;
+    if (!space) return;
+    const overlay = getComputedStyle($("#chat")).position === "absolute";
+    min = Math.min(320, space);
+    max = overlay ? space : Math.max(min, space - 480);
+    normal = overlay || space > 1000 ? 400 : 350;
+    for (const grip of grips) {
+      grip.setAttribute("aria-valuemin", min);
+      grip.setAttribute("aria-valuemax", max);
+    }
+    show(preferred);
+  }).observe(host);
+  new ResizeObserver(sizeComposer).observe($("#instr"));
+  for (const grip of grips) {
+    grip.title = "Drag or use the left and right arrows to resize. Double-click to reset.";
+    let drag;
+    grip.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0) return;
+      grip.setPointerCapture(e.pointerId);
+      drag = {id: e.pointerId, x: e.clientX, width: current};
+    };
+    grip.onpointermove = e => {
+      if (drag?.id === e.pointerId) show(drag.width + drag.x - e.clientX);
+    };
+    grip.onpointerup = e => {
+      if (drag?.id === e.pointerId && current !== drag.width) save(current);
+    };
+    grip.onlostpointercapture = () => { drag = null; show(preferred); };
+    grip.ondblclick = () => save(null);
+    grip.onkeydown = e => {
+      if (e.altKey || e.metaKey || e.ctrlKey) return;
+      const step = e.shiftKey ? 64 : 16;
+      const widths = {ArrowLeft: current + step, ArrowRight: current - step, Home: min, End: max, Enter: null};
+      if (!Object.hasOwn(widths, e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();  // Keep slide navigation from consuming these keys.
+      save(widths[e.key]);
+    };
+  }
+}
+if (!SNAP) initDrawerResize();
+
 function syncPlannerDrawer() {
   const enabled = !!ST?.running && !SNAP;
   const open = enabled && drawer === "planner";
@@ -419,7 +484,7 @@ function renderChat() {
   const intro = `<div class="cm empty"><p><strong>Read-only Research Advisor.</strong> Ask what a claim rests on, red-team an assumption, walk through a decision, or test an idea.</p>
     <p class="hint">It reads the project without modifying files${CH.guard ? "" : " (relying on each tool's read-only setting)"} and never steers the loop directly — if you want a change, it drafts a one-click message for the live Planner or Reporter.</p></div>`;
   const html = intro + msgs.map((m, i) => m.who === "you"
-      ? `<div class="cm me"><div class="who"><strong>You</strong> at ${esc(clock(m.t))}${m.depth ? ` · <span class="hint">${esc(m.depth)}</span>` : ""}</div>${m.about ? `<div class="about-tag">About ${esc(m.about.label)}</div>` : ""}<div class="prose">${md(m.text)}</div></div>`
+      ? `<div class="cm me"><div class="who"><strong>You</strong> at ${esc(clock(m.t))}${m.depth ? ` · <span class="hint">${esc(m.depth)}</span>` : ""}</div>${m.about ? `<div class="about-tag">About ${esc(m.about.label)}</div>` : ""}<div class="prose">${md(m.text, {verbatim: true})}</div></div>`
       : `<div class="cm"><div class="who"><strong>${esc(m.who)}</strong>${m.busy ? "" : ` at ${esc(clock(m.t))}`}</div>
          ${m.busy ? `<div class="hint thinking">Reading the project and thinking. This can take a minute. <button class="quiet" data-chstop>Stop</button></div>`
            : m.text ? `<div class="prose">${md(m.text, {repo: SEL, base: ""})}</div>` : `<div class="err">${esc(m.error || "No reply.")}</div>`}

@@ -1690,7 +1690,25 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.is_hidden("#chat") and pg.is_visible("#v-slides") and not pg.text_content("#planner-note"),
           "A Planner reply to an Advisor draft signals unread until opened alongside the current slide")
     pg.fill("#msg", "Planner draft")
+    grip = pg.get_by_role("separator", name="Planner panel width").bounding_box()
+    start = pg.evaluate('$("#instr").offsetWidth')
+    x, y = grip["x"] + grip["width"] / 2, grip["y"] + grip["height"] / 2
+    pg.mouse.move(x, y)
+    pg.mouse.down()
+    pg.mouse.move(x - 120, y, steps=4)
+    pg.mouse.up()
+    check(pg.evaluate('$("#instr").offsetWidth === store.get("drawerWidth")') and
+          pg.evaluate('$("#instr").offsetWidth') == start + 120, "Dragging Planner's edge widens it and saves the width")
     pg.click("#chat-toggle")
+    advisor_grip = pg.get_by_role("separator", name="Advisor panel width")
+    slide = pg.evaluate("slIdx")
+    check(pg.evaluate('$("#chat").offsetWidth') == start + 120, "Advisor shares Planner's chosen width")
+    advisor_grip.press("ArrowRight")
+    check(pg.evaluate('$("#chat").offsetWidth') == start + 104 and pg.evaluate("slIdx") == slide,
+          "Keyboard resizing leaves the current slide alone")
+    advisor_grip.dblclick()
+    check(pg.evaluate('$("#chat").offsetWidth') == start and pg.evaluate('store.get("drawerWidth")') is None,
+          "Double-clicking the divider restores responsive defaults")
     check(pg.is_hidden("#instr") and pg.input_value("#chat-text") == "Advisor draft",
           "Switching to Advisor restores its own draft and hides Planner")
     pg.click("#planner-toggle")
@@ -2490,12 +2508,23 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(pane and brief and pane["x"] >= brief["x"] + brief["width"] and pg.is_visible("#requests")
           and pg.is_hidden("#chat") and pg.is_visible("#composer"),
           "Planner opens beside Command Center and leaves the request and brief visible")
+    planner_grip = pg.get_by_role("separator", name="Planner panel width")
+    planner_grip.press("End")
+    widest = pg.evaluate('$("#instr").offsetWidth')
+    check(pg.evaluate('$("#v-overview").clientWidth >= 480 && $("#v-overview").scrollWidth <= $("#v-overview").clientWidth'),
+          "A fully widened Planner leaves room for Command Center")
     pg.set_viewport_size({"width": 940, "height": 720})
     check(pg.evaluate("""() => {
         const pane = $("#instr").getBoundingClientRect(), view = $("#v-overview").getBoundingClientRect();
         return pane.right <= innerWidth && pane.left < view.right && $("#send").getBoundingClientRect().right <= innerWidth;
     }"""), "At narrow widths the drawer overlays the view and keeps Send in reach")
+    pg.set_viewport_size({"width": 390, "height": 740})
+    pg.wait_for_function('$("#instr").offsetWidth === 390')
+    check(pg.evaluate('$("#send").getBoundingClientRect().right <= innerWidth && store.get("drawerWidth")') == widest,
+          "A small screen temporarily limits the panel without overwriting the chosen width")
     pg.set_viewport_size({"width": 1440, "height": 900})
+    pg.wait_for_function('$("#instr").offsetWidth === store.get("drawerWidth")')
+    planner_grip.press("Enter")
     pg.click("#planner-close")
     links = pg.evaluate("""() => {
       const box = document.createElement("div");
@@ -2519,6 +2548,26 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check("Project Brief" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
           and "Coming next" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
           f"Project Brief auto-refreshes after checkpoints with structured sections, clear model badge, and stripped glossary fence ({br_txt[:140]!r})")
+    check("Team 2 started ablations" in br_txt and "Team 1 is waiting" in br_txt,
+          "Previously generated briefs use readable team names throughout")
+    labels = pg.evaluate(r"""() => {
+      const cp = {id:32, t:1, kind:"checkpoint", reason:"team t1: scheduled", headline:"Team t2 merged",
+        digest:"**Team t2** is ready.", merge_notes:["team t2's work was merged."], teams:{}};
+      const el = document.createElement("div");
+      el.innerHTML = entryHtml(cp) + externalJobNotes([{team:"t12",directive:"D003",wait:{target:"t12/out"}}]);
+      renderCheckpoints({checkpoint_list:[{...cp,teams:[]}]});
+      const checkpoint = $("#cps").textContent;
+      renderCheckpoints(ST.state);
+      const prose = document.createElement("div");
+      prose.innerHTML = md("**Team t12** and [Team t1](#M1). `Team t1`. Team t1-coder and team t2.csv.");
+      return [checkpoint, el.textContent].every(t => t.includes("Team 1: scheduled") &&
+        t.includes("Team 2's work") && t.includes("Team 2 is ready.") && !/team t\d/i.test(t)) &&
+        el.textContent.includes("External job from Team 12") && el.textContent.includes("t12/out") &&
+        prose.textContent.includes("Team 12 and Team 1") && prose.querySelector("code").textContent === "Team t1" &&
+        prose.querySelector("a").dataset.xms === "M1" && prose.textContent.includes("Team t1-coder and team t2.csv") &&
+        md("Team t1",{verbatim:true}).includes("Team t1") && teamName("Team t2") === "Team 2";
+    }""")
+    check(labels, "Legacy checkpoints, feed and jobs show team numbers while code, paths, links and originals stay intact")
     # Hover glossary: terms auto-harvested from Project Brief + core terms work immediately without reload race
     pg.wait_for_selector("#status-slot .term, #briefing-slot .term", timeout=10000)
     term_el = pg.locator("#status-slot .term, #briefing-slot .term").first

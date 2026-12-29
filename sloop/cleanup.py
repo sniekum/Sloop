@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
+from .util import team_name
 
 SLUG = "cleanup"
 SIZES = ("light", "thorough")
@@ -112,7 +113,7 @@ def plan_workstreams(ws: list, others: str, keep=()) -> tuple:
     notes = []
     if i is None:
         first = (SLUG, "Code cleanup", DEFAULT_BODY)
-        notes.append("the plan has no cleanup workstream, so team t1 gets the standard one")
+        notes.append("the plan has no cleanup workstream, so Team 1 gets the standard one")
     else:
         first, ws = ws[i], ws[:i] + ws[i + 1:]
     rest = ws if others == "keep" else [w for w in ws if w[0] in keep]
@@ -147,7 +148,7 @@ def planner_lines(cl: dict, now: dict, base: dict, rules: str) -> list:
     L = ["### Code cleanup (the human asked for one)",
          f"The human asked for a **{cl.get('size', 'light')}** cleanup of the code"
          + (f", and noted: \"{cl['note']}\"" if cl.get("note") else "") + ". Plan it in this checkpoint:",
-         f"- Name it `## Workstream: cleanup` and put it first (team t1). It needs no `### Milestone`. Its `### Objective` "
+         f"- Name it `## Workstream: cleanup` and put it first (Team 1). It needs no `### Milestone`. Its `### Objective` "
          f"lists what to clean, most valuable first, sized for {steps} steps. You know which experiments are finished "
          "and which code is still in use, so say which is which. Sloop adds the cleanup rules below, and the files "
          "the record cites, to its directive."]
@@ -176,11 +177,11 @@ def planner_end_lines(cl: dict, now: dict) -> list:
                 cl.get("summary", ""), ""]
     if cl.get("cancelled"):
         return ["### The code cleanup was cancelled",
-                f"The human cancelled Team {cl.get('team') or 't1'}'s cleanup early. Keep any completed safe edits, "
+                f"The human cancelled {team_name(cl.get('team') or 't1')}'s cleanup early. Keep any completed safe edits, "
                 "end the `cleanup` workstream, and restore normal research assignments"
                 + ("" if cl.get("others") == "keep" else " (give the paused teams their work back)") + ".", ""]
     return ["### The code cleanup has ended",
-            f"Team {cl.get('team') or 't1'}'s cleanup ran since checkpoint c{int(cl.get('cp') or 0):02d} (the code had "
+            f"{team_name(cl.get('team') or 't1')}'s cleanup ran since checkpoint c{int(cl.get('cp') or 0):02d} (the code had "
             f"{_n(cl.get('lines_before'))} lines then and has {_n(now.get('lines'))} now). Note in the notebook what it "
             "did and what it left undone, then plan normal work again: end the `cleanup` workstream"
             + ("" if cl.get("others") == "keep" else ", and give the paused teams their work back") + ". If something "

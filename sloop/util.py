@@ -292,6 +292,13 @@ def jsonl_dicts(p: Path, last: int = 0) -> list:
     return out
 
 
+def team_name(tid: str) -> str:
+    """Display a team ID without changing the key used by the controller."""
+    label = str(tid or "A team").strip()
+    match = re.fullmatch(r"(?:team\s+)?t(\d+)", label, re.I)
+    return f"Team {match[1]}" if match else label
+
+
 def team_of(who) -> str:
     """'t2' for 't2-science', 'planner', 'human'."""
     return str(who or "").split("-")[0]

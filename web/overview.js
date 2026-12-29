@@ -123,7 +123,7 @@ function statusPanelHtml(lead) {
     : `<button type="button" data-status-refresh title="Refresh current status" aria-label="Refresh current status"${BR.busy || !BR.model_ok ? " disabled" : ""}>↻</button>`;
   const text = s.text || lead;
   const summary = text ? `<div class="prose br-md br-lead">${md(text)}</div>`
-    : `<p class="br-dig">${esc(BR.latest_digest || "No status yet.")}</p>`;
+    : `<p class="br-dig">${esc(teamText(BR.latest_digest || "No status yet."))}</p>`;
   return `<section class="br-now" aria-labelledby="status-title">
     <div class="br-now-head"><h2 class="br-title" id="status-title">Current Status</h2>${stamp}${action}</div>
     ${summary}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
@@ -289,7 +289,7 @@ function renderHealth(s, extraDiskAlerts = null) {
     }
     if (h.deferred_checkpoint && !s.checkpoint) {
       const dc = h.deferred_checkpoint;
-      items.push(`<span class="hpill warn" title="${esc(dc.reason || "Routine checkpoint waiting on peer work")}">Routine checkpoint deferred (${dc.due_min}m${dc.stalled ? " · independent teams continuing" : ""})</span>`);
+      items.push(`<span class="hpill warn" title="${esc(teamText(dc.reason || "Routine checkpoint waiting on peer work"))}">Routine checkpoint deferred (${dc.due_min}m${dc.stalled ? " · independent teams continuing" : ""})</span>`);
     }
     for (const w of h.checkpoint_waiters || []) {
       const kindLbl = w.kind === "error" ? "error" : w.kind === "question" ? "needs answer" : w.kind === "terminal" ? "terminal prompt" : w.phase;
@@ -593,13 +593,13 @@ function renderDash(s) {
         : `<div class="note">Waiting on background job (<code>${esc(t.wait.target || "")}</code>). ${cleanup?.mode === "refactor" ? "" : `<button class="quiet" data-wake="${t.id}">Stop waiting</button>`}${tailBox}</div>`;
     }
     const tQueued = queuedHtml(queued.filter(x => x.agent.startsWith(t.id + "-")));
-    const notes = (t.assessments || []).map(x => `<div class="note">${esc(x)}</div>`).join("") + (t.error ? `<div class="note bad">Stopped by an error: ${esc(t.error)}. Check its agents' terminals, then press Resume.</div>` : "") + waitNote;
+    const notes = (t.assessments || []).map(x => `<div class="note">${esc(teamText(x))}</div>`).join("") + (t.error ? `<div class="note bad">Stopped by an error: ${esc(teamText(t.error))}. Check its agents' terminals, then press Resume.</div>` : "") + waitNote;
     const job = cleanup?.waves?.[cleanup.wave]?.[t.id];
     if (refactorNow() && job) swarmBlock += `<div class="note">${esc(job.task)}<br><code>${esc(job.paths.join(", "))}</code></div>`;
     const stepRight = teamWait ? (t.step ? "step " + t.step : "") : refactorNow() ? (cleanup.pending?.includes(t.id) ? "assigned" : "") : sw
       ? `swarm round ${sw.round}/${sw.max_rounds}`
       : `${t.step ? "step " + t.step + ", " : ""}${t.parked ? "holding" : phaseText[t.phase] || t.phase}`;
-    return `<div class="team" data-team="${esc(t.id)}"><div class="thead"><strong>${esc(teamName(t.id))}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream yet")}</span>
+    return `<div class="team" data-team="${esc(t.id)}"><div class="thead"><strong>${esc(teamName(t.id))}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(teamText(t.plain || t.workstream || "no workstream yet"))}</span>
       <span class="tstep">${!cleanup && t.mode ? esc(teamActivity(t)) + " · " : ""}${esc(stepRight)}</span></div>
       ${swarmBlock}<ul class="agents">${agents}</ul>${tQueued}${notes}</div>`;
   }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;
@@ -626,7 +626,7 @@ function cpWhen(t) {
   return d.toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
 }
 function externalJobNotes(jobs) {
-  return (jobs || []).map(j => `<div class="note">External job from ${esc(j.team)} · ${esc(j.wait?.directive || j.directive)}.
+  return (jobs || []).map(j => `<div class="note">External job from ${esc(teamName(j.team))} · ${esc(j.wait?.directive || j.directive)}.
     Sloop stopped monitoring it. It may still be running. Check <code>${esc(j.wait?.target)}</code>.</div>`).join("");
 }
 function renderHypothesesSummary(s) {
@@ -709,10 +709,10 @@ function renderCheckpoints(s) {
     const teamsHtml = teams.length ? `<div class="cp-sec"><div class="cp-sec-h">Plan set at ${id}</div><ul class="cp-list">${teams.map(t => {
       const ms = t.milestone ? `<button type="button" class="link mschip" data-xms="${esc(t.milestone)}" title="${esc(t.milestone_title || "")}">${esc(t.milestone)}${t.milestone_title ? " " + esc(t.milestone_title) : ""}</button>` : "";
       const nw = t.new_directive ? `<span class="cp-tag">new directive</span>` : "";
-      return `<li><span class="fteam">${esc(teamName(t.id))}</span> <span title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream")}</span> ${ms} ${nw}</li>`;
+      return `<li><span class="fteam">${esc(teamName(t.id))}</span> <span title="${esc(t.workstream || "")}">${esc(teamText(t.plain || t.workstream || "no workstream"))}</span> ${ms} ${nw}</li>`;
     }).join("")}</ul></div>` : "";
     const recHtml = skippedEdits(c) + (rec.length ? `<div class="cp-sec"><div class="cp-sec-h">Record updates (${rec.length})</div><ul class="cp-list cp-rec">${rec.map(l => `<li>${esc(fmtRec(l))}</li>`).join("")}</ul></div>` : "");
-    const mergeHtml = merges.length ? `<div class="cp-sec"><div class="cp-sec-h">Merge notes</div><ul class="cp-list hint">${merges.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>` : "";
+    const mergeHtml = merges.length ? `<div class="cp-sec"><div class="cp-sec-h">Merge notes</div><ul class="cp-list hint">${merges.map(n => `<li>${esc(teamText(n))}</li>`).join("")}</ul></div>` : "";
     const reportBtn = c.planner_file ? `<button type="button" class="quiet" data-cp-report="${esc(c.planner_file)}" title="Open ${esc(c.planner_file)}">Planner report</button>` : "";
     return `<details class="cp-item" data-cp="${id}"${isOpen ? " open" : ""}>
       <summary class="cp-sum">
@@ -720,12 +720,12 @@ function renderCheckpoints(s) {
           <span class="cp-sum-top">
             <strong class="cp-id">${id}</strong>
             ${c.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}
-            ${c.reason ? `<span class="cp-reason">${esc(c.reason)}</span>` : ""}
+            ${c.reason ? `<span class="cp-reason">${esc(teamText(c.reason))}</span>` : ""}
             <span class="grow"></span>
             ${whenTxt ? `<span class="cp-time" title="${esc(new Date(c.at * 1000).toLocaleString())}">${esc(whenTxt)}</span>` : ""}
           </span>
           ${(c.headline || sumBits) ? `<span class="cp-sum-sub">
-            ${c.headline ? `<span class="cp-head-txt">${esc(c.headline)}</span>` : ""}
+            ${c.headline ? `<span class="cp-head-txt">${esc(teamText(c.headline))}</span>` : ""}
             ${sumBits ? `<span class="cp-sum-meta">${esc(sumBits)}</span>` : ""}
           </span>` : ""}
         </span>
@@ -802,7 +802,7 @@ function renderRequests(s) {
   for (const p of (s.record && s.record.proposals) || []) {
     const whyTxt = p.plain_why || p.why || "";
     const rawWhy = p.plain_why && p.why && p.plain_why.trim() !== p.why.trim()
-      ? `<details class="more"><summary>Original agent wording</summary><div class="prose">${md(p.why)}</div></details>` : "";
+      ? `<details class="more"><summary>Original agent wording</summary><div class="prose">${md(p.why, {verbatim: true})}</div></details>` : "";
     want.push(["p:" + p.id, `<div class="rhead"><mark>The planner proposes changing the milestones</mark><span class="qid">${esc(p.id)}</span></div>
       <div class="prose">${md(whyTxt)}</div>${rawWhy}
       <div class="row end"><span class="hint">Approved changes take effect at the next checkpoint.</span><button class="primary" data-xopen="proposal">Review it in Research Record</button></div>`]);
@@ -829,7 +829,7 @@ function renderRequests(s) {
   }
   for (const t of s.teams.filter(t => t.error))
     want.push(["e:" + t.id, `<div class="rhead"><mark>${esc(teamName(t.id))} stopped because of an error</mark></div>
-      <p>${esc(t.error)}</p><p class="hint">Check its agents' terminals, then resume.</p>
+      <p>${esc(teamText(t.error))}</p><p class="hint">Check its agents' terminals, then resume.</p>
       <div class="row end"><button class="primary" data-resume="1">Resume</button></div>`]);
   // least urgent last: a suggested code cleanup (Sloop's own, not an agent's)
   const cs = s.cleanup && s.cleanup.suggest;
@@ -927,8 +927,8 @@ function updateQuestion(el, q) {
   // a plain rewrite opens with what happened, so the agent's own one-line reason would only repeat it less clearly
   const showReason = !q.plain_question && q.reason && q.reason.trim() !== displayQ.trim() && q.reason.trim() !== (parsed.crux || "").trim();
   if (setHtml(ctxEl, q.team ? `<strong>Context:</strong> ${esc(teamName(q.team))} is working on <strong>${esc(q.plain_title || q.workstream || "its directive")}</strong>${ms}${q.step ? `, step ${esc(q.step)}` : ""}.
-      ${q.plain_summary ? `<div class="hint">${mdInline(q.plain_summary)}</div>` : ""}${showReason ? `<div class="hint">Why it's asking: ${esc(q.reason)}</div>` : ""}`
-    : `<strong>Context:</strong> the planner is asking, at a checkpoint.${showReason ? ` <span class="hint">${esc(q.reason)}</span>` : ""}`)) markTerms(ctxEl);
+      ${q.plain_summary ? `<div class="hint">${mdInline(q.plain_summary)}</div>` : ""}${showReason ? `<div class="hint">Why it's asking: ${esc(teamText(q.reason))}</div>` : ""}`
+    : `<strong>Context:</strong> the planner is asking, at a checkpoint.${showReason ? ` <span class="hint">${esc(teamText(q.reason))}</span>` : ""}`)) markTerms(ctxEl);
   // Single complete copy: structured clickable brief when options exist, plain markdown otherwise (never both!)
   const optBox = el.querySelector(".opt-cards"), qtextEl = el.querySelector(".qtext");
   optBox.hidden = !opts.length;
@@ -958,7 +958,7 @@ function updateQuestion(el, q) {
   const rawBox = el.querySelector(".raw-req-box");
   const hasRaw = !!(q.plain_question && q.question && q.plain_question.trim() !== q.question.trim());
   rawBox.hidden = !hasRaw;
-  if (hasRaw && setHtml(el.querySelector(".raw-req"), md(q.question))) markTerms(el.querySelector(".raw-req"));
+  if (hasRaw && setHtml(el.querySelector(".raw-req"), md(q.question, {verbatim: true}))) markTerms(el.querySelector(".raw-req"));
   const repBox = el.querySelector(".rep-box"); repBox.hidden = !q.report || q.report.trim() === (q.question || "").trim();
   if (setHtml(el.querySelector(".rep"), md(q.report || "", {repo: SEL, base: (q.file || "").replace(/[^/]*$/, "")}))) markTerms(el.querySelector(".rep"));
   el.querySelector(".dir-box").hidden = !q.objective;
@@ -967,7 +967,7 @@ function updateQuestion(el, q) {
   last.querySelector("summary").textContent = `What the team did last (step ${q.last_step || "?"})`;
   if (setHtml(el.querySelector(".last"), md(q.last_summary || ""))) markTerms(el.querySelector(".last"));
   const th = q.thread || [], waiting = th.length && th[th.length - 1].who === "you";
-  setHtml(el.querySelector(".thread"), th.map(m => `<div class="m ${m.who === "you" ? "me" : ""}"><div class="who"><strong>${m.who === "you" ? "You" : esc(whoIs(m.who))}</strong> at ${esc(clock(m.t))}</div><div class="prose">${md(m.text)}</div></div>`).join("")
+  setHtml(el.querySelector(".thread"), th.map(m => `<div class="m ${m.who === "you" ? "me" : ""}"><div class="who"><strong>${m.who === "you" ? "You" : esc(whoIs(m.who))}</strong> at ${esc(clock(m.t))}</div><div class="prose">${md(m.text, {verbatim: m.who === "you"})}</div></div>`).join("")
     + (waiting ? `<div class="hint">Waiting for ${esc(whoIs(q.agent))} to reply…</div>` : ""));
 }
 
@@ -1146,7 +1146,7 @@ function renderProjectInstructions(pi, canSteer = true) {
       }).join("")}</ul>`
     : `<p class="hint inst-empty">No project instructions saved yet. Tell the planner any budget caps, data boundaries, or constraints to remember across assignments.</p>`;
   const exactHtml = raw
-    ? `<details id="proj-inst-exact" class="inst-exact"${instExactOpen ? " open" : ""}><summary>Read exact wording</summary><div class="prose mem-nb">${md(raw)}</div></details>`
+    ? `<details id="proj-inst-exact" class="inst-exact"${instExactOpen ? " open" : ""}><summary>Read exact wording</summary><div class="prose mem-nb">${md(raw, {verbatim: true})}</div></details>`
     : "";
   const html = `<details id="proj-inst-box" class="proj-inst-box${canSteer ? "" : " proj-inst-ro"}"${instBoxOpen ? " open" : ""}>
     <summary><span class="inst-sum-title">Project instructions</span><span class="hint inst-sum-count">${esc(countText)}</span></summary>
@@ -1216,7 +1216,7 @@ function chatTime(t) {
   return t ? new Date(t*1000).toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "";
 }
 function exchangeHtml(m) {
-  const actions = (m.done || []).map(a => `<li>${esc(a)}</li>`).join("");
+  const actions = (m.done || []).map(a => `<li>${esc(teamText(a))}</li>`).join("");
   return `<div class="exch m" data-exchange="${esc(chatKey(m))}">
     <div class="exch-who">You · ${esc(chatTime(m.sent_at))}</div>
     <div class="exch-q">${esc(m.prompt)}</div>
@@ -1461,7 +1461,7 @@ function renderStart(u) {
     const teams = r.teams.map(t => `${teamName(t.id)} (${esc(t.workstream || "no workstream yet")})`).join(", ");
     const sw = r.branch && u.branch && r.branch !== u.branch && r.branch !== "HEAD";
     html += `<section><h2>Resume this run</h2>${externalJobNotes(r.detached_jobs)}
-      ${(r.jobs || []).map(j => `<p>External job on ${esc(j.team)} may still be running. Resume to check <code>${esc(j.wait.target)}</code>.</p>`).join("")}<ul class="facts">
+      ${(r.jobs || []).map(j => `<p>External job on ${esc(teamName(j.team))} may still be running. Resume to check <code>${esc(j.wait.target)}</code>.</p>`).join("")}<ul class="facts">
       <li>Started ${esc(r.id.replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/, "$1-$2-$3 at $4:$5"))}; plan ${esc(r.plan)} after ${r.checkpoints} checkpoint${r.checkpoints === 1 ? "" : "s"}.</li>
       <li>Teams: ${teams || "none yet (the planner sets them up at the first checkpoint)"}.</li>
       ${r.code_cleanup?.mode === "refactor" ? `<li>${esc(refactorProgress(r.code_cleanup))}. Resume to continue from saved work.</li>` :

@@ -169,8 +169,8 @@ To update claims in a `## Record` section (full record rules in `PROTOCOL.md`):
         planner_rec = ("\n- One open-ended goal. Workstreams default to M1. Follow the current assignment "
                        "and preserve its limits. Publish meaningful findings and claims as usual. Only the "
                        "human can change the goal or authorize concluding the project.")
-    lead_note = ("Team t1 works in its own git worktree on its own branch." if cfg.ISOLATE_LEAD_TEAM else
-                 "Team t1 works in the main checkout.")
+    lead_note = ("Team 1 (ID `t1`) works in its own git worktree on its own branch." if cfg.ISOLATE_LEAD_TEAM else
+                 "Team 1 (ID `t1`) works in the main checkout.")
     autonomy_note = (
         "- **Autonomy mode: high (strategic check-ins only).** Coders and reviewers must not use `NEEDS_HUMAN` for "
         "scientific, experimental, or implementation judgment calls — or for disagreements with each other (use "
@@ -262,7 +262,7 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
     planner_sec = f"""
 ## PLANNER
 {r['planner']}
-- **Workstreams:** the first workstream always goes to team t1. Keep a workstream's name to let its team continue; drop it to end it (its work is merged).
+- **Workstreams:** the first workstream always goes to Team 1. Keep a workstream's name to let its team continue; drop it to end it (its work is merged).
 - **Messages from the human:** answer them plainly (see Writing for the human) and turn requests into the actions your task card lists.{planner_rec}
 
 ## Swarm Exploration (opt-in only)

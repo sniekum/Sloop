@@ -377,7 +377,7 @@ async function openPreview(kind, ref) {
       return tell(r.path, `${vizBtn}<p class="hint">Binary file (${r.size} bytes) — can't be previewed as text.</p>`);
     }
     const base = r.path.includes("/") ? r.path.replace(/[^/]*$/, "") : "";
-    const content = r.markdown ? `<div class="prose">${md(r.content, {repo: SEL, base})}</div>`
+    const content = r.markdown ? `<div class="prose">${md(r.content, {repo: SEL, base, verbatim: true})}</div>`
       : `<pre class="prev-code">${esc(r.content)}</pre>`;
     tell(r.path, `${vizBtn}${content}${r.truncated ? `<p class="hint">Showing the first 60 KB of this file (${r.size} bytes total).</p>` : ""}`, true);
   } catch (e) {
@@ -599,8 +599,12 @@ const kindName = {agy: "Antigravity", codex: "Codex", claude: "Claude Code"};
 const phaseText = {coder: "coding", review: "reviewing", wait: "background job running", swarm: "swarm exploration"};
 function teamName(tid) {
   const s = String(tid || "").trim();
-  const m = /^t(\d+)$/i.exec(s);
+  const m = /^(?:team\s+)?t(\d+)$/i.exec(s);
   return m ? `Team ${m[1]}` : s;
+}
+// Older checkpoints and generated prose can already contain the prefix "Team".
+function teamText(text) {
+  return String(text ?? "").replace(/\bteam[ \t\u00a0]+(t\d+)\b(?![-/\\]|\.\w|:\d)/gi, (_, id) => teamName(id));
 }
 function swarmSlotName(slot) {
   const s = String(slot || "").trim().toLowerCase();

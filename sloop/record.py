@@ -23,6 +23,7 @@ from .util import (
     section,
     slugify,
     step_gist,
+    team_name,
 )
 
 MS_HEAD = r"^##\s+(M\d+)\s*[:.\-–—]?\s*(.*?)\s*$"
@@ -1848,7 +1849,7 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
         step = e["kind"] == "step"
         team, run = e.get("team"), e.get("run")
         number = e.get("step" if step else "id")
-        title = (f"Step {number} ({team})" if step else f"Checkpoint c{str(number).zfill(2)}")
+        title = (f"Step {number} ({team_name(team)})" if step else f"Checkpoint c{str(number).zfill(2)}")
         content = [e.get("summary") or e.get("digest") or "", e.get("reason") or "",
                    " ".join(e.get("commits") or [])]
         status = " · ".join(f"{r} {v}" for r, v in (e.get("verdicts") or {}).items())
@@ -1862,7 +1863,7 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
         has_review = bool(matches)
         matches.extend(line for line in content if line)
         detail = "\n\n".join(matches)
-        sc = score(" ".join([detail, context, status]), title)
+        sc = score(" ".join([detail, context, status, str(team or "")]), title)
         if sc and q in (str(e.get("milestone", "")).lower(), str(e.get("workstream", "")).lower()):
             sc += 1
         if sc:

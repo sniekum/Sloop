@@ -327,7 +327,7 @@ Write only the current takeaway for the researcher. Read .herdr-loop/STATUS.md, 
 plan for context. Distinguish work in progress from verified results. Name the main obstacle or decision
 if there is one. Never change files, run experiments or take actions.
 Return one short paragraph of one or two plain sentences, at most 50 words. No heading, bullets, preamble,
-glossary or other sections. Use plain language that makes sense on its own."""
+glossary or other sections. Use plain language that makes sense on its own. If naming a team, write Team 1 for t1, Team 2 for t2, and so on."""
 
 
 def _revision(repo, *, full=False):

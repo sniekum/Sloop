@@ -20,7 +20,7 @@ from .gitops import discover_goal_files, find_repo, git, is_git
 from .loop import Loop
 from .record import has_record_files, quick_record, write_record
 from .storage import cleanup_retired_teams, compress_uncompressed_runs
-from .util import Paths, load_json, new_health, notify_os, read_text, rel, save_json, sock_path, state_dir
+from .util import Paths, load_json, new_health, notify_os, read_text, rel, save_json, sock_path, state_dir, team_name
 
 CLI_DOC = """\
 herdr_loop.py (v4): an automated research loop on Herdr.
@@ -303,12 +303,12 @@ def cmd_run(args) -> int:
     if p.state.exists() and not args.fresh:
         st = json.loads(p.state.read_text())
         if st.get("version", 2) < 3:
-            print("Upgrading this run's state to v3 (team t1 = your current coder and reviewers).")
+            print("Upgrading this run's state to v3 (Team 1 takes over your current coder and reviewers).")
             st = migrate_v2(st)
             migrate_files_v2(p, st)
         if st.get("phase") == "done":
             sys.exit("This run is complete. Start a new one with `run --fresh` (the old run is archived).")
-        teams = ", ".join(f"{tid} ({t.get('workstream')})" for tid, t in sorted(st["teams"].items()) if t.get("active"))
+        teams = ", ".join(f"{team_name(tid)} ({t.get('workstream')})" for tid, t in sorted(st["teams"].items()) if t.get("active"))
         print(f"\nResuming run {st['run_id']} in {repo}: plan P{st.get('plan_no', 0):03d}, "
               f"{len(st['checkpoints'])} checkpoint(s) done, teams: {teams or 'none yet'}"
               + (", PAUSED" if st.get("paused") else ""))
@@ -422,7 +422,7 @@ def format_status(s: dict, plain: bool = False) -> str:
         sw_txt = (f" · swarm {sw['id']} r{sw['round']}/{sw['max_rounds']} ({sw['stage']})" if sw else "")
         extra = (f" · ERROR: {t['error']}" if t["error"] else
                  f" · background job running ({t['wait']['target']})" if t["wait"] else " · parked" if t["parked"] else "")
-        out.append(f"{t['id']} {t['workstream'] or '-'} · {t.get('mode', 'exploration')} · step {t['step'] or '-'} ({t['phase']}){sw_txt}{extra}\n    {ags}")
+        out.append(f"{team_name(t['id'])} {t['workstream'] or '-'} · {t.get('mode', 'exploration')} · step {t['step'] or '-'} ({t['phase']}){sw_txt}{extra}\n    {ags}")
     if s["orders"]:
         out.append("standing orders: " + "; ".join(f"{o['id']} {o['text']}" for o in s["orders"]))
     if s.get("review_errors"):

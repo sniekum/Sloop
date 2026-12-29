@@ -182,6 +182,36 @@ class NetworkAccessTests(unittest.TestCase):
             self.assertEqual(spec["args"], ["--sandbox", "workspace-write", "--ask-for-approval", "never"])
 
 
+class TeamDisplayTests(unittest.TestCase):
+    def test_team_names_are_display_only(self):
+        from sloop.codeview import code_context
+        from sloop.record import search_project
+        from sloop.util import team_name
+
+        self.assertEqual(team_name("t12"), "Team 12")
+        self.assertEqual(team_name("Team t2"), "Team 2")
+        self.assertEqual(team_name("t2-coder"), "t2-coder")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            loop = _make_loop(repo, teams=2)
+            card = loop.coder_card("t2", 4, fresh=True)
+            self.assertIn("CODER (Team 2)", card)
+            self.assertIn("team ID `t2`", card)
+            loop.team("t2").update(last_step=4)
+            d = loop.step_dir("t2", 4)
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "coder.md").write_text("## For the human\nComparison complete.\n")
+            self.assertEqual(loop.summaries()[0]["title"], "Team 2 (ws2), step 4")
+            rows = [dict(kind="step", team="t2", step=4, summary="Comparison complete.", t=1,
+                         verdicts=dict(bugs="OK", science="OK")), dict(kind="checkpoint", id=1, t=2)]
+            loop.p.feed.write_text("".join(json.dumps(dict(row, run="test")) + "\n" for row in rows))
+            ctx = code_context(repo, "step", "t2:4")
+            self.assertEqual((ctx["label"], ctx["id"]), ("Team 2 step 4", "t2:4"))
+            for query in ("team 2 comparison", "t2 comparison"):
+                hit = next(h for h in search_project(repo, query)["hits"] if h["kind"] == "step")
+                self.assertEqual((hit["title"], hit["id"]), ("Step 4 (Team 2)", "test:t2:4"))
+
+
 class WorkflowProtocolTests(unittest.TestCase):
     def test_protocol_and_cards_delegate_questions_and_multi_trial_steps(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -647,7 +677,7 @@ class DeferredAssignmentTests(unittest.TestCase):
     def test_merge_dependency_survives_task_card_until_review(self):
         loop = self.loop
         self.lead.update(integrate=["t2"], phase="coder")
-        self.assertIn("integrate team t2", loop.coder_card("t1", 2, fresh=False))
+        self.assertIn("integrate Team 2", loop.coder_card("t1", 2, fresh=False))
         self.assertTrue(loop._global_deferral_blocked())
         self.lead["phase"] = "review"
         loop.phase_review("t1")
@@ -1055,7 +1085,7 @@ class SwarmAuthTests(unittest.TestCase):
             self.assertFalse(loop.team("t1").get("pending_swarm"))
             loop.grant_swarm_auth("direct_planner", "run a 3-explorer swarm on Solve M2")
             done = loop.apply_actions([act, act])
-            self.assertEqual(sum("queued a 3-explorer swarm" in d for d in done), 1)
+            self.assertEqual(sum("queued a 3-explorer swarm on Team 1" in d for d in done), 1)
             self.assertEqual(loop.swarm_auth_remaining(), 0)
             self.assertIsNotNone(loop.team("t1").get("pending_swarm"))
             # Planner's retired `note` action must not modify NOTES.md

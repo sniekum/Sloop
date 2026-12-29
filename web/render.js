@@ -208,6 +208,15 @@ async function drawDiagrams() {
 // ── the renderer ──
 function md(text, opts = {}) { return finish(MD.parse(String(text ?? ""), opts.soft ? {breaks: false} : undefined), opts); }   // soft: a hand-wrapped file
 function mdInline(text, opts = {}) { return finish(MD.parseInline(String(text ?? "")), opts); }   // no paragraph around it
+// Only change readable text, never HTML attributes, link targets, code, or math.
+function displayTeamNames(root) {
+  if (!/\bteam[ \t\u00a0]+t\d/i.test(root.textContent)) return;
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const label = teamText(n.data);
+    if (label !== n.data && !n.parentElement?.closest("code,pre,kbd,samp,svg,.math,a.file")) n.data = label;
+  }
+}
 function finish(html, opts) {
   const repo = opts.repo || (typeof SEL !== "undefined" ? SEL : null), base = opts.base || "";
   // A <template>'s contents are inert: nothing in them loads (an <img> in an ordinary element would fetch at once).
@@ -215,6 +224,7 @@ function finish(html, opts) {
   tpl.innerHTML = DOMPurify.sanitize(html, PURIFY);
   const root = tpl.content, doc = root.ownerDocument;
   fixLinks(root, repo, base);
+  if (!opts.verbatim) displayTeamNames(root);
   callouts(root);
   for (const el of root.querySelectorAll(".math")) {
     const display = el.classList.contains("display");

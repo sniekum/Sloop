@@ -702,13 +702,13 @@ function renderNotebookPanel(data) {
 
   $("#mem-nb-meta").textContent = data.notebook_mtime ? `Updated ${ago(data.notebook_mtime)}` : "";
   $("#mem-nb-panel").hidden = !data.notebook.trim();
-  $("#mem-notebook").innerHTML = md(data.notebook);
+  $("#mem-notebook").innerHTML = md(data.notebook, {verbatim: true});
   markTerms($("#mem-notebook"));
   const legBox = $("#mem-legacy-box"), legEl = $("#mem-legacy-notes");
   const leg = (data.legacy_notes || "").trim();
   legBox.hidden = !leg;
   if (leg) {
-    legEl.innerHTML = md(leg);
+    legEl.innerHTML = md(leg, {verbatim: true});
     markTerms(legEl);
   } else {
     legEl.innerHTML = "";
@@ -845,6 +845,9 @@ $("#v-memory").onclick = async event => {
   if (btn.dataset.steerLesson) return fillPlannerComposer(`Please review or revise lesson ${btn.dataset.steerLesson} at the next checkpoint: `);
 };
 
+function searchProse(hit, value) {
+  return ["step", "checkpoint", "swarm"].includes(hit.kind) ? teamText(value) : value;
+}
 function openSearch() {
   if (!SEL || SNAP) return;
   const dlg = $("#search-dlg"), inp = $("#search-q"), res = $("#search-res");
@@ -867,7 +870,7 @@ async function runSearch(q) {
   res.innerHTML = notice + (currentSearch.length ? "" : `<div class="hint">No matches for “${esc(q)}”.</div>`) +
     currentSearch.map((h, i) => `<button type="button" class="s-hit" data-index="${i}" data-stab="${esc(h.tab)}" data-starget="${esc(h.target)}">
     <span class="s-kind">${esc(h.kind === "viz" ? "Visualization" : h.kind)}</span>
-    <span class="s-main"><strong>${esc(h.title)}</strong>${h.time ? " · " + esc(fdWhen(h.time)) : ""}${h.status ? ` <span class="hint">(${esc(h.status)})</span>` : ""}<span class="s-snip">${esc(h.snippet || "")}</span></span>
+    <span class="s-main"><strong>${esc(h.title)}</strong>${h.time ? " · " + esc(fdWhen(h.time)) : ""}${h.status ? ` <span class="hint">(${esc(h.status)})</span>` : ""}<span class="s-snip">${esc(searchProse(h, h.snippet || ""))}</span></span>
   </button>`).join("");
 }
 $("#search-btn")?.addEventListener("click", openSearch);
@@ -902,7 +905,7 @@ $("#search-res")?.addEventListener("click", async (e) => {
   const hit = currentSearch[+b.dataset.index];
   const excerpt = () => tell(hit.title, '<p class="hint">' +
     esc([hit.run, fdWhen(hit.time), hit.status].filter(Boolean).join(" · ")) +
-    '</p><div style="white-space:pre-wrap;overflow-wrap:anywhere">' + esc(hit.detail || hit.snippet) +
+    '</p><div style="white-space:pre-wrap;overflow-wrap:anywhere">' + esc(searchProse(hit, hit.detail || hit.snippet)) +
     '</div><p class="hint">' + esc((hit.sources || []).join(" · ")) + '</p>', true);
   if (hit?.kind === "decision" || hit?.kind === "steering") return excerpt();
   if (tab === "memory") {

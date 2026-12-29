@@ -23,6 +23,7 @@ from .util import (
     section,
     strip_markers,
     team_of,
+    team_name,
 )
 
 _feed_cache: dict = {}
@@ -142,7 +143,7 @@ def _checkpoint_headline(digest: str, teams: list, record: list, plan: str) -> s
         n = len(record)
         return f"{n} project record update{'s' if n != 1 else ''}"
     if teams:
-        names = [t.get("plain") or t.get("workstream") or t.get("id") for t in teams[:3]]
+        names = [t.get("plain") or t.get("workstream") or team_name(t.get("id")) for t in teams[:3]]
         names = [x for x in names if x]
         if names:
             return clip_words("Assigned: " + ", ".join(names), 130)

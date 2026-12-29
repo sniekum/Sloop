@@ -31,7 +31,7 @@ from .storage import (
     storage_scan,
 )
 from .swarm import parse_swarm_spec, queue_authorized_swarm
-from .util import Agent, jsonl_dicts, load_json, first_line_of, mtime, new_health, parse_plan, read_marker, read_text, rel, save_json, section, strip_markers
+from .util import Agent, jsonl_dicts, load_json, first_line_of, mtime, new_health, parse_plan, read_marker, read_text, rel, save_json, section, strip_markers, team_name
 
 
 def _reviewer_reset_due(ast: dict, boundary: bool) -> bool:
@@ -219,21 +219,21 @@ class CheckpointsMixin:
                         notes.append(n)
                     continue
                 if dirty(self.repo, untracked=False):
-                    notes.append(f"team {tid}'s work ({ws}) wasn't merged: the main checkout has uncommitted changes")
+                    notes.append(f"{team_name(tid)}'s work ({ws}) wasn't merged: the main checkout has uncommitted changes")
                     continue
                 git(self.repo, "merge", "--no-ff", "--no-edit", "-m",
-                    f"loop: merge team {tid} (workstream {ws})", t["branch"])
-                notes.append(f"team {tid}'s work ({ws}) was merged into the main branch")
+                    f"loop: merge {team_name(tid)} (workstream {ws})", t["branch"])
+                notes.append(f"{team_name(tid)}'s work ({ws}) was merged into the main branch")
                 n = self.sync_clone(tid)
                 if n:
                     notes.append(n)
             except RuntimeError as e:
                 if "untracked working tree files would be overwritten" in str(e):
-                    notes.append(f"team {tid}'s work ({ws}) wasn't merged: it adds files that are already in the main "
+                    notes.append(f"{team_name(tid)}'s work ({ws}) wasn't merged: it adds files that are already in the main "
                                  "checkout, untracked; move them aside and it merges at the next checkpoint")
                     continue
                 subprocess.run(["git", "merge", "--abort"], cwd=self.repo, capture_output=True)
-                notes.append(f"team {tid}'s work ({ws}) conflicts with the main branch; team t1 will integrate it "
+                notes.append(f"{team_name(tid)}'s work ({ws}) conflicts with the main branch; Team 1 will integrate it "
                              "in its next step")
                 with self.lock:
                     lead = self.team(cfg.LEAD)
@@ -580,9 +580,9 @@ class CheckpointsMixin:
                     self.ev(note)
             if body is not None:
                 mode, dkind, body = directive_fields(body)
-                others = [f"- `{s}` (team {o}): {obj or 'see PLAN.md'}" for o, (s, obj) in sorted(summary.items())
+                others = [f"- `{s}` ({team_name(o)}): {obj or 'see PLAN.md'}" for o, (s, obj) in sorted(summary.items())
                           if o != tid]
-                text = (f"# Directive {label} · workstream `{slug}` (team {tid})\n"
+                text = (f"# Directive {label} · workstream `{slug}` ({team_name(tid)})\n"
                         f"_From the planner's plan P{k + 1:03d} at checkpoint c{k:02d}. The full plan is in "
                         f"`{cfg.LOOP}/PLAN.md`._\n\n{body}\n")
                 if others:
@@ -642,7 +642,7 @@ class CheckpointsMixin:
             for tid, t in self.st["teams"].items():
                 if tid not in assigned and t.get("active"):
                     t["active"] = False
-                    self.ev(f"team {tid} (workstream {t.get('workstream')}) finished")
+                    self.ev(f"{team_name(tid)} (workstream {t.get('workstream')}) finished")
             cp_entry = {"id": k, "reason": cp["reason"], "plan": v, "tag": tag, "at": time.time(),
                         "teams": {tid: w[0] for tid, w in assigned.items()}}
             if commit:
@@ -740,7 +740,7 @@ class CheckpointsMixin:
             try:
                 self.ensure_team_agents(tid)
             except (HerdrError, RuntimeError) as e:
-                self.alert(f"couldn't start team {tid}: {e}")
+                self.alert(f"couldn't start {team_name(tid)}: {e}")
         teams_txt = ", ".join(f"{tid}: {w[0]}" for tid, w in sorted(assigned.items())) or "no teams"
         self.ev(f"c{k:02d} done: planner -> {v}; {teams_txt}" + (f"; tagged {tag}" if tag else ""))
         self.archive_old()

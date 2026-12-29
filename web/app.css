@@ -470,8 +470,13 @@ button.link:hover{text-decoration:underline}
 .tabs .chat-toggle{position:relative;margin:0;border:1px solid var(--rule);border-radius:7px;padding:4px 12px;margin-top:5px;margin-bottom:5px;color:var(--ink)}
 .tabs .chat-toggle:hover:not(:disabled){border-color:var(--soft)}
 .tabs .chat-toggle[aria-pressed=true]{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
-.chat{width:min(400px,100%);border-right:none;flex:none;display:flex;flex-direction:column;gap:8px;min-height:0;border-left:1px solid var(--rule);background:var(--sheet);padding:12px 14px}
+.chat{position:relative;width:min(var(--drawer-width,400px),100%);border-right:none;flex:none;display:flex;flex-direction:column;gap:8px;min-height:0;border-left:1px solid var(--rule);background:var(--sheet);padding:12px 14px}
 .chat[hidden]{display:none}
+.drawer-grip{position:absolute;inset:0 auto 0 -3px;width:15px;cursor:col-resize;touch-action:none;user-select:none;z-index:1}
+.drawer-grip::after{content:"";position:absolute;left:4px;top:50%;transform:translateY(-50%);width:4px;height:40px;border-radius:4px;background:var(--rule)}
+.drawer-grip:is(:hover,:focus-visible,:active)::after{background:var(--work)}
+.drawer-grip:is(:hover,:focus-visible,:active)::before{content:"";position:absolute;inset:0 auto 0 2px;width:2px;background:color-mix(in srgb,var(--work) 45%,transparent)}
+.drawer-grip:focus-visible{outline-offset:-2px}
 .chat-head{display:flex;align-items:center;gap:6px}.chat-head strong{flex:1}
 #chat-thread{width:100%;font-size:13px}
 .chat-model-row{display:flex;align-items:center;gap:8px}
@@ -489,8 +494,10 @@ button.link:hover{text-decoration:underline}
 #chat-form textarea{width:100%;box-sizing:border-box;resize:vertical}
 #chat-form .row{margin-top:6px}#chat-form .busy{flex:1}
 @media (max-width:1300px){.tabs{padding:0 10px}.tab-list button{margin:0;padding-inline:6px;font-size:14px}.tabs .chat-toggle{padding-inline:8px}}
-@container views (max-width:1000px){.chat{width:350px}.cols{grid-template-columns:1fr}}
-@container views (max-width:830px){.chat{position:absolute;inset:0 0 0 auto;z-index:6;width:min(400px,100%);box-shadow:-8px 0 16px rgba(27,42,72,.09)}}
+@container views (max-width:1000px){.cols{grid-template-columns:1fr}}
+#dash{container:dashboard / inline-size}
+@container dashboard (max-width:710px){.cols{grid-template-columns:1fr}}
+@container views (max-width:830px){.chat{position:absolute;inset:0 0 0 auto;z-index:6;box-shadow:-8px 0 16px rgba(27,42,72,.09)}}
 
 /* slides */
 #slides{height:100%}

@@ -92,14 +92,14 @@ function recordLineText(line) {
 function assignmentHtml(a) {
   if (!a) return "";
   return det("assignment-" + a.sha256 + a.step, a.kind === "expected" ? "Expected before this step" : "Assignment context",
-    `<p>${esc(a.excerpt)}</p><button class="quiet" data-assignment="${esc(a.file)}" data-sha="${esc(a.sha256)}">Original assignment · step ${esc(a.step)}</button>`);
+    `<p>${esc(teamText(a.excerpt))}</p><button class="quiet" data-assignment="${esc(a.file)}" data-sha="${esc(a.sha256)}">Original assignment · step ${esc(a.step)}</button>`);
 }
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-assignment]");
   if (!b) return;
   const repo = SEL;
   const source = await get("/api/assignment?" + new URLSearchParams({repo, file: b.dataset.assignment, sha256: b.dataset.sha})).catch(() => null);
-  if (SEL === repo) tell("Original assignment", source?.text ? md(source.text) : "<p>The saved directive changed or is missing. Only the original excerpt remains available.</p>");
+  if (SEL === repo) tell("Original assignment", source?.text ? md(source.text, {verbatim: true}) : "<p>The saved directive changed or is missing. Only the original excerpt remains available.</p>");
 });
 
 function poeMiniHtml(poe) {
@@ -137,7 +137,7 @@ function entryHtml(e) {
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
       return `<article class="fe step${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-step-key="${esc(e.team)}:${esc(e.step)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Step ${esc(e.step)}</strong>
-          <span class="ws" title="${esc(e.workstream || "")}">${esc(e.plain || e.workstream || "")}</span>${e.mode ? `<span class="hint">${esc(e.mode)}${progress ? " · " + esc(progress) : ""}</span>` : ""}${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${single ? `<span class="spill bad">Single-reviewed</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
+          <span class="ws" title="${esc(e.workstream || "")}">${esc(teamText(e.plain || e.workstream || ""))}</span>${e.mode ? `<span class="hint">${esc(e.mode)}${progress ? " · " + esc(progress) : ""}</span>` : ""}${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${single ? `<span class="spill bad">Single-reviewed</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
         ${longProse(key, e.summary)}
         ${Object.entries(e.objections || {}).filter(([, items]) => items.length).map(([role, items]) =>
             det(key + role, (nice[role] || role) + " review", '<ul class="flist">' + items.map(s => '<li>' + esc(s) + '</li>').join("") + '</ul>')).join("")}
@@ -153,10 +153,10 @@ function entryHtml(e) {
     case "checkpoint": {
       const teams = Object.entries(e.teams || {});
       return `<article class="fe cp${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-cp-key="${esc(e.id)}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
-          <span class="hint">${esc(e.reason || "")}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}${time}${askBtn("checkpoint", e.id)}</div>
+          <span class="hint">${esc(teamText(e.reason || ""))}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}${time}${askBtn("checkpoint", e.id)}</div>
         ${longProse(key, e.digest)}
-        ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(teamName(t))}</span> <span title="${esc(w.workstream || "")}">${esc(w.plain || w.workstream || "")}</span> ${msChip(w.milestone)}</li>`).join("")}</ul>` : ""}
-        ${(e.merge_notes || []).length ? `<ul class="flist hint">${e.merge_notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+        ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(teamName(t))}</span> <span title="${esc(w.workstream || "")}">${esc(teamText(w.plain || w.workstream || ""))}</span> ${msChip(w.milestone)}</li>`).join("")}</ul>` : ""}
+        ${(e.merge_notes || []).length ? `<ul class="flist hint">${e.merge_notes.map(n => `<li>${esc(teamText(n))}</li>`).join("")}</ul>` : ""}
         ${skippedEdits(e)}${(e.record || []).length ? det(key + "r", `The project record · ${plural(e.record.length, "change")}${e.outcomes ? " applied" : " reported"}`, `<ul class="flist">${e.record.map(l => `<li>${esc(recordLineText(l))}</li>`).join("")}</ul>`) : ""}
       </article>`;
     }
@@ -165,14 +165,14 @@ function entryHtml(e) {
       const th = e.thread || [];
       return `<article class="fe ask${isNew}"><div class="fhead"><mark>${esc(whoIs(e.agent))} asked you</mark><span class="qid">${esc(e.id)}</span>${msChip(e.milestone)}${time}</div>
         ${longProse(key, e.question)}
-        ${th.length ? det(key + "t", plural(th.filter(m => m.who === "you").length, "follow-up"), th.map(m => `<div class="m ${m.who === "you" ? "me" : ""}"><div class="who"><strong>${m.who === "you" ? "You" : esc(whoIs(m.who))}</strong></div><div class="prose">${md(m.text)}</div></div>`).join("")) : ""}
-        ${e.answer !== undefined ? `<div class="fanswer"><strong>You answered</strong> <span class="hint">${esc(fdWhen(e.answered_t))}</span><div class="prose">${md(e.answer)}</div></div>`
+        ${th.length ? det(key + "t", plural(th.filter(m => m.who === "you").length, "follow-up"), th.map(m => `<div class="m ${m.who === "you" ? "me" : ""}"><div class="who"><strong>${m.who === "you" ? "You" : esc(whoIs(m.who))}</strong></div><div class="prose">${md(m.text, {verbatim: m.who === "you"})}</div></div>`).join("")) : ""}
+        ${e.answer !== undefined ? `<div class="fanswer"><strong>You answered</strong> <span class="hint">${esc(fdWhen(e.answered_t))}</span><div class="prose">${md(e.answer, {verbatim: true})}</div></div>`
           : e.returned_to_agent ? `<div class="hint">No-ask returned this decision to the agent.</div>`
           : open ? `<div class="hint">Waiting for your answer, under Requests above.</div>` : `<div class="hint">Settled in its terminal, or the run stopped first.</div>`}
       </article>`;
     }
     case "answer":
-      return `<article class="fe ask${isNew}"><div class="fhead"><strong>You answered ${esc(e.id)}</strong> <span class="hint">to ${esc(whoIs(e.agent))}</span>${time}</div><div class="prose">${md(e.answer)}</div></article>`;
+      return `<article class="fe ask${isNew}"><div class="fhead"><strong>You answered ${esc(e.id)}</strong> <span class="hint">to ${esc(whoIs(e.agent))}</span>${time}</div><div class="prose">${md(e.answer, {verbatim: true})}</div></article>`;
     case "proposal":
       return `<article class="fe dec${isNew}"><div class="fhead"><strong>The planner proposed changing the milestones</strong><span class="qid">${esc(e.id)}</span>${time}</div>${longProse(key, e.why)}</article>`;
     case "proposal_decided":

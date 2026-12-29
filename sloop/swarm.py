@@ -40,6 +40,7 @@ from .util import (
     rel,
     section,
     strip_markers,
+    team_name,
 )
 
 
@@ -297,7 +298,7 @@ def render_swarm_contract(
     workstream: str = "",
 ) -> str:
     """Render a canonical `SWARM.md` frozen evaluation contract."""
-    meta = [f"Team `{team_id}`"]
+    meta = [f"{team_name(team_id)} (ID `{team_id}`)"]
     if workstream:
         meta.append(f"workstream `{workstream}`")
     if milestone:
@@ -602,12 +603,12 @@ class SwarmMixin:
         if not self.can_parallel():
             raise ValueError("swarm exploration requires a git repository with at least one commit on a branch")
         if tid not in self.st["teams"] or not self.team(tid).get("active"):
-            raise ValueError(f"team {tid} is not active")
+            raise ValueError(f"{team_name(tid)} is not active")
         t = self.team(tid)
         if t.get("mode") == "confirmation":
-            raise ValueError(f"team {tid} has a frozen candidate. Assign exploration before launching a swarm.")
+            raise ValueError(f"{team_name(tid)} has a frozen candidate. Assign exploration before launching a swarm.")
         if t.get("swarm"):
-            raise ValueError(f"team {tid} is already running swarm {t['swarm']['id']}")
+            raise ValueError(f"{team_name(tid)} is already running swarm {t['swarm']['id']}")
         k = max(2, min(cfg.SWARM_MAX_EXPLORERS, int(explorers or cfg.SWARM_MAX_EXPLORERS)))
         mr = max(1, min(cfg.SWARM_MAX_ROUNDS, int(max_rounds or cfg.SWARM_MAX_ROUNDS)))
         strat = str(model_strategy or cfg.SWARM_EXPLORER_MODELS or "diverse_frontier").strip().lower()
@@ -618,7 +619,7 @@ class SwarmMixin:
             self.ensure_clone(tid)
         base_head = git_head(wd)
         if not base_head:
-            raise ValueError(f"team {tid}'s working directory has no git HEAD commit")
+            raise ValueError(f"{team_name(tid)}'s working directory has no git HEAD commit")
         base_branch = t.get("branch") or self.st.get("branch")
 
         # Normalize supplied approaches (list of strings or dicts)
@@ -1254,7 +1255,7 @@ class SwarmMixin:
         rnd = sw["round"]
         lines = [
             f"# Swarm `{sw['id']}` — Round {rnd}/{sw['max_rounds']} Comparative Candidate Packet",
-            f"_Team `{tid}` · Goal: {sw.get('goal') or ''}_",
+            f"_{team_name(tid)} · Goal: {sw.get('goal') or ''}_",
             "",
             "## Summary table",
             "| Slot | Approach | Model | Status | Commits | Worktree (read-only) | Key dev metrics |",
@@ -1511,7 +1512,7 @@ class SwarmMixin:
         )
         self._finish_swarm(tid, sw, outcome={
             "decision": "NO_WINNER", "reason": dec.get("reason") or "", "rounds": rnd,
-        }, handoff=handoff, request_cp=f"team {tid}: swarm {sw['id']} found no winner; re-plan needed")
+        }, handoff=handoff, request_cp=f"{team_name(tid)}: swarm {sw['id']} found no winner; re-plan needed")
 
     def _swarm_stage_synthesize(self, tid: str, sw: dict) -> None:
         """Run the single convergence coder combining the top 2 complementary candidates."""
@@ -1657,7 +1658,7 @@ class SwarmMixin:
             self._cleanup_round_worktrees(sw)
             self._finish_swarm(
                 tid, sw, outcome={"decision": "NO_WINNER", "reason": "synthesis failed", "rounds": sw["round"]},
-                request_cp=f"team {tid}: swarm {sw['id']} synthesis failed; re-plan needed",
+                request_cp=f"{team_name(tid)}: swarm {sw['id']} synthesis failed; re-plan needed",
             )
 
     def _promote_branch(self, tid: str, sw: dict, branch: str, slot: str, approach: str) -> str:
@@ -1673,7 +1674,7 @@ class SwarmMixin:
             return git_head(wd) or ""
         if dirty(wd, untracked=False):
             # Commit or fail safely? Stash would hide edits; leave clear alert and fail instead of faking promotion
-            msg = f"team {tid}: cannot promote swarm branch {branch} because {rel(wd, self.repo)} has uncommitted edits"
+            msg = f"{team_name(tid)}: cannot promote swarm branch {branch} because {rel(wd, self.repo)} has uncommitted edits"
             self.alert(msg)
             raise RuntimeError(msg)
         try:

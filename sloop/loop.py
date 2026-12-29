@@ -122,6 +122,7 @@ from .util import (
     state_dir,
     strip_markers,
     tail_file,
+    team_name,
 )
 
 
@@ -426,8 +427,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         if not err:
             return None
         if err == "uncommitted changes":
-            return f"team {tid}'s checkout has uncommitted changes, so it wasn't updated"
-        return f"team {tid}'s checkout couldn't be updated to the main branch ({err})"
+            return f"{team_name(tid)}'s checkout has uncommitted changes, so it wasn't updated"
+        return f"{team_name(tid)}'s checkout couldn't be updated to the main branch ({err})"
 
     def agent_alive(self, a: Agent) -> bool:
         try:
@@ -1907,10 +1908,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         try:
             mode, dkind, body = directive_fields(body)
         except ValueError as exc:
-            self.ev(f"team {tid}: invalid local replan ({exc}), requesting a full checkpoint")
+            self.ev(f"{team_name(tid)}: invalid local replan ({exc}), requesting a full checkpoint")
             return False
         label = f"D{self.st.get('plan_no', 1):03d}L{seq}"
-        text = (f"# Directive {label} · workstream `{slug}` (team {tid})\n"
+        text = (f"# Directive {label} · workstream `{slug}` ({team_name(tid)})\n"
                 f"_Local replan while other teams continue running._\n\n{body}\n")
         t = self.team(tid)
         old_ws, old_ms = t.get("workstream"), t.get("milestone")
@@ -1969,7 +1970,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 elif slug_changed or (cfg.CODER_COMPACT_TURNS and c_tsc >= cfg.CODER_COMPACT_TURNS):
                     coder_ast["compact"] = True
             self.save()
-        self.ev(f"team {tid}: local replan assigned {label} (`{slug}`) without stalling on busy peer teams")
+        self.ev(f"{team_name(tid)}: local replan assigned {label} (`{slug}`) without stalling on busy peer teams")
         return True
 
     def _new_wait_objections(self, tid: str, wait: dict, current: dict) -> tuple:
@@ -2086,7 +2087,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 reasons.append(f"the code cleanup used its {cl.get('steps', 2)} steps")
             if t.get("replan_after_wait") and not t.get("wait"):
                 t.pop("replan_after_wait")
-                reasons.append(f"team {tid} has reviewed the deferred job result")
+                reasons.append(f"{team_name(tid)} has reviewed the deferred job result")
             build_due = ""
             if not cleaning and not is_cleanup(t.get("workstream")):
                 confirmed = (t.get("step_mode") == "confirmation" and not wait_obj and
@@ -2137,7 +2138,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             self.fire_event("directive_done")
         self.fire_event("step_done")
         if reasons:
-            reason = f"team {tid}: " + "; ".join(reasons)
+            reason = f"{team_name(tid)}: " + "; ".join(reasons)
             if (local_check and cfg.TEAM_LOCAL_REPLAN and _under_replan_cap(t)
                     and not self._global_deferral_blocked() and self._other_team_long_busy(tid)
                     and not self.st.get("paused") and not self.stop_req.is_set()
@@ -2389,7 +2390,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 if ph == "coder" and not t.get("step") and t.get("directive_completed"):
                     # A peer may have stalled after this team finished its directive.
                     if not self.st.get("deferred_checkpoint") or not self.local_replan_team(tid):
-                        self.request_checkpoint(f"team {tid}: completed directive requires a checkpoint")
+                        self.request_checkpoint(f"{team_name(tid)}: completed directive requires a checkpoint")
                     continue
                 if (ph == "coder" and t.get("pending_swarm") and not t.get("step") and not t.get("swarm")
                         and t.get("mode") != "confirmation" and not t.get("wait_result") and not t.get("wait_review_wake")):
@@ -2406,14 +2407,14 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             except StopLoop:
                 continue
             except AgentGone as e:
-                self.alert(f"team {tid} lost contact with an agent: {e}. Check its terminal, then resume.")
+                self.alert(f"{team_name(tid)} lost contact with an agent: {e}. Check its terminal, then resume.")
                 with self.lock:
                     t["error"] = str(e)
                     t["local_error"] = True
                     self.save()
             except Exception as e:
                 cfg.log.error("team %s crashed:\n%s", tid, traceback.format_exc())
-                self.alert(f"team {tid} hit an error ({e}); it's paused. Check the log, then /resume.")
+                self.alert(f"{team_name(tid)} hit an error ({e}); it's paused. Check the log, then /resume.")
                 with self.lock:
                     t["error"] = str(e)
                     t["local_error"] = False

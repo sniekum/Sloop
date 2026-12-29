@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from .util import state_dir
+from .util import state_dir, team_name
 
 MARK = "Sent by Sloop's phone remote."
 DONE_KEEP_SEC = 3600            # a "Done: …" reminder stays this long, then the remote removes it
@@ -275,11 +275,6 @@ def agent_name(label: str) -> str:
         name = f"explorer {slot.group(1)}" if slot else "synthesizer" if role == "synth" else ROLE_NAMES.get(role, role)
         return f"Team {m.group(1)}'s {name}"
     return label or "an agent"
-
-
-def team_name(tid: str) -> str:
-    m = re.match(r"^t(\d+)$", str(tid or ""))
-    return f"Team {m.group(1)}" if m else str(tid or "A team")
 
 
 def one_line(text: str, n: int = 140) -> str:

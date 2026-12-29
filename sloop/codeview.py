@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .gitops import commit_diff, git, git_ok, is_git
 from .record import experiments_view, parse_milestones
-from .util import Paths, clip_words, jsonl_dicts, read_text, rel
+from .util import Paths, clip_words, jsonl_dicts, read_text, rel, team_name
 
 SKIP_DIRS = {
     ".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache",
@@ -432,7 +432,7 @@ def code_context(repo: Path, kind: str, cid: str) -> dict:
                 ingest_experiment(eid)
     elif kind == "step":
         team, _, step_s = cid.partition(":")
-        label = f"team {team} step {step_s}" if step_s else f"step {cid}"
+        label = f"{team_name(team)} step {step_s}" if step_s else f"step {cid}"
         for entry in reversed(jsonl_dicts(p.feed, 400)):
             if entry.get("kind") == "step" and str(entry.get("team")) == team and str(entry.get("step")) == step_s:
                 milestone = entry.get("milestone") or ""

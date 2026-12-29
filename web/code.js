@@ -342,9 +342,9 @@ function contextRailHtml() {
   }).join("");
   const empty = !fileBtns && !commitBtns ? `<p class="hint" style="margin:6px 0 0">No code files or commits are linked to this item yet.</p>` : "";
   return `<div class="cd-ctx">
-    <div class="cd-ctx-h"><strong>Code for ${esc(c.label)}</strong>
+    <div class="cd-ctx-h"><strong>Code for ${esc(teamText(c.label))}</strong>
       <button type="button" class="quiet" id="cd-ctx-clear" title="Clear highlight" aria-label="Clear highlight">×</button></div>
-    ${c.summary ? `<div class="cd-ctx-sum">${esc(c.summary)}</div>` : ""}
+    ${c.summary ? `<div class="cd-ctx-sum">${esc(teamText(c.summary))}</div>` : ""}
     ${backBtn ? `<div class="cd-ctx-back">${backBtn}</div>` : ""}
     ${fileBtns ? `<div class="cd-ctx-lbl">Files</div>${fileBtns}` : ""}
     ${commitBtns ? `<div class="cd-ctx-lbl">Commits</div>${commitBtns}` : ""}
@@ -388,7 +388,7 @@ function fileViewHtml(f) {
     body = `<div class="cd-empty"><p class="hint">Binary file (${esc(fmtSize(f.size))}) — not displayable as source text.${isData ? " Click <strong>Visualize</strong> above to inspect or plot it in Visualization." : ""}</p></div>`;
   } else if (f.markdown && !cdMdRaw) {
     const base = f.path.includes("/") ? f.path.replace(/[^/]*$/, "") : "";
-    body = `<div class="cd-md prose">${md(f.content, {repo: SEL, base})}</div>`;
+    body = `<div class="cd-md prose">${md(f.content, {repo: SEL, base, verbatim: true})}</div>`;
   } else {
     const lines = String(f.content || "").split("\n");
     const lang = f.lang || "text";

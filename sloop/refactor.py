@@ -18,7 +18,7 @@ from .cleanup import cited_files, code_size
 from .gitops import git, git_ok, link_shared
 from .herdr import HerdrError, StopLoop, herdr
 from .prompts import NO_ASK_GUIDANCE
-from .util import Paths, new_health, parse_wait_for, read_text, rel, strip_markers, tail_file
+from .util import Paths, new_health, parse_wait_for, read_text, rel, strip_markers, tail_file, team_name
 
 TITLES = {"planner": "Lead architect", "coder": "Refactoring engineer",
           "bugs": "Correctness reviewer", "science": "Architecture reviewer"}
@@ -65,7 +65,7 @@ def parse_waves(report, teams, limit, protected):
         owners = {}
         for tid, job in wave.items():
             _require(isinstance(job, dict) and isinstance(job.get("task"), str) and job["task"].strip()
-                     and isinstance(job.get("paths"), list) and job["paths"], f"{tid} needs a task and paths")
+                     and isinstance(job.get("paths"), list) and job["paths"], f"{team_name(tid)} needs a task and paths")
             for path in job["paths"]:
                 _require(isinstance(path, str) and path.strip() and path != "." and not path.startswith("/")
                          and str(PurePosixPath(path)) == path and ".." not in PurePosixPath(path).parts
@@ -244,13 +244,13 @@ class RefactorMixin:
         cl = self.st["code_cleanup"]
         for tid in self.active_teams():
             t = self.team(tid)
-            _require(not t.get("swarm"), f"team {tid} still has a swarm in progress")
+            _require(not t.get("swarm"), f"{team_name(tid)} still has a swarm in progress")
             w = t.get("wait") or t.get("wait_result")
             if w and w.get("result") != "finished":
                 _require(w["kind"] == "file" or cfg.ALLOW_WAIT_COMMANDS, "command waits are disabled")
                 if not self.wait_met(w, tid):
                     _require(time.time() < w["since"] + cfg.WAIT_MAX_HOURS * 3600,
-                             f"{tid}'s job hasn't signaled completion. Check {w['target']} before resuming")
+                             f"{team_name(tid)}'s job hasn't signaled completion. Check {w['target']} before resuming")
                     time.sleep(1)
                     return False
             if cl.get("upgrading") and tid == cfg.LEAD:
@@ -299,7 +299,7 @@ class RefactorMixin:
             if self.is_isolated(tid):
                 head = checked_head(self.team_dir(tid), t["branch"])
                 _require(git_ok(self.repo, "merge-base", "--is-ancestor", head, base),
-                         f"{tid} still has unmerged commits")
+                         f"{team_name(tid)} still has unmerged commits")
         _require(bool(self.rules.get("cleanup")), "restore rules/cleanup.md and resume")
         if cl.get("upgrading"):
             self.previous_cleanup(cl)
@@ -486,7 +486,7 @@ class RefactorMixin:
         reports = self.parallel(jobs)
         for tid, (v, _) in zip(cl["teams"], reports):
             _require(v == "STEP_DONE" and checked_head(self.team_dir(tid), self.team(tid)["branch"]) == cl["base"],
-                     f"check {tid}'s read-only inspection")
+                     f"check {team_name(tid)}'s read-only inspection")
         verdict = tests_verdict(reports[0][1], cl["base"])
         if verdict not in ("PASS", "BASELINE_WITH_FAILURES"):
             with self.lock:
@@ -528,7 +528,7 @@ class RefactorMixin:
                             break
                 if found is not None:
                     break
-            _require(found is not None, f"missing completed inspection report for {tid}")
+            _require(found is not None, f"missing completed inspection report for {team_name(tid)}")
             out.append(found)
         return out
 
@@ -539,7 +539,7 @@ class RefactorMixin:
                  "no unverified refactor baseline is waiting for approval")
         for tid in cl.get("teams") or []:
             _require(checked_head(self.team_dir(tid), self.team(tid)["branch"]) == cl["base"],
-                     f"check {tid}'s read-only worktree before accepting the baseline")
+                     f"check {team_name(tid)}'s read-only worktree before accepting the baseline")
         reports = self.load_inspect_reports(cl)
         with self.lock:
             cl.pop("error", None)

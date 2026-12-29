@@ -34,6 +34,7 @@ from .util import (
     split_note_input,
     state_dir,
     strip_markers,
+    team_name,
 )
 
 
@@ -307,14 +308,14 @@ class ControlMixin:
                 elif do == "swarm":
                     tid = str(act.get("team") or cfg.LEAD).strip().lower()
                     if tid not in self.st["teams"] or not self.team(tid).get("active"):
-                        raise ValueError(f"team '{tid}' is not active")
+                        raise ValueError(f"{team_name(tid)} is not active")
                     if not self.can_parallel():
                         raise ValueError("swarm exploration requires a git repository with at least one commit on a branch")
                     t = self.team(tid)
                     if t.get("mode") == "confirmation":
-                        raise ValueError(f"team {tid} is confirming a frozen candidate. Assign exploration first.")
+                        raise ValueError(f"{team_name(tid)} is confirming a frozen candidate. Assign exploration first.")
                     if t.get("swarm") or t.get("pending_swarm"):
-                        raise ValueError(f"team {tid} already has an active or queued swarm")
+                        raise ValueError(f"{team_name(tid)} already has an active or queued swarm")
                     goal = str(act.get("goal") or t.get("title") or t.get("workstream") or "Swarm exploration").strip()
                     spec = {
                         "goal": goal,
@@ -330,7 +331,7 @@ class ControlMixin:
                     if not queue_swarm(self, tid, spec):
                         raise ValueError("no matching approval for this team, directive, goal and limits")
                     k_eff = max(2, min(cfg.SWARM_MAX_EXPLORERS, int(spec["explorers"] or cfg.SWARM_MAX_EXPLORERS)))
-                    done.append(f"queued a {k_eff}-explorer swarm on {tid} ({goal[:80]})")
+                    done.append(f"queued a {k_eff}-explorer swarm on {team_name(tid)} ({goal[:80]})")
                 elif do:
                     done.append(f"skipped unknown action '{do}'")
             except (ValueError, TypeError) as e:
@@ -599,7 +600,7 @@ class ControlMixin:
             if n:
                 s = clean(section(read_text(self.step_dir(tid, n) / "coder.md"), "For the human"))
                 if s:
-                    out.append({"title": f"Team {tid} ({t.get('workstream')}), step {n}", "text": s})
+                    out.append({"title": f"{team_name(tid)} ({t.get('workstream')}), step {n}", "text": s})
         return out
 
     def brief(self) -> str:
@@ -910,7 +911,7 @@ class ControlMixin:
                 if not tid or not self.team(tid).get("wait"):
                     raise ValueError("no team has a background job running")
                 self.wakes.setdefault(tid, threading.Event()).set()
-                yield ok(f"Ending {tid}'s wait; its coder gets its next task.")
+                yield ok(f"Ending {team_name(tid)}'s wait; its coder gets its next task.")
             elif cmd in ("rollback", "rollback-preview"):
                 k = int(args[0].lower().lstrip("c"))
                 if not any(c["id"] == k and c.get("tag") for c in self.st["checkpoints"]):
@@ -922,7 +923,7 @@ class ControlMixin:
                 if cmd == "rollback-preview":
                     affected = [str(d.get("line") or d.get("answer") or d.get("why") or d.get("kind"))[:180]
                                 for d in decisions[:6]]
-                    tasks = [f"{job['team']} · {job['directive']} · {job['wait'].get('target')}" for job in jobs]
+                    tasks = [f"{team_name(job['team'])} · {job['directive']} · {job['wait'].get('target')}" for job in jobs]
                     yield ok("\n".join([f"Restore {sha[:10]}. {len(decisions)} later decisions or pending edits "
                                         "will be saved for manual recovery.", *affected,
                                         f"{len(jobs)} external jobs may keep running. Sloop will detach their watches.",
@@ -945,14 +946,14 @@ class ControlMixin:
                 else:
                     spec = {"goal": raw or "Swarm exploration"}
                 if tid not in self.st["teams"] or not self.team(tid).get("active"):
-                    raise ValueError(f"team '{tid}' is not active")
+                    raise ValueError(f"{team_name(tid)} is not active")
                 if not self.can_parallel():
                     raise ValueError("swarm exploration requires a git repository with at least one commit on a branch")
                 t = self.team(tid)
                 if t.get("mode") == "confirmation":
-                    raise ValueError(f"team {tid} is confirming a frozen candidate. Assign exploration first.")
+                    raise ValueError(f"{team_name(tid)} is confirming a frozen candidate. Assign exploration first.")
                 if t.get("swarm") or t.get("pending_swarm"):
-                    raise ValueError(f"team {tid} already has an active or queued swarm")
+                    raise ValueError(f"{team_name(tid)} already has an active or queued swarm")
                 with self.lock:
                     spec = {
                         "goal": str(spec.get("goal") or t.get("title") or t.get("workstream") or "Swarm exploration"),
@@ -967,7 +968,7 @@ class ControlMixin:
                     }
                     if not queue_swarm(self, tid, spec, direct=True):
                         raise ValueError("team no longer eligible")
-                yield ok(f"Queued swarm exploration on {tid}.")
+                yield ok(f"Queued swarm exploration on {team_name(tid)}.")
             elif cmd == "log":
                 n = int(args[0]) if args else 40
                 with self.lock:

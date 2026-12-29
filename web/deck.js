@@ -66,6 +66,7 @@ function deckSlides(html, simple = false) {   // [{title, sec, section, divider}
   DECK_SANITIZING = true;
   let frag;
   try { frag = DOMPurify.sanitize(String(html || ""), DECK_PURIFY); } finally { DECK_SANITIZING = false; }
+  displayTeamNames(frag);
   const slides = [...frag.querySelectorAll("section")].filter(s => !s.parentElement || !s.parentElement.closest("section"))
     .map((sec, i) => {
       const h = sec.querySelector("h1, h2");
