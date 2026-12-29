@@ -166,52 +166,6 @@ function aboutItem(kind, id) {
   return null;
 }
 
-// Context-aware pedagogical quick-action chips
-const QUICK_CHIPS = {
-  request: [
-    ["Walk me through this", "Walk me through this decision clearly: what is the true crux, which option has the highest upside, and under what conditions should I override the team's recommendation?"],
-    ["Pre-mortem", "Run a pre-mortem on the team's recommended option: assume we pick it and two checkpoints later we regret it. What went wrong?"],
-    ["Hidden assumptions", "What hidden assumptions or reviewer disagreements sit behind this question? Check the recent step and checkpoint reviews."],
-  ],
-  claim: [
-    ["Explain w/ example", "Explain this claim intuitively using the project's concrete running example from OBJECTIVE.md."],
-    ["Red-team it", "Red-team this claim: what confounds, missing controls, leakage risks, or alternative explanations could weaken it?"],
-    ["What settles it?", "What is the single smallest, decisive experiment that would settle any remaining doubt about this claim?"],
-  ],
-  finding: [
-    ["Explain w/ example", "Explain this finding in plain words using the project's concrete running example."],
-    ["Red-team it", "Red-team this finding: does it outrun its underlying claims, or are any weak links hidden?"],
-    ["What's next?", "If this finding holds, what does it unlock next — and if it breaks, what breaks with it?"],
-  ],
-  term: [
-    ["Concrete example", "Explain this term using a concrete running example from this project, and show why it matters for the milestones."],
-    ["Where is it used?", "Where does this concept appear in our current findings, experiments, or open debates?"],
-  ],
-  checkpoint: [
-    ["What changed here?", "Summarize what actually happened at this checkpoint in plain words: what progressed, what beliefs shifted, and what direction was set next."],
-    ["Good rollback point?", "If I roll back to this checkpoint, what later progress and changes would I undo, and was this a clean state?"],
-    ["Reviewer concerns?", "Did the bug or science reviewers raise any concerns or disagreements going into this checkpoint? Check `.herdr-loop/checkpoints/` and recent step reviews."],
-  ],
-  default: [
-    ["Catch me up", "Catch me up in 3–5 concise bullets: what changed recently, what beliefs shifted, and what's the main bottleneck right now?"],
-    ["Team activity", "What is each active team working on? Check the latest task cards, handoffs and job markers. Separate plans and blockers from reviewed results. Cite the relevant files and mention lessons where they matter."],
-    ["Red-team project", "Where might the team currently be fooling itself? Check recent reviews and overruled concerns for weak assumptions or rabbit holes."],
-    ["Looming decisions", "What strategic forks or human judgment calls are likely to come up in the next 1–2 checkpoints?"],
-  ],
-  other: [
-    ["Explain simply", "Explain this in plain words using a concrete example from the project."],
-    ["Connect to big picture", "How does this connect to the project's main scientific objective and active milestone criteria?"],
-    ["What could go wrong?", "What is the biggest scientific or engineering risk here?"],
-  ],
-};
-
-function renderChips() {
-  const box = $("#chat-chips"); if (!box) return;
-  const kind = chAbout ? (QUICK_CHIPS[chAbout.kind] ? chAbout.kind : "other") : "default";
-  const chips = QUICK_CHIPS[kind];
-  box.innerHTML = chips.map(([lbl, prompt]) => `<button type="button" class="qchip" data-qchip="${esc(prompt)}">${esc(lbl)}</button>`).join("");
-}
-
 function renderDepth() {
   $("#depth-plain")?.setAttribute("aria-pressed", chDepth === "plain");
   $("#depth-tech")?.setAttribute("aria-pressed", chDepth === "technical");
@@ -226,9 +180,8 @@ function renderAbout() {
   const box = $("#chat-about"), ta = $("#chat-text");
   box.hidden = !chAbout;
   box.innerHTML = chAbout ? `<span class="grow">About ${esc(chAbout.label)}</span><button type="button" class="quiet" id="chat-about-x" aria-label="Don't attach it" title="Don't attach it">✕</button>` : "";
-  ta.placeholder = chAbout ? "Your question about it (or click a prompt chip above)" : "Ask anything about the project, red-team a claim, or draft a change";
+  ta.placeholder = chAbout ? "Your question about it" : "Ask anything about the project, red-team a claim, or draft a change";
   if (chAbout) $("#chat-about-x").onclick = () => { chAbout = null; renderAbout(); ta.focus(); };
-  renderChips();
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-ask]"); if (!b) return;
@@ -360,7 +313,7 @@ function setDrawer(name, {save = true, focus = true} = {}) {
   $("#chat-toggle").setAttribute("aria-pressed", chOpen);
   syncPlannerDrawer();
   if (chOpen) {
-    renderDepth(); renderChips(); loadChat();
+    renderDepth(); loadChat();
     if (focus) $("#chat-text").focus();
   } else {
     clearTimeout(chPoll);
@@ -470,7 +423,7 @@ function draftHtml(d, i, j) {
 
 function renderChat() {
   if (!CH) return;
-  renderDepth(); renderChips();
+  renderDepth();
   const mSlot = $("#chat-model-slot");
   if (mSlot) {
     const mHtml = modelSelectHtml("ADVISOR_MODEL", CH.model_configured, {ariaLabel: "Research Advisor model"});
@@ -528,11 +481,6 @@ $("#chat-thread").onchange = async () => { await post("/api/chat", {repo: SEL, o
 $("#chat-new").onclick = async () => { await post("/api/chat", {repo: SEL, op: "open", thread: ""}); chSig = ""; loadChat(); $("#chat-text").focus(); };
 $("#depth-plain")?.addEventListener("click", () => { chDepth = "plain"; if (SEL) store.set("chatDepth:" + SEL, chDepth); renderDepth(); });
 $("#depth-tech")?.addEventListener("click", () => { chDepth = "technical"; if (SEL) store.set("chatDepth:" + SEL, chDepth); renderDepth(); });
-$("#chat-chips")?.addEventListener("click", (e) => {
-  const b = e.target.closest("[data-qchip]"); if (!b || $("#chat-send").disabled) return;
-  $("#chat-text").value = b.dataset.qchip;
-  $("#chat-form").requestSubmit();
-});
 $("#chat-form").onsubmit = async (e) => {
   e.preventDefault();
   const text = $("#chat-text").value.trim(); if (!text || !SEL) return;
@@ -571,4 +519,4 @@ $("#chat-msgs").addEventListener("click", async (e) => {
   }
   sendDraft(i, j, text);
 });
-renderDepth(); renderChips();
+renderDepth();

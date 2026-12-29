@@ -1735,11 +1735,8 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.reload()
     pg.wait_for_selector("#chat:not([hidden]) #chat-msgs .cm:has-text('What does this slide mean')", timeout=20000)
     check(True, "you can go back to an earlier conversation, and the chat stays open across reloads")
-    # pedagogical quick-action chips & Plain / Technical depth toggle
-    check(pg.locator("#chat-chips .qchip").count() >= 2, "the Advisor shows pedagogical quick-action chips")
-    activity = pg.locator("#chat-chips .qchip", has_text="Team activity")
-    check(activity.is_visible() and "handoffs" in activity.get_attribute("data-qchip"),
-          "the Advisor offers a team activity question with no attachment")
+    # Plain / Technical depth toggle (and no prompt-chip clutter above the Advisor composer)
+    check(pg.locator("#chat-chips").count() == 0, "the Advisor omits prompt-chip bubbles above the composer")
     pg.click("#depth-tech")
     check(pg.locator("#depth-tech").get_attribute("aria-pressed") == "true", "Technical depth toggle activates")
     t_tech = ask("Give me the exact numbers.").inner_text()
@@ -3629,12 +3626,11 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         check("planner.md" in pg.locator("#dlg").inner_text(), "Planner report button opens checkpoint planner.md preview")
         pg.keyboard.press("Escape")
         pg.wait_for_function("() => !document.querySelector('#dlg').open", timeout=5000)
-    # Ask Advisor attaches this checkpoint and renders checkpoint quick chips
+    # Ask Advisor attaches this checkpoint cleanly
     first_cp.locator('[data-ask="checkpoint"]').click()
     pg.wait_for_selector("#chat-about:not([hidden])", timeout=5000)
-    check(f"About checkpoint {first_cp_id}" in pg.locator("#chat-about").inner_text()
-          and "Good rollback point?" in pg.locator("#chat-chips").inner_text(),
-          f"Ask Advisor from checkpoint {first_cp_id} attaches checkpoint context & quick chips")
+    check(f"About checkpoint {first_cp_id}" in pg.locator("#chat-about").inner_text(),
+          f"Ask Advisor from checkpoint {first_cp_id} attaches checkpoint context")
     pg.click("#chat-toggle")
     # View in Feed jumps to and flashes the matching Research Feed checkpoint card
     first_cp.locator("[data-cp-feed]").click()

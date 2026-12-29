@@ -899,8 +899,7 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .explain-pill:hover{filter:brightness(1.12)}
 .explain-pill[hidden]{display:none}
 
-/* Advisor quick chips & depth toggle */
-.chat-chips{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px}
+/* Starter chips (Visualization) & Advisor depth toggle */
 .qchip{font:500 11.5px/1.4 var(--ui);padding:2px 8px;border-radius:12px;border:1px solid var(--rule);background:var(--paper);color:var(--ink);cursor:pointer}
 .qchip:hover{border-color:var(--work);color:var(--work)}
 .chat-ctrl{flex-wrap:wrap;gap:6px}
