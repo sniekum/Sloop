@@ -74,8 +74,8 @@ function renderFeed() {
   sec.hidden = !(FD.total || (ST && ST.running));
   if (sec.hidden) return;
   fillSelect($("#f-team"), "All teams", FD.teams.map(t => [t, teamName(t)]));
-  const openEnded = !!(ST && (ST.running ? ST.state?.record?.open_ended : ST.setup?.open_ended));
-  fillSelect($("#f-ms"), "All milestones", openEnded ? [] : Object.entries(FD.milestones).map(([id, t]) => [id, `${id} ${t}`]));
+  setRecordLayout(!Object.keys(FD.milestones).length);
+  fillSelect($("#f-ms"), "All milestones", Object.entries(FD.milestones).map(([id, t]) => [id, `${id} ${t}`]));
   $("#feed-read").hidden = !FD.entries.some(e => e.t > fdSeen);
   const scroller = $("#v-overview"), top = scroller.scrollTop;
   const checkpoints = $("#f-kind").value === "checkpoints";

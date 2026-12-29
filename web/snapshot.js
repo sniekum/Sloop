@@ -17,9 +17,8 @@ async function snapGet(path) {
   if (u.pathname === "/api/overview") return {projects: [{path: S.repo, name: S.name, exists: true, running: false, teams: [], run: "snapshot"}],
                                               herdr: {found: true, state: "running", warn: ""}};
   if (u.pathname === "/api/state") {
-    const simple = !!(await snapData()).record.open_ended;
-    setRecordLayout(simple);
-    return {running: false, setup: {agents: [], open_ended: simple}};
+    setRecordLayout(!(await snapData()).record.milestones?.length);
+    return {running: false, setup: {agents: []}};
   }
   const D = await snapData();
   switch (u.pathname) {
@@ -50,7 +49,7 @@ function snapFeed(D, q) {   // feed_view's filters (sloop/slides_feed.py), over 
 }
 function snapSlides(D, v) {   // a version, with the one before it to compare
   const S = D.slides, cur = S[v] || S[D.slidesLatest], prev = cur.v > 1 ? S[cur.v - 1] : null;
-  return {...snapCopy(cur), open_ended: !!D.record.open_ended, prev_deck: prev ? prev.deck : "", prev_format: prev ? prev.format : "md"};
+  return {...snapCopy(cur), prev_deck: prev ? prev.deck : "", prev_format: prev ? prev.format : "md"};
 }
 const snapFile = (path) => SNAPSHOT.files[joinPath("", path) || ""] || "";   // an image, as a data: URL
 const snapLib = (name) => snapUnpack("snap-lib-" + name);   // a library's code

@@ -718,14 +718,16 @@ class ControlMixin:
                     raise ValueError("Use checkin on or checkin off.")
                 with self.lock:
                     if args[0] == "finish":
-                        if not self.st.get("waiting_checkin") or not self.is_open_ended() or self.active_teams():
-                            raise ValueError("Conclude an open-ended goal at check-in after all jobs finish.")
+                        if not self.st.get("waiting_checkin") or self.active_teams() or not self.record_on():
+                            raise ValueError("Conclude the project at check-in after all jobs finish.")
                         if self.pending_record() or self.unfinished_milestones():
-                            raise ValueError("M1 is still open. You can stop the run without marking it complete.")
+                            raise ValueError("Record edits or milestones are still open. You can stop without concluding.")
                         ms, checks, claims = self.projected_record_state([])
-                        problem = self.milestone_done_problem("M1", ms, checks, claims)
-                        if problem:
-                            raise ValueError(problem)
+                        for m in ms:
+                            if m.get("status") == "done":
+                                problem = self.milestone_done_problem(m["id"], ms, checks, claims)
+                                if problem:
+                                    raise ValueError(problem)
                         self.st.pop("waiting_checkin")
                         self.st.update(phase="done", paused=False)
                         msg = "Project concluded."

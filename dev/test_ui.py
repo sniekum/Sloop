@@ -325,13 +325,13 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
               and pg.locator("#start [data-resetup='import']").count() == 1
               and pg.locator("#start [data-gosetup]").count() == 0
               and pg.locator("#start .quick-start").count() == 1
-              and pg.input_value("#start-cadence") == "on" and pg.locator("#kick").is_visible(),
-              "Quick Start defaults to one task and keeps structured setup available")
+              and pg.input_value("#start-cadence") == "off" and pg.locator("#kick").is_visible(),
+              "The objective box defaults to continuous work and keeps optional record setup available")
         pg.fill("#kick", "Understand this dataset")
-        pg.select_option("#start-cadence", "off")
-        check(pg.input_value("#kick") == "Understand this dataset" and pg.input_value("#start-cadence") == "off",
-              "Changing cadence keeps the Quick Start prompt")
         pg.select_option("#start-cadence", "on")
+        check(pg.input_value("#kick") == "Understand this dataset" and pg.input_value("#start-cadence") == "on",
+              "Changing cadence keeps the objective")
+        pg.select_option("#start-cadence", "off")
         pg.fill("#kick", "")
         check(pg.evaluate("""() => {
           const hand = {id: "r:c2", kind: "checkin", text: "Long answer. ".repeat(40) + "Last result."};
@@ -745,30 +745,46 @@ def task_record_checks(pg, app, repo):
     pg.evaluate("() => refreshAll()")
     pg.click(f'button.proj[data-proj="{repo}"]')
     pg.click("#tab-explorer")
-    pg.wait_for_selector("#explorer [data-task-goal]")
-    check(pg.text_content("#tab-explorer") == "Research Record" and not pg.locator("#explorer .xlist [data-xsel=capabilities]").count(),
-          "One open-ended goal uses Results without empty capability navigation")
-    check(pg.evaluate("""() => {
-        const html = '<section data-section="status"><h2>A result</h2></section>';
-        return deckSlides(html, true)[0].section.label === 'Best Result & Next'
-          && deckSlides(html, false)[0].section.label === 'System Status';
-    }"""), "Goal and structured decks use separate labels with the same section keys")
-    pg.click("#explorer [data-task-goal]")
-    pg.fill("#dlg-input", "Cut latency on CPU")
-    pg.click("#dlg-ok")
-    pg.wait_for_selector("#dlg[open]:has-text('Save this goal')")
-    pg.fill("#dlg-input", "CPU only")
-    pg.click("#dlg-ok")
-    pg.wait_for_function("() => XP?.goals?.includes('Cut latency on CPU')")
-    old = (repo / "research" / "MILESTONES.md").read_text()
-    check("- Objective: Cut latency on CPU" in old and "CPU only" in (repo / "research" / "decisions.jsonl").read_text(),
-          "Edit goal updates both files and saves the reason")
-    pg.click("#explorer [data-split-goal]")
-    pg.wait_for_function("() => RE?.ms?.length === 2")
+    pg.wait_for_selector("#explorer [data-reedit]")
+    path = repo / "research" / "MILESTONES.md"
+    old = path.read_text()
+    check(pg.locator("#explorer [data-xsel=M1]").is_visible() and "- Kind: open-ended" in old,
+          "Legacy tasks display as one milestone without rewriting the record")
+    pg.click("#explorer [data-reedit]")
+    pg.wait_for_selector("#re-ms [data-rm]")
     pg.click("#re-cancel")
-    pg.click("#dlg-ok")
     pg.wait_for_function("() => !RE")
-    check((repo / "research" / "MILESTONES.md").read_text() == old, "Cancel leaves the open-ended record alone")
+    check(path.read_text() == old, "Cancel preserves the legacy milestone")
+    pg.click("#explorer [data-reedit]")
+    pg.click("#re-ms [data-rm]")
+    pg.fill("#re-goals", "Cut latency on CPU")
+    pg.click("#re-save")
+    pg.wait_for_selector("#dlg[open]:has-text('Remove M1')")
+    pg.click("#dlg-ok")
+    pg.wait_for_function("() => !RE && XP?.on && !XP.milestones.length")
+    check(not path.exists() and "Cut latency" in (path.parent / "OBJECTIVE.md").read_text()
+          and pg.locator("#explorer [data-xsel=capabilities]").is_visible()
+          and "Findings & claims" in pg.inner_text("#explorer [data-xsel=unlinked]"),
+          "Clearing the last milestone keeps the record available with optional capabilities")
+    (path.parent / "claims.jsonl").write_text(json.dumps(dict(id="speed", statement="Faster on CPU",
+        status="proposed", milestone="", history=[], evidence=[])) + "\n")
+    (path.parent / "findings.jsonl").write_text(json.dumps(dict(id="time", statement="CPU time matters",
+        milestone="", claims=["speed"], history=[])) + "\n")
+    pg.evaluate("() => loadExplorer(true)")
+    pg.click("#explorer [data-xsel=unlinked]")
+    pg.wait_for_selector("#explorer .xdetail:has-text('CPU time matters')")
+    check(pg.locator("#explorer .plbar").is_visible() and not pg.locator("#explorer [data-xsel=M1]").count(),
+          "The objective-only evidence page uses the same finding cards and plain summaries")
+    pg.click("#explorer [data-reedit]")
+    pg.click("#re-add")
+    check(pg.inner_text("#re-ms .mid") == "M2", "The editor reserves previously used milestone IDs")
+    pg.fill('#re-ms [data-f="title"]', "Check accuracy")
+    pg.click("#re-save")
+    pg.wait_for_selector("#explorer [data-xsel=M2]")
+    pg.click("#explorer [data-xsel=unlinked]")
+    check("CPU time matters" in pg.inner_text("#explorer .xdetail") and
+          "Not tied to a milestone" in pg.inner_text("#explorer [data-xsel=unlinked]"),
+          "Adding a milestone leaves earlier findings visible under project-wide evidence")
 
 
 def close_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
@@ -3607,7 +3623,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator("#tab-overview").get_attribute("aria-selected") == "true",
           "switching from Milestones on one project keeps the other project on its own active tab")
     pg.click("#tab-explorer")
-    pg.wait_for_selector("#explorer h2:text('Set up the scientific objective and milestones')", timeout=10000)
+    pg.wait_for_selector("#explorer h2:text('Set up your project record')", timeout=10000)
     check(pg.locator("#explorer .choice").count() == 3, "a project without a record offers three ways to set one up")
     pg.click("#tab-overview")
     # ── Swarm UI checks: zero clutter when idle, Settings swarm controls, Feed Swarm Comparison card & filter ──

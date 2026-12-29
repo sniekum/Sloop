@@ -23,7 +23,7 @@ from .jobs import (
     sandbox_readonly_cmd as _guarded,
 )
 from .prompts import load_rules
-from .record import open_ended_project, parse_milestones
+from .record import parse_milestones
 from .util import Paths, clip_words, communicate_generation, jsonl_dicts, load_json, read_text, save_json, section
 
 BRIEFING_PROMPT = """# Project Brief (read-only synthesis)
@@ -32,7 +32,7 @@ You are writing the concise **Project Brief** for the researcher overseeing this
 **You can read this folder, but NEVER create, modify, or delete any file.**
 
 Read the project's current state from disk:
-- `research/OBJECTIVE.md` (or `research/GOALS.md`), `research/CAPABILITIES.md` (when present), `research/MILESTONES.md`, `research/CLAIMS.md`, and `.herdr-loop/slides/story.md` (when present)
+- `research/OBJECTIVE.md` (or `research/GOALS.md`), `research/CAPABILITIES.md` (when present), `research/MILESTONES.md` (when present), `research/CLAIMS.md`, and `.herdr-loop/slides/story.md` (when present)
 - `.herdr-loop/NOTEBOOK.md`, `.herdr-loop/PLAN.md`, `.herdr-loop/STATUS.md`, `.herdr-loop/feed.jsonl`
 - Recent step reports and **both** bug and science reviews under `.herdr-loop/steps/` and `.herdr-loop/checkpoints/`
 
@@ -52,6 +52,9 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
    - `**Current milestone:**` 1–2 sentences: what the active milestone is trying to achieve, how that advances the
      goal (without restating it), and where it fits: what earlier milestones established and what this one opens the
      way to. When active teams serve different milestones, give each its own `**Current milestone:**` paragraph.
+   If there are no milestones, replace the milestone paragraph with `**Current focus:**` from the current
+   assignment in NOTEBOOK.md and active directives. Omit milestone numbers and links. For optimization,
+   compare the best feasible candidate with its baseline, including trade-offs, or say none qualifies.
    Say nothing here about what the teams did recently or will do next: the sections below cover that, and Sloop shows
    each team's current work beside the brief.
 3. `### Recent discoveries & changes` — up to 3 bullets on what was done and found, scientifically and technically, each at most 50
@@ -81,24 +84,6 @@ evidence for support. Treat corrections and withdrawals as changes, never suppor
 Write in plain, conceptual language: avoid jargon whenever an everyday phrase is just as accurate, and skip raw file
 paths, commit hashes, or dumps of run IDs. When a technical term is genuinely needed for precision, define it briefly
 in plain words."""
-
-
-def _project_prompt(repo, template):
-    if not open_ended_project(repo):
-        return template
-    start = template.find("2. `### Big picture`")
-    end = template.find("3. `### Recent discoveries & changes`")
-    if 0 < start < end:
-        template = (template[:start] + "2. `### Big picture` — two short paragraphs labeled `**Goal:**` "
-                    "and `**Current focus:**`. Use the objective and the current assignment in NOTEBOOK.md.\n"
-                    + template[end:])
-    template = (template.replace("reference milestones as `[M2](#M2)` and", "reference")
-                .replace("holding back a milestone", "holding back the task")
-                .replace("the current milestone and", "the goal, current assignment in .herdr-loop/NOTEBOOK.md and"))
-    return (template + "\nOne open-ended goal. Omit milestone numbering and links. Explain what changed "
-            "the team's mind, separating observations from hypotheses and development from confirmation. "
-            "For optimization compare the best feasible candidate to its baseline, with limits and trade-offs. "
-            "Say when none qualifies.")
 
 
 def briefing_file(repo: Path) -> Path:
@@ -325,7 +310,7 @@ def run_readonly_turn(
 STATUS_PROMPT = """# Current status (read-only)
 
 Write only the current takeaway for the researcher. Read .herdr-loop/STATUS.md, the latest entries of
-.herdr-loop/feed.jsonl and the latest team reports or reviews as needed. Use the current milestone and
+.herdr-loop/feed.jsonl and the latest team reports or reviews as needed. Use the current milestone or current assignment in .herdr-loop/NOTEBOOK.md and
 plan for context. Distinguish work in progress from verified results. Name the main obstacle or decision
 if there is one. Never change files, run experiments or take actions.
 Return one short paragraph of one or two plain sentences, at most 50 words. No heading, bullets, preamble,
@@ -446,7 +431,7 @@ def generate_status(repo: Path, trigger: str = "manual", model_override: str = "
                     raise ValueError(f"Project Brief model '{name}' is unavailable.")
                 revision = _revision(repo)
                 context, sources = _grounding(repo)
-                text, _, err = run_readonly_turn(chosen, _project_prompt(repo, STATUS_PROMPT) + context, repo, env=env, on_proc=on_proc,
+                text, _, err = run_readonly_turn(chosen, STATUS_PROMPT + context, repo, env=env, on_proc=on_proc,
                                                 is_stopped=is_stopped, what="Current status")
                 if is_stopped and is_stopped():
                     return {}
@@ -524,7 +509,7 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
     context, sources = _grounding(repo)
     from .brief_evidence import checked_text, shortlist
     candidates, anchors, allow_table = shortlist(repo)
-    prompt = _project_prompt(repo, BRIEFING_PROMPT) + context + candidates + "\n\n## How to write for the researcher\n\n" + rules.get("writing", "")
+    prompt = BRIEFING_PROMPT + context + candidates + "\n\n## How to write for the researcher\n\n" + rules.get("writing", "")
     cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, repo), repo)
 
     save_json(busy_f, {"pid": os.getpid(), "t": time.time(), "model": chosen["name"], "trigger": trigger})
@@ -623,7 +608,7 @@ def _briefing_context(repo: Path) -> dict:
             "met": met,
             "total": len(crit),
         })
-    return {"question": question, "open_ended": open_ended_project(repo),
+    return {"question": question,
             "focus": clip_words(section(read_text(p.notebook), "Current assignment"), 300), "milestones": milestones, "total": len(ms_list),
             "done": [m["id"] for m in ms_list if m.get("status") == "done"]}
 

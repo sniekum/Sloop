@@ -13,8 +13,8 @@ function reportSlideFit(repo, v, n, slide, res) {
 const slWhen = (t) => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
 
 const slHtml = (r) => r && r.format === "html";
-const slList = (r) => slHtml(r) ? deckSlides(r.deck, r.open_ended) : splitSlides(r.deck);
-const slPrevList = (r) => !r || !r.prev_deck ? [] : (r.prev_format === "html" ? deckSlides(r.prev_deck, r.open_ended) : splitSlides(r.prev_deck));
+const slList = (r) => slHtml(r) ? deckSlides(r.deck) : splitSlides(r.deck);
+const slPrevList = (r) => !r || !r.prev_deck ? [] : (r.prev_format === "html" ? deckSlides(r.prev_deck) : splitSlides(r.prev_deck));
 
 function splitSlides(text) {   // the same rule as split_slides() in herdr_loop.py (for a Markdown deck)
   const parts = [[]]; let fence = false;
@@ -114,7 +114,7 @@ function renderStorylineHtml(slides) {
   if (sl && Array.isArray(sl.concepts)) {
     for (const c of sl.concepts) if (c && c.id) conceptLabels[c.id] = c.label || c.id;
   }
-  const secMeta = raw => parseSlideSection(raw, SL?.open_ended) || {key: "other", label: "Slides", color: "slate"};
+  const secMeta = raw => parseSlideSection(raw) || {key: "other", label: "Slides", color: "slate"};
   const items = sl
     ? (() => {
         const covered = new Set();
@@ -187,7 +187,7 @@ function renderSlides() {
   if (!SL) { box.innerHTML = ""; return; }
   if (!SL.on) {
     box.innerHTML = `<div class="start"><section><h2>Overview Slides need a project record</h2><div class="prose">
-      <p>The overview slides show where the project stands by its objective, milestones and claims, so they're made from the project record. The Milestones tab explains how to start one.</p></div></section></div>`;
+      <p>The overview slides show where the project stands by its objective, milestones and claims, so they're made from the project record. Start with an objective in Research Record.</p></div></section></div>`;
     return;
   }
   const running = !!(ST && ST.running), live = running ? ST.state.slides : null;

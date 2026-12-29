@@ -4,6 +4,13 @@
      mblode/agent-skills presentation-creator (MIT), arjunprabhulal/agent-skills plain-language (MIT), and
      shreyashankar/plain-writing-skill (MIT). See rules/THIRD_PARTY.md for full notices and changes. -->
 
+**Use the project's actual structure.** Milestone maps, milestone links and chronological walkthroughs below
+apply only when milestones exist. Otherwise organize Act 2 by question or workstream, using hypotheses,
+comparisons, negative results and trade-offs. When the project has no outlined technical pieces, use
+`pieces: []`, explain setup, evaluation and baseline in Act 1, and show the strongest evidence, limits and
+next test on the final status board. Skip piece pairs and piece-specific review questions in that case.
+Never invent milestones or capabilities to fill a template.
+
 ### 1. Plan the story before writing slides
 Before writing HTML, keep two small files in `.herdr-loop/slides/`:
 - **`story.md`** (the story contract): stays stable across routine updates and changes only when the objective, milestone statuses, or findings change — or when the human edits it. If the human edited `story.md`, treat their edits as authoritative.
@@ -33,7 +40,7 @@ Use these exact `##` headings so Sloop can check and display the contract:
 ### 3. The storyline (`slides/storyline.json`)
 Write valid JSON with these top-level keys:
 - `"main_point"`: one plain sentence matching `story.md`.
-- `"pieces"`: ordered list of the 3–5 main technical pieces of the system (the golden thread linking Act 1 → Act 2 → Act 3). **When `research/CAPABILITIES.md` exists, use its live (non-dropped) capabilities verbatim as `"pieces"`** (same names, slugs, and order, mapping each capability's Idea → Slide 1 and Approach → Slide 2); otherwise infer 3–5 conceptual pieces from `OBJECTIVE.md` and `MILESTONES.md`:
+- `"pieces"`: ordered list of the 3–5 main technical pieces of the system (the golden thread linking Act 1 → Act 2 → Act 3). **When `research/CAPABILITIES.md` exists, use its live (non-dropped) capabilities verbatim as `"pieces"`** (same names, slugs, and order, mapping each capability's Idea → Slide 1 and Approach → Slide 2); otherwise include only pieces outlined in the objective or available project documents. Use `[]` when there are none. Each piece has this format, with `"milestones": []` when none apply.
   `{"id": "short-slug", "name": "Short conceptual name", "role": "One plain phrase of what it does", "milestones": ["M1", "M2"], "status": "done | partial | blocked | planned"}`
 - `"concepts"`: list of concepts taught or assumed in the deck:
   `{"id": "short-slug", "label": "plain name", "needs": ["prereq-id"], "assumed": false, "policy": "teach"}`

@@ -64,7 +64,7 @@ async function loadExplorer(force = false) {
     const sig = JSON.stringify(r) + running();
     if (!force && sig === xpSig) return;
     xpSig = sig; XP = r;
-    setRecordLayout(XP.open_ended);
+    setRecordLayout(!XP.milestones?.length);
     if (XP.on) {
       setGlossary(SEL, XP.goals || "");
       XP.findings = XP.findings || {};
@@ -101,13 +101,13 @@ function renderExplorer() {
   if (!XP) { box.innerHTML = ""; return; }
   reSync();
   if (!XP.on && XP.held) {
-    box.innerHTML = `<div class="start"><section><h2>The objective and milestones are on their way</h2><p class="prose">You've saved them, and they go into the project at the loop's next checkpoint. This tab shows them from then on.</p></section></div>`;
+    box.innerHTML = `<div class="start"><section><h2>Your project record is on its way</h2><p class="prose">Your changes will appear here after the next checkpoint.</p></section></div>`;
     return;
   }
   if (!XP.on) {
     const cands = XP.candidates || [];
-    box.innerHTML = `<div class="start"><section><h2>Set up the scientific objective and milestones</h2><div class="prose">
-      <p>A project record says what the project is trying to find out: its <strong>scientific objective</strong>, its <strong>milestones</strong>, and the <strong>claims</strong> the agents establish along the way, each with the evidence behind it. The agents work toward the milestones, and this tab shows where things stand by milestone rather than by step.</p></div>
+    box.innerHTML = `<div class="start"><section><h2>Set up your project record</h2><div class="prose">
+      <p>Start with a scientific objective. Sloop records findings, claims and the evidence behind them. Add milestones and technical capabilities whenever they help.</p></div>
       ${setupChoicesHtml(cands)}
       <p class="hint">Saved in the project as <code>research/OBJECTIVE.md</code> and <code>research/MILESTONES.md</code>. A running loop starts using them at its next checkpoint.</p></section></div>`;
     return;
@@ -115,18 +115,21 @@ function renderExplorer() {
   const ids = XP.milestones.map(m => m.id);
   const focus = xpFocus && XP.claims[xpFocus];
   if (focus) {
-    xpSel = focus.milestone; store.set("xp:" + SEL, xpSel); xpOpen.add("claim:" + xpFocus);
+    xpSel = ids.includes(focus.milestone) ? focus.milestone : "unlinked"; store.set("xp:" + SEL, xpSel); xpOpen.add("claim:" + xpFocus);
     for (const f of Object.values(XP.findings)) if (f.claims.includes(xpFocus)) xpOpen.add("finding:" + f.id);
   }
   const fFocus = xpFindingFocus && XP.findings[xpFindingFocus];
   if (fFocus) {
-    xpSel = fFocus.milestone; store.set("xp:" + SEL, xpSel); xpOpen.add("finding:" + xpFindingFocus);
+    xpSel = ids.includes(fFocus.milestone) ? fFocus.milestone : "unlinked"; store.set("xp:" + SEL, xpSel); xpOpen.add("finding:" + xpFindingFocus);
   }
   if (!xpSel || !(["goals", "capabilities", "topics", "hypotheses", "experiments", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))
-    xpSel = (XP.milestones.find(m => m.status === "active") || XP.milestones[0] || {id: "goals"}).id;
+    xpSel = (XP.milestones.find(m => m.status === "active") || XP.milestones[0] || {id: "unlinked"}).id;
   const detail = box.querySelector(".xdetail"), scroll = detail ? detail.scrollTop : 0;
   const nav = box.querySelector(".xlist-nav"), navScroll = nav ? nav.scrollTop : 0;
-  const un = XP.unlinked, nUn = un.steps_total + un.results_total + un.claims.length + un.subgoals.length;
+  const un = XP.unlinked || {}, project = XP.project || un;
+  const nUn = (un.steps_total || 0) + (un.results_total || 0) + (un.subgoals?.length || 0)
+    + (project.claims?.length || 0) + (project.findings?.length || 0)
+    + (project.new_claims?.length || 0) + (project.new_findings?.length || 0);
   const nExp = (XP.experiments || []).length;
   const hyps = XP.hypotheses || [];
   const nHist = hyps.filter(h => h.latest_transition?.retrospective).length;
@@ -144,21 +147,17 @@ function renderExplorer() {
       : (nLiveF ? `${nLiveF} finding${nLiveF === 1 ? "" : "s"}` : "none yet");
   const caps = XP.capabilities || [], liveCaps = caps.filter(c => c.status !== "dropped");
   const capsDone = liveCaps.filter(c => c.status === "done").length;
-  const simple = XP.open_ended;
-  if (simple && xpSel === "capabilities") xpSel = "M1";
-  const showCapsNav = !simple && (!SNAP || caps.length > 0);
-  const P = XP.plain, showUnlinked = nUn > 0 || xpSel === "unlinked";
-  const isMs = ids.includes(xpSel);
-  const showPlainBar = (P && P.busy) || isMs;
+  const showCapsNav = !SNAP || caps.length > 0;
+  const P = XP.plain, showUnlinked = ids.length && nUn > 0;
+  if (ids.length && xpSel === "unlinked" && !showUnlinked) xpSel = "goals";
+  const showPlainBar = (P && P.busy) || ids.includes(xpSel) || xpSel === "unlinked";
   const footBtns = SNAP ? "" : `<div class="xlist-foot">
-      <button type="button" class="tool" ${simple ? "data-task-goal" : "data-reedit"}>${simple ? "Edit goal" : "Edit record"}</button>
-      ${simple ? `<button type="button" class="tool" data-split-goal>Break into milestones…</button>` : ""}
+      <button type="button" class="tool" data-reedit>Edit record</button>
     </div>`;
   box.innerHTML = `<div class="xp"><nav class="xlist"><div class="xlist-nav">
-      ${simple ? `<button class="xi${isMs ? " sel" : ""}" data-xsel="M1"><span class="xt">Findings &amp; claims</span></button>` : ""}
-      <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">${simple ? "Goal" : "Scientific objective"}</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
+      <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
       ${showCapsNav ? `<button class="xi${xpSel === "capabilities" ? " sel" : ""}" data-xsel="capabilities"><span class="xt">Technical capabilities</span><span class="xs">${liveCaps.length ? `${liveCaps.length} ${liveCaps.length === 1 ? "piece" : "pieces"} · ${capsDone} validated` : "Optional · not outlined yet"}</span></button>` : ""}
-      ${simple ? "" : `<h3>Milestones</h3>${XP.milestones.map(msItem).join("")}<h3>Also</h3>`}
+      ${!ids.length ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Findings &amp; claims</span></button>` : `<h3>Milestones</h3>${XP.milestones.map(msItem).join("")}<h3>Also</h3>`}
       <button class="xi${xpSel === "topics" ? " sel" : ""}" data-xsel="topics"><span class="xt">Knowledge</span><span class="xs">${esc(topicMeta)}</span></button>
       <button class="xi${xpSel === "hypotheses" ? " sel" : ""}" data-xsel="hypotheses"><span class="xt">Hypotheses</span><span class="xs">${esc(hypMeta)}</span></button>
       <button class="xi${xpSel === "experiments" ? " sel" : ""}" data-xsel="experiments"><span class="xt">Experiments</span><span class="xs">${nExp ? nExp + " run" + (nExp === 1 ? "" : "s") : "none yet"}</span></button>
@@ -823,7 +822,7 @@ function topicsHtml() {
     </details>`;
   }
 
-  // Stage A1: All findings across milestones with mechanical provenance filters
+  // Stage A1: All findings with mechanical provenance filters
   const allFindings = Object.values(XP.findings || {}).filter(f => !f.dropped);
   const fo = {in_question: 0, established: 1, emerging: 2, unsupported: 3};
   allFindings.sort((a, b) => (fo[a.status] ?? 9) - (fo[b.status] ?? 9) || String(a.milestone || "").localeCompare(String(b.milestone || "")) || a.id.localeCompare(b.id));
@@ -847,7 +846,7 @@ function topicsHtml() {
     return true;
   });
 
-  h += `<h3 class="kb-all-h">All findings across milestones <span class="hint">${filtered.length} of ${allFindings.length}</span></h3>`;
+  h += `<h3 class="kb-all-h">All findings <span class="hint">${filtered.length} of ${allFindings.length}</span></h3>`;
   if (!allFindings.length) {
     return h + `<p class="hint">No findings recorded yet.</p>`;
   }
@@ -900,7 +899,7 @@ function topicsHtml() {
 function detailHtml() {
   if (xpSel === "goals") {
     const g = XP.goals.replace(/^\s*#\s+[^\n]*\n/, "");
-    return `<h2 class="xh">${XP.open_ended ? "Goal" : "Scientific objective"} ${askBtn("goals", "goals")}</h2>` + (g.trim() ? `<div class="prose">${md(g, {base: "research/", soft: true})}</div>`
+    return `<h2 class="xh">Scientific objective ${askBtn("goals", "goals")}</h2>` + (g.trim() ? `<div class="prose">${md(g, {base: "research/", soft: true})}</div>`
       : `<p class="hint">There's no <code>research/OBJECTIVE.md</code> yet. Add one with the scientific question, why it matters, and what success looks like.</p>`);
   }
   if (xpSel === "capabilities") return capabilitiesHtml();
@@ -913,7 +912,6 @@ function detailHtml() {
   const m = XP.milestones.find(x => x.id === xpSel);
   const ps = m.pending.map(c => `<span class="pend">waiting: ${esc(MS_STATUS[c.status] || c.status)}${c.why ? ", " + esc(c.why) : ""}</span>`).join(" ");
   let h = `<h2 class="xh"><span class="mid">${esc(m.id)}</span> ${esc(m.title)} ${pill("ms-" + (m.status || "planned"), MS_STATUS[m.status] || "No status")} ${ps}<span class="xh-acts">${askBtn("milestone", m.id)}</span></h2>`;
-  if (XP.open_ended) h = `<h2 class="xh">Findings &amp; claims ${ps}<span class="xh-acts">${askBtn("milestone", m.id)}</span></h2>`;
   if (m.depends_on) h += `<p class="ms-dep">Depends on ${msLinks(m.depends_on)}</p>`;
   if ((m.capabilities || []).length) h += `<p class="ms-dep">Capabilities: ${m.capabilities.map(c => `<button class="link" data-xsel="capabilities">${esc(c.id)}: ${esc(c.name)}</button>`).join(" · ")}</p>`;
   const P = plainOf("ms:" + m.id), stands = (P && P.stands) || m.stands;
@@ -933,13 +931,18 @@ function detailHtml() {
       const partlyTag = st === "partly" && !how ? ` <span class="ck-tag">Partly met</span>` : "";
       return `<li data-crit="${i + 1}" class="${st === "moot" ? "crit-moot" : ""}"><span class="ck ck-${esc(st)}" tabindex="0" data-tip="${esc(tip)}" data-tip-title="${esc(lbl)}" aria-label="${esc(lbl)}">${glyph}</span><div><span class="crit-n">#${i + 1}</span> ${mdInline(pc ? pc.what : d)}${partlyTag}${how ? `<div class="ckwhy">${mdInline(how)}</div>` : ""}</div></li>`;
     }).join("")}</ul>`;
-  if (!XP.open_ended && m.done_when.length) h += `<h3>Done when</h3>${critList()}`;
+  if (m.done_when.length) h += `<h3>Done when</h3>${critList()}`;
   if (m.notes.length) h += `<div class="ms-notes">${md(m.notes.join("\n"))}</div>`;
+  return h + evidenceHtml(m);
+}
+
+function evidenceHtml(m) {
+  let h = "";
   const fs = m.findings.map(id => XP.findings[id]), fo = {in_question: 0, established: 1, emerging: 2, unsupported: 3};
   const liveF = fs.filter(f => !f.dropped).sort((a, b) => (fo[a.status] ?? 9) - (fo[b.status] ?? 9)), dropped = fs.filter(f => f.dropped);
   const loose = sortClaims(m.unplaced.map(id => XP.claims[id])), gone = m.claims.map(id => XP.claims[id]).filter(c => c.status === "retracted");
   const gk = "gone:" + m.id, dk = "dropped:" + m.id;
-  if (liveF.length || m.new_findings.length) {
+  if (liveF.length || m.new_findings.length || dropped.length) {
     h += `<h3>Findings</h3>`
       + liveF.map(findingHtml).join("") + m.new_findings.map(newFindingHtml).join("")
       + (dropped.length ? `<details class="gone" data-open="${esc(dk)}"${xpOpen.has(dk) ? " open" : ""}><summary>${dropped.length} dropped</summary>${dropped.map(findingHtml).join("")}</details>` : "");
@@ -1087,16 +1090,23 @@ function decisionsHtml(ds) {
 }
 
 function unlinkedHtml() {
-  const u = XP.unlinked;
-  let h = `<h2 class="xh">Not tied to a milestone</h2><p class="hint">Some of this is normal (setup, tooling, work from before the record). A lot of it can mean the work is drifting away from the milestones.</p>`;
+  const u = XP.unlinked || {}, project = XP.project || u;
+  const findings = project.findings || [], claims = project.claims || [];
+  const placed = new Set(findings.flatMap(id => XP.findings[id]?.dropped ? [] : XP.findings[id]?.claims || []));
+  const title = XP.milestones.length ? "Not tied to a milestone" : "Findings &amp; claims";
+  let h = `<h2 class="xh">${title}</h2>`;
+  if (!XP.milestones.length || claims.length || findings.length || project.new_claims?.length || project.new_findings?.length) {
+    h += evidenceHtml({id: "project", findings, claims, new_claims: project.new_claims || [],
+      new_findings: project.new_findings || [],
+      unplaced: claims.filter(id => !placed.has(id) && XP.claims[id].status !== "retracted")});
+  }
+  if (!XP.milestones.length) return h;
   if (u.subgoals.length) h += `<h3>Work without a milestone</h3><ul class="plain">` + u.subgoals.map(k => XP.subgoals[k]).map(s =>
     `<li><button class="link" data-work="${esc(s.id)}">${esc(workTitle(s))}</button> <span class="hint">${esc(workMeta(s))}</span></li>`).join("") + `</ul>`;
-  if (u.claims.length) h += `<h3>Claims on a milestone that no longer exists</h3>` + u.claims.map(id => claimHtml(XP.claims[id])).join("");
   if (u.steps.length) h += `<h3>Steps <span class="hint">${u.steps_total} in all${u.steps_total > u.steps.length ? `, the last ${u.steps.length} shown` : ""}</span></h3>
     <ul class="plain">${[...u.steps].reverse().map(s => `<li><strong>${esc(teamName(s.team))}</strong><span class="grow">step ${esc(s.step)}${s.workstream ? ` (${esc(s.workstream)})` : ""}${s.summary ? ": " + esc(s.summary) : ""}</span><span class="hint">${esc(when(s.t))}</span></li>`).join("")}</ul>`;
   if (u.results.length) h += `<h3>Experiments not used as evidence <span class="hint">${u.results_total} in all${u.results_total > u.results.length ? `, the last ${u.results.length} shown` : ""}</span></h3>
     <ul class="plain">${[...u.results].reverse().map(r => `<li><button class="link" data-xexp="${esc(r.id)}"><code>${esc(r.id)}</code></button><span class="grow">${esc(r.what)}</span><span class="hint">${esc([r.team && teamName(r.team), r.step && "step " + r.step].filter(Boolean).join(", "))}</span></li>`).join("")}</ul>`;
-  if (!u.subgoals.length && !u.claims.length && !u.steps.length && !u.results.length) h += `<p>Nothing: all the work is tied to milestones.</p>`;
   return h;
 }
 

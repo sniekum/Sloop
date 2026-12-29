@@ -90,11 +90,11 @@ function headerState(snapshot = ST, disconnected = disconnectedRepo === SEL && !
   if (u.run) return ["Stopped", "stopped"];
   return ["No run yet", "stopped"];
 }
-function setRecordLayout(simple) {
+function setRecordLayout(hideMilestones) {
   const filter = $("#f-ms");
   if (filter) {
-    filter.hidden = !!simple;
-    if (simple) filter.value = "";
+    filter.hidden = !!hideMilestones;
+    if (hideMilestones) filter.value = "";
   }
 }
 function renderHeader() {
@@ -128,7 +128,7 @@ function renderHeader() {
   const s = ST.running ? ST.state : null, u = ST.setup || {};
   $("#sub").textContent = disconnectedRepo === SEL ? "Showing the last update" : s && s.starting ? "Setting up agents…" : "";
   const noAsk = $("#no-ask"), mode = (s || u).no_ask;
-  setRecordLayout(s ? s.record?.open_ended : u.open_ended);
+  setRecordLayout(!(s ? s.record?.milestones?.length : u.record_summary?.total));
   if (!noAsk.dataset.saving) noAsk.checked = !!mode;
   noAsk.disabled = !!noAsk.dataset.saving || u.old_loop || (!s && (!u.exists || u.starting)) || typeof mode !== "boolean";
   noAsk.parentElement.title = s && mode == null ? "Stop and resume the loop to use No-ask." :

@@ -94,7 +94,7 @@ function bigPicCols(bp, ctx) {   // [{label, html}] from the brief's "**Label:**
 }
 function contextCols(ctx) {   // the Big picture from the record, until the brief's model writes it
   if (!ctx) return [];
-  if (ctx.open_ended) return [{label: "Goal", html: md(ctx.question || "")},
+  if (!ctx.total && !ctx.milestones?.length && (ctx.question || ctx.focus)) return [{label: "Scientific goal", html: md(ctx.question || "")},
     {label: "Current focus", html: md(ctx.focus || ctx.milestones?.[0]?.title || "Planning the first test.")}];
   const msLink = (id) => `<button class="link" data-xms="${esc(id)}">${esc(id)}</button>`;
   const end = (t) => /[.!?…]$/.test(t) ? t : t + ".";
@@ -175,7 +175,7 @@ function renderBriefing() {
   if (hasText) {
     const tiles = [];
     const big = secs.find(x => briefKind(x.title) === "big");
-    const structured = big && (ctx.open_ended ? /current focus/i : /current milestone/i).test(big.body);
+    const structured = big && /current (?:focus|milestone)/i.test(big.body);
     const cols = structured && bigPicCols(big.body, ctx);
     if (cols) tiles.push(bigPicHtml(cols));
     else if (structured) tiles.push(briefSecHtml("big", "Big picture", `<div class="prose br-md">${md(big.body)}</div>`));
@@ -1149,7 +1149,7 @@ function renderInstructions(s) {
       <p class="hint">Research paused. Resume replans within your existing limits. Any automatic slide or status refresh may wait.</p>
       <button type="button" class="tool" data-direct-planner>Direct the Planner</button>
       ${s.suggested_task ? `<p>${esc(s.suggested_task)}</p><button type="button" class="primary" data-start-task>Start this task</button>` : ""}
-      ${s.record?.open_ended && s.record.milestones[0]?.status === "done" ? '<button class="tool" data-finish-task>Conclude project</button>' : ""}
+      ${s.record?.on && !s.teams?.length && s.record.milestones.every(m => ["done", "dropped"].includes(m.status)) ? '<button class="tool" data-finish-task>Conclude project</button>' : ""}
     </div>` : "") && hand) markTerms($("#handoff"));
   if (transcript.repo !== SEL) resetTranscript();
   const ps = s.planner_status || {}, rev = JSON.stringify([ps.run_id,ps.revision,s.checkpoint_list?.[0]?.id,
@@ -1249,6 +1249,7 @@ $("#handoff").onclick = async e => {
   if (e.target.closest("[data-direct-planner]")) return fillPlannerComposer();
   const start = e.target.closest("[data-start-task]"), finish = e.target.closest("[data-finish-task]");
   if (!start && !finish) return;
+  if (finish && !await ask({title: "Conclude this project?", body: "<p>Confirm that the objective is met. The run will end and the evidence will stay in Research Record.</p>", ok: "Conclude project"})) return;
   (start || finish).disabled = true;
   const reply = await runCmd(start ? "resume" : "checkin", start ? [] : ["finish"]);
   toast(reply.msg);
@@ -1259,28 +1260,28 @@ function launchFormHtml(u, {exploratory = false, quick = false} = {}) {
   const activeMs = (rs.active || []).map(m => `${m.id}: ${m.title}`).join(", ") || (rs.first ? `${rs.first.id}: ${rs.first.title}` : "");
   const capMeta = rs.capabilities ? `${rs.capabilities} capabilit${rs.capabilities === 1 ? "y" : "ies"} · ` : "";
   const recStrip = u.record ? `<div class="start-rec">
-      <div class="start-rec-h"><strong>${u.open_ended ? "Goal ready" : "Objective &amp; milestones ready"}</strong>
-       <span class="hint"${u.open_ended ? " hidden" : ""}>${capMeta}${rs.total || 0} milestone${rs.total === 1 ? "" : "s"}${rs.done ? ` (${rs.done} done)` : ""}${activeMs ? ` · ${esc(activeMs)}` : ""}</span>
-       <button type="button" class="quiet" ${u.open_ended ? "data-task-goal" : "data-reedit"}>Edit</button></div>
+      <div class="start-rec-h"><strong>${rs.total ? "Objective &amp; milestones ready" : "Objective ready"}</strong>
+       <span class="hint">${capMeta}${rs.total ? rs.total + (rs.total === 1 ? " milestone" : " milestones") : "No milestones (optional)"}${rs.done ? ` (${rs.done} done)` : ""}${activeMs ? ` · ${esc(activeMs)}` : ""}</span>
+       <button type="button" class="quiet" data-reedit>Edit</button></div>
       ${rs.objective_gist ? `<p class="start-rec-gist">${mdInline(rs.objective_gist)}</p>` : ""}
       ${u.prior_work && u.prior_work.needs_backfill ? `<p class="hint">Existing work detected${esc(priorWorkSummary(u.prior_work))} — the starting assessment will inspect prior commits and results and backfill claims, findings, and experiments.</p>` : ""}
     </div>` : "";
   const goals = (u.goal_files || []).map(g => `<li><label><input type="checkbox" class="goal" value="${esc(g)}"${exploratory ? " checked" : ""}> <code>${esc(g)}</code></label></li>`).join("");
   const extraDocs = `<div class="field"><label>${exploratory ? "Planning documents" : "Extra reference files"} <span class="hint">(optional)</span></label>
-      <div class="hint">${exploratory ? "Files that describe what the project is trying to find out." : "Background papers or specs beyond research/OBJECTIVE.md and MILESTONES.md."}</div>
+      <div class="hint">${exploratory ? "Files that describe what the project is trying to find out." : "Background papers or specifications to read alongside the objective."}</div>
       <ul class="goals" id="goals">${goals || `<li class="hint">None found.</li>`}</ul>
       <div class="row"><input type="text" id="goal-add" placeholder="docs/spec.md" style="flex:1;min-width:200px"><button type="button" id="goal-add-btn">Add file</button></div></div>`;
   const pf = u.preflight || {ok: true};
   const blocked = !u.herdr.found || !pf.ok;
   return recStrip
-    + `<div class="field"><label for="kick">${quick ? "What would you like Sloop to work on?" : "Starting note for the planner (optional)"}</label>
-      <textarea id="kick" rows="${quick ? 3 : 2}" placeholder="${quick || u.open_ended ? "Find a faster configuration without losing accuracy, or investigate where the model makes mistakes…" : "e.g. Focus on M2 first. Leave blank to start from your milestones."}"></textarea></div>
+    + `<div class="field"><label for="kick">${quick ? "Start with an objective" : "Starting note for the planner (optional)"}</label>
+      <textarea id="kick" rows="${quick ? 3 : 2}" placeholder="${quick || !rs.total ? "Find a faster configuration without losing accuracy, or investigate where the model makes mistakes…" : "e.g. Focus on M2 first. Leave blank to start from your milestones."}"></textarea></div>
       <div class="cadence-choice">
        <label for="start-cadence">Run behavior</label>
        <select id="start-cadence"><option value="on">One task at a time</option>
-        <option value="off"${quick || u.open_ended ? "" : " selected"}>Keep iterating</option></select>
+        <option value="off" selected>Keep iterating</option></select>
       </div>`
-    + (quick ? `<p class="hint">Your request becomes the project goal in research/. ${u.git ? (u.branch ? "Sloop commits it on the selected branch." : "Create a first commit to use branches.") : "Without Git, one team runs with no rollback."} Agents send context to their model providers and may use authorized compute. Include your limits.</p>` : "")
+    + (quick ? `<p class="hint">Include your limits. You can add milestones later. ${u.git ? (u.branch ? "Sloop commits your objective on the selected branch." : "Create a first commit to use branches.") : "Without Git, one team runs with no rollback."} Agents send context to their model providers and may use authorized compute.</p>` : "")
     + (u.dirty ? `<div class="field note">You have uncommitted changes. Agents can see and may commit them.</div>` : "")
     + `<details class="field"><summary>More options</summary>`
     + (u.git ? `<div class="field"><label class="check"><input type="checkbox" id="branch"${u.branch ? " checked" : " disabled"}><span><strong>Work on a new branch</strong><br><span class="hint">A new <code>loop/…</code> branch from <code>${esc(u.branch || "HEAD")}</code>. Parallel teams need a branch to merge into.</span></span></label></div>`
@@ -1292,14 +1293,14 @@ function launchFormHtml(u, {exploratory = false, quick = false} = {}) {
         <div class="hint">Agents are named like <code>${esc(u.defaults.name)}-t1-coder</code> in herdr.</div></div>
       ${extraDocs}
     </details>
-    <div class="row"><button type="button" class="primary" id="new-btn"${blocked ? " disabled" : ""}>${quick ? "Start" : "Start run"}</button><span class="busy" id="new-busy"></span></div>`
+    <div class="row"><button type="button" class="primary" id="new-btn"${blocked ? " disabled" : ""}>Start run</button><span class="busy" id="new-busy"></span></div>`
     + (pf.ok && pf.fallback_note ? `<p class="hint" style="margin:8px 0 0">${esc(pf.fallback_note)}</p>` : "");
 }
 function renderStart(u) {
   renderHealth(null, u.disk_alerts || []);
   const pf = u.preflight || {ok: true};
   const blocked = !u.herdr.found || !pf.ok;
-  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, !!u.dirty, u.goal_files, u.record, u.quick_available, u.record_summary, u.prior_work, pf, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
+  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, !!u.dirty, u.goal_files, u.record, u.can_create_objective, u.record_summary, u.prior_work, pf, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
   if (sig === startSig) { const o = $("#lastout"); if (o) o.textContent = u.output || ""; return; }
   startSig = sig;
   const el = $("#start"), r = u.run, resumable = r && r.phase !== "done";
@@ -1337,10 +1338,10 @@ function renderStart(u) {
     const priorNote = u.prior_work && u.prior_work.has_prior_work
       ? `<div class="field note">Existing work detected${esc(priorWorkSummary(u.prior_work))}. Sloop will inspect what's already done, mark finished milestones, and backfill prior claims and experiments at the starting checkpoint.</div>`
       : "";
-    if (u.quick_available) {
+    if (u.can_create_objective) {
       html += `<section class="onboard-step quick-start">${launchFormHtml(u, {quick: true})}</section>`;
     }
-    html += `<section class="onboard-step"><h2>${u.quick_available ? "Set up a structured research project" : "Finish setting up this project"}</h2>
+    html += `<section class="onboard-step"><h2>${u.can_create_objective ? "Or set up with milestones and capabilities" : "Finish setting up this project"}</h2>
       ${priorNote}${setupChoicesHtml(u.goal_files || [])}</section>`;
   } else {
     html += `<section><h2>${r && r.phase === "done" ? "Start a new run (the last one finished)" : "Start a run"}</h2>${launchFormHtml(u, {exploratory: false})}</section>`;
@@ -1366,12 +1367,12 @@ async function startRun(mode) {
   const body = {repo: SEL, mode};
   if (mode === "new") {
     if (ST.setup.run && ST.setup.run.phase !== "done" &&
-        !await ask({title: "Start a new run?", body: "<p>The current run is archived inside the project, and a new planner and teams start from your objective and milestones. The planner can still read the old run.</p>", ok: "Start new run"})) return;
+        !await ask({title: "Start a new run?", body: "<p>The current run is archived inside the project, and a new planner and teams start from your project record. The planner can still read the old run.</p>", ok: "Start new run"})) return;
     if ($("#new-memory-field") && !$("#new-memory-field").hidden && $("#new-memory").checked) body.memory = "auto";
-    body.quick_task = !!ST.setup.quick_available && !ST.setup.record && !ST.setup.run;
+    body.create_objective = !!ST.setup.can_create_objective && !ST.setup.record && !ST.setup.run;
     body.checkin = $("#start-cadence").value === "on";
-    if (body.quick_task && !$("#kick").value.trim()) {
-      busy.className = "busy err"; busy.textContent = "Enter a task to start."; $("#kick").focus(); return;
+    if (body.create_objective && !$("#kick").value.trim()) {
+      busy.className = "busy err"; busy.textContent = "Enter an objective to start."; $("#kick").focus(); return;
     }
     Object.assign(body, {prompt: $("#kick").value, goal_files: [...document.querySelectorAll(".goal:checked")].map(x => x.value),
       branch: $("#branch") ? $("#branch").checked : false, checkpoint_every: +$("#every").value || 0, name: $("#aname").value});

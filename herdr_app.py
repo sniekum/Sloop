@@ -462,12 +462,11 @@ def setup_info(repo: Path) -> dict:
             d["branch"] = None
         d["dirty"] = H.dirty(repo)
     d["goal_files"] = H.discover_goal_files(repo)
-    d["record"] = (repo / H.RECORD_DIR / "MILESTONES.md").exists()
-    d["open_ended"] = H.open_ended_project(repo)
-    d["quick_available"] = not H.has_record_files(repo) and not H.Paths(repo).state.exists()
+    d["record"] = H.has_record(repo)
+    d["can_create_objective"] = not H.has_record_files(repo) and not H.Paths(repo).state.exists()
     pf = H._config.preflight_roles(
         path=child_env().get("PATH"),
-        include_reporter=bool(H.SLIDES_AFTER_CHECKPOINT and (d["record"] or d["quick_available"])),
+        include_reporter=bool(H.SLIDES_AFTER_CHECKPOINT and (d["record"] or d["can_create_objective"])),
     )
     d["preflight"] = {k: pf[k] for k in ("ok", "installed_clis", "missing", "fallbacks", "message", "fallback_note")}
     d["prior_work"] = H.repo_prior_work(repo)
@@ -480,7 +479,7 @@ def setup_info(repo: Path) -> dict:
                or re.search(r"^(?!#)(\S[\s\S]*?)(?=\n[ \t]*\n|\n#|$)", t_clean, re.M))
         gist = H.clip_words(re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", m_q.group(1).strip()), 240) if m_q else ""
         d["record_summary"] = {
-            "objective_gist": gist, "open_ended": d["open_ended"],
+            "objective_gist": gist,
             "capabilities": len(H.parse_capabilities(H.read_text(repo / H.RECORD_DIR / H._config.CAPABILITIES_FILE))),
             "total": len(ms_list),
             "done": sum(1 for m in ms_list if m.get("status") == "done"),
@@ -522,12 +521,12 @@ def start_run(repo: Path, body: dict) -> dict:
                 prev.wait(15)
             except subprocess.TimeoutExpired:
                 raise ValueError("The last loop is still shutting down. Try again in a moment.")
-        quick = body.get("quick_task") is True
-        if quick:
+        creating = body.get("create_objective") is True or body.get("quick_task") is True
+        if creating:
             if body.get("mode") != "new" or H.has_record_files(repo) or H.Paths(repo).state.exists():
                 raise ValueError("Existing project files found. Resume or finish setup in the editor.")
             if not str(body.get("prompt") or "").strip():
-                raise ValueError("Enter a task to start.")
+                raise ValueError("Enter a scientific objective to start.")
             for ref in body.get("goal_files") or []:
                 path = (repo / str(ref)).resolve()
                 if not path.is_file() or repo.resolve() not in path.parents:
@@ -535,7 +534,7 @@ def start_run(repo: Path, body: dict) -> dict:
         ensure_herdr()
         pf = H._config.preflight_roles(
             path=child_env().get("PATH"),
-            include_reporter=bool(H.SLIDES_AFTER_CHECKPOINT and (quick or (repo / H.RECORD_DIR / "MILESTONES.md").exists())),
+            include_reporter=bool(H.SLIDES_AFTER_CHECKPOINT and (creating or H.has_record(repo))),
         )
         if not pf["ok"]:
             raise ValueError(pf["message"])
@@ -543,8 +542,8 @@ def start_run(repo: Path, body: dict) -> dict:
         cmd = [sys.executable, "-u", str(HERE / "herdr_loop.py"), "run", "--repo", str(repo), "--yes"]
         kick = None
         if mode == "new":
-            if quick:
-                cmd.append("--quick-task")
+            if creating:
+                cmd.append("--create-objective")
             if "checkin" in body:
                 cmd.append("--checkin" if body["checkin"] else "--no-checkin")
             if (repo / H.LOOP / "state.json").exists():  # an earlier run (even an unreadable one) gets archived
@@ -665,9 +664,13 @@ def record_save(repo: Path, body: dict) -> dict:
     otherwise written and committed now."""
     goals, ms, why = str(body.get("goals") or ""), str(body.get("milestones") or ""), str(body.get("why") or "")
     caps = str(body["capabilities"]) if "capabilities" in body and body.get("capabilities") is not None else None
-    if "task_goal" in body:
-        goals, ms = H.edited_goal(repo, body.get("prior_goal"), str(body["task_goal"]))
-        caps = None
+    if not goals.strip():
+        raise ValueError("Enter a scientific objective.")
+    current = H.read_text(H.Paths(repo).milestones)
+    if body.get("milestones") is None:
+        ms = current
+    elif "prior_milestones" in body and body["prior_milestones"] != current:
+        raise ValueError("Milestones changed while the editor was open. Reopen it before saving.")
     if live_info(repo):
         out = []
         payload = {"goals": goals, "milestones": ms, "why": why}
@@ -854,9 +857,11 @@ _app_snapshot.project_text_preview = project_text_preview
 _app_snapshot.reveal = reveal
 
 
-def record_payload(repo: Path) -> dict:
+def record_payload(repo: Path, *, editor=False) -> dict:
     """The Explorer's record, with its plain-words versions (sloop/plain.py)."""
     rv = H.record_view(repo)
+    if editor:
+        rv["reserved_milestones"] = sorted(H.reserved_milestones(H.Paths(repo), {m["id"] for m in rv.get("milestones", [])}))
     return dict(rv, plain=H.plain_view(repo, rv)) if rv.get("on") else rv
 
 
@@ -986,8 +991,8 @@ def slides_post(repo: Path, body: dict) -> dict:
         return cancel_generation(repo, "slides")
     if op not in ("regenerate", "update", "change", "resume"):
         return {"ok": False, "msg": "unknown slides op"}
-    if not (repo / H.RECORD_DIR / "MILESTONES.md").exists():
-        return {"ok": False, "msg": "Overview Slides need a project record (research/MILESTONES.md)."}
+    if not H.has_record(repo):
+        return {"ok": False, "msg": "Add a scientific objective to generate Overview Slides."}
     if op == "update" and slides_update.current(repo):
         return {"ok": True, "unchanged": True, "msg": "The slides are up to date."}
     is_resume = op == "resume"
@@ -1156,8 +1161,8 @@ atexit.register(shutdown_background_jobs)
 
 def slides_story_save(repo: Path, body: dict) -> dict:
     """Save a human-edited story.md contract and trigger a fresh storyline + slides pass."""
-    if not (repo / H.RECORD_DIR / "MILESTONES.md").exists():
-        return {"ok": False, "msg": "Overview Slides need a project record (research/MILESTONES.md)."}
+    if not H.has_record(repo):
+        return {"ok": False, "msg": "Add a scientific objective to generate Overview Slides."}
     text = str(body.get("story") or "")
     probs = H.story_problems(text)
     if probs:
@@ -1379,7 +1384,7 @@ def make_handler(conf: dict):
                     active, _, _ = storage_ctx(repo)
                     return self._json(H.storage_scan(repo, force=(q.get("refresh") == "1"), active_teams=active))
                 if u.path == "/api/record":  # the Explorer: objective, milestones, claims, sub-goals (from files)
-                    return self._json(record_payload(known_project(q.get("repo", ""))))
+                    return self._json(record_payload(known_project(q.get("repo", "")), editor=q.get("editor") == "1"))
                 if u.path == "/api/glossary":  # merged project + core glossary for instant hover tooltips
                     return self._json(H.glossary_view(known_project(q.get("repo", ""))))
                 if u.path == "/api/slides":  # the Slides tab (from files)

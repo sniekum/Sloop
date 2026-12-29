@@ -1,6 +1,7 @@
 """Checkpoint coordination, planning, record/skill application, rollback, and archive hygiene for Loop."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tarfile
@@ -21,7 +22,7 @@ from .cleanup import (
 from .gitops import dirty, fetch_team_branch, git, git_head, git_ok, is_git, is_worktree
 from .herdr import HerdrError, StopLoop
 from .prompts import NO_ASK, NoAskBlocked
-from .record import directive_fields, plan_milestone, with_default_milestone
+from .record import directive_fields, parse_milestones, plan_milestone
 from .storage import (
     check_volume_free,
     cleanup_retired_teams,
@@ -310,7 +311,7 @@ class CheckpointsMixin:
         cp = self.st["checkpoint"]
         cp["planner_started"] = started
         cp.setdefault("goal_edits", self.goal_edit_ids())
-        cp.setdefault("goal_shape", self.is_open_ended())
+        cp.setdefault("milestone_ids", sorted(m["id"] for m in self.milestones()))
         if cp.get("handoff") and "previous_plan_time" not in cp:
             cp["previous_plan_time"] = mtime(self.p.plan)
             self.save()
@@ -323,16 +324,20 @@ class CheckpointsMixin:
 
         def validate_draft():
             cp["draft_edits"] = self.scan_record(a, out, {"checkpoint": k}, hold=False)
-            if not self.is_open_ended():
-                cp["proposal_ready"] = bool(self.check_proposal(a, k, started, publish=False))
+            cp["proposal_ready"] = bool(self.check_proposal(a, k, started, publish=False))
 
         validate_draft()
         cleanup = self.st.get("code_cleanup") or {}
         if cleanup.get("return_handoff") and cleanup.get("status") == "running" and cleanup.get("cp") != k:
             return "CHECK_IN"
-        if v == "COMPLETE" and self.is_open_ended():
-            # Only a human can end an open-ended project. Offer closure when the normal checks pass.
-            v = "CHECK_IN"
+        if v == "COMPLETE" and self.record_on():
+            # A bounded answer can be negative or inconclusive. Preserve human
+            # sign-off for objectives without gates and legacy single tasks.
+            ms = self.milestones()
+            if (not ms or (len(ms) == 1 and ms[0].get("kind", "").lower() == "open-ended")
+                    or any(self.team(tid).get(name) for tid in self.active_teams()
+                           for name in ("wait", "wait_result", "wait_review_wake"))):
+                v = "CHECK_IN"
         if v == "CHECK_IN":
             if self.st.get("code_cleanup"):
                 raise NoAskBlocked("Finish the cleanup before handing back control. Resume to retry planning.")
@@ -412,7 +417,7 @@ class CheckpointsMixin:
                 self.followup(a, f"Problem with your plan: {prob}. Fix `{self.R(a, self.p.plan)}` (format in "
                                  "PROTOCOL.md), then stop.")
                 continue
-            if k or cp.get("handoff") or self.is_open_ended():
+            if k or cp.get("handoff"):
                 self.p.plan.write_text(read_text(previous))
                 raise NoAskBlocked(f"No usable new plan ({prob}). Resume to retry without running old work.")
             reply = self.wait_for_human(a, f"the planner's plan is unusable: {prob}. Give it guidance, or fix "
@@ -427,27 +432,38 @@ class CheckpointsMixin:
         return [c.get("eid") for c in self.pending_record()
                 if c.get("do") in ("goals_replace", "milestones_replace", "capabilities_replace")]
 
-    def plan_milestones_problem(self, plan=None):
-        known = {m["id"] for m in self.milestones()}
+    def plan_milestones_problem(self, plan=None, *, pending=True):
+        # Check the planner's draft against the scope it was given. Team-local
+        # replans and dispatch must use only the committed milestone structure.
+        ms = self.milestones()
+        if pending:
+            for change in self.pending_record():
+                if change.get("do") == "milestones_replace":
+                    ms = parse_milestones(change["text"])
+        known = {m["id"] for m in ms}
         cleaning = bool(self.st.get("code_cleanup"))  # the cleanup workstream advances no milestone
-        opened = self.is_open_ended()
-        bad = [name for slug, name, body in parse_plan(read_text(self.p.plan) if plan is None else plan)
-               if plan_milestone(with_default_milestone(body, opened)) not in known and not (cleaning and is_cleanup(slug))]
-        return (f"these workstreams don't name one of the milestones ({', '.join(sorted(known))}): "
-                + ", ".join(bad)) if bad else None
+        bad = []
+        for slug, name, body in parse_plan(read_text(self.p.plan) if plan is None else plan):
+            if cleaning and is_cleanup(slug):
+                continue
+            invalid = plan_milestone(body) not in known if known else re.search(r"(?im)^#+\s*Milestone\b", body)
+            if invalid:
+                bad.append(name)
+        if bad:
+            if known:
+                return (f"these workstreams don't name one of the milestones ({', '.join(sorted(known))}): "
+                        + ", ".join(bad))
+            return f"{', '.join(bad)}: omit ### Milestone because this project has no milestones"
 
     def check_plan_milestones(self, a: Agent) -> None:
         if not self.record_on():
             return
         prob = self.plan_milestones_problem()
         if prob:
-            self.followup(a, f"In `{self.R(a, self.p.plan)}`, {prob}. Give each workstream a `### Milestone` section "
-                             "with the id of the milestone it advances, then stop.")
+            self.followup(a, f"In `{self.R(a, self.p.plan)}`, {prob}. Fix the workstreams, then stop.")
             prob = self.plan_milestones_problem()
             if prob:
-                if self.is_open_ended():
-                    raise NoAskBlocked(f"Invalid goal assignment ({prob}). Resume to retry.")
-                self.ev(f"the plan doesn't tie every workstream to a milestone ({prob})")
+                raise NoAskBlocked(f"Invalid milestone assignment ({prob}). Resume to retry planning.")
 
     def cp_apply(self, k: int) -> None:
         cp = self.st["checkpoint"]
@@ -464,16 +480,15 @@ class CheckpointsMixin:
             for _, _, body in ws:
                 directive_fields(body)  # Validate even on resume directly into apply.
         self.done_now = []
+        before_ids = cp.get("milestone_ids", sorted(m["id"] for m in self.milestones()))
         applied = self.apply_record(k)
-        if "goal_shape" in cp and cp["goal_shape"] != self.is_open_ended():
-            # A conversion changes assignment validation and the prompts used to write the plan.
+        # A held edit can change the assignment rules at this barrier.
+        after_ids = sorted(m["id"] for m in self.milestones())
+        if ((v != "CHECK_IN" and bool(before_ids) != bool(after_ids))
+                or (v == "COMPLETE" and before_ids != after_ids)
+                or (ws and self.record_on() and self.plan_milestones_problem(plan, pending=False))):
             plan_critic.restart_planning(self, cp)
             return
-        if self.is_open_ended():
-            ws = [(slug, name, with_default_milestone(body, not is_cleanup(slug))) for slug, name, body in ws]
-            if any(not is_cleanup(slug) and plan_milestone(body) != "M1" for slug, _, body in ws):
-                plan_critic.restart_planning(self, cp)
-                return
         memory = skills.prepare(self, self.p.cp(k) / "skills-proposal.json", k)
         tag = None
         commit = None

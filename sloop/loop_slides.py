@@ -77,7 +77,7 @@ class SlidesMixin:
         with self.lock:
             r = {"t": time.time(), "reason": reason, "request": request.strip()[:4000], "fresh": bool(fresh),
                  "human": bool(human)}
-            if after_plain and read_live_plain_settings() and self.p.milestones.exists():
+            if after_plain and read_live_plain_settings() and self.record_on():
                 r.update(wait_brief=self.brief_req_n + 1, pid=os.getpid())
             self.st.setdefault("deck_requests", []).append(r)
             self.save()
@@ -210,7 +210,7 @@ class SlidesMixin:
             finally:
                 self.brief_proc = None
         if self.exiting.is_set() or not read_live_plain_settings() or is_plain_busy(self.repo) \
-                or not self.p.milestones.exists():
+                or not self.record_on():
             return
         self.plain_cancel.clear()
         try:
@@ -370,7 +370,7 @@ class SlidesMixin:
                 h_live.append({"id": h["id"], "status": st, "scope": h.get("scope", ""), "statement": h.get("statement", "")[:180]})
         h_order = {"favored": 0, "active": 1, "weakened": 2}
         h_live.sort(key=lambda x: (h_order.get(x["status"], 9), x["id"]))
-        return {"on": True, "open_ended": self.is_open_ended(), "milestones": [{k: m[k] for k in ("id", "title", "status")} for m in self.milestones()],
+        return {"on": True, "milestones": [{k: m[k] for k in ("id", "title", "status")} for m in self.milestones()],
                 "claims": counts, "pending": len(self.pending_record()),
                 "hypotheses": {"total": len(hyps), "historical": historical, "counts": h_counts, "active": h_live[:5], "active_count": len(h_live), "latest": latest},
                 "proposals": [dict({k: p[k] for k in ("id", "checkpoint", "why", "plain_why") if k in p},

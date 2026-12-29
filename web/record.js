@@ -43,6 +43,7 @@ async function reCapsFromText(text) {
 // ── the milestones as Markdown (the format parse_milestones() reads) ──
 function msText() {
   if (RE.raw !== null) return RE.raw;
+  if (!RE.ms.length) return "";
   const out = [(RE.preamble || "# Milestones").trim(), ""];
   for (const m of RE.ms) {
     out.push(`## ${m.id}: ${m.title.trim().replace(/\s+/g, " ")}`, `- Status: ${m.status || "planned"}`);
@@ -73,53 +74,33 @@ function setupChoicesHtml(cands = []) {
      ${cands.length ? `<ul class="plain">${cands.map(f => `<li><label><input type="checkbox" class="imp" value="${esc(f)}"> <code>${esc(f)}</code></label></li>`).join("")}</ul>` : ""}
      <input type="text" class="imp-other" placeholder="${cands.length ? "Other paths, e.g." : "Paths, e.g."} docs/plan.md">
      <button type="button" data-resetup="import">Import</button></div>
-    <div class="choice"><h3>Write manually</h3><p class="hint">Start from a blank form: your objective, optional technical capabilities, and one card per milestone.</p>
+    <div class="choice"><h3>Write manually</h3><p class="hint">Enter your objective. Add technical capabilities or milestones if useful.</p>
      <button type="button" data-resetup="write">Open editor</button></div>
    </div>`;
 }
 
 // ── opening and closing ──
-async function editTaskGoal() {
-  const repo = SEL;
-  const rec = await get("/api/record?repo=" + encodeURIComponent(repo));
-  if (repo !== SEL || !rec.open_ended) return;
-  const current = rec.goals.replace(/^# Objective\s*/i, "").trim();
-  const task = await ask({title: "Edit goal", rows: 6, input: current, ok: "Continue",
-    body: "<p>Refine this project’s goal. Existing evidence stays with it. For a follow-up task, use Direct the Planner.</p>"});
-  if (!task?.trim() || current === task.trim()) return;
-  const why = await ask({title: "Save this goal?", input: "", ok: "Save goal",
-    body: "<p>Update the objective and its milestone together. The previous goal stays in the decision history. A running project applies this change at its next checkpoint.</p><p>Reason for the change (optional)</p>"});
-  if (why === null) return;
-  const r = await post("/api/record/save", {repo, task_goal: task, prior_goal: rec.goals, why});
-  if (!r.ok) return tell("Couldn’t save the goal", esc(r.msg));
-  if (repo === SEL) { toast(r.msg); startSig = ""; refreshProject(); loadExplorer(true); }
-}
-async function openRecordEditor(task, {splitGoal = false, files = [], start = "", returnTo = ""} = {}) {
+async function openRecordEditor(task, {files = [], start = "", returnTo = ""} = {}) {
   if (RE && RE.repo === SEL && RE.touched && !await ask({title: "Discard your unsaved changes?", body: "<p>The editor is already open with changes you haven't saved.</p>", ok: "Discard", danger: true})) return;
   const fromView = returnTo || (VIEW === "overview" ? "overview" : "");
   if (fromView === "overview") setView("explorer");
-  if (!XP || xpRepo !== SEL) {
-    try { const r = await get("/api/record?repo=" + encodeURIComponent(SEL)); if (r && r.ok !== false) { XP = r; xpRepo = SEL; } } catch (e) {}
-  }
+  const repo = SEL;
+  const rec = await get("/api/record?editor=1&repo=" + encodeURIComponent(repo));
+  if (repo !== SEL || !rec || rec.ok === false) return;
   const saved = {
-    goals: XP?.goals || "",
-    capabilities: XP?.capabilities_text || "",
-    milestones: XP && XP.on ? XP.milestones_text : "",
+    goals: rec.goals || "",
+    capabilities: rec.capabilities_text || "",
+    milestones: rec.milestones_text || "",
   };
   RE = {
-    repo: SEL, task, splitGoal, goals: saved.goals,
+    repo: SEL, task, goals: saved.goals,
+    usedIds: [...(rec.reserved_milestones || []), ...(rec.milestones || []).map(m => m.id)],
     capPreamble: "# Technical capabilities", caps: [], capRaw: null,
     preamble: "# Milestones", ms: [], raw: null,
     touched: false, problem: null, saved, returnTo: fromView,
   };
   if (saved.capabilities) await reCapsFromText(saved.capabilities);
   if (saved.milestones) await reFromText(saved.milestones);
-  else if (task === "write") { RE.ms = [blankMs(1)]; RE.goals ||= "# Scientific objective\n\n## The question\n\n## Why it matters\n\n## What success looks like\n\n## Out of scope\n"; }
-  if (splitGoal && RE.ms.length === 1) {
-    RE.ms[0].kind = "";
-    RE.ms.push(blankMs(2));
-    RE.touched = true;
-  }
   RC = null; rcSig = "";
   renderRecordEditor(); reSync();
   if (task !== "write") {
@@ -164,11 +145,11 @@ function renderRecordEditor() {
        : "Saving writes <code>research/OBJECTIVE.md</code>, <code>research/MILESTONES.md</code> (and <code>research/CAPABILITIES.md</code> if outlined) and commits them to git."}</p>
      <h3>Scientific objective</h3>
      <div class="hint">What the project is trying to show: the question, why it matters, what success looks like, what's out of scope.</div>
-     <textarea id="re-goals" rows="9"></textarea>
+     <textarea id="re-goals" rows="9" placeholder="What should the project achieve, and how will you know?"></textarea>
      <h3>Technical capabilities <span class="hint">(optional)</span> <button class="quiet" id="re-cap-mode"></button></h3>
      <div class="hint">The 3–6 conceptual pieces the approach needs. Separate each piece's stable <strong>Idea</strong> from its evolving <strong>Approach</strong> (leave unsettled methods as “Open”); Overview Slides uses these as its canonical system pieces.</div>
      <div id="re-caps"></div>
-     <h3>Milestones <button class="quiet" id="re-mode"></button></h3>
+     <h3>Milestones <span class="hint">Optional</span> <button class="quiet" id="re-mode"></button></h3>
      <div class="hint">The stages toward the objective. Each one's "done when" criteria should be things a reviewer could check.</div>
      <div id="re-ms"></div>
     </section></div>`;
@@ -224,7 +205,7 @@ function reCheck() {   // is it saveable? (debounced; the app parses it with the
     const st = $("#re-status");
     const untitled = RE.raw === null ? RE.ms.filter(m => !m.title.trim()).map(m => m.id) : [];
     const unnamedCaps = RE.capRaw === null ? RE.caps.filter(c => !c.name.trim()).map(c => c.id) : [];
-    let problem = untitled.length ? `${untitled.join(", ")} ${untitled.length === 1 ? "needs" : "need"} a title.`
+    let problem = !RE.goals.trim() ? "Enter a scientific objective." : untitled.length ? `${untitled.join(", ")} ${untitled.length === 1 ? "needs" : "need"} a title.`
       : unnamedCaps.length ? `${unnamedCaps.join(", ")} ${unnamedCaps.length === 1 ? "needs" : "need"} a name.` : null;
     let capCount = 0, capIds = [];
     if (!problem && capText().trim()) {
@@ -237,7 +218,7 @@ function reCheck() {   // is it saveable? (debounced; the app parses it with the
       const r = await post("/api/record/parse", {repo: RE.repo, text: msText()}); if (!RE) return;
       problem = r.problem ? `The milestones can't be saved yet: ${r.problem}.` : null;
       if (!problem) {
-        const msMsg = `${r.milestones.length} milestone${r.milestones.length === 1 ? "" : "s"}: ${r.milestones.map(m => m.id).join(", ")}`;
+        const msMsg = !r.milestones.length ? "No milestones" : `${r.milestones.length} milestone${r.milestones.length === 1 ? "" : "s"}: ${r.milestones.map(m => m.id).join(", ")}`;
         st.textContent = capCount ? `${capCount} capabilit${capCount === 1 ? "y" : "ies"} (${capIds.join(", ")}) · ${msMsg}.` : `${msMsg}.`;
       }
     }
@@ -248,20 +229,19 @@ function reCheck() {   // is it saveable? (debounced; the app parses it with the
 async function reSave() {
   if (RE.problem) return;
   const repo = RE.repo; let why = "";
-  if (RE.splitGoal) {
-    const preview = await post("/api/record/parse", {repo, text: msText()});
-    const ms = preview.milestones || [];
-    if (!ms.some(m => m.id === "M1") || ms.length < 2 || ms.some(m => !m.title.trim())) {
-      tell("Keep the original goal", "<p>Retain M1 and name each new milestone before saving.</p>"); return;
-    }
-    if (!await ask({title: "Break this goal into milestones?", body: `<p>Existing claims, findings, experiments and skills stay linked to their current IDs. Keep the meaning of M1 intact.</p><ul>${ms.map(m => `<li>${esc(m.id)} · ${esc(m.title)}</li>`).join("")}</ul>`, ok: "Continue"})) return;
-  }
+  if (!RE.goals.trim()) { $("#re-goals").focus(); return; }
+  const preview = await post("/api/record/parse", {repo, text: msText()});
+  if (!RE || RE.repo !== repo || preview.problem || !preview.milestones) return;
+  const removed = (XP?.milestones || []).filter(m => !preview.milestones.some(x => x.id === m.id));
+  if (removed.length && !await ask({title: "Remove " + removed.map(m => m.id).join(", ") + "?",
+    body: "<p>Existing findings and claims stay in Research Record. These milestone IDs stay reserved. Mark a milestone dropped to keep its criteria and history visible.</p>",
+    ok: "Remove and save", danger: true})) return;
   if (ST && ST.running) {
-    why = await ask({title: "Save the objective and milestones?", body: "<p>The loop is running, so your changes go into the record at its next checkpoint. The planner is told about them, with your reason if you give one (optional).</p>", input: "", ok: "Save"});
+    why = await ask({title: "Save the project record?", body: "<p>The loop is running, so your changes go into the record at its next checkpoint. The planner is told about them, with your reason if you give one (optional).</p>", input: "", ok: "Save"});
     if (why === null) return;
   }
   $("#re-save").disabled = true;
-  const r = await post("/api/record/save", {repo, goals: RE.goals, capabilities: capText(), milestones: msText(), why});
+  const r = await post("/api/record/save", {repo, goals: RE.goals, capabilities: capText(), prior_milestones: RE.saved.milestones, milestones: msText(), why});
   if (!r.ok) { $("#re-status").className = "busy err"; $("#re-status").textContent = r.msg; $("#re-save").disabled = false; return; }
   toast(r.msg.replace(/\.$/, "").split(". ")[0]); closeRecordEditor(true);
 }
@@ -333,8 +313,6 @@ document.addEventListener("click", async (e) => {
     }
     return openRecordEditor(task, task === "setup" ? {returnTo: ret, start: "Please read the project, then help me set up its scientific objective and milestones."} : {returnTo: ret});
   }
-  if (b.dataset.taskGoal !== undefined) return editTaskGoal();
-  if (b.dataset.splitGoal !== undefined) return openRecordEditor("edit", {splitGoal: true});
   if (b.dataset.reedit !== undefined) return openRecordEditor("edit", {returnTo: b.closest("#start") ? "overview" : ""});
   if (b.dataset.gosetup !== undefined) { setView("explorer"); return; }
   if (!RE || !b.closest("#record-ed")) return;
@@ -353,7 +331,7 @@ document.addEventListener("click", async (e) => {
     if (r.problem) { $("#re-status").className = "busy err"; $("#re-status").textContent = `Fix this first: ${r.problem}.`; return; }
     RE.capRaw = null; renderCapForm(); reCheck(); return;
   }
-  if (b.id === "re-add") { const n = Math.max(0, ...RE.ms.map(m => +m.id.slice(1) || 0)) + 1; RE.ms.push(blankMs(n)); RE.ms[RE.ms.length - 1].status = "planned";
+  if (b.id === "re-add") { const n = Math.max(0, ...RE.usedIds.map(id => +id.slice(1) || 0), ...RE.ms.map(m => +m.id.slice(1) || 0)) + 1; RE.ms.push(blankMs(n)); RE.ms[RE.ms.length - 1].status = "planned";
     RE.touched = true; renderMsForm(); $(`#re-ms .mse[data-i="${RE.ms.length - 1}"] [data-f="title"]`).focus(); reCheck(); return; }
   if (b.id === "re-mode") {
     if (RE.raw === null) { RE.raw = msText(); renderMsForm(); return; }
@@ -376,8 +354,6 @@ document.addEventListener("click", async (e) => {
   const i = +card.dataset.i;
   if (b.dataset.mv) { const j = i + +b.dataset.mv; [RE.ms[i], RE.ms[j]] = [RE.ms[j], RE.ms[i]]; RE.touched = true; renderMsForm(); reCheck(); return; }
   if (b.dataset.rm !== undefined) {
-    const m = RE.ms[i], n = XP && XP.on ? Object.values(XP.claims).filter(c => c.milestone === m.id).length : 0;
-    if (n && !await ask({title: `Remove ${m.id}?`, body: `<p>${n} claim${n === 1 ? " is" : "s are"} tied to it, and would be left without a milestone. Marking it <em>dropped</em> keeps its history instead.</p>`, ok: "Remove anyway", danger: true})) return;
     RE.ms.splice(i, 1); RE.touched = true; renderMsForm(); reCheck();
   }
 });

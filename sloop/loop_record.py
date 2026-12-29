@@ -15,7 +15,9 @@ from .record import (
     RESEARCH_MODES,
     _tampered_registrations,
     hypothesis_aliases,
-    is_open_ended_record,
+    has_record,
+    milestone_edit_problem,
+    removed_milestones,
     capabilities_diff,
     capabilities_problem,
     milestones_diff,
@@ -92,10 +94,7 @@ class RecordMixin:
         self.ev(f">>> {cfg.RECORD_DIR}/{cfg.OLD_OBJECTIVE_FILE} renamed to {cfg.OBJECTIVE_FILE}{note}")
 
     def record_on(self) -> bool:
-        return self.p.milestones.exists()
-
-    def is_open_ended(self):
-        return self.record_on() and is_open_ended_record(self.milestones(), self.capabilities())
+        return has_record(self.p.repo)
 
     def milestones(self) -> list:
         return parse_milestones(read_text(self.p.milestones))
@@ -114,7 +113,7 @@ class RecordMixin:
         return out
 
     def load_findings(self) -> dict:
-        return {f["id"]: f for f in jsonl_dicts(self.p.findings) if f.get("id") and f.get("milestone")}
+        return {f["id"]: f for f in jsonl_dicts(self.p.findings) if f.get("id")}
 
     def load_hypotheses(self) -> dict:
         return {h["id"]: h for h in jsonl_dicts(self.p.hypotheses) if h.get("id")}
@@ -162,7 +161,9 @@ class RecordMixin:
                             "(leave it proposed for an independent check)")
         elif a.role not in cfg.RECORD_CAN[key]:
             return f"the {cfg.ROLE_TITLE[a.role].lower()} can't write {key} lines"
-        if "milestone" in c and c["milestone"] not in milestones:
+        if c.get("milestone") and c["milestone"] not in milestones:
+            if not milestones:
+                return "this project has no milestones. Use project for claims and findings and omit MILESTONE_* lines"
             return f"there's no milestone {c['milestone']} in {cfg.RECORD_DIR}/MILESTONES.md"
         if "capability" in c and c["capability"] not in capabilities:
             return f"there's no capability {c['capability']} in {cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}"
@@ -207,7 +208,7 @@ class RecordMixin:
             do = c.get("do")
             if do == "milestones_replace":
                 txt = c.get("text", "")
-                if txt and not milestones_problem(txt):
+                if "text" in c and not milestones_problem(txt):
                     new_txt, prop = txt, {m["id"]: m for m in parse_milestones(txt)}
                     base = {m["id"]: m for m in parse_milestones(c.get("base", ""))}
                     for m in parse_milestones(ms_text):
@@ -432,7 +433,7 @@ class RecordMixin:
             decisions.append(dict(stamp, kind="milestone_status", milestone=c["milestone"], status=c["status"],
                                   why=c["why"]))
         elif do == "milestones_replace":
-            prob = milestones_problem(c["text"])
+            prob = milestone_edit_problem(self.p, ms_text, c["text"], required=bool(c.get("proposal")))
             if prob:
                 raise ValueError(f"the approved milestones can't be used: {prob}")
             new, prop = c["text"], {m["id"]: m for m in parse_milestones(c["text"])}
@@ -445,8 +446,9 @@ class RecordMixin:
                     new = set_milestone_status(new, m["id"], m["status"])
                 if m["stands"] and m["stands"] != b["stands"] and p["stands"] == b["stands"]:
                     new = set_milestone_field(new, m["id"], "Where it stands", m["stands"])
+            decisions.append(dict(stamp, kind="milestones_changed", proposal=c.get("proposal", ""),
+                                  removed=removed_milestones(ms_text, new), why=c.get("why", "")))
             ms_text = new
-            decisions.append(dict(stamp, kind="milestones_changed", proposal=c.get("proposal", ""), why=c.get("why", "")))
         elif do == "hypothesis_set":
             h = hypotheses.get(hid)
             if not h:
@@ -519,7 +521,7 @@ class RecordMixin:
             previous = {}
         outcomes = {x["eid"]: x for x in previous.get("outcomes", []) if x.get("eid")}
         changes = [x for x in changes if x.get("eid") not in outcomes]
-        if not self.record_on() and not any(c.get("do") == "milestones_replace" for c in changes):
+        if not self.record_on() and not any(c.get("do") in ("goals_replace", "milestones_replace") for c in changes):
             return []
         claims, ms_old, goals_old = self.load_claims(), read_text(self.p.milestones), read_text(self.p.objective)
         caps_old = read_text(self.p.capabilities)
@@ -571,7 +573,10 @@ class RecordMixin:
         if changes:
             self.p.claims.write_text("".join(json.dumps(c) + "\n" for c in claims.values()))
         if ms_text != ms_old:
-            self.p.milestones.write_text(ms_text)
+            if parse_milestones(ms_text):
+                self.p.milestones.write_text(ms_text)
+            else:
+                self.p.milestones.unlink(missing_ok=True)
         if goals != goals_old:
             self.p.objective.write_text(goals)
         if caps_text != caps_old:
@@ -647,14 +652,14 @@ class RecordMixin:
             return False
         if any(p.get("checkpoint") == k for p in self.st.get("proposals", [])):
             return False
-        prob = milestones_problem(read_text(f))
+        prob = milestone_edit_problem(self.p, read_text(self.p.milestones), read_text(f), required=True)
         if prob and not repair:
             return False
         if prob:
             self.followup(a, f"Your proposed milestones in `{self.R(a, f)}` can't be used: {prob}. Fix the file (the "
                              "format of MILESTONES.md: `## M<n>: <title>` sections with Status, Objective and Done when "
                              "lines), then stop.")
-            prob = milestones_problem(read_text(f))
+            prob = milestone_edit_problem(self.p, read_text(self.p.milestones), read_text(f), required=True)
             if prob:
                 self.ev(f"the planner's milestone proposal was dropped ({prob})")
                 return False
@@ -748,7 +753,7 @@ class RecordMixin:
         changes, what = [], []
         if ch.get("milestones") is not None:
             ms, base = str(ch["milestones"]).strip() + "\n", read_text(self.p.milestones)
-            prob = milestones_problem(ms)
+            prob = milestone_edit_problem(self.p, base, ms)
             if prob:
                 raise ValueError(f"the milestones can't be used: {prob}")
             if ms.strip() != base.strip():
@@ -757,9 +762,11 @@ class RecordMixin:
                 changes.append({"do": "milestones_replace", "text": ms, "base": base, "why": why,
                                 "line": f"The human edited the milestones ({summary})"})
                 what.append(f"the milestones ({summary})")
+        if ch.get("goals") is not None and not str(ch["goals"]).strip():
+            raise ValueError("Enter a scientific objective.")
+        if not self.record_on() and not ch.get("goals"):
+            raise ValueError("Start the project record with a scientific objective.")
         if ch.get("goals") is not None and str(ch["goals"]).strip() != read_text(self.p.objective).strip():
-            if not self.record_on() and not changes:
-                raise ValueError("a project record needs milestones; add at least one")
             changes.append({"do": "goals_replace", "text": str(ch["goals"]).strip() + "\n", "why": why,
                             "line": "The human edited the scientific objective"})
             what.append("the scientific objective")
@@ -771,8 +778,6 @@ class RecordMixin:
             if cprob:
                 raise ValueError(f"the capabilities can't be used: {cprob}")
             if caps.strip() != base_caps.strip():
-                if not self.record_on() and not changes:
-                    raise ValueError("a project record needs milestones; add at least one")
                 cdiff = capabilities_diff(base_caps, caps)
                 csum = "; ".join(f"{d['id']} {d['change']}" for d in cdiff) if base_caps.strip() else "set up for the first time"
                 changes.append({"do": "capabilities_replace", "text": caps, "base": base_caps, "why": why,

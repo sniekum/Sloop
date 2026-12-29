@@ -86,6 +86,7 @@ def protocol_text(L, role: str = None) -> str:
     if r.get("autonomy") != autonomy:
         r = load_rules(no_ask=no_ask, autonomy=autonomy)
     rec = L.record_on()
+    has_ms = rec and bool(L.milestones())
     can = "; ".join(f"{key} {', '.join(cfg.ROLE_TITLE[x].lower() for x in who)}" for key, who in cfg.RECORD_CAN.items())
     can_st = "; ".join(f"{st}: {', '.join(cfg.ROLE_TITLE[x].lower() for x in who)}" for st, who in cfg.CLAIM_STATUS_CAN.items())
     record = f"""
@@ -93,21 +94,21 @@ def protocol_text(L, role: str = None) -> str:
 The project's scientific objective, milestones and claims live in `{cfg.RECORD_DIR}/`, in the repository. Read them; **never edit or commit anything in `{cfg.RECORD_DIR}/`**. The loop updates it at every checkpoint from the record lines in your reports.
 - `{cfg.OBJECTIVE_FILE}`: the scientific objective: the question, why it matters, what success looks like, how the work is tested, and the terms it uses.
 - `{cfg.CAPABILITIES_FILE}` (when present): the project's 3–6 technical capabilities (`C1`, `C2`, …), separating each capability's stable **Idea** (what it must accomplish — owned by the human) from its evolvable **Approach** (current or planned method/algorithm) and **Status**.
-- `MILESTONES.md`: milestones `M1`, `M2`, …, each with a status, an objective and "done when" criteria.
-- `CLAIMS.md`: for each milestone, its findings (what the project has learned, each over the claims that support it), then its claims, with their status and evidence (`findings.jsonl` and `claims.jsonl` have the same data).
+- `MILESTONES.md` (optional): milestones `M1`, `M2`, …, each with a status, an objective and "done when" criteria.
+- `CLAIMS.md`: project or milestone findings (what the project has learned, each over the claims that support it), then its claims, with their status and evidence (`findings.jsonl` and `claims.jsonl` have the same data).
 - `decisions.jsonl`: the human's answers to questions, and changes to the milestones, with reasons.
 
 {r['claims']}
 
 ### Record lines
 To change the record, put record lines in a `## Record` section of your report, one change per line, using only the kinds your role may write (or a fenced ```` ```record ```` / ```` ```json ```` JSON array of objects with `"do"` and the same fields):
-    CLAIM_NEW: <milestone, e.g. M2>: <claim-id>: <the claim, in one sentence>
+    CLAIM_NEW: <project or milestone ID>: <claim-id>: <the claim, in one sentence>
     CLAIM_EVIDENCE: <claim-id>: <a result id from the experiment registry, a file path, or a commit>: <what it shows, in one plain sentence>
     CLAIM_STATUS: <claim-id>: <status>: <one-line reason>
     MILESTONE_STATUS: <milestone>: <status>: <one-line reason>
     MILESTONE_NOTE: <milestone>: <where it stands, in one to three plain sentences>
     MILESTONE_CHECK: <milestone>: <a "Done when" criterion's number, from 1>: <{' | '.join(cfg.CHECK_STATES)}>: <one plain sentence>
-    FINDING_SET: <milestone>: <finding-id>: <the finding, in one or two plain sentences> (a new finding, or new wording for one)
+    FINDING_SET: <project or milestone ID>: <finding-id>: <the finding, in one or two plain sentences> (a new finding, or new wording for one)
     FINDING_WHY: <finding-id>: <why it matters, in one plain sentence, naming the "Done when" criterion it bears on if any>
     FINDING_CLAIMS: <finding-id>: <claim-id>, <claim-id>, … (the claims it rests on; this replaces its list)
     FINDING_DROP: <finding-id>: <why: wrong, or folded into another finding>
@@ -128,22 +129,29 @@ To change the record, put record lines in a `## Record` section of your report, 
 """ if rec else ""
     record_coder = f"""
 ## The project record (`{cfg.RECORD_DIR}/`, read-only)
-Read `{cfg.RECORD_DIR}/` (`{cfg.OBJECTIVE_FILE}`, `MILESTONES.md`, `CLAIMS.md`); **never edit or commit anything in `{cfg.RECORD_DIR}/`**.
+Read `{cfg.RECORD_DIR}/` (`{cfg.OBJECTIVE_FILE}`, `MILESTONES.md` if present, `CLAIMS.md`); **never edit or commit anything in `{cfg.RECORD_DIR}/`**.
 To propose a claim or attach evidence, add a `## Record` section (full record rules in `PROTOCOL.md`):
-    CLAIM_NEW: <milestone, e.g. M2>: <claim-id>: <the claim, in one sentence>
+    CLAIM_NEW: <project or milestone ID>: <claim-id>: <the claim, in one sentence>
     CLAIM_EVIDENCE: <claim-id>: <result id, file path, or commit>: <what it shows, in one plain sentence with key numbers>
 - Claim ids are lowercase with dashes. Put `CLAIM_NEW` before `CLAIM_EVIDENCE` for a new claim. You may propose/retract claims, not mark your own claim `supported`.
 """ if rec else ""
     record_reviewer = f"""
 ## The project record (`{cfg.RECORD_DIR}/`, read-only)
-Read `{cfg.RECORD_DIR}/` (`{cfg.OBJECTIVE_FILE}`, `MILESTONES.md`, `CLAIMS.md`); **never edit or commit anything in `{cfg.RECORD_DIR}/`**.
+Read `{cfg.RECORD_DIR}/` (`{cfg.OBJECTIVE_FILE}`, `MILESTONES.md` if present, `CLAIMS.md`); **never edit or commit anything in `{cfg.RECORD_DIR}/`**.
 To update claims in a `## Record` section (full record rules in `PROTOCOL.md`):
-    CLAIM_NEW: <milestone, e.g. M2>: <claim-id>: <the claim, in one sentence>
+    CLAIM_NEW: <project or milestone ID>: <claim-id>: <the claim, in one sentence>
     CLAIM_EVIDENCE: <claim-id>: <result id, file path, or commit>: <what it shows, in one plain sentence with key numbers>
     CLAIM_STATUS: <claim-id>: <{' | '.join(cfg.CLAIM_STATUSES)}>: <one-line reason>
 - Who may set each status: {can_st}. An agent cannot mark `supported` a claim it proposed itself.
 """ if rec else ""
-    milestone_fmt = "### Milestone (the id of the milestone it advances, e.g. M2)\n" if rec else ""
+    if rec and not has_ms:
+        scope = ("This project has no milestones. Use `project` as the scope of CLAIM_NEW and FINDING_SET. "
+                 "Omit milestone fields in results and plans. Do not emit MILESTONE_* lines.\n")
+        record = "\n".join(line for line in record.splitlines()
+                           if not line.startswith(("    MILESTONE_", "- Milestone statuses:"))) + "\n" + scope
+        record_coder += scope
+        record_reviewer += scope
+    milestone_fmt = "### Milestone (the id of the milestone it advances, e.g. M2)\n" if has_ms else ""
     plain_fmt = ("### In plain words (for the human: a title of a few words on the first line, then one or two sentences "
                  "on what this work is for and what will come out of it; no codes, file names or thresholds)\n"
                  if rec else "")
@@ -162,13 +170,13 @@ To update claims in a `## Record` section (full record rules in `PROTOCOL.md`):
                    "To change the milestones themselves, write a proposal (your checkpoint task card says where). "
                    "The human approves or rejects it.") + "\n\n### How to write the objective and milestones\n"
                    + r["goals_milestones"]) if rec else ""
-    if rec and getattr(L, "is_open_ended", lambda: False)():
-        milestone_fmt = ""
-        owns = "owns the current assignment, PLAN.md and NOTEBOOK.md under the human's goal"
-        res_extra = ', "milestone": "M1"'
-        planner_rec = ("\n- One open-ended goal. Workstreams default to M1. Follow the current assignment "
-                       "and preserve its limits. Publish meaningful findings and claims as usual. Only the "
-                       "human can change the goal or authorize concluding the project.")
+    if rec and not has_ms:
+        owns = "owns PLAN.md and NOTEBOOK.md under the human's objective"
+        res_extra = ', "claims": ["<claim-id>", "..."]'
+        res_note = "\n  Link a result to a claim as evidence with CLAIM_EVIDENCE in your report."
+        planner_rec = ("\nOrganize workstreams by question or task. Use findings and claims for meaningful "
+                       "results. At a limit or when the objective is answered, use PLAN: CHECK_IN. "
+                       "Only the human can conclude a project without milestones.")
     lead_note = ("Team 1 (ID `t1`) works in its own git worktree on its own branch." if cfg.ISOLATE_LEAD_TEAM else
                  "Team 1 (ID `t1`) works in the main checkout.")
     autonomy_note = (
@@ -257,7 +265,7 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
     checkpoints_sec = f"""
 ## Checkpoints (every {L.N} steps per team, or earlier)
 - Each active team's reviewers assess their workstream: the bug reviewer its engineering health, the science reviewer its scientific progress and direction. Marker: `ASSESSMENT: ON_TRACK | DRIFTING | STUCK{ask_option}`. The planner owns direction: give it your evidence and your honest read.
-- The **PLANNER** then updates `NOTEBOOK.md`, writes `PLAN.md` only when continuing, and reports its decision. CHECK_IN returns an answer at a full checkpoint and pauses without a follow-up plan. Marker: `PLAN: CONTINUE | CHECK_IN | COMPLETE{ask_option}`. COMPLETE means the scientific objective is met and ends the loop{" (every non-dropped milestone must be `done`)." if rec else "."}
+- The **PLANNER** then updates `NOTEBOOK.md`, writes `PLAN.md` only when continuing, and reports its decision. CHECK_IN returns an answer at a full checkpoint and pauses without a follow-up plan. Marker: `PLAN: CONTINUE | CHECK_IN | COMPLETE{ask_option}`. COMPLETE means the scientific objective is met and ends the loop{" (every non-dropped milestone must be `done`)." if has_ms else " (without milestones use CHECK_IN for human sign-off)." if rec else "."}
 """
     planner_sec = f"""
 ## PLANNER

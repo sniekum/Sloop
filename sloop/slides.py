@@ -21,7 +21,7 @@ from .jobs import (
     resumable_job_state,
 )
 from .prompts import load_rules, rules_dir
-from .record import open_ended_project, parse_milestones
+from .record import has_record, parse_milestones
 from .slides_lint import (
     compact_lint,
     deck_headlines,
@@ -32,7 +32,6 @@ from .slides_lint import (
     parse_slides,
 )
 from .slides_story import (
-    TASK_FLOW, deck_rules, task_review,
     _changes_since,
     build_inputs,
     check_storyline,
@@ -463,7 +462,6 @@ def cold_read_slides_deck(
     on_proc=None,
     is_stopped=None,
     call=None,
-    open_ended=False,
 ) -> tuple:
     """Run the blind cold read from an empty scratch folder with ONLY the deck's headlines and extracted text.
     Returns (cold_read_dict_or_None, error_str)."""
@@ -473,7 +471,7 @@ def cold_read_slides_deck(
         return None, ""
     cold_prompt, _ = _slides_review_rules()
     prompt = "\n".join([
-        task_review(cold_prompt, cold=True) if open_ended else cold_prompt,
+        cold_prompt,
         "",
         "## Slide headlines only (for Step 1 — read these first)",
         "```text",
@@ -555,7 +553,6 @@ def review_slides_deck(
     if cold_read is None and do_cold:
         cold_read, _ = cold_read_slides_deck(
             deck_html, reviewer, env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
-            open_ended=open_ended_project(root),
         )
     _, acc_prompt = _slides_review_rules()
     rd = root / cfg.RECORD_DIR
@@ -588,7 +585,7 @@ def review_slides_deck(
             "Added or replaced: " + ", ".join(sorted(ids)), "Removed: " + ", ".join(removed), "",
         ]
     prompt = "\n".join([
-        task_review(acc_prompt) if open_ended_project(root) else acc_prompt,
+        acc_prompt,
         "",
         "## Project context",
         f"Question: {' '.join(q.split())[:600]}",
@@ -820,11 +817,15 @@ def run_slides_pipeline(
     since = state.get("t") or (vs[-1]["t"] if vs else 0)
     snap = rj.get("snapshot") or update.snapshot(p, before, version)
 
-    if bool(snap.get("open_ended")) != open_ended_project(root):
+    # Never resume or patch a deck using a stale milestone structure.
+    def milestone_keys(snapshot):
+        return {key for key in (snapshot.get("items") or {}) if key.startswith("milestone:")}
+
+    if rj and milestone_keys(snap) != {"milestone:" + m["id"] for m in parse_milestones(read_text(p.milestones))}:
         if checkpoint_job:
             clear_slides_job(root)
         return {"ok": False, "error": "Project structure changed. Regenerate the overview."}
-    if before and not rj and bool(state.get("open_ended")) != bool(snap.get("open_ended")):
+    if before and not rj and state and milestone_keys(state) != milestone_keys(snap):
         incremental, rebuild = False, True
 
     def base_changed():
@@ -918,7 +919,7 @@ def run_slides_pipeline(
             flagged = {i.get("slide") for i in (ctx["review"] or {}).get("issues", [])}
             allowed.update(s["id"] for s in pending["slides"] if s["id"] in flagged)
         guide = update.prompt(p, draft_f, pending, files, keys, ctx, allowed)
-        ctx["update_prompt"] = guide + "\n\n## Style for affected slides\n" + deck_rules(load_rules(), snap.get("open_ended")).get("reporter", "")
+        ctx["update_prompt"] = guide + "\n\n## Style for affected slides\n" + load_rules().get("reporter", "")
         raw, _, error = html_step(ctx)
         if error or stopped():
             return "", "", error
@@ -1068,7 +1069,6 @@ def run_slides_pipeline(
                     stage("cold_reading", reviewer["name"], rnd + 1)
                     cold_res, _ = cold_read_slides_deck(
                         after, reviewer, env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
-                        open_ended=open_ended_project(root),
                     )
                     if stopped():
                         keep_for_resume = bool(keep_job_on_stop and keep_job_on_stop())
@@ -1238,8 +1238,8 @@ def generate_slides(
 
     root = Path(repo)
     p = Paths(root)
-    if not p.milestones.exists():
-        return {"ok": False, "error": "Overview Slides need a project record (research/MILESTONES.md)."}
+    if not has_record(root):
+        return {"ok": False, "error": "Add a scientific objective to generate Overview Slides."}
     resume_job = None
     if resume:
         rj = load_json(slides_job_file(root), None)
@@ -1258,8 +1258,7 @@ def generate_slides(
         return {"ok": False, "error": f"Slides model '{eff_lbl}' isn't available on PATH."}
     reviewer, _, _ = slides_reviewer_model(chosen["kind"])
 
-    simple = open_ended_project(root)
-    rules = deck_rules(load_rules(), simple)
+    rules = load_rules()
     rd = root / cfg.RECORD_DIR
     kit_text = read_text(rules_dir() / "slides-kit.html")
     req_clean = str(request or "").strip()[:4000]
@@ -1302,7 +1301,7 @@ def generate_slides(
             *([inputs_note(root, inputs)] if inputs_note(root, inputs) else []),
             f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
             *([f"- `{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}`: canonical technical capabilities — use these exact pieces (in order) for Act 1 Idea+Method pairs and Act 3 System Status"] if (rd / cfg.CAPABILITIES_FILE).exists() else []),
-            f"- `{cfg.RECORD_DIR}/MILESTONES.md` and `{cfg.RECORD_DIR}/CLAIMS.md`: milestones, findings, and claims",
+            f"- `{cfg.RECORD_DIR}/MILESTONES.md` (if present) and `{cfg.RECORD_DIR}/CLAIMS.md`: milestones, findings, and claims",
             f"- `{cfg.RESULTS_FILE}`: experiment ids, if cited",
             *([f"- `{sf.relative_to(root)}`: current story contract"] if sf.exists() else []),
             *([f"- `{slf.relative_to(root)}`: previous storyline (keep stable slide ids)"] if slf.exists() else []),
@@ -1317,7 +1316,6 @@ def generate_slides(
         else:
             L.append("- Reuse the existing `story.md` unchanged (no ```story block needed).")
         L += [
-            "- A fenced ```storyline block containing valid JSON. " + TASK_FLOW if simple else
             "- A fenced ```storyline block containing valid JSON (`main_point`, `pieces`, `concepts`, `slides`) structured in the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) starting with Slide 1 Cover (title summarizing the overarching scientific objective from `OBJECTIVE.md`, NOT implementation/results) and Slide 2 Scientific Objectives (`beat: \"system:objective\"`, summarizing scientific goals & proof bar without implementation/results), followed by the system overview and **2 consecutive slides per outlined technical piece** (`piece:<id>:idea` followed by `piece:<id>:method`), pithy 3–9 word conceptual headlines, detailed takeaways in `sub`, stable slide ids, acyclic taught-before-used concepts, and live finding/claim/result evidence.",
             "- Do NOT output slide HTML yet.",
             "",
@@ -1364,7 +1362,7 @@ def generate_slides(
             *([f"- `{slf.relative_to(root)}`: the storyline (match every slide's `data-slide-id`, section, and order)"] if story_on and slf.exists() else []),
             f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
             *([f"- `{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}`: canonical technical capabilities (Idea + evolving Approach) for Act 1 piece slides and Act 3 status"] if (rd / cfg.CAPABILITIES_FILE).exists() else []),
-            f"- `{cfg.RECORD_DIR}/MILESTONES.md`: the milestones and their status",
+            f"- `{cfg.RECORD_DIR}/MILESTONES.md` (if present): the milestones and their status",
             f"- `{cfg.RECORD_DIR}/CLAIMS.md` and `{cfg.RECORD_DIR}/claims.jsonl`: findings, claims, and evidence",
             f"- `{cfg.RESULTS_FILE}`: the experiment registry, for concrete numbers and metrics",
             f"- `{cfg.LOOP}/NOTEBOOK.md` and `{cfg.LOOP}/feed.jsonl` (if present): recent narrative progress and decisions",
@@ -1376,7 +1374,6 @@ def generate_slides(
             L += [
                 "## Full regeneration requested",
                 "Build a fresh, cohesive slide deck from scratch from the current project record rather than patching old slides.",
-                TASK_FLOW if simple else
                 "Follow the 3-act structure (`system`, `implementation`, `status`, optional `appendix`) starting with Slide 1 Cover (overarching scientific objective title) and Slide 2 Scientific Objectives summary (from `OBJECTIVE.md`, free of implementation details and results), then the full system overview and **2 consecutive slides per outlined technical piece** (Slide 1: conceptual idea; Slide 2: how it is or will be implemented algorithmically), pithy 3–9 word conceptual titles, "
                 "`data-slide-id` matching `storyline.json`, and section divider slides between acts.",
                 "",
@@ -1584,8 +1581,8 @@ def slides_view(repo: Path, v: int = 0) -> dict:
     last_err = str(err_info.get("error") or "") if isinstance(err_info, dict) else ""
     story_txt = read_story(root)
     return {
-        "on": (root / cfg.RECORD_DIR / "MILESTONES.md").exists(),
-        "deck": deck, "open_ended": open_ended_project(root),
+        "on": has_record(root),
+        "deck": deck,
         "up_to_date": update.current(root),
         "prev_deck": prev_deck,
         "prev_format": "html" if is_html_deck(prev_deck) else "md",
@@ -1601,7 +1598,7 @@ def slides_view(repo: Path, v: int = 0) -> dict:
         "review_configured": rev_cfg,
         "review_effective": rev_chosen["name"] if rev_chosen else rev_eff,
         "story": story_txt,
-        "story_template": "" if story_txt.strip() else (story_template(root) if (root / cfg.RECORD_DIR / "MILESTONES.md").exists() else ""),
+        "story_template": "" if story_txt.strip() else (story_template(root) if has_record(root) else ""),
         "story_state": load_json(story_state_file(root), {}) or {},
         "storyline": load_storyline(root, v),
     }

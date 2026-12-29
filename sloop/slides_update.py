@@ -7,7 +7,7 @@ import re
 import time
 from functools import lru_cache
 
-from .record import open_ended_project, parse_capabilities, parse_milestones
+from .record import parse_capabilities, parse_milestones
 from .slides_lint import SECTION_RE, parse_slides
 from .slides_story import _changes_since
 from .util import Paths, jsonl_dicts, load_json, newest, objective_file, read_text, save_json, strip_markers
@@ -61,7 +61,7 @@ def current(repo):
 
 def snapshot(p, before, version):
     # Capture before the writer starts. Work arriving during generation stays pending.
-    snap = dict(t=time.time(), base=digest(before), version=version, sources=sources(p), open_ended=open_ended_project(p.repo))
+    snap = dict(t=time.time(), base=digest(before), version=version, sources=sources(p))
     items = {}
     for kind, rows in (("milestone", parse_milestones(read_text(p.milestones))),
                        ("capability", parse_capabilities(read_text(p.capabilities))),

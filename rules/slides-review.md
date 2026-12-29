@@ -6,6 +6,13 @@
      See rules/THIRD_PARTY.md for full notices and changes. -->
 
 ## Cold read
+
+**Use the project's actual structure.** Milestone maps, milestone links and chronological walkthroughs below
+apply only when milestones exist. Otherwise organize Act 2 by question or workstream, using hypotheses,
+comparisons, negative results and trade-offs. When the project has no outlined technical pieces, use
+`pieces: []`, explain setup, evaluation and baseline in Act 1, and show the strongest evidence, limits and
+next test on the final status board. Skip piece pairs and piece-specific review questions in that case.
+Never invent milestones or capabilities to fill a template.
 # Slides cold read (read-only, deck text only)
 
 You are reading an Overview Slides deck as a smart researcher from an adjacent field who has NEVER seen this project before.
@@ -48,6 +55,13 @@ Reply with ONLY one fenced ```json block:
 ```
 
 ## Accuracy check
+
+**Use the project's actual structure.** Milestone maps, milestone links and chronological walkthroughs below
+apply only when milestones exist. Otherwise organize Act 2 by question or workstream, using hypotheses,
+comparisons, negative results and trade-offs. When the project has no outlined technical pieces, use
+`pieces: []`, explain setup, evaluation and baseline in Act 1, and show the strongest evidence, limits and
+next test on the final status board. Skip piece pairs and piece-specific review questions in that case.
+Never invent milestones or capabilities to fill a template.
 # Slides review (read-only)
 
 You are performing the **accuracy, structure, and comprehension review** of an Overview Slides deck written for both the operator and a newcomer from an adjacent field.

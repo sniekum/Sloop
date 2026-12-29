@@ -428,6 +428,20 @@ def plain_sources(rv: dict) -> list:
         out.append(("cl:" + cid, "claim", {"statement": c.get("statement", ""), "status": st,
                                             "status_reason": _claim_why(c), "evidence": ev},
                     f"status badge shown: {st}; under {under}"))
+    seen_findings = set()
+
+    def finding(fid, under):
+        f = rv["findings"].get(fid)
+        if not f or f.get("dropped") or fid in seen_findings:
+            return
+        seen_findings.add(fid)
+        fst = f.get("status") or "emerging"
+        out.append(("fd:" + fid, "finding", {"statement": f.get("statement", ""), "why_it_matters": f.get("why", ""),
+                                              "status": fst},
+                    f"status badge shown: {fst}; under {under}"))
+        for cid in f.get("claims") or []:
+            claim(cid, f"the finding: {f.get('statement', '')}")
+
     for m in rv.get("milestones") or []:
         checks = m.get("checks") or []
         crit = [{"criterion": d, "state": (checks[i] or {}).get("state", "") if i < len(checks) and checks[i] else "",
@@ -439,19 +453,13 @@ def plain_sources(rv: dict) -> list:
                     f"The milestones of the project, listed in order ({m['id']} is number "
                     f"{rv['milestones'].index(m) + 1} of {len(rv['milestones'])})"))
         for fid in m.get("findings") or []:
-            f = rv["findings"].get(fid)
-            if not f or f.get("dropped"):
-                continue
-            fst = f.get("status") or "emerging"
-            out.append(("fd:" + fid, "finding", {"statement": f.get("statement", ""), "why_it_matters": f.get("why", ""),
-                                                  "status": fst},
-                        f"status badge shown: {fst}; under milestone {m['id']}: {m.get('title', '')}"))
-            for cid in f.get("claims") or []:
-                claim(cid, f"the finding: {f.get('statement', '')}")
+            finding(fid, f"milestone {m['id']}: {m.get('title', '')}")
         for cid in m.get("claims") or []:
             claim(cid, f"milestone {m['id']}: {m.get('title', '')}")
-    for cid in (rv.get("unlinked") or {}).get("claims") or []:
-        claim(cid, "claims not tied to a milestone")
+    for fid in rv.get("findings") or {}:
+        finding(fid, "project findings")
+    for cid in rv.get("claims") or {}:
+        claim(cid, "project claims")
     return out
 
 

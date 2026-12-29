@@ -78,14 +78,10 @@ def parse_milestones(text: str) -> list:
     return out
 
 
-def is_open_ended_record(ms, caps):
-    return (len(ms) == 1 and ms[0]["id"] == "M1" and ms[0].get("kind", "").lower() == "open-ended"
-            and all(c.get("status") == "dropped" for c in caps))
-
-
-def open_ended_project(repo):
-    p = Paths(repo)
-    return is_open_ended_record(parse_milestones(read_text(p.milestones)), parse_capabilities(read_text(p.capabilities)))
+def has_record(repo: Path) -> bool:
+    """An objective activates the record. Older projects may only have goals or milestones."""
+    d = repo / cfg.RECORD_DIR
+    return any((d / name).is_file() for name in (cfg.OBJECTIVE_FILE, cfg.OLD_OBJECTIVE_FILE, "MILESTONES.md"))
 
 
 def has_record_files(repo):
@@ -93,44 +89,17 @@ def has_record_files(repo):
     return d.is_symlink() or (d.exists() and (not d.is_dir() or any(d.iterdir())))
 
 
-def quick_record(prompt):
-    text = prompt.strip()
-    if not text:
-        raise ValueError("Enter a task to start.")
-    goal = " ".join(text.split())
-    title = clip_words(goal.lstrip("# ") or goal, 76)
-    ms = (f"# Goal\n\n## M1: {title}\n- Status: active\n- Kind: open-ended\n- Objective: {clip_words(goal, 320)}\n")
-    if milestones_problem(ms) or not is_open_ended_record(parse_milestones(ms), []):
-        raise ValueError("Could not create a single goal from the task.")
-    return "# Objective\n\n" + text + "\n", ms
-
-
-def edited_goal(repo, prior, task):
-    p = Paths(repo)
-    if not open_ended_project(repo) or read_text(p.objective) != prior:
-        raise ValueError("The goal changed. Refresh and edit the latest version.")
-    if any(c.get("do") in ("goals_replace", "milestones_replace", "capabilities_replace")
-           for c in load_json(p.pending, {}).get("events", [])):
-        raise ValueError("A record edit is waiting for the next checkpoint. Apply it before editing the goal again.")
-    goal, ms = quick_record(task)
-    new = parse_milestones(ms)[0]
-    text = re.sub(MS_HEAD, lambda _: "## M1: " + new["title"], read_text(p.milestones),
-                  count=1, flags=re.M | re.I)
-    return goal, set_milestone_field(text, "M1", "Objective", new["objective"])
-
-
-def with_default_milestone(body, enabled):
-    if enabled and not re.search(r"(?im)^#+\s*Milestone\b", body):
-        return "### Milestone\nM1\n" + body
-    return body
-
-
-def milestones_problem(text: str):
+def milestones_problem(text: str, *, required=False):
     """Why a MILESTONES.md text is unusable, or None."""
     ms = parse_milestones(text)
     if not ms:
+        if not required and (not text.strip() or re.fullmatch(r"#\s+(?:Research\s+)?Milestones", text.strip(), re.I)):
+            return None
         return "it has no `## M<n>: <title>` sections"
     ids = [m["id"] for m in ms]
+    untitled = [m["id"] for m in ms if not m["title"]]
+    if untitled:
+        return "missing a milestone title for " + ", ".join(untitled)
     dup = sorted({i for i in ids if ids.count(i) > 1})
     if dup:
         return "these milestone ids appear twice: " + ", ".join(dup)
@@ -308,11 +277,41 @@ def capabilities_diff(old_text: str, new_text: str) -> list:
     return out
 
 
+def reserved_milestones(p: Paths, current: set) -> set:
+    """Historical references and explicit removals must never attach to a new milestone."""
+    used = set(load_json(p.progress, {}))
+    for path in (p.decisions, p.claims, p.findings, p.results, p.feed, p.hypotheses):
+        for row in jsonl_dicts(path):
+            used.add(str(row.get("milestone") or row.get("scope") or ""))
+            if row.get("kind") == "milestones_changed":
+                used.update(row.get("removed", []))
+    return {x for x in used - current if isinstance(x, str) and re.fullmatch(r"M\d+", x)}
+
+
+def milestone_edit_problem(p: Paths, old: str, new: str, *, required=False):
+    problem = milestones_problem(new, required=required)
+    if problem:
+        return problem
+    current = {m["id"] for m in parse_milestones(old)}
+    added = {m["id"] for m in parse_milestones(new)} - current
+    reused = added & reserved_milestones(p, current) if added else set()
+    if reused:
+        return f"{', '.join(sorted(reused))} already used in this project's history. Choose a fresh milestone ID."
+
+
+def removed_milestones(old, new):
+    return sorted({m["id"] for m in parse_milestones(old)} - {m["id"] for m in parse_milestones(new)})
+
+
 def write_record(repo: Path, objective: str, milestones: str, msg: str, capabilities=None, why="") -> dict:
     """The scientific objective, optional technical capabilities, and milestones from the app, with no loop running:
     written to research/ and committed (those files only). With a loop running, they go through Loop.record_edit
     instead, so research/ changes only at checkpoints."""
-    prob = milestones_problem(milestones)
+    if not objective.strip():
+        raise ValueError("Enter a scientific objective.")
+    p = Paths(repo)
+    old = read_text(p.milestones)
+    prob = milestone_edit_problem(p, old, milestones)
     if prob:
         raise ValueError(f"the milestones can't be used: {prob}")
     if capabilities is not None and str(capabilities).strip():
@@ -322,7 +321,12 @@ def write_record(repo: Path, objective: str, milestones: str, msg: str, capabili
     d = repo / cfg.RECORD_DIR
     d.mkdir(exist_ok=True)
     changed = rename_objective(d)
-    previous = read_text(d / cfg.OBJECTIVE_FILE) if open_ended_project(repo) else ""
+    previous = read_text(p.objective)
+    if not parse_milestones(milestones):
+        if p.milestones.exists() and old.strip() != milestones.strip():
+            p.milestones.unlink()
+            changed.append(str(p.milestones.relative_to(repo)))
+        milestones = ""
     for name, text in ((cfg.OBJECTIVE_FILE, objective), ("MILESTONES.md", milestones)):
         text = text.strip() + "\n" if text.strip() else ""
         if text and read_text(d / name) != text:
@@ -342,11 +346,16 @@ def write_record(repo: Path, objective: str, milestones: str, msg: str, capabili
             if f"{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}" not in changed:
                 changed.append(f"{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}")
     note = ""
-    if previous and previous != read_text(d / cfg.OBJECTIVE_FILE):
-        decisions = Paths(repo).decisions
-        with decisions.open("a") as f:
-            f.write(json.dumps(dict(by="human", t=time.time(), kind="goals_changed", previous=previous, why=why)) + "\n")
-        changed.append(str(decisions.relative_to(repo)))
+    events = []
+    if previous and previous != read_text(p.objective):
+        events.append(dict(kind="goals_changed", previous=previous))
+    if removed := removed_milestones(old, milestones):
+        events.append(dict(kind="milestones_changed", removed=removed))
+    if events:
+        with p.decisions.open("a") as f:
+            for event in events:
+                f.write(json.dumps(dict(event, by="human", t=time.time(), why=why)) + "\n")
+        changed.append(str(p.decisions.relative_to(repo)))
     if changed and is_git(repo):
         try:
             commit_paths(repo, changed, msg)
@@ -484,7 +493,9 @@ def _validate_record_change(c: dict):
         return "a claim id is short, lowercase, with dashes instead of spaces"
     if "finding" in c and not OK_ID_RE.fullmatch(c["finding"]):
         return "a finding id is short, lowercase, with dashes instead of spaces"
-    if "milestone" in c and not re.fullmatch(r"M\d+", c["milestone"]):
+    if key in ("CLAIM_NEW", "FINDING_SET") and c["milestone"] == "PROJECT":
+        c["milestone"] = ""
+    elif "milestone" in c and not re.fullmatch(r"M\d+", c["milestone"]):
         return "a milestone is named by its id, like M2"
     if "capability" in c and not re.fullmatch(r"C\d+", c["capability"]):
         return "a capability is named by its id, like C1"
@@ -528,9 +539,9 @@ def _record_obj_to_change(obj: dict):
     c = {"key": key, "do": key.lower()}
     s = lambda *ks: next((str(obj[k]).strip() for k in ks if obj.get(k) not in (None, "")), "")
     if key == "CLAIM_NEW":
-        ms, cid, txt = s("milestone").upper(), s("claim", "id").lower(), s("text", "statement")
-        if not (ms and cid and txt):
-            return None, (json.dumps(obj)[:140], "CLAIM_NEW requires milestone, claim, and text")
+        ms, cid, txt = s("milestone").upper() or "PROJECT", s("claim", "id").lower(), s("text", "statement")
+        if not (cid and txt):
+            return None, (json.dumps(obj)[:140], "CLAIM_NEW requires claim and text")
         c.update(milestone=ms, claim=cid, text=txt, line=f"CLAIM_NEW: {ms}: {cid}: {txt}")
     elif key == "CLAIM_EVIDENCE":
         cid, ref, shows = s("claim", "id").lower(), s("ref", "source"), s("shows", "text")
@@ -562,9 +573,9 @@ def _record_obj_to_change(obj: dict):
             return None, (json.dumps(obj)[:140], "MILESTONE_CHECK requires milestone, n, state, and why")
         c.update(milestone=ms, n=n, state=st, why=why, line=f"MILESTONE_CHECK: {ms}: {n}: {st}: {why}")
     elif key == "FINDING_SET":
-        ms, fid, txt = s("milestone").upper(), s("finding", "id").lower(), s("text", "statement")
-        if not (ms and fid and txt):
-            return None, (json.dumps(obj)[:140], "FINDING_SET requires milestone, finding, and text")
+        ms, fid, txt = s("milestone").upper() or "PROJECT", s("finding", "id").lower(), s("text", "statement")
+        if not (fid and txt):
+            return None, (json.dumps(obj)[:140], "FINDING_SET requires finding and text")
         c.update(milestone=ms, finding=fid, text=txt, line=f"FINDING_SET: {ms}: {fid}: {txt}")
     elif key == "FINDING_WHY":
         fid, txt = s("finding", "id").lower(), s("text", "why")
@@ -1030,11 +1041,11 @@ def render_claims_md(claims: list, milestones: list, findings: list = ()) -> str
     statuses = {m["id"]: m.get("status", "") for m in milestones}
     by_ms: dict = {}
     for c in claims:
-        by_ms.setdefault(c["milestone"], []).append(c)
+        by_ms.setdefault(c.get("milestone") or "", []).append(c)
     f_ms: dict = {}
     for f in findings:
         if not f.get("dropped"):
-            f_ms.setdefault(f["milestone"], []).append(f)
+            f_ms.setdefault(f.get("milestone") or "", []).append(f)
     by_id, placed = {c["id"]: c for c in claims}, placed_claims(findings)
     L = ["# Findings and claims", "", "_The loop writes this file at each checkpoint, from `findings.jsonl` and "
          "`claims.jsonl`. Don't edit it: they change through record lines in the agents' reports._", ""]
@@ -1042,7 +1053,8 @@ def render_claims_md(claims: list, milestones: list, findings: list = ()) -> str
         if mid not in by_ms and mid not in f_ms:
             continue
         is_done = statuses.get(mid) == "done"
-        L += [f"## {mid}: {titles.get(mid, '(not in MILESTONES.md)')}" + (" (done)" if is_done else ""), ""]
+        heading = f"{mid}: {titles.get(mid, '(not in MILESTONES.md)')}" if mid else "Project findings & claims"
+        L += [f"## {heading}" + (" (done)" if is_done else ""), ""]
         if f_ms.get(mid):
             L += ["### Findings", ""]
             for f in f_ms[mid]:
@@ -1495,9 +1507,9 @@ def hypotheses_view(repo: Path, experiments: list = None) -> list:
 def record_view(repo: Path) -> dict:
     """Everything the app's Explorer shows, from files alone (so it works whether or not a loop is running)."""
     p = Paths(repo)
-    if not p.milestones.exists():
+    if not has_record(repo):
         try:  # a first record from the app, waiting for the running loop's next checkpoint
-            held = any(e.get("do") == "milestones_replace" for e in json.loads(p.pending.read_text()).get("events", []))
+            held = any(e.get("do") in ("goals_replace", "milestones_replace") for e in json.loads(p.pending.read_text()).get("events", []))
         except (OSError, json.JSONDecodeError, AttributeError):
             held = False
         partial = {"goals": read_text(p.objective) or read_text(p.record / "GOALS.md"),
@@ -1505,8 +1517,8 @@ def record_view(repo: Path) -> dict:
         return {"on": False, "candidates": discover_goal_files(repo), **{k: v for k, v in partial.items() if v}}
     ms = parse_milestones(read_text(p.milestones))
     ids = {m["id"] for m in ms}
-    claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("milestone")}
-    findings = {f["id"]: f for f in jsonl_dicts(p.findings) if f.get("id") and f.get("milestone")}
+    claims = {c["id"]: dict(c, milestone=c.get("milestone") or "") for c in jsonl_dicts(p.claims) if c.get("id")}
+    findings = {f["id"]: dict(f, milestone=f.get("milestone") or "") for f in jsonl_dicts(p.findings) if f.get("id")}
     raw_results = [r for r in jsonl_dicts(p.results) if r.get("id") is not None]
     result_counts = Counter(str(r["id"]) for r in raw_results)
     dup_result_ids = {rid for rid, n in result_counts.items() if n > 1}
@@ -1560,14 +1572,6 @@ def record_view(repo: Path) -> dict:
         s["objective"] = first_line_of(body, "Objective")
         s["done_when"] = heading_body(body, "Done when")
         s.update(directive_plain(p.root, s["directive"], s["team"]))  # the planner's words for the human
-    for i, key in enumerate(order):  # a directive from before the planner named milestones: its workstream's later one
-        s = subs[key]
-        if not s["milestone"]:
-            later = next((subs[k] for k in order[i + 1:] if subs[k]["team"] == s["team"] and subs[k]["milestone"]
-                          and subs[k]["workstream"] == s["workstream"]), None)
-            if later:
-                s["milestone"], s["milestone_inferred"] = later["milestone"], True
-
     commits = sorted({e["ref"] for c in claims.values() for e in c.get("evidence", []) if e.get("kind") == "commit"}
                      | {str(x["ref"]) for x in pend if x.get("kind") == "commit" and x.get("ref")})
     subjects = batch_commit_subjects(repo, commits) if commits else {}
@@ -1637,7 +1641,6 @@ def record_view(repo: Path) -> dict:
         f["criteria"] = sorted({int(x) for x in re.findall(r"\bcriterion\s*(\d+)\b", f.get("why") or "", re.I)})
     new_findings = [dict(brief(x), id=x["finding"], statement=x.get("text"), status="new", pending_new=True)
                     for x in pend if x.get("do") == "finding_set" and x.get("finding") not in findings]
-    placed = placed_claims(findings.values())
     progress = load_json(p.progress, {})
     caps_text = read_text(p.capabilities)
     caps = parse_capabilities(caps_text)
@@ -1654,6 +1657,7 @@ def record_view(repo: Path) -> dict:
         m["new_claims"] = [c for c in new_claims if c["milestone"] == m["id"]]
         m["findings"] = [f["id"] for f in findings.values() if f["milestone"] == m["id"]]
         m["new_findings"] = [f for f in new_findings if f["milestone"] == m["id"]]
+        placed = placed_claims(findings[fid] for fid in m["findings"])
         m["unplaced"] = [i for i in m["claims"] if i not in placed and claims[i]["status"] != "retracted"]
         m["subgoals"] = [k for k in order if subs[k]["milestone"] == m["id"]]
         m["now"] = [k for k in m["subgoals"] if subs[k]["status"] == "active"]  # being worked on now
@@ -1667,19 +1671,25 @@ def record_view(repo: Path) -> dict:
                      and CORRECTION_RE.sub("", str(r["id"])) not in linked]
     proposals = [dict(x, diff=milestones_diff(x.get("base", ""), x.get("text", "")))
                  for x in st.get("proposals", []) if x.get("status") == "pending"]
-    goals_text = read_text(p.objective)
+    goals_text = read_text(p.objective) or read_text(p.record / cfg.OLD_OBJECTIVE_FILE)
     exps = experiments_view(repo, claims)
     hyps = hypotheses_view(repo, exps)
     from .knowledge import knowledge_view
     topics = knowledge_view(repo, claims=claims, findings=findings, results=results, sup=res_sup, dup_ids=dup_result_ids)
     return {
-        "on": True, "open_ended": is_open_ended_record(ms, caps), "goals": goals_text, "terms": parse_terms(goals_text),
+        "on": True, "goals": goals_text, "terms": parse_terms(goals_text),
         "capabilities_text": caps_text, "capabilities": caps,
         "milestones_text": read_text(p.milestones), "milestones": ms,
         "claims": claims, "findings": findings, "subgoals": subs, "experiments": exps, "hypotheses": hyps,
         "knowledge": topics,
         "pending": [brief(x) for x in pend], "decisions": decisions[-50:], "proposals": proposals,
-        "unlinked": {
+        "project": {
+            "claims": [c["id"] for c in claims.values() if c["milestone"] not in ids],
+            "findings": [f["id"] for f in findings.values() if f["milestone"] not in ids],
+            "new_claims": [c for c in new_claims if c.get("milestone") not in ids],
+            "new_findings": [f for f in new_findings if f.get("milestone") not in ids],
+        },
+        "unlinked": {} if not ms else {
             "steps": [dict({k: f.get(k) for k in ("team", "step", "workstream", "directive", "t")},
                            summary=clip_words(step_gist(f.get("summary")), 220))
                       for f in loose_steps[-30:]],
@@ -1689,6 +1699,7 @@ def record_view(repo: Path) -> dict:
                         for r in loose_results[-30:]],
             "results_total": len(loose_results),
             "claims": [c["id"] for c in claims.values() if c["milestone"] not in ids],
+            "findings": [f["id"] for f in findings.values() if f["milestone"] not in ids],
             "subgoals": [k for k in order if not subs[k]["milestone"]],
         },
         "run": {"id": st.get("run_id"), "phase": st.get("phase")} if st else None,
@@ -1722,7 +1733,7 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
     p = Paths(repo)
     hits = []
     visible_results = set()
-    if p.milestones.exists():
+    if has_record(repo):
         for cap in parse_capabilities(read_text(p.capabilities)):
             blob = " ".join([cap["id"], cap["name"], cap["idea"], cap["approach"], cap["success_bar"],
                              " ".join(cap["milestones"])])

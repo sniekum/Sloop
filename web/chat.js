@@ -44,7 +44,7 @@ function aboutItem(kind, id) {
   const L = [];
   if (kind === "claim" && XP && XP.claims[id]) {
     const c = XP.claims[id], m = XP.milestones.find(x => x.id === c.milestone);
-    L.push(`Claim \`${c.id}\` under milestone ${c.milestone}${m ? ` (“${m.title}”)` : ""}. Status: ${c.status}.`, `Statement: ${c.statement}`);
+    L.push(`Claim \`${c.id}\`${m ? ` under milestone ${m.id} (“${m.title}”)` : " in the project record"}. Status: ${c.status}.`, `Statement: ${c.statement}`);
     if (c.evidence.length) L.push("Evidence:", ...c.evidence.map(e => `- ${e.kind} \`${e.ref}\`${e.shows ? `: ${e.shows}` : ""}`));
     L.push("History:", ...c.history.map(h => `- ${h.status}, by ${whoName(h.by)}${where(h)}, ${when(h.t)}${h.why ? `: ${h.why}` : ""}`));
     if ((c.origin || []).length) L.push("It came from:", ...c.origin.map(o => `- “${o.title}” (${teamName(o.team)}'s work, directive file .herdr-loop/directives/${o.work}.md${o.steps.length ? `, steps ${o.steps.join(", ")}` : ""})`));
@@ -54,7 +54,7 @@ function aboutItem(kind, id) {
   }
   if (kind === "finding" && XP && (XP.findings || {})[id]) {
     const f = XP.findings[id], m = XP.milestones.find(x => x.id === f.milestone);
-    L.push(`Finding \`${f.id}\` under milestone ${f.milestone}${m ? ` (“${m.title}”)` : ""}: what the project has learned, written by the planner. Status: ${f.status} (it follows from its claims).`,
+    L.push(`Finding \`${f.id}\`${m ? ` under milestone ${m.id} (“${m.title}”)` : " in the project record"}: what the project has learned, written by the planner. Status: ${f.status} (it follows from its claims).`,
       `Statement: ${f.statement}`);
     if (f.why) L.push(`Why it matters: ${f.why}`);
     if (f.dropped) L.push(`Dropped: ${f.drop_why || ""}`);

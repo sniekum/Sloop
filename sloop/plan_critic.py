@@ -49,7 +49,7 @@ def triggers(loop, cp):
         prior = old.get("directive_kind")
         if kind in ("test", "scout") and prior in ("test", "scout", "build") and prior != kind:
             reasons.append("change in research approach")
-        mid = plan_milestone(body) or ("M1" if loop.is_open_ended() else "")
+        mid = plan_milestone(body) or ""
         if old and mid != (old.get("milestone") or ""):
             reasons.append("milestone changed")
     if research and k and k % 3 == 0:
@@ -277,7 +277,7 @@ def _validate_revision(loop, cp, folder):
     else:
         edits = []
     proposal = folder / "milestones-proposed.md"
-    if proposal.exists() and milestones_problem(read_text(proposal)):
+    if proposal.exists() and milestones_problem(read_text(proposal), required=True):
         raise ValueError("Invalid revised milestone proposal")
     for name in _OPTIONAL[:2]:
         if (folder / name).exists() and not isinstance(json.loads((folder / name).read_text()), dict):
@@ -402,8 +402,7 @@ def finalize(loop, cp):
     out = loop.p.cp(k) / "planner.md"
     if loop.record_on():
         loop.hold_record(rel(out, loop.repo), cp.get("draft_edits", []))
-        if not loop.is_open_ended():
-            loop.check_proposal(loop.agents["planner"], k, cp["planner_started"], repair=False)
+        loop.check_proposal(loop.agents["planner"], k, cp["planner_started"], repair=False)
     loop.scan_orders(out, loop.agents["planner"])
     info = cp["plan_critique"]
     if info["outcome"] != "skipped":
@@ -429,7 +428,7 @@ def restart_planning(loop, cp):
             path.rename(prior / name)
     if cp.get("draft_edits") and loop.record_on():
         loop.hold_record(rel(d / "planner.md", loop.repo), [])
-    for key in ("plan_value", "goal_shape", "goal_edits", "keep_assignments", "previous_plan_time",
+    for key in ("plan_value", "milestone_ids", "goal_edits", "keep_assignments", "previous_plan_time",
                 "validated_plan", "validated_draft", "selected_revision", "draft_edits", "proposal_ready",
                 "plan_critique"):
         cp.pop(key, None)

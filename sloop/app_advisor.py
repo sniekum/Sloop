@@ -87,7 +87,7 @@ You're helping a researcher {task}. AI agents work on the project with Sloop, an
 toward:
 1. the **scientific objective** (`research/OBJECTIVE.md`): what the project is trying to find out, why it matters, and what counts as scientific proof;
 2. the **technical capabilities** (`research/CAPABILITIES.md`, optional but recommended): the 3–6 conceptual pieces/capabilities the approach needs — separating each piece's stable **Idea** (what it must accomplish) from its evolvable **Approach** (current or planned method, which can say *"Open — to be explored in M2"* when unsettled at project start);
-3. the **milestones** (`research/MILESTONES.md`): the chronological validation stages toward the objective, each with checkable criteria for when it's done.
+3. the optional **milestones** (`research/MILESTONES.md`): the chronological validation stages toward the objective, each with checkable criteria for when it's done.
 
 **You can read this folder but not change it.** The researcher edits your drafts in the app and saves them there.
 
@@ -116,7 +116,7 @@ A short sentence on how the pieces connect end-to-end.
 
 A capability status is one of planned, partial, done, blocked or dropped.
 
-The milestones must follow this format exactly:
+Only draft milestones when they add useful gates or the researcher requests them. When present, use this format:
 
 ```milestones
 # Milestones

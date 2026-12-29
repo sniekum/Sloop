@@ -4,6 +4,13 @@
      Adapted in part from tyroneross/pyramid-principle (Apache-2.0), mblode/agent-skills presentation-creator (MIT),
      arjunprabhulal/agent-skills plain-language (MIT), and shreyashankar/plain-writing-skill (MIT). See rules/THIRD_PARTY.md. -->
 
+**Use the project's actual structure.** Milestone maps, milestone links and chronological walkthroughs below
+apply only when milestones exist. Otherwise organize Act 2 by question or workstream, using hypotheses,
+comparisons, negative results and trade-offs. When the project has no outlined technical pieces, use
+`pieces: []`, explain setup, evaluation and baseline in Act 1, and show the strongest evidence, limits and
+next test on the final status board. Skip piece pairs and piece-specific review questions in that case.
+Never invent milestones or capabilities to fill a template.
+
 ### 1. Mission & Story Standard
 - **Tell one smooth, connected story in plain words — never a pile of unconnected slides or a lab log.** Write for two readers: the operator checking in between other work, and a smart newcomer from an adjacent field reading with no presenter. Write slide wording from `slides/inputs.md` (the checked plain-language packet) and `slides/story.md` (the story contract). Use `CLAIMS.md`, `results.jsonl`, and `changes.md` only to verify exact numbers or details.
 - **Follow the 3-act structure and storyline.** Every slide must serve a clear beat in the 3-act flow (Act 1 Conceptual System → Act 2 Chronological Implementation → Act 3 System Status Board) and match its entry (including `data-slide-id`) in `storyline.json`. Cut engineering plumbing (restart fixes, folder tooling, internal process chores) and duplicate slides — or move reference tables to the Appendix.

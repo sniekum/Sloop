@@ -2,7 +2,7 @@
      into the instructions of the model in the app's objective-and-milestones editor, and into the rulebook under "PLANNER" (for its
      milestone proposals and status reasons). Used only in projects with a project record. The file format is in the
      code; this is how to write what goes in it. -->
-The scientific objective and the milestones are how the human keeps track of the project as a whole, often weeks later and without the details in mind. Write them for a colleague in the field who is new to the project: someone who should understand every line without opening another document.
+The scientific objective and any milestones are how the human keeps track of the project as a whole, often weeks later and without the details in mind. Write them for a colleague in the field who is new to the project: someone who should understand every line without opening another document.
 
 **The scientific objective** (`OBJECTIVE.md`, titled `# Scientific objective`), in about a page, under these headings:
 - **The question:** one or two sentences, in the words the field uses.
@@ -20,8 +20,10 @@ Define each technical term the first time, with a concrete example ("subject–v
 - **Idea (stable, human-owned):** 1–2 plain sentences on what this capability must accomplish, what comes in, and what it hands off.
 - **Approach (living, allowed to evolve):** 1–3 clear sentences on the current implemented or planned technical method/algorithm. At project start, it's completely fine to mark an unsettled method `"Open — to be explored in M2"` rather than over-specifying prematurely; the planner updates this as experiments teach us what works.
 - **Success bar:** what makes this capability count as working vs. failing or declining.
-- **Milestones:** which milestone IDs (`M1, M2`) build or test this capability.
+- **Milestones:** which milestone IDs (`M1, M2`) build or test this capability. Omit the field when none apply.
 - **Source:** optional provenance if imported from an existing document.
+
+**Milestones are optional.** Keep a single objective for open questions, ongoing optimization or a bounded task unless the researcher requests separate acceptance gates. Do not create M1 just to repeat the objective.
 
 **A milestone is an outcome a reader would care about**: a finding, a capability, or a decision, reached in weeks of work. "Find where small models store the count" is a milestone. "Refactor the probing code" or "run the rank sweep" is part of a team's directive, not a milestone.
 - **Title:** the outcome, as a short phrase that starts with a verb: about 4 to 9 words, in plain words, with no codes or numbers. "Find where small models store the count", not "Stage B: rank sweep (D4–D6)".

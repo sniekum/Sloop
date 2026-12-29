@@ -68,7 +68,6 @@ from .record import (
     directive_fields, step_directive_kind,
     is_registration_path,
     plan_milestone,
-    with_default_milestone,
     plan_mode,
     registration_file_hash,
     rename_objective,
@@ -165,7 +164,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.agents: dict = {}
         self.server = None
         self.holds: dict = {}               # agent id -> hold expiry (0 = until released): the human is typing to it
-        self.rules_sig = (rules_signature(), self.record_on(), self.is_open_ended(), self.p.no_ask)
+        self.rules_sig = (rules_signature(), self.record_on(), bool(self.milestones()), self.p.no_ask)
         self.rules = load_rules(no_ask=self.rules_sig[-1])
         self.sock_ino = None
         self.starting = False
@@ -380,7 +379,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
     def refresh_rules(self) -> None:
         """Pick up edits to rules/*.md, or a project record appearing: rewrite PROTOCOL.md; header() tells each agent to
         re-read it."""
-        sig = (rules_signature(), self.record_on(), self.is_open_ended(), self.p.no_ask)
+        sig = (rules_signature(), self.record_on(), bool(self.milestones()), self.p.no_ask)
         if sig == self.rules_sig:
             return
         with self.lock:
@@ -1904,10 +1903,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         if len(ws) != 1:
             return False
         slug, name, body = ws[0]
-        if self.is_open_ended() and not is_cleanup(slug):
-            body = with_default_milestone(body, True)
-            if plan_milestone(body) != "M1":
-                return False
+        if self.record_on() and self.plan_milestones_problem(read_text(dir_out), pending=False):
+            return False
         try:
             mode, dkind, body = directive_fields(body)
         except ValueError as exc:
@@ -1922,7 +1919,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 f"_Local replan while other teams continue running._\n\n{body}\n")
         t = self.team(tid)
         old_ws, old_ms = t.get("workstream"), t.get("milestone")
-        new_ms = plan_milestone(body) or old_ms
+        new_ms = plan_milestone(body)
         slug_changed = slug != old_ws
         ms_changed = bool(old_ms and new_ms and new_ms != old_ms)
         no_ms_switch = slug_changed and not old_ms and not new_ms
@@ -2306,9 +2303,6 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                         actual = "exploration"
                     if not owned or row.get("mode") not in (None, mode):
                         warnings.append(f"{str(row['id'])[:80]} recorded as {actual} after checking step ownership")
-                    default_goal = owned and not row.get("milestone") and self.is_open_ended()
-                    if default_goal:
-                        row["milestone"] = "M1"
                     reg_changed = False
                     if owned and actual == "confirmation" and row.get("registration"):
                         reg = str(row.get("registration") or "").strip()
@@ -2339,7 +2333,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     identity = {}
                     if owned and not row.get("swarm"):
                         identity = {"directive_kind": step_directive_kind(t), "run": self.st["run_id"]}
-                    if (default_goal or reg_changed or row.get("mode") != actual or row.get("team") != tid
+                    if (reg_changed or row.get("mode") != actual or row.get("team") != tid
                             or any(row.get(k) != v for k, v in identity.items())):
                         row.update(identity)
                         row.update(mode=actual, team=tid)

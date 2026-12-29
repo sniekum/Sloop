@@ -1,4 +1,4 @@
-"""Open-ended goals, research prompts and task handoffs. All projects are disposable."""
+"""Optional milestones, research prompts and task handoffs. All projects are disposable."""
 import json
 import sys
 import tempfile
@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_workflow import _make_loop
-from sloop import briefing, cards, cli, memory_words, record, slides, slides_story
+from sloop import briefing, cards, cli, memory_words, plain, record, slides, slides_story
 from sloop.loop import Loop
 from sloop.prompts import protocol_text
 from sloop.util import Paths
@@ -23,9 +23,9 @@ class TaskTests(unittest.TestCase):
         self.loop = _make_loop(self.repo)
         self.p = self.loop.p
         self.p.record.mkdir()
-        goal, ms = record.quick_record("Cut total latency below 20 ms")
-        self.p.objective.write_text(goal)
-        self.p.milestones.write_text(ms)
+        self.p.objective.write_text("# Objective\n\nCut total latency below 20 ms\n")
+        self.loop.team("t1").update(milestone=None)
+        self.p.plan.write_text("## Workstream: ws1\n### Objective\nMeasure.\n")
         for target in ("request_briefing", "request_slides", "ensure_team_agents", "archive_old", "storage_hygiene"):
             mock = patch.object(self.loop, target)
             mock.start()
@@ -41,35 +41,39 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(l.st["paused"])
         self.assertEqual(l.st["waiting_checkin"]["text"], answer)
 
-    def test_kind_only_changes_the_explicit_record(self):
-        self.assertTrue(record.record_view(self.repo)["open_ended"])
-        ms = self.p.milestones.read_text()
-        ordinary = ms.replace("- Kind: open-ended\n", "")
-        self.assertEqual(record.milestones_diff(ms, ordinary)[0]["fields"], ["kind"])
-        for text in (ordinary, ms.replace("open-ended", "other"), ms + "\n## M2: Verify\n"):
-            self.p.milestones.write_text(text)
-            self.assertFalse(self.loop.is_open_ended())
-        self.p.milestones.write_text(ms)
-        self.p.capabilities.write_text("## C1: Runner\n- Status: planned\n")
-        self.assertFalse(self.loop.is_open_ended())
-        self.p.capabilities.write_text("## C1: Runner\n- Status: dropped\n")
-        self.assertTrue(self.loop.is_open_ended())
+    def test_legacy_activation_and_untouched_single_goal(self):
+        self.assertTrue(record.has_record(self.repo))
+        self.assertTrue(self.loop.record_on())
+        self.assertTrue(slides.slides_view(self.repo)["on"])
+        self.assertFalse(self.p.milestones.exists())
+        self.p.objective.rename(self.p.record / "GOALS.md")
+        self.assertIn("Cut total", record.record_view(self.repo)["goals"])
+        (self.p.record / "GOALS.md").unlink()
+        old = "# Goal\n\n## M1: Latency\n- Kind: open-ended\n- Status: active\n"
+        self.p.milestones.write_text(old)
+        self.assertTrue(self.loop.record_on())
+        self.assertEqual(record.record_view(self.repo)["milestones"][0]["id"], "M1")
+        self.assertEqual(self.p.milestones.read_text(), old)
+        self.assertTrue(self.loop.plan_milestones_problem())
+        self.assertIn("### Milestone", protocol_text(self.loop))
 
     def test_multiline_kickoff_and_references(self):
         text = "# Explore\n## M2: pasted heading\n- Status: done\nSecond paragraph."
-        goal, ms = record.quick_record(text)
-        self.assertIn(text, goal)
-        self.assertEqual([(m["id"], m["status"]) for m in record.parse_milestones(ms)], [("M1", "active")])
-        with self.assertRaises(ValueError):
-            record.quick_record(" \n")
-        with self.assertRaises(SystemExit):
-            cli.wizard(self.p, types.SimpleNamespace(quick_task=True))
-        self.assertEqual(self.loop.milestones()[0]["status"], "active")
+        with tempfile.TemporaryDirectory() as folder:
+            p = Paths(Path(folder))
+            args = types.SimpleNamespace(objective=text, goal_files=[], prompt=None, prompt_file=None,
+                                         yes=True, no_branch=True, name="test", checkpoint_every=None)
+            st = cli.wizard(p, args)
+            self.assertFalse(st["checkin"])
+            self.assertIn(text, p.objective.read_text())
+            self.assertFalse(p.milestones.exists())
+            with self.assertRaises(SystemExit):
+                cli.wizard(p, args)
 
     def test_bad_reference_and_failed_branch_never_write_record(self):
         with tempfile.TemporaryDirectory() as folder:
             repo = Path(folder).resolve()
-            args = types.SimpleNamespace(quick_task=True, goal_files=["missing"], prompt="task",
+            args = types.SimpleNamespace(create_objective=True, goal_files=["missing"], prompt="task",
                                          yes=True, no_branch=False)
             with self.assertRaises(SystemExit):
                 cli.wizard(Paths(repo), args)
@@ -86,6 +90,12 @@ class TaskTests(unittest.TestCase):
         self.assertIn("Working hypotheses", l.planner_card(0, False))
         self.assertNotIn("milestones-proposed.md", l.planner_card(0, False))
         self.assertIn("Hypotheses & test", protocol_text(l))
+        self.assertIn("omit ### Milestone", l.planner_card(0, False))
+        for role in ("planner", "coder", "science", "bugs"):
+            proto = protocol_text(l, role=role)
+            self.assertIn("Use `project`", proto)
+            self.assertNotIn("### Milestone (the id", proto)
+            self.assertNotIn('"milestone": "M1"', proto)
         self.assertIn("expected vs. observed", l.coder_card("t1", 2, True))
         row = dict(kind="step", run=l.st["run_id"], team="t1", step=1, mode="exploration",
                    workstream="ws1", directive="D001", exploration_progress="measurement", summary="Old observation")
@@ -133,7 +143,7 @@ class TaskTests(unittest.TestCase):
         self.p.results.write_text(json.dumps(row) + "\n")
         self.loop.collect_results("t1")
         result = json.loads(self.p.results.read_text())
-        self.assertEqual(result["milestone"], "M1")
+        self.assertFalse(result.get("milestone"))
         self.assertFalse(record._preregistered(result))
 
     def test_long_exchange_persists_without_bloating_live_state(self):
@@ -209,33 +219,93 @@ class TaskTests(unittest.TestCase):
         self.assertEqual((auth["goal"], auth["team"], auth["explorers"], auth["directive"]),
                          ("X", "t1", 3, f"D{l.st['checkpoint']['id'] + 1:03d}"))
 
-    def test_edit_goal_keeps_evidence_and_status(self):
+    def test_optional_milestones_and_retired_ids(self):
+        self.assertIsNone(record.milestones_problem(""))
+        self.assertIsNone(record.milestones_problem("# Milestones\n"))
+        self.assertTrue(record.milestones_problem("## Invalid reference\n"))
+        self.assertIn("M2", record.milestones_problem("## M1: Goal\n## M2: \n- Status: active\n"))
+        self.assertTrue(record.milestones_problem("", required=True))
+        with self.assertRaises(ValueError):
+            record.write_record(self.repo, "", "", "test")
         prior = self.p.objective.read_text()
-        self.p.milestones.write_text(self.p.milestones.read_text() + "- Where it stands: see E1\n")
-        goal, ms = record.edited_goal(self.repo, prior, "Reduce latency\nwithout sacrificing accuracy.")
-        self.assertIn("see E1", ms)
-        self.assertIn("- Objective: Reduce latency without sacrificing accuracy.", ms)
-        record.write_record(self.repo, goal, ms, "test", why="keep accuracy")
+        record.write_record(self.repo, "Updated goal", "## M1: Speed\n## M2: Verify\n", "test", why="keep accuracy")
         decision = json.loads(self.p.decisions.read_text())
         self.assertEqual(decision["previous"], prior)
         self.assertEqual(decision["why"], "keep accuracy")
-        with self.assertRaises(ValueError):
-            record.edited_goal(self.repo, prior, "stale")
-        self.loop.record_edit({"goals": "An updated objective"})
-        with self.assertRaises(ValueError):
-            record.edited_goal(self.repo, goal, "overlapping")
+        self.p.claims.write_text(json.dumps(dict(id="time", milestone="M1", statement="Fast",
+                                                status="supported", evidence=[], history=[]))+"\n")
+        record.write_record(self.repo, "Updated goal", "", "test")
+        self.assertFalse(self.p.milestones.exists())
+        self.assertEqual(record.record_view(self.repo)["project"]["claims"], ["time"])
+        for mid in ("M1", "M2"):
+            with self.assertRaisesRegex(ValueError, "already used"):
+                record.write_record(self.repo, "Updated goal", f"## {mid}: New\n", "test")
+        record.write_record(self.repo, "Updated goal", "## M3: New", "test")
+        rv = record.record_view(self.repo)
+        self.assertFalse(rv["milestones"][0]["claims"])
+        self.assertIn("time", rv["unlinked"]["claims"])
+
+    def test_project_evidence_survives_repeated_checkpoint_writes(self):
+        l = self.loop
+        for k, body in enumerate((
+            "CLAIM_NEW: project: fast: Lower latency\nFINDING_SET: project: first: CPU improvement\n"
+            "FINDING_CLAIMS: first: fast",
+            '```record\n[{"do":"FINDING_SET","id":"second","text":"GPU improvement"},'
+            '{"do":"CLAIM_NEW","milestone":"","claim":"later","text":"Other result"}]\n```',
+            "FINDING_WHY: first: Faster feedback",
+        )):
+            changes, problems = l.check_record(l.agents["planner"], "## Record\n" + body, f"test{k}", {})
+            self.assertFalse(problems)
+            self.assertTrue(changes)
+            l.hold_record(f"test{k}", changes)
+            self.p.cp(k).mkdir(parents=True, exist_ok=True)
+            l.apply_record(k)
+        self.assertFalse(self.p.milestones.exists())
+        rv = record.record_view(self.repo)
+        self.assertEqual(rv["unlinked"], {})
+        self.assertEqual(rv["findings"]["first"]["why"], "Faster feedback")
+        self.assertIn("Project findings & claims", self.p.claims_md.read_text())
+        self.assertIn("CPU improvement", slides_story.build_inputs(self.repo).read_text())
+        self.assertEqual({s[0] for s in plain.plain_sources(rv)}, {"fd:first", "fd:second", "cl:fast", "cl:later"})
+        for term in ("CPU improvement", "Lower latency"):
+            self.assertTrue(record.search_project(self.repo, term)["hits"])
+        bad = "## Record\nCLAIM_NEW: M1: stale: Result\nMILESTONE_NOTE: M1: Not here"
+        self.assertEqual(len(l.check_record(l.agents["planner"], bad, "bad", {})[1]), 2)
+        self.p.milestones.write_text("## M1: New\n")
+        changes, problems = l.check_record(l.agents["planner"], "## Record\nFINDING_SET: project: first: New",
+                                            "update", {})
+        self.assertFalse(problems)
+        self.assertEqual(changes[0]["milestone"], "")
+        self.assertIn("first", record.record_view(self.repo)["unlinked"]["findings"])
+
+    def test_live_first_record_and_explicit_clear(self):
+        self.p.objective.unlink()
+        self.loop.record_edit({"goals": "Goal", "milestones": ""})
+        self.assertTrue(record.record_view(self.repo)["held"])
+        for k, ms in enumerate((None, "## M1: One", "")):
+            self.p.cp(k).mkdir(parents=True, exist_ok=True)
+            if ms is not None:
+                self.loop.record_edit({"milestones": ms})
+            self.loop.apply_record(k)
+            self.assertTrue(self.loop.record_on())
+            self.assertEqual(self.p.milestones.exists(), bool(ms))
+        with self.assertRaisesRegex(ValueError, "already used"):
+            self.loop.record_edit({"milestones": "## M1: Different"})
 
     def test_graduating_replans_before_dispatch(self):
         l = self.loop
         self.handoff()
-        ms = self.p.milestones.read_text().replace("- Kind: open-ended\n", "") + "\n## M2: Validate\n"
+        ms = "## M1: Measure\n## M2: Validate\n"
         l.record_edit({"milestones": ms, "why": "Add validation"})
+        upcoming = "## Workstream: validate\n### Milestone\nM2\n### Objective\nCheck accuracy."
+        self.assertIsNone(l.plan_milestones_problem(upcoming))
+        self.assertTrue(l.plan_milestones_problem(upcoming, pending=False))
         list(l.handle("resume", []))
         cp = l.st["checkpoint"]
         self.assertEqual(cp["stage"], "merge")
-        cp.update(stage="apply", goal_shape=True, goal_edits=l.goal_edit_ids(), plan_value="CONTINUE")
+        cp.update(stage="apply", milestone_ids=[], goal_edits=l.goal_edit_ids(), plan_value="CONTINUE")
         l.cp_apply(1)
-        self.assertFalse(l.is_open_ended())
+        self.assertTrue(l.record_on())
         self.assertEqual(cp["stage"], "planner")
         self.assertFalse(l.active_teams())
         self.assertEqual(l.milestones()[0]["id"], "M1")
@@ -243,10 +313,24 @@ class TaskTests(unittest.TestCase):
     def test_conclusion_needs_supported_evidence(self):
         l = self.loop
         self.handoff()
-        self.p.milestones.write_text(self.p.milestones.read_text().replace("Status: active", "Status: done"))
+        self.p.milestones.write_text("## M1: Timing\n- Status: done\n")
         self.assertFalse(list(l.handle("checkin", ["finish"]))[-1]["ok"])
         self.assertTrue(l.st["paused"])
         self.p.claims.write_text(json.dumps({"id": "x", "milestone": "M1", "status": "supported"}) + "\n")
+        self.assertTrue(list(l.handle("checkin", ["finish"]))[-1]["ok"])
+        self.assertEqual(l.st["phase"], "done")
+
+    def test_planner_cannot_silently_conclude_an_objective(self):
+        l = self.loop
+        l.request_checkpoint("answer")
+        self.p.cp(0).mkdir(parents=True, exist_ok=True)
+        self.p.claims.write_text('{"id":"side","status":"supported","milestone":"","statement":"Side result","history":[],"evidence":[]}\n')
+        (self.p.cp(0) / "planner.md").write_text("## For the human\nNo candidate qualified.\nPLAN: COMPLETE\n")
+        with patch.object(l, "marker_turn", return_value=("COMPLETE", "", False)):
+            for no_ask in (False, True):
+                l.p.set_no_ask(["on" if no_ask else "off"])
+                self.assertEqual(l.cp_planner(0), "CHECK_IN")
+        self.handoff()
         self.assertTrue(list(l.handle("checkin", ["finish"]))[-1]["ok"])
         self.assertEqual(l.st["phase"], "done")
 
@@ -278,22 +362,32 @@ class TaskTests(unittest.TestCase):
                 l.cp_planner(1)
         self.assertFalse(l.active_teams())
 
+    def test_reporter_uses_available_record_files(self):
+        agent = types.SimpleNamespace(cwd=self.repo)
+        for render in (self.loop.reporter_story_card, self.loop.reporter_card):
+            def sources():
+                card = render(agent, True, [], self.p.root / "reporter.md")
+                return card.split("\n## Read\n", 1)[1].split("\n## ", 1)[0]
+            self.assertIn("OBJECTIVE.md", sources())
+            self.assertNotIn("MILESTONES.md", sources())
+            self.p.milestones.write_text("## M1: Timing\n")
+            self.assertIn("MILESTONES.md", sources())
+            self.p.milestones.unlink()
+
     def test_notebook_and_deck(self):
         self.p.notebook.write_text("## Current assignment\nFirst test.\n## Working hypotheses\nH1: cost\n## Decisions\nTime it.")
         ctx = briefing._briefing_context(self.repo)
-        self.assertTrue(ctx["open_ended"])
+        self.assertEqual(ctx["total"], 0)
         self.assertEqual(ctx["focus"], "First test.")
-        self.assertNotIn("Current milestone", briefing._project_prompt(self.repo, briefing.BRIEFING_PROMPT))
+        self.assertIn("Current focus", briefing.BRIEFING_PROMPT)
         notes = memory_words._sources(dict(notebook=self.p.notebook.read_text(), human_constraints="", entries={}))
         self.assertNotIn("notebook", notes)
-        rules = slides_story.deck_rules(self.loop.rules, True)
-        self.assertIn("pieces: []", rules["reporter"])
-        self.assertNotIn("System Status Board", rules["reporter"])
-        self.assertIn("Next", slides_story.build_inputs(self.repo).read_text())
+        self.assertIn("## Current assignment", slides_story.build_inputs(self.repo).read_text())
         cold, accuracy = slides._slides_review_rules()
-        self.assertIn("newcomer_answers", slides_story.task_review(cold, True))
-        self.assertNotIn("Final System Status Board", slides_story.task_review(accuracy))
-        self.assertIn("probe_scores", slides_story.task_review(accuracy))
+        self.assertIn("newcomer_answers", cold)
+        self.assertIn("probe_scores", accuracy)
+        for prompt in (cold, accuracy, self.loop.rules["reporter"]):
+            self.assertIn("pieces: []", prompt)
 
 
 if __name__ == "__main__":

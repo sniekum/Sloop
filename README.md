@@ -89,9 +89,9 @@ Choose **Add a project** in the sidebar and select the folder where the agents s
 
 Or start with an open question such as *Which examples does this model get wrong most often, and what do those failures have in common?*
 
-Choose **Run behavior**, check **More options**, and press **Start**. More options includes the branch, reference documents, checkpoint interval, agent name prefix, and learning from completed reviews when available. Sloop creates the selected branch before committing the request to `research/OBJECTIVE.md` and a single open-ended M1 to `research/MILESTONES.md`. Keep secrets out of the request.
+Choose **Run behavior**, check **More options**, and press **Start run**. More options includes the branch, reference documents, checkpoint interval, agent name prefix, and learning from completed reviews when available. Sloop creates the selected branch before committing your objective to `research/OBJECTIVE.md`. Keep secrets out of the request.
 
-**Start with milestones.** Choose **Set up a structured research project** to draft, import, or write the [project record](#setting-up-the-record). With an existing record, review it and use the optional starting note to focus this run. Use **Edit goal** to change an open-ended objective or **Break into milestones…** to plan a longer project while keeping M1 and its evidence.
+**Add structure when useful.** Choose **Or set up with milestones and capabilities** to draft, import, or write the [project record](#setting-up-the-record). Both are optional. You can also add them later through **Research Record → Edit record**. For an existing project, use the optional starting note to focus this run.
 
 **Continue an existing run.** Choose **Resume run** to pick up saved progress. **Start a new run instead** archives the previous run and starts a new planner and teams. Reopening the app reconnects to a controller that is still running.
 
@@ -101,14 +101,14 @@ At the first checkpoint, **c00**, reviewers inspect the project and prior work, 
 
 | Run behavior | What happens |
 |---|---|
-| **One task at a time** | The Quick Start default. The planner works through as many steps and checkpoints as needed to answer the assignment, then hands back the result, limitations, and possible next steps. |
-| **Keep iterating** | The structured-project default. The planner pursues follow-ups within the goal and permissions. It can still hand control back when authorized work runs out. |
+| **One task at a time** | The planner works through as many steps and checkpoints as needed to answer the assignment, then hands back the result, limitations, and possible next steps. |
+| **Keep iterating** | The default for new runs. The planner pursues follow-ups within the goal and permissions. It can still hand control back when authorized work runs out. |
 
 During a run, change this with **Schedule → Pause after each task**. Changing the setting leaves an already paused run paused.
 
 At a check-in, ask the planner a follow-up without starting more work, give it a new assignment, or press **Resume** to replan from the suggested next step. If a message leaves the run paused, **Start this task** lets you explicitly start the proposed work. A task can end with a negative or inconclusive answer.
 
-Finishing one assignment can leave the overall goal open. To finish an open-ended project, use **Conclude project** at a check-in once M1 is marked done, its completion checks pass, and no jobs or record edits are pending. You can stop a run at any time without declaring the goal complete.
+Finishing one assignment can leave the overall objective open. Without milestones, Sloop returns the answer for your sign-off, including in No-ask mode. Use **Conclude project** at a check-in when the objective is met and no jobs or record edits are pending. With milestones, Sloop checks completion against their criteria and reviewed claims. You can stop any run without declaring the objective complete.
 
 ### No-ask mode
 
@@ -123,7 +123,7 @@ Turn on **No-ask** in the project header to let agents resolve research question
 | Action | Effect |
 |---|---|
 | **Pause** | Hold work after current turns. The controller stays available and you can talk to the agents. |
-| **Schedule** | Request a checkpoint, pause after the next step or checkpoint, get a notification, or add a custom watchpoint. |
+| **Schedule** | Toggle **Pause after each task**, request a checkpoint, pause after the next step or checkpoint, get a notification, or add a custom watchpoint. |
 | **Stop run → Stop after current turns** | Wait for active turns to finish, then exit the controller. Use this before an upgrade. |
 | **Stop immediately** or **Stop now** | Exit the controller without waiting for active turns. Interactive agents can keep working in herdr. |
 | **Resume** or **Resume run** | Continue a paused run or restart its controller. Sloop checks saved reports and waits for active agents before sending more work. |
@@ -193,7 +193,7 @@ The feed starts with the three most recent events. Choose **Show more** to brows
 
 ### Overview Slides
 
-Use the deck to explain the project to someone who hasn’t followed the run. Single-goal decks cover **Goal & Setup**, **Experiments & Findings**, and **Best Result & Next**. Structured decks introduce the system and its capabilities, walk through the milestones, then show what works and what remains open.
+The deck introduces the scientific objective and any outlined capabilities, explains the experiments and findings, and closes with the current evidence and next test. Without milestones, it groups experiments by question or workstream.
 
 | Control | When to use it |
 |---|---|
@@ -214,7 +214,7 @@ Use the record to answer *What do we know, how do we know it, and what is still 
 
 #### Follow a claim to its evidence
 
-Open the goal or a milestone to see the current assignment, findings, and progress against each **Done when** criterion. For a structured project, the capabilities describe the pieces the system needs, their current approaches, and their success criteria.
+Without milestones, open **Findings & claims**. With milestones, open a milestone to see its findings and progress against each **Done when** criterion. **Not tied to a milestone** includes project-wide findings and earlier evidence whose milestone was removed. Technical capabilities describe the components, approaches, and success criteria.
 
 Expand a **finding** to see its claims. A finding is established when all its claims are supported. Contested or refuted claims put it in question. Open **The evidence** on a claim to inspect the underlying experiments, files, or commits, the status history, and the reviewers’ reasoning. **Challenge this claim** lets you contest it and tell the planner why. **View code** and **Visualize evidence** open the relevant tools.
 
@@ -485,12 +485,12 @@ Defaults allow up to three explorers and two rounds. Direct launch commands auth
 
 ### The project record
 
-The durable scientific record lives in `research/` inside the project. Quick Start uses the same record as a multi-milestone project. The agents propose changes in reports. Sloop holds them for a checkpoint, validates who can make each change, and commits the accepted record when Git is available.
+The durable scientific record lives in `research/` inside the project. An objective is enough to activate it. Existing projects with `GOALS.md` or `MILESTONES.md` also load. The agents propose changes in reports. Sloop holds them for a checkpoint, validates who can make each change, and commits the accepted record when Git is available.
 
 | File in `research/` | Contents |
 |---|---|
 | `OBJECTIVE.md` | Your goal, optional running examples, and an optional `## Terms` glossary |
-| `MILESTONES.md` | Milestones, dependencies, acceptance criteria, and status |
+| `MILESTONES.md` | Optional milestones, dependencies, acceptance criteria, and status |
 | `CAPABILITIES.md` | Optional technical components, approaches, and success criteria |
 | `progress.json` | Progress against individual milestone criteria |
 | `findings.jsonl` and `claims.jsonl` | Findings, the claims behind them, evidence links, and claim status history |
@@ -504,7 +504,9 @@ The experiment registry lives separately in `.herdr-loop/results.jsonl`. Back up
 
 #### Setting up the record
 
-For a structured project, choose **Draft with a model**, **Import existing documents**, or **Write manually**. A model-assisted draft can read selected project material and ask questions. Check the result before saving. The editor supports cards and Markdown.
+Choose **Draft with a model**, **Import existing documents**, or **Write manually**. A model-assisted draft can read selected project material and ask questions. Check the result before saving. The editor supports cards and Markdown.
+
+You can save the objective alone. When adding milestones, keep the meaning of each ID stable. Removing a milestone keeps the findings and claims visible and reserves its ID. Mark a milestone **dropped** to keep its criteria visible as well. Existing single-goal projects keep their original M1 until you edit it.
 
 Each milestone has an ID, title, status, objective, and **Done when** criteria. For example, a development milestone could look like this.
 
@@ -518,11 +520,11 @@ Each milestone has an ID, title, status, objective, and **Done when** criteria. 
   - Any configurations that violate the accuracy limit are identified.
 ```
 
-Milestone statuses are `planned`, `active`, `done`, `blocked`, and `dropped`. An optional capability starts with a heading such as `## C1: Batched evaluation`. Give it a **Status**, **Idea**, **Approach**, **Success bar**, and the **Milestones** that test it. A capability can span several milestones.
+Milestone statuses are `planned`, `active`, `done`, `blocked`, and `dropped`. An optional capability starts with a heading such as `## C1: Batched evaluation`. Give it a **Status**, **Idea**, **Approach**, **Success bar**, and any **Milestones** that test it. A capability can span several milestones.
 
 #### What changes with a record
 
-Each research workstream identifies the milestone it advances. The planner organizes claims into findings and tracks progress against the criteria. It can update status and propose a change of scope. You decide whether to accept changed milestones.
+When milestones exist, each research workstream identifies the one it advances. Agents use `project` for findings or claims that apply across milestones or have no milestone. The planner organizes claims into findings and tracks progress against the criteria. It can update status and propose a change of scope. You decide whether to accept changed milestones.
 
 When a loop is running, record edits from the app wait for the next checkpoint. With no loop running, saving in the editor writes the record and commits it when possible. Older projects using `research/GOALS.md` are migrated to `research/OBJECTIVE.md` on startup.
 
@@ -556,11 +558,11 @@ python3 herdr_loop.py run --help
 For a new, single-goal project, start an interactive run with a request.
 
 ```sh
-python3 herdr_loop.py run --repo /path/to/project --quick-task --checkin \
-  --prompt "Investigate development-set errors. Use local CPU only and stop after one hour."
+python3 herdr_loop.py run --repo /path/to/project --checkin \
+  --objective "Investigate development-set errors. Use local CPU only and stop after one hour."
 ```
 
-Use `--no-checkin` for ongoing follow-ups. For an existing record or to resume a stopped controller, omit `--quick-task` and use `python3 herdr_loop.py run --repo /path/to/project`. Use `--fresh` only to archive the previous run and start over. `--yes` accepts startup defaults. It is separate from No-ask mode.
+Omit `--checkin` for ongoing follow-ups. To pass a long objective from a file, use `--create-objective --prompt-file path/to/objective.md`. For an existing record or to resume a stopped controller, use `python3 herdr_loop.py run --repo /path/to/project`. Use `--fresh` only to archive the previous run and start over. `--yes` accepts startup defaults. It is separate from No-ask mode.
 
 From a second terminal, target a running controller with `--repo`. Each line below is a separate example.
 

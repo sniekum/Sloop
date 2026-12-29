@@ -16,7 +16,7 @@ from .prompts import NO_ASK_GUIDANCE, marker_lines, rules_dir
 from .record import working_hypotheses, ResultLinks, result_supersession, unsettled_results, placed_claims, step_directive_kind, step_mode as _step_mode
 from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
-from .slides_story import TASK_FLOW, deck_rules, format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
+from .slides_story import format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
 from .storage import disk_notice_for_agent, repo_prior_work
 from .util import Agent, clip_words, jsonl_dicts, mtime, objective_file, read_marker, read_text, section, strip_markers, team_name
 
@@ -450,9 +450,10 @@ class CardsMixin:
         rd = a.cwd / cfg.RECORD_DIR
         mid = self.team(a.team).get("milestone") if a.team else None
         title = next((m["title"] for m in self.milestones() if m["id"] == mid), "")
+        ms_ref = f"`{self.R(a, rd / 'MILESTONES.md')}`, " if self.milestones() else ""
         cap_ref = f"`{self.R(a, rd / cfg.CAPABILITIES_FILE)}`, " if (rd / cfg.CAPABILITIES_FILE).exists() else ""
         return ([f"- Your team's milestone: **{mid}: {title}** (in `{self.R(a, rd / 'MILESTONES.md')}`)"] if mid else []) \
-            + [f"- The project record: `{self.R(a, objective_file(rd))}`, {cap_ref}`{self.R(a, rd / 'MILESTONES.md')}`, "
+            + [f"- The project record: `{self.R(a, objective_file(rd))}`, {cap_ref}{ms_ref}"
                f"`{self.R(a, rd / 'CLAIMS.md')}` (read-only; you change it with record lines, see \"The project "
                "record\" in PROTOCOL.md)"]
 
@@ -780,7 +781,7 @@ class CardsMixin:
         cp = self.st["checkpoint"]
         L = self.header(a, f"Task card: PLANNER, checkpoint c{k:02d}", fresh)
         L[2:2] = [_PLAN_MODE, exploration.GUIDANCE, exploration.CONSTRAINTS, ""]
-        opened = self.is_open_ended()
+        objective_only = self.record_on() and not self.milestones()
         if not self.st.get("code_cleanup"):
             L += ["### When to hand back control",
                   ("**One task at a time.** Use PLAN: CHECK_IN when you can answer the current request. "
@@ -798,9 +799,11 @@ class CardsMixin:
                       "handoff unless blocked. Resume grants no new budget or permissions.",
                       "Previous answer:", *_quote_block(cp["handoff"]["text"]),
                       "Human direction:", *_quote_block(cp.get("request") or "Continue with the suggested next step if authorized.")]
-            if opened:
-                L.append("One open-ended goal. Workstreams default to M1. Do not close M1 or use COMPLETE without "
-                         "explicit human authorization. A finished assignment can leave M1 active.")
+            if objective_only:
+                L.append("No milestones. Organize work around the objective and omit ### Milestone. "
+                         "Use project for CLAIM_NEW and FINDING_SET. When the objective is answered, "
+                         "return PLAN: CHECK_IN for human sign-off, even in No-ask. A supported claim alone "
+                         "does not establish completion. Respect any agreed stop condition.")
         for edit in self.pending_record():
             if edit.get("do") in ("milestones_replace", "goals_replace", "capabilities_replace"):
                 L += ["Pending human record edit for this checkpoint. Plan for the revised scope:",
@@ -857,12 +860,12 @@ class CardsMixin:
                 {"id": c["claim"], "milestone": c.get("milestone"), "status": "new", "statement": c.get("text", "")}
                 for c in held if c.get("do") == "claim_new"]
             if findings:
-                L.append(f"- The findings so far are in `{self.R(a, self.p.claims_md)}`, above each milestone's claims.")
+                L.append(f"- The findings so far are in `{self.R(a, self.p.claims_md)}`, alongside their supporting claims.")
             if loose:
                 L.append("- Claims not under a finding yet: place each under a finding with FINDING_CLAIMS (a new "
                          "finding if none fits), or ask the science reviewer to merge or withdraw it if it repeats "
                          "another:")
-                L += [f"  - `{c['id']}` ({c['milestone']}, {c['status']}): {clip_words(c['statement'], 200)}"
+                L += [f"  - `{c['id']}` ({c.get('milestone') or 'project'}, {c['status']}): {clip_words(c['statement'], 200)}"
                       for c in loose[:40]]
             if held:
                 L.append("- Record changes from the agents and the human since the last checkpoint (the loop applies "
@@ -902,14 +905,14 @@ class CardsMixin:
                  "and `Local heavy max: 1`. Leave approaches open for independent brainstorming. Only list "
                  "methods explicitly required by the human (`- s1: <name> — <charter>`)."]
                 if (not self.p.no_ask and cfg.SWARM_ALLOW_SUGGESTIONS and self.can_parallel()) else []), ""]
-        if k == 0 and rec and not opened and pw.get("needs_backfill"):
+        if k == 0 and rec and pw.get("needs_backfill"):
             L += ["### Backfill existing repository progress (starting checkpoint)",
                   "This folder already contains prior work. Make sure Sloop's structured views start accurate:",
                   "- Group any claims proposed by the c00 science reviewer (plus any key prior claims you add with "
                   "`CLAIM_NEW`) under clear findings (`FINDING_SET`, `FINDING_WHY`, `FINDING_CLAIMS`).",
-                  "- Emit `MILESTONE_NOTE` and `MILESTONE_CHECK` for **every** milestone that already has prior "
+                  *(["- Emit `MILESTONE_NOTE` and `MILESTONE_CHECK` for **every** milestone that already has prior "
                   "progress — including milestones already marked `done` — so their \"Done when\" criteria and "
-                  "\"Where it stands\" reflect existing evidence right away.",
+                  "\"Where it stands\" reflect existing evidence right away."] if not objective_only else []),
                   *(["- If key completed experiments already exist in the repo and `" + cfg.RESULTS_FILE + "` is "
                      "empty, append concise JSON lines for those prior experiments (with `\"team\": \"prior\"`, "
                      "`\"step\": 0`, and their actual commit/metrics/artifact paths) so the Experiments view starts "
@@ -971,10 +974,10 @@ class CardsMixin:
               "Keep this useful to a fresh planner.",
               f"2. Only for CONTINUE, write plan **{nxt}** to `{self.R(a, self.p.plan)}` in the format in PROTOCOL.md: one "
               "`## Workstream: <short-name>` section per team" + (", each with the `### Milestone` it advances."
-                                                                    if rec and not opened else "."),
+                                                                    if rec and not objective_only else "."),
               "3. Write your report (below)." + (" If a milestone's status changed, add a MILESTONE_STATUS line for it."
-                                                  if rec else ""), ""]
-        if opened:
+                                                  if rec and not objective_only else ""), ""]
+        if objective_only:
             L.append("Track meaningful evidence and findings. Skip empty criteria and routine milestone updates.")
         elif rec and self.p.no_ask:
             L += ["Stay within approved milestones. Note potential changes in the digest for later. "
@@ -992,7 +995,7 @@ class CardsMixin:
             f"**Key tension / Overruled concern** whenever you overruled a reviewer, and **### Looming decisions** "
             f"for forks likely coming in the next 1-2 checkpoints). {self.reminder}",
             "`## For the team`: your detailed reasoning, including reviewer trade-offs",
-            *(["`## Record`: meaningful findings and claims, if any."] if opened else ["`## Record`: a MILESTONE_NOTE line, and MILESTONE_CHECK lines for criteria whose progress changed, for "
+            *(["`## Record`: project findings and claims, plus any changes to capability status or approach."] if objective_only else ["`## Record`: a MILESTONE_NOTE line, and MILESTONE_CHECK lines for criteria whose progress changed, for "
                "the active milestone; MILESTONE_STATUS lines for milestones whose status changed; "
                + ("CAPABILITY_APPROACH and CAPABILITY_STATUS lines whenever a capability's implemented/planned method "
                   "or validation status changed; " if self.p.capabilities.exists() else "")
@@ -1036,7 +1039,7 @@ class CardsMixin:
             "## Do",
             f"1. If {team_name(tid)} can do independent useful work right now (without conflicting with {other_desc}), write "
             f"a single `## Workstream: <short-name>` section (in PLAN.md format"
-            + (", defaulting to M1" if self.is_open_ended() else ", including `### Milestone`" if rec else "") + f") to `{self.R(a, directive_out)}`.",
+            + (", including `### Milestone`" if rec and self.milestones() else ", omit `### Milestone`") + f") to `{self.R(a, directive_out)}`.",
             *([_CONTINUATION_RULE] if cfg.DEFER_ROUTINE_CHECKPOINT else []),
             *(["A checkpoint is due. If you cannot mark this directive independent, leave the directive file empty."]
               if self.st.get("deferred_checkpoint") else []),
@@ -1050,6 +1053,16 @@ class CardsMixin:
             "Then stop and wait for your next task card.",
         ]
         return "\n".join(L) + "\n"
+
+    def _reporter_record_lines(self, a: Agent) -> list:
+        """Give both slide stages the same links to available evidence."""
+        files = [
+            (self.p.milestones, "the milestones and their status"),
+            (self.p.record / "CLAIMS.md", "findings, claims and evidence IDs"),
+            (self.p.claims, "claim history"),
+            (self.p.results, "the experiments behind the numbers"),
+        ]
+        return [f"- `{self.R(a, path)}`: {label}" for path, label in files if path.is_file()]
 
     def reporter_story_card(
         self,
@@ -1075,7 +1088,7 @@ class CardsMixin:
         ]
         if fresh:
             L += ["**Fresh context.** This is your first task, or your context was just reset.", ""]
-        story_rules = deck_rules(self.rules, self.is_open_ended()).get("slides_story") or ""
+        story_rules = self.rules.get("slides_story") or ""
         if story_rules:
             L += ["## Story & storyline rules", story_rules, ""]
         L += ["## Read"]
@@ -1086,8 +1099,7 @@ class CardsMixin:
         L += [
             f"- `{R(objective_file(rd))}`: the project's scientific objective (for running examples and terms)",
             *([f"- `{R(rd / cfg.CAPABILITIES_FILE)}`: canonical technical capabilities — use these exact pieces (in order) for Act 1 Idea+Method slide pairs and Act 3 System Status"] if (rd / cfg.CAPABILITIES_FILE).exists() else []),
-            f"- `{R(rd / 'MILESTONES.md')}` and `{R(rd / 'CLAIMS.md')}`: for verifying exact finding/claim ids",
-            f"- `{R(self.p.results)}`: experiment ids, if referenced in `evidence` or `numbers`",
+            *self._reporter_record_lines(a),
         ]
         if sf.exists():
             L.append(f"- `{R(sf)}`: the current story contract"
@@ -1104,8 +1116,7 @@ class CardsMixin:
              if story_needed else
              f"1. Keep `{R(sf)}` unchanged ({story_reason or 'story inputs unchanged'})."),
             f"2. Write the complete headlines-only outline to `{R(slf)}` as valid JSON (`main_point`, `pieces`, `concepts`, `slides`) "
-            + (TASK_FLOW if self.is_open_ended() else
-            "following the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) starting with **Slide 1 Cover** "
+            + ("following the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) starting with **Slide 1 Cover** "
             "(title summarizing the project's overarching scientific objective from `OBJECTIVE.md`, NOT implementation/results) and "
             "**Slide 2 Scientific Objectives** (`beat: \"system:objective\"`, summarizing scientific goals & proof bar without implementation/results), "
             "followed by the system overview and **2 consecutive slides per outlined technical piece** (`piece:<id>:idea` then `piece:<id>:method`), "
@@ -1135,7 +1146,7 @@ class CardsMixin:
             L += ["**Fresh context.** This is your first task, or your context was just reset.", ""]
         inputs = inputs_file(self.repo)
         sf, slf = story_file(self.repo), storyline_file(self.repo)
-        rules = deck_rules(self.rules, self.is_open_ended())
+        rules = self.rules
         L += ["## Your rules", rules["reporter"], ""]
         if story_on and self.rules.get("slides_story"):
             L += ["## Story & storyline rules", rules["slides_story"], ""]
@@ -1154,10 +1165,7 @@ class CardsMixin:
                      "order in sync with it")
         L += [f"- `{R(objective_file(rd))}`: the project's scientific objective",
               *([f"- `{R(rd / cfg.CAPABILITIES_FILE)}`: canonical technical capabilities (Idea + evolving Approach) for Act 1 piece slides and Act 3 status"] if (rd / cfg.CAPABILITIES_FILE).exists() else []),
-              f"- `{R(rd / 'MILESTONES.md')}`: the milestones and their status",
-              f"- `{R(rd / 'CLAIMS.md')}`: the claims and their evidence (`{R(rd / 'claims.jsonl')}` has each one's "
-              "history)",
-              f"- `{R(self.p.results)}`: the experiment registry, for the numbers behind the evidence",
+              *self._reporter_record_lines(a),
               f"- `{R(self.p.slides / 'changes.md')}`: what happened since the last version of the deck, as the "
               "agents recorded it (for exact numbers and details, not for wording)",
               f"- `{R(deck)}`: the deck so far" + ("" if deck.exists() else " (it doesn't exist yet)"), ""]
@@ -1197,15 +1205,14 @@ class CardsMixin:
               f"- One HTML file: `{R(deck)}`. Write it in place. It holds only `<section class=\"slide\" "
               "data-section=\"...\" data-slide-id=\"...\">` elements, one per slide, not a whole page: no `<html>`, `<head>` or `<style>`.",
               *story_fmt,
-              TASK_FLOW if self.is_open_ended() else
               "- **Required 3-act slide categories (`data-section`):** put `data-section=\"system\"` (Act 1: Conceptual System — "
               "Slide 1 cover whose title summarizes the overarching scientific objective from `OBJECTIVE.md`, Slide 2 summarizing the "
               "project's scientific objectives without implementation details or results, full system overview, and 2 consecutive slides "
               "per technical piece: Slide 1 for the conceptual idea, Slide 2 for how it is or will be implemented at a level that conveys "
               "the actual method/algorithm), `data-section=\"implementation\"` (Act 2: "
-              "Implementation & Milestones — milestones M1..Mn in chronological order, clearly differentiating completed results "
+              "Experiments by milestone if present, otherwise by question or workstream, clearly differentiating completed results "
               "and interpretations from planned experiments not yet run), `data-section=\"status\"` (Act 3: System Status — "
-              "returning directly to Act 1's technical pieces with completion status, linked milestones, and what remains), or "
+              "evidence, limits, next tests and status of any outlined technical pieces), or "
               "`data-section=\"appendix\"` (optional Appendix) on EVERY `<section class=\"slide\">`. Start each new act with a "
               "section divider slide (`<section class=\"slide divider sage|amber|slate\" data-section=\"...\">`) so transitions "
               "are unmistakable. If the existing deck uses an older structure, upgrade it cleanly on full regeneration.",

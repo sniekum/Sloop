@@ -18,7 +18,7 @@ from pathlib import Path
 from . import config as cfg
 from .gitops import discover_goal_files, find_repo, git, is_git
 from .loop import Loop
-from .record import has_record_files, quick_record, write_record
+from .record import has_record, has_record_files, write_record
 from .storage import cleanup_retired_teams, compress_uncompressed_runs
 from .util import Paths, load_json, new_health, notify_os, read_text, rel, save_json, sock_path, state_dir, team_name
 
@@ -151,8 +151,11 @@ def wizard(p: Paths, args) -> dict:
     run_id = time.strftime("%Y%m%d-%H%M")
     print(f"\nherdr loop: new run in {repo}\n")
     previous = load_json(p.state, {})
-    quick = getattr(args, "quick_task", False)
-    if quick and (has_record_files(repo) or p.state.exists()):
+    objective_arg = getattr(args, "objective", None)
+    creating = objective_arg is not None or getattr(args, "create_objective", False)
+    if objective_arg is not None and (args.prompt or args.prompt_file):
+        sys.exit("Pass the objective alone or use --create-objective with a prompt file.")
+    if creating and (has_record_files(repo) or p.state.exists()):
         sys.exit("Existing project files found. Resume or use the record editor to finish setup.")
     goals = discover_goal_files(repo)
     if args.goal_files is not None:
@@ -166,7 +169,7 @@ def wizard(p: Paths, args) -> dict:
                 goals.append(e)
             else:
                 print(f"  (not found, skipped: {e})")
-    kickoff = args.prompt or (Path(args.prompt_file).read_text() if args.prompt_file else "")
+    kickoff = objective_arg if objective_arg is not None else args.prompt or (Path(args.prompt_file).read_text() if args.prompt_file else "")
     if not kickoff and not args.yes:
         print("Kickoff prompt (optional): what should this run achieve? Finish with an empty line.")
         lines = []
@@ -176,21 +179,21 @@ def wizard(p: Paths, args) -> dict:
                 break
             lines.append(line)
         kickoff = "\n".join(lines)
-    if quick:
+    if creating:
         if not kickoff.strip():
-            sys.exit("Enter a task to start.")
+            sys.exit("Enter an objective to start.")
         for goal in goals:
             path = (repo / goal).resolve()
             if not path.is_file() or repo.resolve() not in path.parents:
                 sys.exit(f"Invalid project reference: {goal}")
-        objective, milestones = quick_record(kickoff)
+        objective = "# Scientific objective\n\n" + kickoff.strip() + "\n"
     branch = None
     if is_git(repo):
         try:
             cur = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
         except RuntimeError:
             cur = None
-        if quick and not cur and not args.no_branch:
+        if creating and not cur and not args.no_branch:
             sys.exit("No Git commit to branch from. Create one first or start without a new branch.")
         branch = cur
         if cur and not args.no_branch and ask_yes(f"You're on '{cur}'. Do the loop's work on a new branch "
@@ -199,13 +202,13 @@ def wizard(p: Paths, args) -> dict:
                 git(repo, "checkout", "-b", f"loop/{run_id}")
                 branch = f"loop/{run_id}"
             except RuntimeError as e:
-                if quick:
+                if creating:
                     sys.exit(f"Could not create the requested branch: {e}")
                 print(f"  couldn't create the branch ({e}); staying on '{cur}'")
-    if quick:
+    if creating:
         if has_record_files(repo):
             sys.exit("Project files appeared during setup. Review them before starting.")
-        saved = write_record(repo, objective, milestones, "Sloop: start an open-ended task")
+        saved = write_record(repo, objective, "", "Sloop: save the scientific objective")
         if saved["commit"].startswith("not committed"):
             sys.exit("Goal saved but " + saved["commit"] + ". Resolve the Git error and start from the saved goal.")
     prior = archive_previous(p)
@@ -216,7 +219,7 @@ def wizard(p: Paths, args) -> dict:
         p.kickoff.write_text("# Kickoff prompt from the human\n\n" + kickoff.strip() + "\n")
     prefix = re.sub(r"[^a-z0-9]+", "-", (args.name or repo.name).lower()).strip("-")[:20] or "loop"
     st = base_state(run_id, repo, prefix, branch, goals, prior, args.checkpoint_every or cfg.CHECKPOINT_EVERY)
-    st["checkin"] = quick if getattr(args, "checkin", None) is None else args.checkin
+    st["checkin"] = bool(getattr(args, "checkin", False))
     if kickoff.strip():
         st["convo"].append({"kind": "msg", "who": "you", "text": kickoff.strip(), "t": time.time()})
     st["skill_version"] = previous.get("skill_version", "")
@@ -286,7 +289,7 @@ def cmd_run(args) -> int:
         sys.exit("herdr not found on PATH")
     repo = find_repo(args.repo)
     p = Paths(repo)
-    pf = cfg.preflight_roles(include_reporter=bool(cfg.SLIDES_AFTER_CHECKPOINT and (p.milestones.exists() or args.quick_task)))
+    pf = cfg.preflight_roles(include_reporter=bool(cfg.SLIDES_AFTER_CHECKPOINT and (has_record(repo) or args.create_objective or args.objective is not None)))
     if not pf["ok"]:
         sys.exit(pf["message"])
     sp = sock_path(repo)
@@ -298,8 +301,8 @@ def cmd_run(args) -> int:
             sys.exit(f"a loop is already running for {repo} (try `status`)")
         except OSError:
             sp.unlink(missing_ok=True)
-    if args.quick_task and p.state.exists():
-        sys.exit("Quick Start is for new projects. Resume this project instead.")
+    if (args.create_objective or args.objective is not None) and p.state.exists():
+        sys.exit("An objective is already set up or a run exists. Resume this project instead.")
     if p.state.exists() and not args.fresh:
         st = json.loads(p.state.read_text())
         if st.get("version", 2) < 3:
@@ -571,7 +574,9 @@ def main() -> int:
         ap.add_argument("--prompt-file", help="read the kickoff prompt from a file")
         ap.add_argument("--goal-files", nargs="*", help="planning documents (default: README/MILESTONES/ROADMAP/GOALS)")
         ap.add_argument("--yes", action="store_true", help="accept defaults, don't ask")
-        ap.add_argument("--quick-task", action="store_true", help="create a single open-ended goal for a new project")
+        ap.add_argument("--objective", help="start a new project with this objective and no milestones")
+        ap.add_argument("--create-objective", "--quick-task", action="store_true",
+                        help="create a new project objective from --prompt or --prompt-file")
         ap.add_argument("--checkin", action=argparse.BooleanOptionalAction, help="pause after each assignment")
         ap.add_argument("--fresh", action="store_true", help="start a new run; the previous one is archived")
         ap.add_argument("--no-branch", action="store_true", help="work on the current branch")
