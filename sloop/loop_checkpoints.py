@@ -21,7 +21,7 @@ from .cleanup import (
 from .gitops import dirty, fetch_team_branch, git, git_head, git_ok, is_git, is_worktree
 from .herdr import HerdrError, StopLoop
 from .prompts import NO_ASK, NoAskBlocked
-from .record import directive_mode, plan_milestone, plan_mode, with_default_milestone
+from .record import directive_fields, plan_milestone, with_default_milestone
 from .storage import (
     check_volume_free,
     cleanup_retired_teams,
@@ -392,7 +392,7 @@ class CheckpointsMixin:
                 return f"the plan has {len(ws)} workstreams but at most {self.max_teams()} can run"
             for _, name, body in ws:
                 try:
-                    plan_mode(body)
+                    directive_fields(body)
                 except ValueError as exc:
                     return f"{name}: {exc}"
             return None
@@ -465,7 +465,7 @@ class CheckpointsMixin:
                 raise RuntimeError("PLAN.md changed after validation. Restore the validated plan before applying it.")
             ws = parse_plan(plan)
             for _, _, body in ws:
-                plan_mode(body)  # Validate even on resume directly into apply.
+                directive_fields(body)  # Validate even on resume directly into apply.
         self.done_now = []
         applied = self.apply_record(k)
         if "goal_shape" in cp and cp["goal_shape"] != self.is_open_ended():
@@ -528,7 +528,8 @@ class CheckpointsMixin:
             for tid, t in waiting.items():
                 proposal = assigned.get(tid)
                 if not proposal or proposal[0] != t["workstream"] or (
-                        proposal[2] is not None and plan_mode(proposal[2]) != t.get("mode", "exploration")):
+                        proposal[2] is not None and directive_fields(proposal[2])[:2] !=
+                        (t.get("mode", "exploration"), t.get("directive_kind", ""))):
                     t["replan_after_wait"] = True
                     self.ev(f"{tid}: keeping the launch directive until the job result is reviewed")
                 assigned[tid] = (t["workstream"], t["title"], None)
@@ -578,7 +579,7 @@ class CheckpointsMixin:
                 if note:
                     self.ev(note)
             if body is not None:
-                mode, body = directive_mode(body)
+                mode, dkind, body = directive_fields(body)
                 others = [f"- `{s}` (team {o}): {obj or 'see PLAN.md'}" for o, (s, obj) in sorted(summary.items())
                           if o != tid]
                 text = (f"# Directive {label} · workstream `{slug}` (team {tid})\n"
@@ -597,13 +598,13 @@ class CheckpointsMixin:
             with self.lock:
                 if changed or t.get("prep_streak", 0) >= 4:
                     t.update(prep_streak=0, prep_reason="")
-                t.update(active=True, workstream=slug, title=name, steps_since_cp=0, cp_steps=[], cp_modes={},
+                t.update(active=True, workstream=slug, title=name, steps_since_cp=0, cp_steps=[], cp_modes={}, cp_kinds={},
                          directive_held_back=False, rot_flag=False, directive_completed=False,
                          local_replans_since_cp=0, health=new_health(), error=None)
                 if changed and not t.get("wait"):
                     t["wait_review_wake"] = None
                 if body is not None:
-                    t.update(directive=label, new_directive=True, milestone=new_ms, mode=mode,
+                    t.update(directive=label, new_directive=True, milestone=new_ms, mode=mode, directive_kind=dkind,
                              directive_registrations={}, origin_registrations={},
                              independent_continuation=_independent_continuation(body))
                     queue_authorized_swarm(self, tid, name, body, cp=cp, label=f"checkpoint c{k:02d}")
@@ -840,11 +841,13 @@ class CheckpointsMixin:
                                               if c["id"] == k), "")
             for t in self.st["teams"].values():
                 t.pop("skill_selection", None)
-                for key in ("step_mode", "step_directive", "launch_step", "assignment", "replan_after_wait"):
+                for key in ("step_mode", "step_directive_kind", "build_last_step", "build_last_directive",
+                            "build_steps_in_directive", "build_directive_streak", "build_rechecks", "build_pending",
+                            "step_directive", "launch_step", "assignment", "replan_after_wait"):
                     t.pop(key, None)
-                t.update(assessment_flags={}, pending_swarm=None, swarm=None, phase="coder", mode="exploration", wait=None, wait_result=None, wait_review_wake=None,
+                t.update(assessment_flags={}, pending_swarm=None, swarm=None, phase="coder", mode="exploration", directive_kind="", wait=None, wait_result=None, wait_review_wake=None,
                          prep_streak=0, prep_reason="", review_wake_step=False, phase_head=None,
-                         cp_steps=[], cp_modes={}, integrate=[], local_replans_since_cp=0,
+                         cp_steps=[], cp_modes={}, cp_kinds={}, integrate=[], local_replans_since_cp=0,
                          handoff_floor=max(int(t.get("handoff_floor") or 0), int(t.get("last_step") or 0)))
             save_json(self.p.pending, {"events": []})
             cp.update(stage="merge", stage_started=time.time())

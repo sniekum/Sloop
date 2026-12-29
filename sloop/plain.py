@@ -32,7 +32,7 @@ from .jobs import (
     resumable_job_state,
 )
 from .prompts import rules_dir
-from .record import record_view
+from .record import experiment_groups, record_view
 from .slides_lint import (
     _ACRONYM_RE,
     _ANTITHESIS_RE,
@@ -64,6 +64,7 @@ You are rewriting parts of a research project's record so that a smart reader fr
 For each piece under "Pieces", write these fields:
 - **milestone:** `gist` (<=25 words), `why` (<=45 words), `stands` (<=45 words, "" if empty), `checks` (`{"what", "how"}`).
 - **finding:** `gist` (<=25 words), `why` (<=45 words).
+- **experiment:** `question` (<=14 words) and `takeaway` (<=35 words). State what was tested, observed and limited. Keep raw units. Compare only comparable runs. A step batch may contain unrelated probes. Never generalize a partial sample, cite withdrawn or corrected runs as support, or turn development into proof.
 - **claim:** `gist` (<=25 words), `why` (<=45 words), `evidence` (`{"<i>": "<=30 words>"}`).
 
 Everyday words; zero internal IDs, file paths, hashes, `snake_case`, or coined hyphenated shorthand. Put any needed technical term in `glossary`.
@@ -114,7 +115,7 @@ LINT_FIX_NOTE = """
 ## Fix these blocking plain-language checks before review
 Automatic checks found internal names, undefined jargon/coined terms, dense numbers, or overlong fields in your draft below (under `earlier`, with exact issues in `notes`). Fix every issue cleanly while keeping the meaning accurate."""
 
-FIELDS = {"milestone": ("gist", "why", "stands"), "finding": ("gist", "why"), "claim": ("gist", "why")}
+FIELDS = {"experiment": ("question", "takeaway"), "milestone": ("gist", "why", "stands"), "finding": ("gist", "why"), "claim": ("gist", "why")}
 _STATUS_PRIORITY = {"active": 0, "blocked": 1, "planned": 2, "done": 3, "dropped": 4}
 _STATUS_ECHO_RE = re.compile(
     r"^(?:(?:status\s*:\s*)?(?:supported|contested|refuted|proposed|retracted|established|emerging|in\s+question|"
@@ -276,6 +277,13 @@ def lint_plain_piece(kind: str, piece: dict, *, rules: dict, known_ac: set, know
         fails.extend(f"{label}: {x}" for x in f)
         warns.extend(f"{label}: {x}" for x in w)
 
+    if kind == "experiment":
+        for label, limit in (("question", 14), ("takeaway", 35)):
+            value = piece.get(label) or ""
+            if not value or len(value.split()) > limit:
+                fails.append(f"Supply {label} in at most {limit} words.")
+            chk(label, value, limit, limit)
+        return {"failures": fails, "warnings": warns}
     chk("gist", piece.get("gist") or "", 25, 35)
     chk("why", piece.get("why") or "", 45, 60)
     if kind == "milestone":
@@ -447,6 +455,75 @@ def plain_sources(rv: dict) -> list:
     return out
 
 
+EXPERIMENT_BATCH = 20
+_RUN_FACTS = ("id", "mode", "directive_kind", "hypothesis", "expected", "declared_hypotheses",
+              "dataset", "split", "target", "budget", "comparison_group", "primary_metric", "metric_direction",
+              "evidence_status", "superseded_by", "corrects_id", "is_baseline", "feasible", "constraints",
+              "preregistered", "seed", "metrics", "raw_metrics", "notes")
+
+
+def _experiment_source(key, rows):
+    """Hash the complete scientific inputs. Bound what the writer sees, including large sweeps."""
+    facts = [{k: r[k] for k in _RUN_FACTS if k in r and r[k] not in (None, "", [])} for r in rows]
+    facts.sort(key=lambda f: (not f.get("is_baseline"), str(f["id"])))
+    sample, size = [], 0
+    for fact in facts:
+        row = {k: str(v)[:180] if len(str(v)) > 180 else v for k, v in fact.items() if k not in ("metrics", "raw_metrics")}
+        metrics = fact.get("metrics")
+        if isinstance(metrics, dict):
+            keys = sorted(metrics, key=lambda k: (k != fact.get("primary_metric"), k))
+            row["metrics"] = {k[:70]: metrics[k] for k in keys[:8] if isinstance(metrics[k], (int, float))}
+        elif "raw_metrics" in fact:
+            row["measures"] = str(fact["raw_metrics"])[:200]
+        size += len(json.dumps(row))
+        if sample and size > 4200:
+            break
+        sample.append(row)
+    label = ("Single run" if len(rows) == 1 else
+             "Comparison" if key.startswith("expgrp:cg:") else "Step batch, no shared comparison assumed")
+    return (key, "experiment", {"type": label, "total": len(rows), "runs": sample,
+                                "omitted": len(rows) - len(sample), "source_hash": _hash(facts)}, "Experiments")
+
+
+def all_sources(rv, individual=()):
+    """Retention is independent of the work selected in this pass."""
+    sources = plain_sources(rv)
+    for group, rows in experiment_groups(rv.get("experiments") or []).items():
+        sources.append(_experiment_source("expgrp:" + group, rows))
+        for row in rows:
+            key = "exp:" + row["id"]
+            if key in individual:
+                sources.append(_experiment_source(key, [row]))
+    return sources
+
+
+def _comparison_queues(rv, stale):
+    # Keep a fixed front window: automatic refreshes never quietly drain an old project's backlog.
+    groups = experiment_groups(rv.get("experiments") or [])
+    keys = ["expgrp:" + key for key in groups]
+    important = ["expgrp:" + k for k, rows in groups.items() if any(r.get("key_evidence") for r in rows)]
+    window = list(dict.fromkeys(important[:10] + keys))[:EXPERIMENT_BATCH]
+    return ([k for k in window if k in stale], [k for k in keys if k in stale and k not in window])
+
+
+def _plain_todo(rv, sources, items, scope, force):
+    stale = {k for k, _, src, _ in sources if not (items.get(k) or {}).get("plain")
+             or items[k].get("src") != _hash(src)}
+    recent, older = _comparison_queues(rv, stale)
+    if scope.startswith("runs:"):
+        rows = experiment_groups(rv.get("experiments") or []).get(scope[5:], [])
+        chosen = set(["exp:" + e["id"] for e in rows if "exp:" + e["id"] in stale][:EXPERIMENT_BATCH])
+    elif scope in ("comparisons:older", "comparisons:recent"):
+        chosen = set(older[:EXPERIMENT_BATCH] if scope.endswith(":older") else recent)
+    else:
+        owner = _owner_milestone_map(rv)
+        chosen = {k for k, kind, _, _ in sources if kind != "experiment" and (not scope or owner.get(k) == scope)
+                  and (force or k in stale)}
+        if not scope and not force:
+            chosen.update(recent)
+    return [s for s in sources if s[0] in chosen]
+
+
 def _owner_milestone_map(rv: dict) -> dict:
     """Map every ms:/fd:/cl: key to its owning milestone id (or '' if unlinked)."""
     owner_ms = {}
@@ -530,7 +607,9 @@ def _json_block(text: str) -> dict:
 
 def _clean(kind: str, src: dict, raw) -> dict:
     """A writer's piece, kept to the fields its kind has (None if it's missing its gist)."""
-    if not isinstance(raw, dict) or not str(raw.get("gist") or "").strip():
+    if kind == "experiment" and (not isinstance(raw, dict) or not str(raw.get("takeaway") or "").strip()):
+        return None
+    if not isinstance(raw, dict) or not str(raw.get("question" if kind == "experiment" else "gist") or "").strip():
         return None
     out = {k: " ".join(str(raw.get(k) or "").split()) for k in FIELDS[kind]}
     if kind in ("finding", "claim"):
@@ -665,15 +744,18 @@ def generate_plain(
     call = call or (lambda m, pr, rp, ev, op, st, wh: _call_with_session(m, pr, rp, ev, op, st, wh)[0::2])
     writer, reviewer = plain_models()
     if not writer:
-        raise ValueError("No model is installed to write plain words. Choose an installed Writer model in Milestones.")
+        raise ValueError("No model is installed to write plain words. Choose an installed Writer model in Research Record.")
     p = Paths(repo)
     p.root.mkdir(parents=True, exist_ok=True)
     rv = record_view(repo)
-    srcs = plain_sources(rv)
     store = load_json(plain_file(repo), {}) or {}
+    scope = str(milestone or "").strip()
+    individual = set(store.get("items") or {})
+    if scope.startswith("runs:") or resume:
+        individual.update("exp:" + e["id"] for e in rv.get("experiments") or [])
+    srcs = all_sources(rv, individual)
     keys = {s[0] for s in srcs}
     items = {k: v for k, v in (store.get("items") or {}).items() if k in keys}
-    scope = str(milestone or "").strip()
     done_keys_init: list = []
     started_at = time.time()
     auto_resumes = 0
@@ -692,12 +774,7 @@ def generate_plain(
             clear_plain_job(repo)
             return {"ok": True, "written": 0, "sent_back": 0}
     else:
-        if scope:
-            owner_ms = _owner_milestone_map(rv)
-            pool = [s for s in srcs if owner_ms.get(s[0]) == scope]
-        else:
-            pool = list(srcs)
-        todo = list(pool) if force else [s for s in pool if (items.get(s[0]) or {}).get("src") != _hash(s[2])]
+        todo = _plain_todo(rv, srcs, items, scope, force)
     store.update(items=items, last_error="")
     if not todo:
         save_json(plain_file(repo), store)
@@ -706,7 +783,7 @@ def generate_plain(
     todo = _prioritize_todo(todo, rv)
     chunks, cur = [], []
     for s in todo:  # a milestone's pieces stay together where they fit
-        if cur and (len(cur) >= CHUNK or (s[1] == "milestone" and len(cur) >= CHUNK // 2)):
+        if cur and (len(cur) >= CHUNK or (s[1] == "experiment" and len(cur) >= 4) or (s[1] == "milestone" and len(cur) >= CHUNK // 2)):
             chunks.append(cur)
             cur = []
         cur.append(s)
@@ -1076,19 +1153,25 @@ def plain_view(repo: Path, rv: dict) -> dict:
     store = load_json(plain_file(repo), {}) or {}
     have = store.get("items") or {}
     items, stale = {}, 0
-    for key, _, src, _ in plain_sources(rv):
+    missing_groups = set()
+    for key, kind, src, _ in all_sources(rv, have):
         it = have.get(key) or {}
         if it.get("src") == _hash(src) and it.get("plain"):
             r = it.get("review") or {}
             items[key] = {"plain": it["plain"], "review": {"pass": r.get("pass"), "notes": r.get("notes", "")}}
-        else:
+        elif kind != "experiment":
             stale += 1
+        elif key.startswith("expgrp:"):
+            missing_groups.add(key)
+    recent, older = _comparison_queues(rv, missing_groups)
     busy = is_plain_busy(repo)
     w_res, w_cfg, w_eff, _ = cfg.resolve_model_setting("PLAIN_MODEL")
     r_res, r_cfg, r_eff, _ = cfg.resolve_model_setting("PLAIN_REVIEW_MODEL")
     writer, reviewer = plain_models()
     return {
         "items": items, "stale": stale,
+        "comparisons": {"recent": len(recent), "older": len(older),
+                        "ready": sum(k.startswith("expgrp:") for k in items)},
         "busy": {k: busy.get(k) for k in ("done", "total", "stage", "pct", "started_at", "model", "reviewer", "scope", "active_chunks", "chunks_done", "chunks_total", "t")} if busy else None,
         "last_error": store.get("last_error", ""), "auto": read_live_plain_settings(),
         "model_ok": bool(writer),

@@ -236,11 +236,14 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             pg.click("#learn-invite [data-history=later]")
             pg.wait_for_selector("#learn-invite", state="hidden")
         pg.screenshot(path=str(out / "overview.png"))
+        kinds = pg.evaluate("""() => ["scout","build","test"].map((directive_kind, i) =>
+          teamActivity({directive_kind,mode:i===2?"confirmation":"exploration"}))""")
+        check(kinds == ["Scout · dev", "Build · dev", "Test · confirm"], "Teams show activity and evidence mode together")
         check("exploration" in pg.locator("#teams .tstep").first.inner_text(), "Command Center shows the team's research mode")
         check(pg.locator("#tab-overview").inner_text() == "Command Center"
               and pg.locator("#tab-slides").inner_text() == "Overview Slides"
-              and pg.locator("#tab-explorer").inner_text() == "Milestones",
-              "the top tabs are named Command Center, Overview Slides, and Milestones")
+              and pg.locator("#tab-explorer").inner_text() == "Research Record",
+              "the top tabs are named Command Center, Overview Slides, and Research Record")
         check(pg.locator("#sub").inner_text().strip() == "", "header omits noisy Plan/checkpoint trivia during normal running")
         check(pg.locator("#teams [data-restart], #teams [data-respawn], #planner [data-restart]").count() == 0,
               "Command Center Teams card has no redundant Reset/Restart action buttons")
@@ -323,7 +326,7 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
               "Quick Start defaults to one task and keeps structured setup available")
         pg.fill("#kick", "Understand this dataset")
         pg.select_option("#start-cadence", "off")
-        check(pg.input_value("#kick") == "Understand this dataset" and "Continue across tasks" in pg.inner_text("#start-pace"),
+        check(pg.input_value("#kick") == "Understand this dataset" and pg.input_value("#start-cadence") == "off",
               "Changing cadence keeps the Quick Start prompt")
         pg.select_option("#start-cadence", "on")
         pg.fill("#kick", "")
@@ -333,7 +336,7 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             convo: [{kind:"msg", who:"planner", text:"obsolete"}, hand]};
           renderInstructions(state);
           const ok = $("#handoff").textContent.includes("Last result.") && !!$("#handoff [data-start-task]") &&
-            !$("#convo").textContent.includes("obsolete") && $("#live-cadence").value === "on";
+            !$("#convo").textContent.includes("obsolete") && !$("#instr select");
           renderInstructions({convo:[]}); return ok;
         }"""), "The active answer is never clamped or dismissed and offers to start the pending task")
         check(pg.locator("#controls").is_visible() and pg.locator("#run-toggle").is_disabled()
@@ -457,12 +460,10 @@ def memory_model_checks(pg, app, prior, out, log):
     with (prior / ".herdr-loop" / "NOTEBOOK.md").open("a") as f:
         f.write("\n## Next step\nCheck the baseline again.\n")
     pg.evaluate("() => loadMemory(true)")
-    pg.wait_for_function("""() => document.querySelector("#mem-exact-notes")?.textContent.includes("Check the baseline again.")
+    pg.wait_for_function("""() => document.querySelector("#mem-notebook")?.textContent.includes("Check the baseline again.")
                               && !wordingJobs.get(SEL)?.busy && document.querySelector("#mem-words-note").hidden""")
     calls = [json.loads(line) for line in log.read_text().splitlines()[count:]]
-    check([(c["kind"], c["model"], c["effort"]) for c in calls] ==
-          [("codex", "gpt-6.3-astra", "medium"), ("claude", "opus", "max")],
-          "The next updated notebook uses the saved summary writer and reviewer with their selected efforts")
+    check(not calls, "Editing only notebook prose avoids unnecessary model calls")
 
 
 def memory_wording_checks(pg, prior, out):
@@ -651,34 +652,14 @@ def history_invitation_checks(pg, app, out):
     )
     pg.click("#memory-refresh")
     pg.click("#mem-original")
-    pg.wait_for_function("() => document.querySelector('#mem-notebook').innerText.includes('Testing notebook render')")
-    check(pg.locator("#mem-constraints").count() == 0
-          and "Testing notebook render" in pg.inner_text("#mem-notebook")
-          and "Never touch" not in pg.inner_text("#mem-notebook") and not pg.locator("#mem-notebook h1").count()
-          and pg.inner_text(".mem-notebook").count("Working hypotheses") == 1
-          and pg.inner_text("#mem-hypotheses").count("H1: input overhead") == 1,
-          "Memory separates the notebook and hypotheses cleanly without duplicating Project instructions")
-    check(pg.locator("#mem-hypotheses .mem-hyp").count() == 2
-          and "favored" in pg.inner_text(".mem-hyp:first-of-type .hyp-h")
-          and "Expensive" in pg.inner_text(".mem-hyp p strong")
-          and "Compare A | B." in pg.inner_text("#mem-hypotheses")
-          and pg.eval_on_selector("#mem-hypotheses", "el => el.scrollWidth <= el.clientWidth + 1"),
-          "Wide hypothesis tables stack by row, keeping inline formatting, long IDs and escaped pipes")
+    pg.wait_for_function("() => document.querySelector('#mem-notebook').textContent.includes('Testing notebook render')")
+    check(not pg.locator("#mem-hypotheses").count() and not pg.is_visible("#mem-notebook")
+          and pg.inner_text("#tab-memory") == "Agent Skills", "Agent Skills has one collapsed notebook and no duplicate ledger")
+    pg.click("#mem-nb-panel > summary")
     pg.click("#mem-plain")
-    pg.wait_for_selector("#mem-notebook:has-text('The team is checking the baseline')", timeout=20000)
-    check("What’s next" in pg.inner_text("#mem-notebook")
-          and pg.inner_text("#mem-hypotheses").count("H1: input overhead") == 1
-          and pg.locator("#mem-hypotheses .mem-hyp").count() == 2
-          and "Testing notebook render" not in pg.inner_text("#mem-notebook")
-          and not pg.is_visible("#learn-run"),
-          "Plain shows readable notebook answers without a completed history panel")
-    pg.click("#mem-exact-notes > summary")
-    pg.evaluate("() => loadMemory(true)")
-    check("Testing notebook render" in pg.inner_text("#mem-notebook")
-          and pg.inner_text(".mem-notebook").count("H1: input overhead") == 1
-          and "Never touch held-out split Z" in (prior / ".herdr-loop" / "NOTEBOOK.md").read_text(),
-          "The exact notebook wording stays available across updates without changing the planner’s source")
-    pg.click("#mem-exact-notes > summary")
+    pg.wait_for_function("() => !wordingJobs.get(SEL)?.busy")
+    check("Testing notebook render" in pg.inner_text("#mem-notebook") and "H1: input overhead" in pg.inner_text("#mem-notebook"),
+          "Audit drawer preserves original notes and tentative hypotheses in either wording mode")
     # Project instructions render on Command Center (collapsed by default with count, scope badges, and exact wording)
     pg.click("#tab-overview")
     pg.wait_for_selector("#proj-inst-box > summary:has-text('2 active')", timeout=15000)
@@ -706,27 +687,16 @@ def history_invitation_checks(pg, app, out):
         const data = await get('/api/skills?repo=' + encodeURIComponent(SEL));
         renderNotebookPanel({...data, words: {items: {}}});
     }""")
-    check("Testing notebook render" not in pg.inner_text("#mem-notebook")
-          and "Testing notebook render" in pg.text_content("#mem-exact-notes"),
-          "A missing summary keeps the original accessible without dumping raw notes into Plain")
-    pg.evaluate(r"""() => renderNotebookPanel({words: {items: {}}, human_constraints: "",
-        notebook: "# Research notebook\n## Working hypotheses\n- Test one", hypotheses: "- Test one"})""")
-    check(not pg.is_visible("#mem-nb-panel") and pg.inner_text("#mem-hypotheses li") == "Test one",
-          "A hypothesis-only notebook shows one heading and preserves lists")
-    pg.evaluate(r"""() => renderNotebookPanel({words: {items: {}}, human_constraints: "",
-        notebook: "## Working hypotheses\nH1 old\n## Work\nOther notes", hypotheses: "H1 current"})""")
-    check(pg.text_content("#mem-original-hypotheses pre") == "H1 old"
-          and "H1 old" not in pg.inner_text("#mem-hypotheses"),
-          "a reconciled hypothesis keeps the original notebook section available on demand")
-    pg.evaluate("""() => renderNotebookPanel({words: {items: {}}, human_constraints: "",
-        notebook: "Ordinary notes", hypotheses: ""})""")
-    check(pg.is_visible("#mem-nb-panel") and not pg.is_visible("#mem-hypotheses"),
-          "A notebook without hypotheses hides the previous project's hypotheses")
+    check("Testing notebook render" in pg.inner_text("#mem-notebook"), "No summary is required to inspect the notebook")
+    pg.evaluate(r"""() => renderNotebookPanel({words:{items:{}}, notebook:"## Working hypotheses\n- Test one"})""")
+    check(pg.inner_text("#mem-notebook li") == "Test one", "A hypothesis-only notebook remains available as written")
+    pg.evaluate('renderNotebookPanel({words:{items:{}}, notebook:""})')
+    check(pg.is_hidden("#mem-nb-panel"), "An empty notebook has no drawer")
     pg.evaluate("() => loadMemory(true)")
     calls = [json.loads(line) for line in call_log.read_text().splitlines()]
     check(all(any(task in c["task"] and c["model"] == "opus" and c["effort"] == "high" for c in calls)
               for task in ("history review", "plain words")) and any("wording review" in c["task"] for c in calls),
-          "The default review and notebook summaries use Opus High with independent wording review")
+          "The default review and instructions use Opus High with independent wording review")
     memory_model_checks(pg, app, prior, out, call_log)
     memory_wording_checks(pg, prior, out)
     # Exercise two adjacent approved lessons without promoting any of the import drafts.
@@ -772,7 +742,7 @@ def task_record_checks(pg, app, repo):
     pg.click(f'button.proj[data-proj="{repo}"]')
     pg.click("#tab-explorer")
     pg.wait_for_selector("#explorer [data-task-goal]")
-    check(pg.text_content("#tab-explorer") == "Results" and not pg.locator("#explorer .xlist [data-xsel=capabilities]").count(),
+    check(pg.text_content("#tab-explorer") == "Research Record" and not pg.locator("#explorer .xlist [data-xsel=capabilities]").count(),
           "One open-ended goal uses Results without empty capability navigation")
     check(pg.evaluate("""() => {
         const html = '<section data-section="status"><h2>A result</h2></section>';
@@ -2489,6 +2459,24 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and brief_box["y"] + brief_box["height"] <= teams_box["y"] + 40
           and instr_box["width"] >= brief_box["width"] - 4,
           f"Command Center flows Requests -> Current Status -> Direct the Planner -> Project Brief -> Teams ({status_box}, {instr_box}, {brief_box}, {teams_box})")
+    links = pg.evaluate("""() => {
+      const box = document.createElement("div");
+      box.innerHTML = md("[Change](#hyp-H2:closed-test) [Run](#exp-exp-2) [Synthesis](#knowledge-baseline-topic)");
+      return [box.querySelector("[data-xhyp]")?.dataset.revision,box.querySelector("[data-xexp]")?.dataset.xexp,
+        box.querySelector("[data-xknowledge]")?.dataset.xknowledge,briefKind("Recent discoveries & changes"),
+        briefKind("Next steps & decisions")];
+    }""")
+    check(links == ["closed-test","exp-2","baseline-topic","done","next"], "Project Brief links target exact revisions, experiments and Knowledge")
+    delta = pg.evaluate("""() => {
+      const keep = BR, since = visitSince;
+      visitSince = 100;
+      BR = {...BR, since:100,steps:3,checkpoints:1};
+      renderBriefing();
+      const text = document.querySelector("[data-visit-feed]")?.innerText;
+      BR = keep; visitSince = since; renderBriefing();
+      return text;
+    }""")
+    check(delta and "4 updates since last visit" in delta, "Activity since this browser's last visit is separate from checkpoint text")
     br_txt = pg.locator("#briefing-slot .briefing").text_content() or ""
     check("Project Brief" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
           and "Coming next" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
@@ -2671,6 +2659,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.select_option("#memory-mode", "pilot")
     check(pg.is_visible("#memory-target"), "One team mode offers a target selector")
     pg.select_option("#memory-mode", "auto")
+    pg.evaluate("() => loadMemory(true)")
+    check(pg.input_value("#memory-mode") == "auto", "Background refresh preserves an unsaved sharing choice")
     pg.click("#memory-save")
     pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")
     check(pg.is_hidden("#memory-target") and pg.input_value("#memory-mode") == "auto"
@@ -2813,6 +2803,18 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
 
     # scheduled triggers & watchpoints: custom watchpoint modal, Explorer milestone trigger, Schedule menu preset
     pg.click("#schedmenu > summary")
+    task_pause = pg.locator("#schedmenu #pause-each-task")
+    check(task_pause.is_visible() and not task_pause.is_checked()
+          and "When to pause" not in pg.inner_text("#instr") and "Continue across" not in pg.inner_text("#instr"),
+          "Schedule owns recurring task pauses and Direct the Planner only shows steering controls")
+    task_pause.check()
+    pg.wait_for_function("() => ST.state.checkin === true && !$('#pause-each-task').disabled")
+    pg.click("#schedmenu > summary")
+    pg.click("#schedmenu > summary")
+    check(task_pause.is_checked(), "Pause after each task stays on when Schedule reopens")
+    task_pause.uncheck()
+    pg.wait_for_function("() => ST.state.checkin === false && !$('#pause-each-task').disabled")
+    check(not task_pause.is_checked(), "Schedule can switch a running project back to automatic follow-ups")
     pg.click("#watch-add")
     pg.wait_for_selector("#watch-dlg[open]", timeout=5000)
     pg.fill("#wf-when", "the ablation shows a clear drop")
@@ -2855,16 +2857,24 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#planner-toggle")
     pg.evaluate("renderInstructions(ST.state)")
     check(pg.get_attribute("#planner-toggle", "aria-expanded") == "false"
-          and pg.is_hidden("#composer") and pg.is_hidden("#proj-inst-slot") and pg.is_hidden("#cadence")
+          and pg.is_hidden("#composer") and pg.is_hidden("#proj-inst-slot") and pg.is_hidden("#planner-info")
           and pg.evaluate('store.get("plannerOpen:" + SEL, true) === false'),
           "Direct the Planner stays collapsed on refresh and remembers the choice for this project")
     pg.press("#planner-toggle", "Enter")
     check(pg.is_visible("#composer") and pg.input_value("#msg") == draft,
           "Reopening Direct the Planner by keyboard preserves the draft")
-    pg.click("#send")
+    pg.press("#msg", "Shift+Enter")
+    check(pg.input_value("#msg").endswith("\n"), "Shift+Enter adds a line without sending")
+    pg.press("#msg", "Enter")
+    pg.wait_for_selector("#convo .exch-q", timeout=3000)
     pg.wait_for_selector("#convo .receipt li:has-text('queued a message')", timeout=60000)
-    check(pg.locator("#convo .exch").count() == 1 and pg.locator("#convo .exch-old").count() == 0,
-          "Direct the Planner shows only the single latest receipt (no chat history or Earlier exchanges)")
+    pg.wait_for_function("() => !document.querySelector('#send').disabled && transcript.rows.length")
+    check(pg.locator("#convo .exch-q").all_inner_texts().count(draft) == 1,
+          "Planner reconciles optimistic send with live state and durable history once")
+    pg.press("#msg", "ArrowUp")
+    check(pg.input_value("#msg") == draft, "ArrowUp recalls a previous message")
+    pg.press("#msg", "ArrowDown")
+    check(not pg.input_value("#msg"), "ArrowDown returns to the empty draft")
     pg.click("#planner-toggle")
     check(pg.is_hidden("#convo") and pg.inner_text("#planner-note") == "Reply available",
           "Collapsed Direct the Planner signals a reply without showing the conversation")
@@ -2873,9 +2883,6 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     comp_box = pg.locator("#composer").bounding_box()
     check(convo_box and comp_box and convo_box["y"] + convo_box["height"] <= comp_box["y"] + 2,
           f"Direct the Planner conversation renders above the blank reply box ({convo_box}, {comp_box})")
-    pg.click("#convo [data-convo-dismiss]")
-    pg.wait_for_function("() => document.querySelectorAll('#convo .exch').length === 0", timeout=5000)
-    check(True, "dismissing the planner receipt clears #convo cleanly")
     pg.wait_for_selector("#planner-queued .qchip-tell:has-text('Keep the ablation small')", timeout=10000)
     pg.click("#planner-queued [data-untell]")
     pg.wait_for_function("() => !document.querySelector('#planner-queued .qchip-tell')", timeout=10000)
@@ -2884,43 +2891,20 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(st_file.is_file() and "keep the ablation small" in st_file.read_text().lower()
           and "keep the ablation small" not in (toy / ".herdr-loop" / "feed.jsonl").read_text().lower(),
           "Direct the Planner saves full history to private steering.jsonl without polluting feed.jsonl")
-    # Synthetic multi-exchange check: chronological order (oldest -> newest flowing down into composer) + easy collapse
-    has_hist_drawer = pg.evaluate("""() => {
-      const s = structuredClone(ST.state);
-      s.convo = [
-        {t: 1, who: "you", text: "First steer", kind: "msg"},
-        {t: 2, who: "planner", text: "First reply", reply: "First reply", kind: "msg", done: []},
-        {t: 3, who: "you", text: "Second steer", kind: "msg"},
-        {t: 4, who: "planner", text: "Second reply", reply: "Second reply", kind: "msg", done: []},
-        {t: 5, who: "you", text: "Third steer", kind: "msg"},
-        {t: 6, who: "planner", text: "Third reply", reply: "Third reply", kind: "msg", done: []},
-      ];
-      delete $("#convo").dataset.sig;
-      renderInstructions(s);
-      const box = $("#convo");
-      const det = box.querySelector(".convo-hist");
-      const exchCount = box.querySelectorAll(".exch").length;
-      const histFirst = box.firstElementChild === det;
-      const sum = det?.querySelector("summary")?.innerText || "";
-      const isOpen = !!det?.open;
-      const latestQ = box.querySelector(".exch .exch-q")?.textContent || "";
-      det.open = true;
-      const histQs = [...det.querySelectorAll(".exch-hist-item .exch-q")].map(x => x.textContent);
-      const openSum = det.querySelector("summary")?.innerText || "";
-      const collapseBtn = det.querySelector("[data-convo-collapse]");
-      if (collapseBtn) collapseBtn.click();
-      const closedAfterBtn = !det.open;
-      delete $("#convo").dataset.sig;
-      renderInstructions(ST.state);
-      return {exchCount, histFirst, sum, isOpen, latestQ, histQs, openSum, closedAfterBtn};
+    history = pg.evaluate("""() => {
+      const original = transcript;
+      transcript = {...transcript,rows:Array.from({length:12},(_,i) => ({prompt:"Steer "+i,reply:"reply ".repeat(95),
+        to:"planner",msg_id:"m"+i,run_id:"r",sent_at:i+1})),checkpoints:[{id:32,t:3.5}],earlier:1,follow:true};
+      renderTranscript();
+      const box = $("#convo"), bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 2;
+      box.scrollTop = 45; box.dispatchEvent(new Event("scroll"));
+      transcript.rows.push({prompt:"New",reply:"new",sent_at:40,msg_id:"m12",run_id:"r"});
+      renderTranscript();
+      const result = [bottom,box.scrollTop === 45,!$("#convo-latest").hidden,!!box.querySelector("[data-earlier]"),
+        box.innerText.includes("Checkpoint c32"),box.querySelector(".exch-prose").innerText.length > 500];
+      transcript = original; renderTranscript(); return result;
     }""")
-    check(has_hist_drawer["exchCount"] == 1 and has_hist_drawer["histFirst"]
-          and "Show earlier exchanges (2)" in has_hist_drawer["sum"] and not has_hist_drawer["isOpen"]
-          and has_hist_drawer["histQs"] == ["First steer", "Second steer"]
-          and has_hist_drawer["latestQ"] == "Third steer"
-          and "Hide earlier exchanges (2)" in has_hist_drawer["openSum"]
-          and has_hist_drawer["closedAfterBtn"],
-          f"Direct the Planner orders history chronologically above latest exchange and collapses cleanly ({has_hist_drawer})")
+    check(all(history), f"Planner history starts at latest, preserves scrollback and shows full replies ({history})")
     # Project instructions drawer inside Direct the Planner: collapsed by default, scope badges, in-place Add / Revise / Retire prefill
     nb_path = toy / ".herdr-loop" / "NOTEBOOK.md"
     old_nb = nb_path.read_text() if nb_path.exists() else None
@@ -3174,6 +3158,11 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator(".decisions li").count() >= 2, "your decisions are listed")
     pg.click('[data-xsel="experiments"]')
     pg.wait_for_selector(".exp-card", timeout=5000)
+    if pg.locator('[data-plain-ms="comparisons:recent"]').count():
+        pg.click('[data-plain-ms="comparisons:recent"]')
+    pg.wait_for_function("() => XP.plain?.comparisons?.ready > 0 && !XP.plain.busy", timeout=30000)
+    check("What did the team test?" in pg.locator("#explorer .xdetail").inner_text(),
+          "Experiment summaries use the existing writer and reviewer and remain visible on refresh")
     exp_txt = pg.locator(".exp-card").first.inner_text().lower()
     check(pg.locator(".exp-card").count() >= 2 and "predicted" in exp_txt and "observed" in exp_txt,
           "Explorer Experiments tab lists Predict -> Observe experiment cards")
@@ -3207,6 +3196,23 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator(".exp-cmp-drawer").count() == 0, "clearing comparison closes the 2-run diff drawer")
     pg.click('[data-expv="cards"]')
     pg.wait_for_selector(".exp-card", timeout=5000)
+    grouped = pg.evaluate("""() => {
+      const prev = XP.experiments, sample = prev[0];
+      const batch = Array.from({length:32}, (_,i) => ({...sample, id:"ui-"+i, group_key:i<2?"step:pair":"exp:"+i,
+        metrics:{cosine:0.025}, key_evidence:i===31, directive_kind:i===31?"test":"build"}));
+      XP.experiments = batch;
+      renderExplorer();
+      const more = !!document.querySelector("[data-exp-more]");
+      document.querySelector("[data-exp-group]").click();
+      const metric = document.querySelector(".exp-group .exp-value").innerText;
+      document.querySelector('[data-expf="key"]').click();
+      const found = !!document.querySelector('[data-exp="ui-31"]');
+      XP.experiments = prev;
+      document.querySelector('[data-expf="all"]').click();
+      return [more,metric,found];
+    }""")
+    check(grouped[0] and "0.025" in grouped[1] and "%" not in grouped[1] and grouped[2],
+          "Grouped runs expand on demand, show raw decimals and filter across older pages")
     # Priority 4: Durable Hypotheses panel & Ruled out/closed drawer
     (toy / "research" / "hypotheses.jsonl").write_text(
         json.dumps({

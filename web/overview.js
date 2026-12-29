@@ -15,6 +15,15 @@ function setHtml(el, html) { if (el.dataset.sig !== html) { el.dataset.sig = htm
 
 // ── Independent Project Brief (synthesized progress, sticking points, overruled concerns, coming next) ──
 let BR = null, brSig = "", brRepo = null, brLastT = 0, brLoading = false, brPendingForce = false, brPoll = null;
+let visitRepo = null, visitSince = 0;
+function beginVisit(repo) {
+  visitRepo = repo;
+  visitSince = !SNAP && repo ? Number(store.get("lastOverview:" + repo, 0)) || 0 : 0;
+}
+function rememberVisit() {
+  if (SEL && SEL === visitRepo && VIEW === "overview" && !document.hidden && !SNAP)
+    store.set("lastOverview:" + SEL, Date.now()/1000);
+}
 async function loadBriefing(force = false) {
   if (!SEL) return;
   if (brLoading) { if (force) brPendingForce = true; return; }
@@ -24,8 +33,12 @@ async function loadBriefing(force = false) {
   try {
     const want = SEL, seq0 = typeof modelSaveSeq !== "undefined" ? modelSaveSeq : 0;
     if (brRepo !== SEL) { brRepo = SEL; brSig = ""; brLastT = 0; force = true; }
-    const r = await get(`/api/briefing?repo=${encodeURIComponent(SEL)}`);
+    if (visitRepo !== SEL) beginVisit(SEL);
+    const boundary = visitSince;
+    const r = await get(`/api/briefing?repo=${encodeURIComponent(SEL)}${boundary ? "&since=" + boundary : ""}`);
+    if (boundary !== visitSince) { brPendingForce = true; return; }
     if (want !== SEL || !r) return;
+    rememberVisit();
     if (typeof modelSaveSeq !== "undefined" && modelSaveSeq !== seq0 && MODEL_CAT && MODEL_CAT.values) {
       if ("BRIEFING_MODEL" in MODEL_CAT.values) r.model_configured = MODEL_CAT.values.BRIEFING_MODEL;
       brPendingForce = true;
@@ -64,8 +77,8 @@ function briefSections(text) {   // the lead (before any heading), then each "##
 }
 function briefKind(title) {
   const t = title.toLowerCase();
-  return /big picture/.test(t) ? "big" : /recent progress/.test(t) ? "done"
-    : /sticking/.test(t) ? "stuck" : /coming next/.test(t) ? "next" : "other";
+  return /big picture/.test(t) ? "big" : /recent (progress|discoveries|changes)/.test(t) ? "done"
+    : /sticking/.test(t) ? "stuck" : /coming next|next steps|what.s next/.test(t) ? "next" : "other";
 }
 function bigPicCols(bp, ctx) {   // [{label, html}] from the brief's "**Label:** text" paragraphs, or null if they aren't
   const cols = [];
@@ -142,11 +155,14 @@ function renderBriefing() {
     metaBits.push(`<span>${esc(modelLbl)}</span>`);
     if (b.t) metaBits.push(`<span>${esc(ago(b.t))}</span>`);
     if (b.checkpoint) metaBits.push(`<span>as of ${esc(b.checkpoint)}</span>`);
-    if (BR.steps_since > 0) metaBits.push(`<span>${BR.steps_since} new step${BR.steps_since === 1 ? "" : "s"}</span>`);
+
   } else {
     metaBits.push(`<span>${esc(modelLbl || "No model available")}</span>`);
     if (BR.latest_cp) metaBits.push(`<span>latest ${esc(BR.latest_cp)}</span>`);
   }
+  const updates = (BR.steps || 0) + (BR.checkpoints || 0);
+  const visit = !SNAP && visitSince && BR.since === visitSince && updates
+    ? `<button class="link" data-visit-feed title="${BR.steps || 0} steps and ${BR.checkpoints || 0} checkpoints">${updates} ${updates === 1 ? "update" : "updates"} since last visit →</button>` : "";
   const modelSel = !SNAP && !BR.busy ? modelSelectHtml("BRIEFING_MODEL", BR.model_configured, {ariaLabel: "Project Brief model"}) : "";
   const actions = BR.busy
     ? `<button type="button" class="tool" data-brief-stop="1">Stop</button>`
@@ -170,7 +186,8 @@ function renderBriefing() {
     for (const x of rest) {
       const kind = briefKind(x.title);
       const half = pair && (kind === "done" || kind === "stuck") ? " br-half" : "";
-      tiles.push(briefSecHtml(kind, x.title, `<div class="prose br-md">${md(x.body)}</div>`, half));
+      const steer = kind === "next" && ST?.running && !SNAP ? '<button class="link" data-brief-steer>Direct the Planner</button>' : "";
+      tiles.push(briefSecHtml(kind, x.title, `<div class="prose br-md">${md(x.body)}</div>${steer}`, half));
     }
     bodyHtml = `<div class="br-grid">${tiles.join("")}</div>${errNote}`;
   } else if (BR.busy) {
@@ -190,9 +207,20 @@ function renderBriefing() {
         <span class="br-title">Project Brief</span>
         <span class="br-meta">${metaBits.join('<span class="br-sep">·</span>')}</span>
       </button>
-      <span class="br-acts">${actions}</span>
+      <span class="br-acts">${visit}${actions}</span>
     </div>
     <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div></section>`;
+  const steer = slot.querySelector("[data-brief-steer]");
+  if (steer) steer.onclick = () => fillPlannerComposer("About the next steps in the Project Brief, ");
+  const jump = slot.querySelector("[data-visit-feed]");
+  if (jump) jump.onclick = async () => {
+    const repo = SEL;
+    for (const id of ["#f-team","#f-ms","#f-kind"]) $(id).value = "";
+    fdSeen = visitSince;
+    fdLimit = Math.min(500, Math.max(fdLimit, updates + 20));
+    await loadFeed(true);
+    if (repo === SEL) $("#feedsec").scrollIntoView({block:"start"});
+  };
   const tog = $("#br-toggle"), body = $("#br-body");
   if (tog && body) {
     if (open) body.dataset.termsMarked = "1";
@@ -482,6 +510,11 @@ function cleanupBanner(s) {
     ${notice}</div>`;
 }
 
+function teamActivity(t) {
+  const activity = {scout:"Scout", test:"Test", build:"Build"}[t.directive_kind];
+  const mode = {exploration:"dev", confirmation:"confirm"}[t.mode] || t.mode;
+  return activity ? `${activity} · ${mode}` : t.mode;
+}
 function renderDash(s) {
   renderRequests(s);
   renderHealth(s);
@@ -567,7 +600,7 @@ function renderDash(s) {
       ? `swarm round ${sw.round}/${sw.max_rounds}`
       : `${t.step ? "step " + t.step + ", " : ""}${t.parked ? "holding" : phaseText[t.phase] || t.phase}`;
     return `<div class="team" data-team="${esc(t.id)}"><div class="thead"><strong>${esc(teamName(t.id))}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(t.plain || t.workstream || "no workstream yet")}</span>
-      <span class="tstep">${!cleanup && t.mode ? esc(t.mode) + " · " : ""}${esc(stepRight)}</span></div>
+      <span class="tstep">${!cleanup && t.mode ? esc(teamActivity(t)) + " · " : ""}${esc(stepRight)}</span></div>
       ${swarmBlock}<ul class="agents">${agents}</ul>${tQueued}${notes}</div>`;
   }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;
   renderCheckpoints(s);
@@ -772,7 +805,7 @@ function renderRequests(s) {
       ? `<details class="more"><summary>Original agent wording</summary><div class="prose">${md(p.why)}</div></details>` : "";
     want.push(["p:" + p.id, `<div class="rhead"><mark>The planner proposes changing the milestones</mark><span class="qid">${esc(p.id)}</span></div>
       <div class="prose">${md(whyTxt)}</div>${rawWhy}
-      <div class="row end"><span class="hint">Approved changes take effect at the next checkpoint.</span><button class="primary" data-xopen="proposal">Review it in Milestones</button></div>`]);
+      <div class="row end"><span class="hint">Approved changes take effect at the next checkpoint.</span><button class="primary" data-xopen="proposal">Review it in Research Record</button></div>`]);
   }
   for (const o of (s.orders_view && s.orders_view.fired) || []) {
     const then = {pause: "The loop pauses after the current turns; press Resume in the header to go on.",
@@ -942,13 +975,13 @@ function updateQuestion(el, q) {
 let plannerRepo = null;
 function setPlannerOpen(open, remember = true) {
   $("#planner-toggle").setAttribute("aria-expanded", String(open));
-  $("#planner-info").hidden = $("#cadence").hidden = $("#planner-body").hidden = !open;
+  $("#planner-info").hidden = $("#planner-body").hidden = !open;
   if (remember && SEL) store.set("plannerOpen:" + SEL, open);
+  if (open) { sizeComposer(); if (transcript.follow) latestChat(); }
 }
 $("#planner-toggle").onclick = () => setPlannerOpen($("#planner-body").hidden);
 
-const convoOpen = new Set();
-let convoHistOpen = false;
+
 let instBoxOpen = false, instExactOpen = false, instRepo = null, lastInstPrefill = "";
 
 function resetProjectInstructions() {
@@ -969,6 +1002,7 @@ function fillPlannerComposer(prefill = "") {
   if (prefill && (!cur.trim() || cur === lastInstPrefill)) {
     msg.value = prefill;
     lastInstPrefill = prefill;
+    sizeComposer();
   }
   msg.scrollIntoView({behavior: "smooth", block: "center"});
   msg.focus();
@@ -1138,58 +1172,95 @@ function renderProjectInstructions(pi, canSteer = true) {
   }
 }
 
-function pairExchanges(msgs) {
-  const out = [];
-  for (const m of msgs) {
-    if (m.who === "you") {
-      out.push({you: m, reply: null});
-    } else if (out.length && !out[out.length - 1].reply) {
-      out[out.length - 1].reply = m;
-    } else {
-      out.push({you: null, reply: m});
-    }
+// The durable log is private to this project. Poll only the small controller revision.
+let transcript = {}, recallIndex = -1;
+const sending = new Map();
+function resetTranscript() {
+  transcript = {repo: SEL, rows: [], checkpoints: [], earlier: 0, follow: true, rev: null, request: 0};
+  recallIndex = -1;
+  $("#convo-latest").hidden = true;
+  $("#send").disabled = sending.has(SEL);
+  setBusy("");
+}
+function chatKey(m) { return m.run_id + "/" + m.msg_id; }
+function latestChat() {
+  const el = $("#convo");
+  transcript.follow = true;
+  el.scrollTop = el.scrollHeight;
+  $("#convo-latest").hidden = true;
+}
+$("#convo-latest").onclick = latestChat;
+$("#convo").onscroll = () => {
+  const el = $("#convo");
+  if (!el.clientHeight) return;
+  transcript.follow = el.scrollHeight - el.scrollTop - el.clientHeight < 36;
+  $("#convo-latest").hidden = transcript.follow;
+};
+function chatTime(t) {
+  return t ? new Date(t*1000).toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "";
+}
+function exchangeHtml(m) {
+  const actions = (m.done || []).map(a => `<li>${esc(a)}</li>`).join("");
+  return `<div class="exch m" data-exchange="${esc(chatKey(m))}">
+    <div class="exch-who">You · ${esc(chatTime(m.sent_at))}</div>
+    <div class="exch-q">${esc(m.prompt)}</div>
+    ${m.reply != null ? `<div class="exch-rep"><div class="exch-who">${esc(whoIs(m.to || "planner"))} · ${esc(chatTime(m.t))}</div>
+    <div class="prose exch-prose">${md(m.reply)}</div>
+    ${actions ? `<ul class="receipt">${actions}</ul>` : ""}
+    ${m.saved === false ? '<div class="hint">Could not save this reply to history.</div>' : ""}</div>`
+    : '<div class="hint">Waiting for reply…</div>'}</div>`;
+}
+function renderTranscript(earlier = false) {
+  if (transcript.repo !== SEL || !ST?.running) return;
+  const rows = new Map(transcript.rows.map(m => [chatKey(m), m]));
+  for (const c of ST.state.convo || []) {
+    if (c.kind !== "msg" || !c.msg_id) continue;
+    const key = chatKey(c);
+    if (c.who === "you" && !rows.has(key)) rows.set(key, {...c, prompt:c.text});
+    if (c.who !== "you" && rows.has(key) && rows.get(key).reply == null)
+      rows.set(key, {...rows.get(key), reply:c.reply || c.text, done:c.done, saved:c.saved});
   }
-  return out;   // chronological (oldest -> newest) so conversation flows down into the composer
+  const list = [...rows.values()], local = sending.get(SEL);
+  if (local && !list.some(m => m.client_id === local.client_id || (local.msg_id && chatKey(m) === chatKey(local)))) list.push(local);
+  const last = list.at(-1);
+  $("#planner-note").textContent = ST.state.waiting_checkin ? "Ready for your next task"
+    : !last ? "" : last.reply == null ? "Waiting for reply…" : "Reply available";
+  const el = $("#convo"), top = el.scrollTop, height = el.scrollHeight;
+  const items = list.concat(transcript.checkpoints).sort((a,b) => (a.sent_at || a.t) - (b.sent_at || b.t));
+  el.innerHTML = (transcript.earlier ? '<button class="quiet" data-earlier>Load earlier messages</button>' : "")
+    + items.map(m => m.msg_id || m.client_id ? exchangeHtml(m) :
+      `<div class="exch-cp">── Checkpoint c${esc(m.id)} · ${esc(chatTime(m.t))} ──</div>`).join("");
+  markTerms(el);
+  if (earlier) el.scrollTop = top + el.scrollHeight - height;
+  else if (transcript.follow) latestChat();
+  else { el.scrollTop = top; $("#convo-latest").hidden = false; }
 }
-
-function exchangeKey(ex) {
-  if (!ex) return "";
-  const y = ex.you, r = ex.reply;
-  return y ? `ex:${y.t || ""}:${(y.text || "").slice(0, 80)}` : r ? `ex:${r.t || ""}:${(r.text || "").slice(0, 80)}` : "";
+async function fetchTranscript(earlier = false) {
+  const ctx = transcript, request = ++ctx.request;
+  const page = await get("/api/steering?repo=" + encodeURIComponent(SEL) + (earlier ? "&before=" + ctx.earlier : "")).catch(() => null);
+  if (ctx !== transcript || request !== ctx.request) return;
+  if (!page?.ok) {
+    $("#planner-availability").textContent = "Earlier messages are unavailable. Showing live messages.";
+    ctx.error = true;
+    renderTranscript();
+    return;
+  }
+  ctx.error = false;
+  const merge = (old, incoming, key) => [...new Map([...old, ...incoming].map(m => [key(m), m])).values()];
+  ctx.rows = merge(ctx.rows, page.messages, chatKey).sort((a,b) => a.sent_at - b.sent_at);
+  ctx.checkpoints = merge(ctx.checkpoints, page.checkpoints, c => c.run+"/"+c.id);
+  if (earlier || !ctx.loaded) ctx.earlier = page.earlier;
+  ctx.loaded = true;
+  renderTranscript(earlier);
 }
-
-function exchangeHtml(ex, key, hist = false) {
-  const y = ex.you, r = ex.reply;
-  const whenStr = (r && r.t) || (y && y.t) || "";
-  const youText = y ? (y.reply !== undefined ? y.reply : y.text) : "";
-  const repText = r ? (r.reply !== undefined ? r.reply : r.text) : "";
-  const receipt = r && r.who === "planner" && r.done
-    ? (r.done.length ? `<ul class="receipt">${r.done.map(d => `<li>${esc(d)}</li>`).join("")}</ul>`
-      : `<div class="receipt none">Nothing changed.</div>`) : "";
-  const long = repText.length > 260 || repText.split("\n").length > 4;
-  const expanded = convoOpen.has(key);
-  const replyBlock = r ? `<div class="exch-rep">
-      <div class="exch-who">${esc(whoIs(r.who))}</div>
-      <div class="prose exch-prose${long && !expanded ? " exch-clamp" : ""}">${md(repText)}</div>
-      ${long ? `<button type="button" class="quiet exch-more" data-cmore="${esc(key)}">${expanded ? "Show less" : "Show full reply"}</button>` : ""}
-    </div>` : `<div class="hint">Waiting for reply…</div>`;
-  const dismiss = !hist && r ? `<button type="button" class="quiet exch-x" data-convo-dismiss="${esc(key)}" title="Dismiss receipt" aria-label="Dismiss receipt">×</button>` : "";
-  return `<div class="${hist ? "exch-hist-item" : "exch m"}">
-    <div class="exch-h">
-      ${y ? `<span class="exch-q">${esc(youText)}</span>` : `<span class="exch-q">Planner update</span>`}
-      <span class="exch-meta"><span class="hint exch-t">${esc(whenStr)}</span>${dismiss}</span>
-    </div>
-    ${receipt}${replyBlock}
-  </div>`;
-}
-function cadenceSettings(one, launch) {
-  const id = launch ? "start-cadence" : "live-cadence";
-  return `<div class="cadence-choice">
-    <label for="${id}">When to pause</label>
-    <select id="${id}"><option value="on"${one ? " selected" : ""}>One task at a time</option>
-      <option value="off"${one ? "" : " selected"}>Keep iterating</option></select>
-    <div class="hint">${one ? "Finish this request, then wait for the next one." : "Continue across tasks within your limits."}
-      No-ask controls questions only.</div></div>`;
+$("#convo").onclick = ev => { if (ev.target.closest("[data-earlier]")) fetchTranscript(true); };
+function sizeComposer() {
+  const box = $("#msg");
+  if (!box.clientWidth) return;
+  box.style.height = "auto";
+  const style = getComputedStyle(box);
+  const max = parseFloat(style.lineHeight)*5 + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+  box.style.height = Math.ceil(Math.min(max, box.scrollHeight) + box.offsetHeight - box.clientHeight) + "px";
 }
 function renderInstructions(s) {
   if (plannerRepo !== SEL) {
@@ -1197,7 +1268,6 @@ function renderInstructions(s) {
     setPlannerOpen(store.get("plannerOpen:" + SEL, true), false);
   }
   const hand = s.waiting_checkin;
-  setHtml($("#cadence"), typeof s.checkin === "boolean" ? cadenceSettings(s.checkin, false) : "");
   if (setHtml($("#handoff"), hand ? `<div class="task-answer" data-handoff="${esc(hand.id)}">
       <strong>Ready for your next task</strong>
       <div class="prose">${md(hand.text)}</div>
@@ -1205,39 +1275,16 @@ function renderInstructions(s) {
       ${s.suggested_task ? `<p>${esc(s.suggested_task)}</p><button type="button" class="primary" data-start-task>Start this task</button>` : ""}
       ${s.record?.open_ended && s.record.milestones[0]?.status === "done" ? '<button class="tool" data-finish-task>Conclude project</button>' : ""}
     </div>` : "") && hand) markTerms($("#handoff"));
-  const since = hand ? s.convo.map(m => m.id).lastIndexOf(hand.id) + 1 : 0;
-  const msgs = s.convo.slice(since).filter(m => m.kind ? m.kind === "msg" : m.who !== "loop" && !/^(Question q\d+|Answer to q\d+)/.test(m.text));
-  const box = $("#convo");
-  const pairs = pairExchanges(msgs);
-  const latest = pairs.length ? pairs[pairs.length - 1] : null;
-  const earlier = pairs.slice(0, -1);
-  const key = exchangeKey(latest);
-  const dismissed = store.get("convoDismiss:" + SEL, "");
-  const show = latest && (!latest.reply || dismissed !== key);
-  $("#planner-note").textContent = hand ? "Ready for your next task"
-    : show ? (latest.reply ? "Reply available" : "Waiting for reply…") : "";
-  const histHtml = earlier.length ? `<details class="convo-hist"${convoHistOpen ? " open" : ""}>
-    <summary><span class="ch-closed">Show earlier exchanges (${earlier.length})</span><span class="ch-open">Hide earlier exchanges (${earlier.length})</span></summary>
-    <div class="convo-hist-list">${earlier.map(ex => exchangeHtml(ex, exchangeKey(ex), true)).join("")}</div>
-    <div class="convo-hist-foot"><button type="button" class="quiet convo-hist-close" data-convo-collapse="1">Collapse earlier exchanges</button></div>
-  </details>` : "";
-  const html = histHtml + (show ? exchangeHtml(latest, key) : "");
-  if (setHtml(box, html) && html) {
-    markTerms(box);
-    const det = box.querySelector(".convo-hist");
-    if (det) {
-      det.addEventListener("toggle", (ev) => {
-        convoHistOpen = ev.target.open;
-        if (ev.target.open) {
-          const list = ev.target.querySelector(".convo-hist-list");
-          if (list) list.scrollTop = list.scrollHeight;
-        }
-      });
-      if (convoHistOpen) {
-        const list = det.querySelector(".convo-hist-list");
-        if (list) list.scrollTop = list.scrollHeight;
-      }
-    }
+  if (transcript.repo !== SEL) resetTranscript();
+  const ps = s.planner_status || {}, rev = JSON.stringify([ps.run_id,ps.revision,s.checkpoint_list?.[0]?.id,
+    ps.msg_seq, s.convo?.length, s.convo?.at(-1)?.who]);
+  $("#planner-availability").textContent = transcript.error ? "Earlier messages are unavailable. Showing live messages."
+    : ps.busy ? `Planner is busy${ps.activity ? " ("+ps.activity+")" : ""}. New messages will wait.`
+    : s.paused ? "Run paused. You can still steer the planner before resuming." : "";
+  if (transcript.rev !== rev && !SNAP) {
+    transcript.rev = rev;
+    renderTranscript();
+    fetchTranscript();
   }
 }
 
@@ -1258,14 +1305,8 @@ $("#watch-form")?.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-cmore],[data-convo-dismiss],[data-convo-collapse],[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
+  const b = e.target.closest("[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
   const d = b.dataset;
-  if (d.convoCollapse) {
-    convoHistOpen = false;
-    const det = b.closest(".convo-hist");
-    if (det) det.open = false;
-    return;
-  }
   if (d.instAdd) {
     fillPlannerComposer("Please remember this project instruction: ");
     return;
@@ -1276,16 +1317,6 @@ document.addEventListener("click", async (e) => {
   }
   if (d.instRetire) {
     fillPlannerComposer(`Please retire the project instruction “${d.instRetire}” if it is no longer needed, and let me know if any active team or confirmation test still depends on it.`);
-    return;
-  }
-  if (d.cmore) {
-    convoOpen.has(d.cmore) ? convoOpen.delete(d.cmore) : convoOpen.add(d.cmore);
-    if (ST && ST.running) { $("#convo").dataset.sig = ""; renderInstructions(ST.state); }
-    return;
-  }
-  if (d.convoDismiss) {
-    store.set("convoDismiss:" + SEL, d.convoDismiss);
-    if (ST && ST.running) { delete $("#convo").dataset.sig; renderInstructions(ST.state); }
     return;
   }
   if (d.statusRefresh !== undefined) {
@@ -1340,15 +1371,6 @@ function priorWorkSummary(pw) {
   if ((pw.result_dirs || []).length) bits.push(pw.result_dirs.slice(0, 3).map(d => d + "/").join(", "));
   return bits.length ? ` (${bits.join(" · ")})` : "";
 }
-document.addEventListener("change", async e => {
-  const input = e.target;
-  if (input.id === "start-cadence") $("#start-pace").innerHTML = cadenceSettings(input.value === "on", true);
-  if (input.id === "live-cadence") {
-    const reply = await runCmd("checkin", [input.value]);
-    if (!reply.ok) { input.value = input.value === "on" ? "off" : "on"; toast(reply.msg); }
-    await refreshProject();
-  }
-});
 $("#handoff").onclick = async e => {
   const start = e.target.closest("[data-start-task]"), finish = e.target.closest("[data-finish-task]");
   if (!start && !finish) return;
@@ -1378,7 +1400,11 @@ function launchFormHtml(u, {exploratory = false, quick = false} = {}) {
   return recStrip
     + `<div class="field"><label for="kick">${quick ? "What would you like Sloop to work on?" : "Starting note for the planner (optional)"}</label>
       <textarea id="kick" rows="${quick ? 3 : 2}" placeholder="${quick || u.open_ended ? "Find a faster configuration without losing accuracy, or investigate where the model makes mistakes…" : "e.g. Focus on M2 first. Leave blank to start from your milestones."}"></textarea></div>
-      <div id="start-pace">${cadenceSettings(quick || u.open_ended, true)}</div>`
+      <div class="cadence-choice">
+       <label for="start-cadence">Run behavior</label>
+       <select id="start-cadence"><option value="on">One task at a time</option>
+        <option value="off"${quick || u.open_ended ? "" : " selected"}>Keep iterating</option></select>
+      </div>`
     + (quick ? `<p class="hint">Your request becomes the project goal in research/. ${u.git ? (u.branch ? "Sloop commits it on the selected branch." : "Create a first commit to use branches.") : "Without Git, one team runs with no rollback."} Agents send context to their model providers and may use authorized compute. Include your limits.</p>` : "")
     + (u.dirty ? `<div class="field note">You have uncommitted changes. Agents can see and may commit them.</div>` : "")
     + `<details class="field"><summary>More options</summary>`

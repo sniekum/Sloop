@@ -670,6 +670,9 @@ def briefing_since(repo: Path, since: float = 0.0) -> dict:
     planner-reviewer tensions, looming decisions (horizon), and single-reviewed step warnings."""
     p = Paths(repo)
     feed = jsonl_dicts(p.feed)
+    if any(e.get("kind") == "rollback" for e in feed):
+        from .history import published
+        feed = published(p, feed)
     if not feed:
         return {"has_delta": False, "since": since, "steps": 0, "checkpoints": 0,
                 "belief_shifts": [], "tensions": [], "horizon": [], "single_reviewed": 0}

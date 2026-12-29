@@ -136,6 +136,24 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(result["milestone"], "M1")
         self.assertFalse(record._preregistered(result))
 
+    def test_long_exchange_persists_without_bloating_live_state(self):
+        from sloop.steering import view
+        loop = self.loop
+        def answer(agent, card, *args, **kwargs):
+            card.parent.mkdir(exist_ok=True)
+            card.with_suffix("").with_suffix(".reply.md").write_text("r"*70000)
+        with patch.object(loop, "turn", side_effect=answer):
+            response = list(loop.converse(loop.agents["planner"], "p"*6000, client_id="unique"))[-1]
+        item = view(loop.repo)["messages"][-1]
+        self.assertEqual(item["reply"], "r"*65536)
+        self.assertEqual(item["prompt"], "p"*6000)
+        self.assertEqual(item["client_id"], "unique")
+        for entry in loop.st["convo"][-2:]:
+            self.assertLessEqual(len(entry["text"]), 4000)
+            for field in ("msg_id", "run_id", "client_id"):
+                self.assertEqual(entry[field], response[field])
+        self.assertEqual(loop.st["steering_rev"], 1)
+
     def test_conversation_uses_real_controller_state(self):
         l = self.loop
         self.handoff()
@@ -267,8 +285,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(ctx["focus"], "First test.")
         self.assertNotIn("Current milestone", briefing._project_prompt(self.repo, briefing.BRIEFING_PROMPT))
         notes = memory_words._sources(dict(notebook=self.p.notebook.read_text(), human_constraints="", entries={}))
-        self.assertNotIn("H1", notes["notebook"]["text"])
-        self.assertIn("Time it", notes["notebook"]["text"])
+        self.assertNotIn("notebook", notes)
         rules = slides_story.deck_rules(self.loop.rules, True)
         self.assertIn("pieces: []", rules["reporter"])
         self.assertNotIn("System Status Board", rules["reporter"])

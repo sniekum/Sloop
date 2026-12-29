@@ -13,7 +13,7 @@ from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
 from .heavy_lock import machine_specs_summary
 from .prompts import NO_ASK_GUIDANCE, marker_lines, rules_dir
-from .record import working_hypotheses, ResultLinks, result_supersession, unsettled_results, placed_claims, step_mode as _step_mode
+from .record import working_hypotheses, ResultLinks, result_supersession, unsettled_results, placed_claims, step_directive_kind, step_mode as _step_mode
 from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
 from .slides_story import TASK_FLOW, deck_rules, format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
@@ -39,7 +39,10 @@ _PLAN_MODE = (
     "**Research mode per workstream.** Use `### Mode` followed by `exploration` (default on every new "
     "directive) or `confirmation`. Explore until development justifies a formal test. To confirm, name the "
     "frozen candidate, claim, untouched resource and decision rule. Review each held-out criterion against "
-    "independent confirmation evidence. Preserve launch conditions for pending jobs."
+    "independent confirmation evidence. Preserve launch conditions for pending jobs. "
+    "Name `### Kind` for each directive. Use scout for characterization, test for a prediction or comparison "
+    "(required for confirmation), build for a minimal verified capability. Name its downstream question in Why "
+    "and concrete verification in Done when. Classify by the uncertainty resolved."
 )
 
 
@@ -51,6 +54,12 @@ def _mode_banner(t):
     if mode == "exploration":
         banner += (" Keep all safety limits and required controls. Leave confirmation-only checklists, "
                    "replication runs and broad inventories for confirmation.")
+    kind = step_directive_kind(t)
+    if kind != "unknown":
+        aim = {"scout": "Describe patterns and failure modes. Suggest explanations only when warranted.",
+               "test": "State the prediction or comparison before observing. Distinguish alternatives where applicable.",
+               "build": "Verify the smallest capability that unblocks the named research question."}
+        banner += f"\n**Activity kind: {kind}** · {aim[kind]}"
     return banner
 
 
@@ -68,6 +77,9 @@ def _checkpoint_steps(loop, a, tid, team, summaries=None):
     modes = team.get("cp_modes", {})
     def describe(n):
         base = f"`{loop.R(a, loop.step_dir(tid, n))}` ({modes.get(str(n), 'unknown')})"
+        activity = team.get("cp_kinds", {}).get(str(n))
+        if activity and activity != "unknown":
+            base += f" · {activity}"
         return base + ((" " + summaries[tid, n]) if summaries and (tid, n) in summaries else "")
     return ", ".join(describe(n) for n in team.get("cp_steps") or []) or "none"
 
@@ -98,7 +110,7 @@ def _checkpoint_comparisons(loop, teams):
 
 def _assignment(t):
     job = t.get("wait") or t.get("wait_result") or (t.get("wait_review_wake") or {}).get("wait") or {}
-    return "mode " + t.get("mode", "exploration") + (
+    return ((t.get("directive_kind") + " · ") if t.get("directive_kind") else "") + "mode " + t.get("mode", "exploration") + (
         f", pending job from step {job.get('step', '?')} ({job.get('mode', 'unknown')})" if job else "")
 
 
@@ -658,7 +670,11 @@ class CardsMixin:
                       "trust the measurement or running job. Skip unrelated tests, full suites, inventories "
                       "and optional polish. Respect mandatory checks. Flag avoidable tooling drift in Notes. "
                       "Reserve OFF_TRACK for genuine drift requiring immediate replanning.", ""]
-        if light and role == "science":
+        classify = light and role == "science" and step_directive_kind(t) != "build"
+        if light and role == "science" and not classify:
+            L.append("Check minimal scope, verification and what this unblocks. Flag scope creep. "
+                     "Skip progress classification and do not demand an unrelated measurement.")
+        if classify:
             L += _prior_measurement(self, tid)
         L += [f"## Review step {n}",
               f"- The coder's report: `{self.R(a, d / 'coder.md')}`. Review the commits and results it lists "
@@ -699,7 +715,7 @@ class CardsMixin:
         L += self.write_block(a, d / f"review-{role}.md", "VERDICT", [
             ("MUST FIX (blocking correctness and validity only) and at most three lines of Notes. No optional work."
              if light else "MUST FIX (blocking correctness and validity only) · SHOULD FIX · Notes · optionally Suggested next"),
-            *([exploration.CLASSIFY] if light and role == "science" else []),
+            *([exploration.CLASSIFY] if classify else []),
             f"`## For the human` only if something here changes the big picture for the human. {self.reminder}",
             *self.record_part()])
         return "\n".join(L) + "\n"
@@ -802,7 +818,8 @@ class CardsMixin:
             steps = _checkpoint_steps(self, a, tid, t, summaries)
             for flag in t.get("assessment_flags", {}).values():
                 L.append(f"- {tid} {flag}. Choose a diagnostic or redirect. Reset only for context problems.")
-            if t.get("prep_streak") and exploration.active(t, self.st.get("code_cleanup")):
+            L += exploration.build_notice(t)
+            if t.get("prep_streak") and step_directive_kind(t) != "build" and exploration.active(t, self.st.get("code_cleanup")):
                 L.append(f"- {tid} has {t['prep_streak']} preparation steps without measurement. "
                          f"Reason given: {t.get('prep_reason') or 'none'}. Choose a real probe or change approach.")
             h = t["health"]
@@ -988,7 +1005,7 @@ class CardsMixin:
         L[2:2] = [f"**Team {tid} current {_assignment(t)}**", _PLAN_MODE, exploration.GUIDANCE,
                   "Apply [always] and unclassified constraints in either mode. Apply [confirmation-only] "
                   "procedures only in confirmation. Preserve explicit human requirements.",
-                  *(exploration.notice(t) if exploration.active(t) else []), ""]
+                  *exploration.build_notice(t), *(exploration.notice(t) if exploration.active(t) else []), ""]
         others = [o for o in self.active_teams() if o != tid]
         other_desc = ", ".join(f"{o} (`{self.team(o).get('workstream')}`, {self.team(o).get('phase')}, {_assignment(self.team(o))})" for o in others)
         rec = self.record_on()
@@ -999,7 +1016,7 @@ class CardsMixin:
         L += skills.planner_lines(self, out.with_suffix(".skills-proposal.json"), local=True, context=memory)
         L += knowledge.planner_lines(self, local=True)
         L += [
-            f"Team **{tid}** " + ("needs a course correction" if t.get("prep_streak", 0) >= 3
+            f"Team **{tid}** " + ("needs a build scope check" if step_directive_kind(t) == "build" else "needs a course correction" if t.get("prep_streak", 0) >= 3
                                    else "just finished its directive") +
             f" (`{self.directive_label(tid)}`, step {t.get('last_step')}), "
             f"while {other_desc} is still running a long job or long turn. To keep team {tid} productive without "

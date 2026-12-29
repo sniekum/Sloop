@@ -14,6 +14,144 @@ class Evolution(unittest.TestCase):
         self.addCleanup(self.fx.doCleanups)
         self.loop, self.p = self.fx.loop, self.fx.p
 
+    def test_experiment_batches_separate_owners_and_comparison_basis(self):
+        from sloop.record import experiments_view, experiment_groups
+        base = dict(run="r", step=5, team="t1", mode="exploration", directive_kind="test")
+        group = dict(base, comparison_group="g", split="dev", dataset="d")
+        rows = [base, base, dict(base, run="r2"), group, dict(group, step=6),
+                dict(group, split="test"), dict(group, mode="confirmation"), dict(group, budget=25),
+                dict(base, run=None), dict(base, run=None), dict(base, is_baseline=True, retracted=True)]
+        self.p.results.write_text("".join(json.dumps(dict(row, id=str(i))) + "\n" for i, row in enumerate(rows)))
+        exps = experiments_view(self.p.repo)
+        self.assertFalse(exps[0]["key_evidence"])
+        groups = experiment_groups(exps)
+        self.assertEqual(sorted(len(v) for v in groups.values()), [1]*6 + [2, 3])
+        self.assertEqual([e["group_key"] for e in exps],
+                         [e["group_key"] for e in experiments_view(self.p.repo)])
+
+    def test_private_transcript_page_identity_and_legacy_hydration(self):
+        from sloop.steering import view
+        p = self.p
+        run = self.loop.st["run_id"]
+        self.loop.save()
+        inbox = p.root / "inbox"
+        inbox.mkdir(exist_ok=True)
+        prompt, reply = "a"*4000, "b"*4000
+        (inbox / "m0101.reply.md").write_text(reply+" end")
+        (inbox / "m0101.task.md").write_text("Private\nThe human wrote:\n\n> "+prompt+"\n> tail\n\nhidden")
+        rows = [dict(id=f"m{i:04}", run=run, t=i, prompt="hi", reply="ok") for i in range(101)]
+        rows += [dict(id="m0101", run="other", t=101, prompt=prompt, reply=reply),
+                 dict(id="m0101", run=run, t=102, prompt=prompt, reply=reply)]
+        p.steering.write_text("".join(json.dumps(r)+"\n" for r in rows))
+        page = view(p.repo)
+        self.assertEqual(len(page["messages"]), 100)
+        self.assertEqual(page["messages"][-1]["prompt"], prompt+"\ntail")
+        self.assertEqual(page["messages"][-1]["reply"], reply+" end")
+        self.assertEqual(page["messages"][-2]["reply"], reply)
+        self.assertEqual(len(view(p.repo, page["earlier"])["messages"]), 3)
+
+    def test_best_does_not_cross_runs_or_milestones(self):
+        from sloop.record import experiments_view
+        rows = [dict(id=str(i), run=run, milestone=ms, comparison_group="score", metric_direction="max",
+                     primary_metric="score", metrics={"score": score})
+                for i, (run, ms, score) in enumerate([("before", "M1", 9), ("now", "M1", 5),
+                                                       ("now", "M1", 3), ("now", "M2", 7)])]
+        self.p.results.write_text("".join(json.dumps(r)+"\n" for r in rows))
+        self.assertEqual([r["id"] for r in experiments_view(self.p.repo) if r["best_feasible"]], ["1"])
+
+    def test_bounded_summaries_keep_old_and_individual_cache(self):
+        from sloop import plain
+        from sloop.util import save_json
+        rows = [dict(id=f"x{i}", group_key=f"exp:x{i}", metrics={"score": 0.12}, mode="exploration",
+                     evidence_status="current", notes="first", key_evidence=i == 44) for i in range(45)]
+        rows += [dict(id=f"z{i}", group_key="step:abc", metrics={"v": i}) for i in range(3)]
+        rv = {"experiments": rows}
+        sources = plain.all_sources(rv, {"exp:z0"})
+        auto = plain._plain_todo(rv, sources, {}, "", False)
+        self.assertEqual(len(auto), 20)
+        self.assertIn("expgrp:exp:x44", {s[0] for s in auto})
+        self.assertEqual(len(plain._plain_todo(rv, sources, {}, "comparisons:older", False)), 20)
+        self.assertEqual([s[0] for s in plain._plain_todo(rv, sources, {}, "runs:step:abc", False)], ["exp:z0"])
+        saved = {k: dict(src=plain._hash(src), plain={"question":"What changed?", "takeaway":"Small gain."})
+                 for k, _, src, _ in sources}
+        save_json(plain.plain_file(self.p.repo), {"items": saved})
+        with patch.object(plain, "record_view", return_value=rv), \
+             patch.object(plain, "plain_models", return_value=({"name":"fake"}, None)):
+            self.assertEqual(plain.generate_plain(self.p.repo, call=self.fail)["written"], 0)
+            rows[0]["planner_citations"] = [{"id":"H1","status":"weakened"}]
+            self.assertEqual(set(plain.plain_view(self.p.repo, rv)["items"]), set(saved))
+            rows[0]["evidence_status"] = "withdrawn"
+            view = plain.plain_view(self.p.repo, rv)
+            self.assertNotIn("expgrp:exp:x0", view["items"])
+            self.assertIn("exp:z0", view["items"])
+            self.assertEqual(view["comparisons"], dict(ready=45, recent=1, older=0))
+            self.assertEqual(view["stale"], 0)
+
+    def test_brief_shortlist_preserves_counterevidence_and_validates_links(self):
+        from sloop import brief_evidence as brief, briefing
+        p = self.p
+        p.record.mkdir(exist_ok=True)
+        p.milestones.write_text("## M1: Test\n- Status: active\n- Done when: Test works\n")
+        p.feed.write_text(json.dumps(memory.event(1, finalized=True, results=["x", "gone"],
+                                                 objections={"science":["Missing baseline"]}))+"\n")
+        p.results.write_text('{"id":"x","metrics":{"error":0.12}}\n{"id":"gone","retracted":true}\n'
+                             '{"id":"pending","metrics":{"error":0.7}}\n')
+        hyps = [dict(id=f"H{i}", status="favored" if i else "falsified", statement=f"Cause {i}",
+                     transitions=[dict(eid=f"rev{i}", t=i, status="favored" if i else "falsified",
+                                       interpretation="Tested", evidence_ids=["x"])]) for i in range(6)]
+        p.hypotheses.write_text("".join(json.dumps(h)+"\n" for h in hyps))
+        prompt, ids, table = brief.shortlist(p.repo)
+        self.assertIn("Missing baseline", prompt)
+        self.assertIn("#hyp-H0:rev0", prompt)
+        self.assertIn("#exp-x", ids)
+        self.assertTrue(table)
+        self.assertNotIn("#exp-gone", ids)
+        self.assertNotIn("#exp-pending", ids)
+        text = "[test](#exp-x) [old](#exp-gone) [invented](#hyp-H0:wrong)"
+        self.assertEqual(brief.checked_text(text, ids, True), "[test](#exp-x) old invented")
+        table_md = "Next test.\n\n|Option|For|Against|\n|---|---|---|\n|A|B|C|\n"
+        self.assertEqual(brief.checked_text(table_md, ids, False), "Next test.")
+        self.assertIn("|Option|", brief.checked_text(table_md, ids, True))
+        full, status = (briefing._revision(p.repo, full=True), briefing._revision(p.repo))
+        p.knowledge_state.write_text('{"suspended":["topic"]}')
+        self.assertNotEqual(full, briefing._revision(p.repo, full=True))
+        self.assertEqual(status, briefing._revision(p.repo))
+
+    def test_checkpoint_brief_uses_cached_comparison_once_across_visits(self):
+        from sloop import briefing, plain, record
+        from sloop.util import save_json
+        p = self.p
+        p.record.mkdir(exist_ok=True)
+        p.milestones.write_text("## M1: Speedup\n- Status: active\n- Done when: Validated\n")
+        rows = [dict(id=f"bench-{i}", comparison_group="speed", run="r", milestone="M1", step=1,
+                     is_baseline=i == 0, team="t1", mode="exploration", metrics={"score":0.12+i*0.02})
+                for i in range(2)]
+        p.results.write_text("".join(json.dumps(r)+"\n" for r in rows))
+        p.feed.write_text(json.dumps(memory.event(1, t=5, results=["bench-0","bench-1"],
+                                                  verdict="OK", finalized=True))+"\n")
+        sources = plain.all_sources(record.record_view(p.repo))
+        key, _, src, _ = next(s for s in sources if s[0].startswith("expgrp:"))
+        takeaway = "The variant helped on this development set."
+        save_json(plain.plain_file(p.repo), {"items": {key: dict(src=plain._hash(src), plain=dict(takeaway=takeaway),
+                                                                 review={"pass": True})}})
+
+        def write(model, cmd, *args):
+            self.assertTrue(any(takeaway in arg for arg in cmd))
+            return "A lead.\n\n### Recent discoveries & changes\n- [Test](#exp-bench-1) and [invalid](#exp-ghost)", ""
+
+        model = {"ok": True, "name": "fixture", "kind": "claude"}
+        with patch.object(briefing, "resolve_briefing_model", return_value=(model,"","",[])), \
+             patch.object(briefing, "run_readonly", side_effect=write) as writer:
+            data = briefing.generate_briefing(p.repo)
+            self.assertIn("#exp-bench-1", data["text"])
+            self.assertNotIn("#exp-ghost", data["text"])
+            self.assertEqual(briefing.briefing_view(p.repo, since=4)["steps"], 1)
+            self.assertEqual(briefing.briefing_view(p.repo, since=6)["steps"], 0)
+            with p.results.open("a") as f:
+                f.write(json.dumps(dict(id="correction", corrects_id="bench-1"))+"\n")
+            self.assertIsNone(briefing.briefing_view(p.repo)["brief"])
+            writer.assert_called_once()
+
     def test_final_marker(self):
         out = self.p.root / "report"
         for body in ["They said VERDICT: OK", "VERDICT: OK?\n", "VERDICT: OK\nmore",

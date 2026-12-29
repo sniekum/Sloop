@@ -448,6 +448,8 @@ if "# Plain words" in prompt:   # the Explorer's plain words (sloop/plain.py): a
             continue
         words = " ".join(re.sub(r"[^\w\s%-]", " ", rec.get("title") or rec.get("statement") or k).split()[:8])
         it = {"gist": f"In plain words: {words}{' (clearer)' if x.get('notes') else ''}.", "why": f"Why it matters, simply ({kind})."}
+        if x["kind"] == "experiment":
+            it = {"question": "What did the team test?", "takeaway": "The baseline was measured on development data."}
         if x["kind"] == "milestone":
             it["stands"] = "Plainly, where it stands now." if rec.get("where_it_stands") else ""
             it["checks"] = [{"what": f"Plain check {i + 1}", "how": "Going fine." if c.get("note") else ""}

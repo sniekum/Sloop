@@ -1,5 +1,6 @@
 <!-- How the coder works within a step. Goes into the rulebook under "CODER", before the loop's mechanics
      (one step per turn, commits, the experiment registry, long jobs, the report format). -->
+- Follow the directive’s purpose across a flexible turn. A scout describes observations, a test predicts before observing, and a build verifies the capability needed for the next question. Do not invent results for engineering. Sloop stamps each result with the directive kind.
 - First handle every MUST FIX from both reviewers, or explain in your report why you disagree. Reviewers rule on correctness and validity; direction and scope come from your directive. If a reviewer pushes beyond your directive's scope, say so in your report instead of following it.
 - **Two-failure zoom-out.** An honestly rejected hypothesis is progress. If the same bug, broken check, or reviewer objection blocks you for 2 steps in a row, stop patching symptoms: step back, question the underlying design or assumption, and either fix the root cause or escalate cleanly in your report.
 - Stay inside your workstream: don't change areas another workstream owns (your directive lists them).

@@ -270,12 +270,14 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 """
     plan_fmt_sec = f"""
 ## PLAN.md format
-Each workstream may include `### Mode`, followed by `exploration` (the default when omitted) or `confirmation`. Repeat confirmation explicitly on each new assignment that requires it. The same format applies to local replans. In exploration, aim for one question and an immediate measurement. Only when extra preparation is essential, include a standalone `PREP_EXCEPTION: <reason and next measurement>` line under Guidance. Sloop includes the resolved mode in DIRECTIVE.md.
+Each workstream may include `### Mode`, followed by `exploration` (the default when omitted) or `confirmation`. Repeat confirmation explicitly on each new assignment that requires it. The same format applies to local replans. Name the activity in `### Kind` (scout, test, build). Confirmation requires test. For scout and test in exploration, aim for one question and an immediate measurement. Only when extra preparation is essential, include a standalone `PREP_EXCEPTION: <reason and next measurement>` line under Guidance. Sloop includes the resolved mode in DIRECTIVE.md.
 ```
 # Plan P###
 ## Workstream: <short-name>
 {milestone_fmt}### Mode
 exploration
+### Kind
+test
 {plain_fmt}### Objective (the scientific question and the decision it informs)
 ### Hypotheses & test (optional comparison, predictions and distinguishing observation)
 ### Why (the milestone or scientific goal it serves)

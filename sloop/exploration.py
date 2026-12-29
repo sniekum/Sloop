@@ -5,9 +5,10 @@ import re
 
 from . import config as cfg
 from .cleanup import is_cleanup
+from .record import step_directive_kind
 
 GUIDANCE = (
-    "**Exploration:** Ask one focused question. What is the cheapest authorized observation that "
+    "**Exploration (scout or test):** Ask one focused question. What is the cheapest authorized observation that "
     "could change the decision? Run it in step one if feasible. Allow one preparation step by default. "
     "Only for a concrete blocker or a genuinely new component, explain extra preparation on a line "
     "`PREP_EXCEPTION: <reason and next measurement>`. Never add confirmation chores by habit. "
@@ -54,6 +55,8 @@ def classify(report, waiting):
 
 
 def notice(t):
+    if step_directive_kind(t) == "build":
+        return []
     n = t.get("prep_streak", 0)
     if not n:
         return []
@@ -80,6 +83,48 @@ def record(t, progress, directive):
     if n >= 4:
         return 4
     return 0
+
+
+def build_notice(t):
+    n = t.get("build_directive_streak", 0)
+    if n < 2:
+        return []
+    return [f"**{t.get('id')} has worked on {n} builds without a reviewed measurement.** "
+            "Verify that another build is essential. Prefer the smallest test of the question it unblocks."]
+
+
+def build_review(t, progress, verdicts, confirmation_evidence=False):
+    """Called once at review commit. Return local or global reassessment, preserving waits."""
+    if t.get("review_wake_step") or t.get("build_last_step") == t["step"]:
+        return ""
+    build = step_directive_kind(t) == "build"
+    accepted = all(verdicts.get(role) == "OK" for role in ("bugs", "science"))
+    if not build:
+        if accepted and (progress == "measurement" or confirmation_evidence):
+            t.update(build_directive_streak=0, build_rechecks=0, build_last_directive=None,
+                     build_steps_in_directive=0, build_pending="")
+        return ""
+    t["build_last_step"] = t["step"]
+    directive = t.get("step_directive") or t.get("directive")
+    if not t.get("build_last_directive") or t["build_last_directive"] != directive:
+        t["build_last_directive"] = directive
+        t["build_steps_in_directive"] = 0
+        t["build_directive_streak"] = t.get("build_directive_streak", 0) + 1
+        if t["build_directive_streak"] % 3 == 0:
+            t["build_pending"] = "global"
+    t["build_steps_in_directive"] += 1
+    if t["build_steps_in_directive"] % 3 == 0:
+        t["build_rechecks"] = t.get("build_rechecks", 0) + 1
+        if t["build_rechecks"] >= 2:
+            t["build_pending"] = "global"
+        elif not t.get("build_pending"):
+            t["build_pending"] = "local"
+    if t.get("wait"):
+        return ""
+    due = t.pop("build_pending", "")
+    if due == "global":
+        t["build_rechecks"] = 0
+    return due
 
 
 def review_args(kind, args):

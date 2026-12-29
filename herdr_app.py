@@ -919,15 +919,17 @@ def plain_post(repo: Path, body: dict) -> dict:
     if is_resume and not job:
         return {"ok": True, "resumed": False}
     milestone = str(job.get("scope") if is_resume else (body.get("milestone") or "")).strip()
-    if milestone and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", milestone):
+    experiment_scope = re.fullmatch(r"comparisons:(?:recent|older)|runs:(?:cg|step):[a-f0-9]{24}", milestone)
+    if milestone and not experiment_scope and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", milestone):
         return {"ok": False, "msg": "invalid milestone id"}
     force = bool(job.get("force", True)) if is_resume else (op == "rewrite")
     writer, reviewer = H.plain_models()
     if not writer:
-        return {"ok": False, "msg": "No model is installed to write the plain words. Choose one in Milestones."}
+        return {"ok": False, "msg": "No model is installed to write the plain words. Choose one in Research Record."}
     if op == "refresh":
         rv = H.record_view(repo)
-        if not rv.get("on") or H.plain_view(repo, rv).get("stale", 0) == 0:
+        counts = H.plain_view(repo, rv) if rv.get("on") else {}
+        if not counts or not (experiment_scope or counts.get("stale") or counts.get("comparisons", {}).get("recent")):
             return {"ok": True, "busy": False, "up_to_date": True}
     with PLAIN_LOCK:
         if key in PLAIN_RUNS or H.is_plain_busy(repo):
@@ -1423,6 +1425,9 @@ def make_handler(conf: dict):
                     return
                 if u.path == "/api/snapshot":  # build a read-only copy of the project to send; says what it holds
                     return self._json(snapshot_build(known_project(q.get("repo", ""))))
+                if u.path == "/api/steering":
+                    from sloop.steering import view
+                    return self._json(view(known_project(q.get("repo", "")), q.get("before")))
                 if u.path == "/api/briefing":  # independent read-only Project Brief + staleness & model info
                     repo = known_project(q.get("repo", ""))
                     res = H.briefing_view(repo, float(q.get("since") or 0))
@@ -1668,7 +1673,7 @@ def make_handler(conf: dict):
                     if cmd == "no-ask" and not live_info(repo):
                         return self._json({"ok": True, "msg": H.Paths(repo).set_no_ask(args)})
                     sock = loop_sock(repo)
-                    if cmd in ("say", "msg", "followup"):
+                    if cmd in ("say", "msg", "steer", "followup"):
                         return self._json({"ok": True, "job": run_job(sock, cmd, args)})
                     out = []
                     ask(sock, cmd, args, timeout=30, on_resp=out.append)

@@ -71,8 +71,18 @@ function fixLinks(root, repo, base) {
     const href = a.getAttribute("href");
     if (/^(https?|mailto):/i.test(href)) { a.setAttribute("target", "_blank"); a.setAttribute("rel", "noopener noreferrer"); continue; }
     a.removeAttribute("href");   // a file in the project (shown as its path) or an anchor: not a navigation away from the app
-    const x = /^#(?:(M\d+)|claim-([\w.-]+))$/.exec(href);   // [M2](#M2), [base-acc](#claim-base-acc): open the Explorer
-    if (x) { if (x[1]) a.dataset.xms = x[1]; else a.dataset.xclaim = x[2]; a.className = "xlink"; a.title = "Open in Milestones"; continue; }
+    const x = /^#(?:(M\d+)|claim-([\w.-]+)|hyp-([\w.-]+)(?::([\w.:-]+))?|exp-([\w.:-]+)|knowledge-([\w.-]+))$/.exec(href);
+    if (x) {
+      if (x[1]) a.dataset.xms = x[1];
+      if (x[2]) a.dataset.xclaim = x[2];
+      if (x[3]) a.dataset.xhyp = x[3];
+      if (x[4]) a.dataset.revision = x[4];
+      if (x[5]) a.dataset.xexp = x[5];
+      if (x[6]) a.dataset.xknowledge = x[6];
+      a.className = "xlink"; a.title = "Open in Research Record";
+      a.setAttribute("role", "link"); a.tabIndex = 0;
+      continue;
+    }
     const [rawPath, frag] = href.split("#");
     const path = !SCHEME.test(href) && !href.startsWith("#") ? joinPath(base, rawPath) : null;
     if (path) {
@@ -81,6 +91,12 @@ function fixLinks(root, repo, base) {
     }
   }
 }
+
+document.addEventListener("keydown", event => {
+  if (event.key === "Enter" && event.target.matches?.("a.xlink[role=link]")) {
+    event.preventDefault(); event.target.click();
+  }
+});
 
 // ── callouts: > [!NOTE] / [!TIP] / [!IMPORTANT] / [!WARNING] / [!CAUTION] ──
 const CALLOUT = {note: "Note", tip: "Tip", important: "Important", warning: "Warning", caution: "Caution"};

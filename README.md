@@ -30,11 +30,12 @@ Sloop is built around those problems:
 
 - **Runs the research loop.** A planner and up to three teams in parallel, each team in its own git worktree. Checkpoints come every few steps, or sooner when something looks off, and each is tagged in git so you can roll back. A team can also run a *swarm*: several explorers try different approaches to the same problem, and the planner compares them before one is kept.
 - **Keeps a project record** in `research/` in your repo: the objective, the technical capabilities, the milestones, and the findings and claims with their evidence.
-- **Shows where things stand** in six tabs. Each one goes a level deeper than the one to its left:
+- **Shows where things stand** across seven tabs.
   - **Command Center:** what needs you, a project brief, the teams, and the controls for steering.
   - **Overview Slides:** a deck that tells the project's story, kept up to date after checkpoints.
-  - **Results** for a single goal, or **Milestones** for a structured project. Both link conclusions to their supporting experiments.
+  - **Research Record** links findings to experiments for both single goals and structured projects.
   - **DataViz:** charts and visual explainers built from the project's data, with their sources shown.
+  - **Agent Skills** shows reusable methods, mistakes to avoid and the planner’s original notebook.
   - **File Explorer:** a read-only browser for the code and commits, linked to the claims and experiments. It's also where you ask for a code cleanup or free up disk space.
   - **Agents:** a live terminal into every agent.
 - **Answers your questions** in the **Research Advisor**, a read-only chat beside every tab.
@@ -86,18 +87,18 @@ herdr is young and changes often, so Sloop keeps track of which version it works
 
 **Add a project** in the sidebar and pick a folder, usually a git repo. The sidebar shows whether each project's loop is running, paused, stopped or waiting for you. The « button folds the sidebar into a narrow strip that still counts the requests waiting for you. The × beside a project closes it: nothing in its folder changes, and it moves to *Recently closed* at the bottom of the list, where one click opens it again. Closing a project whose run is going first stops the run after its agents' current turns, as *Stop* does.
 
-When you first open an existing project, **Learn from previous research?** in Command Center offers a one-time review. Preview the sources, choose a model and thinking effort, then click **Learn from history**. This enables automatic sharing of approved lessons with all matching teams unless the project already has a different setting. **Remind me later** postpones the invitation for 24 hours. **Skip** dismisses it. You can still start a review later in **Settings → Memory → Reanalyze project history**.
+When you first open an existing project, **Learn from previous research?** in Command Center offers a one-time review. Preview the sources, choose a model and thinking effort, then click **Learn from history**. This enables automatic sharing of approved lessons with all matching teams unless the project already has a different setting. **Remind me later** postpones the invitation for 24 hours. **Skip** dismisses it. You can still start a review later in **Settings → Agent Skills → Reanalyze project history**.
 
 In a fresh folder, enter a request in **Command Center** and press **Start**. For example, “Find a faster configuration on this GPU. Keep validation accuracy within one percentage point of baseline and spend at most four GPU-hours.” An open question like “Which examples does this model get wrong most often?” works too. Include permissions and limits. **More options** has branch, reference files, memory, checkpoint interval and agent names.
 
 Quick Start saves the full request in `research/OBJECTIVE.md` and creates a single open-ended M1 in `research/MILESTONES.md`. When you select a new branch, Sloop creates it before committing those files. Keep secrets out of the prompt. Existing records stay intact. To start with several milestones, choose **Set up a structured research project** to draft, import or write the record. See [Setting up the record](#setting-up-the-record).
 
-Choose when Sloop hands control back. You can change this later in **Direct the Planner**.
+Choose when Sloop hands control back at launch. During a run, use **Schedule → Pause after each task** to change this setting.
 
 - **One task at a time** is the Quick Start default. An assignment can span several checkpoints. When the planner has an answer, including an inconclusive result, Sloop pauses and shows the evidence and next options. Ask a question to stay paused, give an explicit new task, or use **Resume** to replan from the suggested next step. If your message left work paused, **Start this task** confirms the proposed request. Already launched jobs can keep running and incurring costs during a pause.
 - **Keep iterating** is the default for structured projects. Sloop can pursue follow-ups within the authorized goal and limits. It still checks in when it runs out of authorized work. Changing cadence by itself leaves a paused run paused.
 
-Open **Results** for findings, claims, experiments and decisions. **Edit goal** updates the lasting objective and keeps the previous wording and reason in the decision history. **Break into milestones…** opens a draft with M1 and its evidence intact. Save to convert the project, or cancel to leave it alone.
+Open **Research Record** for findings, claims, experiments and decisions. **Edit goal** updates the lasting objective and keeps the previous wording and reason in the decision history. **Break into milestones…** opens a draft with M1 and its evidence intact. Save to convert the project, or cancel to leave it alone.
 
 From a terminal, run `python3 herdr_loop.py run --quick-task --prompt "Investigate validation errors"` in the Sloop checkout with `--repo /path/to/project`. Use `--no-checkin` to keep iterating or `--checkin` to pause after each assignment. In a running loop’s console, use `/checkin on` or `/checkin off`.
 
@@ -121,10 +122,10 @@ The header has **Pause**, **Resume**, **Schedule** and **Stop**. They stay in pl
 - **Stop after the current turns** lets the agents finish what they're doing before the loop exits.
 - **Stop now** saves the run at once. The agents in herdr can keep working. On **Resume**, Sloop reuses reports that finished meanwhile and waits for agents that are still busy. If a step still needs a report, the agent is asked to continue the same task from its saved progress, with the team's commits, working files and experiment log to keep it from repeating work. A replacement agent recovers from what's on disk, but not from the earlier conversation.
 
-**Background writing jobs** (the slides, the plain words in Milestones, DataViz charts):
+**Background writing jobs** (the slides, the plain words in Research Record, DataViz charts):
 - A running loop owns its slide updates and plain-word rewrites, and they continue when you quit the app.
 - Jobs the app runs itself stop when you quit. When you reopen the app, slides resume at their next unfinished stage (if no loop is running for the project) and plain words at the pieces still left; the stage that was running may run again. Saved progress expires after 24 hours or three automatic restarts. DataViz jobs don't resume; retry them by hand.
-- **Cancel generation** in Overview Slides, Milestones or DataViz stops that job without stopping the research loop. Canceling slides also clears their queued updates. Finished pieces and earlier versions stay, and canceled work doesn't restart when the app opens.
+- **Cancel generation** in Overview Slides, Research Record or DataViz stops that job without stopping the research loop. Canceling slides also clears their queued updates. Finished pieces and earlier versions stay, and canceled work doesn't restart when the app opens.
 
 ### Command Center
 
@@ -136,7 +137,7 @@ The page for running the project, top to bottom:
     - *Send answer* lets it continue. Your answer is recorded as a decision, with the full question, under the team's milestone.
     - If you settle it in the agent's terminal instead, the request disappears by itself.
   - **Questions and proposals cluttered with file paths, IDs or jargon** are rewritten in plain words automatically, and so is every question from a team. A team's rewrite is told what the team is working on, its report for the step and your last answers to that agent, so it can say what happened in terms you'll follow. The agent's own wording stays one click away, under *Original agent wording*.
-  - **Milestone proposals** from the planner, which you approve or reject in Milestones.
+  - **Milestone proposals** from the planner, which you approve or reject in Research Record.
   - **Review outages.** If a reviewer crashes or ends without a valid verdict (an expired login or a used-up quota, say), the loop holds that review and shows the end of its terminal, with *Open terminal*, *Retry review*, *Restart agent & retry* and *Proceed single-reviewed once*. It never approves the step by itself.
   - **An agent waiting in its terminal.** The request says in plain words what it's asking, for example whether to install an update or to run a command, and shows the command. If its terminal shows a menu, its options are buttons: click one to choose it there. Sloop checks that the menu hasn't changed since you saw it, and an option that would close the agent's program asks first. When Sloop can't read a menu, the request shows what the terminal shows, with *Open its terminal*.
   - **Fired triggers** (until you press OK) and **a team stopped by an error**.
@@ -145,13 +146,13 @@ The page for running the project, top to bottom:
   - Use **↻** beside the timestamp to refresh just the status with the selected Project Brief model. Change **Settings → Current status refresh interval (minutes)** (`BRIEFING_STATUS_MIN`) or set it to 0 to disable the timer.
   - If a result is corrected or a checkpoint is rolled back, Sloop checks whether the saved summary still applies. It can show the last reviewed step while waiting for a refresh. Sloop checks whether figures appear in current evidence. To verify which method did better, open the comparison.
 - **Working hypotheses** shows the latest revision, even when a test ruled out the explanation. Click through to the specific update in **Hypotheses & dead ends** to see the evidence, objections and proposed next test.
-- **Project Brief** gives an independent, read-only summary of the run. **Big picture** explains the scientific goal and how the current milestone serves it. Recent progress, sticking points and next steps show the evidence behind the status.
+- **Project Brief** gives an independent, read-only summary of the run. **Big picture** explains the scientific goal and how the current milestone serves it. Recent changes, sticking points and next steps point to relevant evidence, including contrary results. Follow links to individual experiments, changes of mind and Knowledge. A separate count links to steps and checkpoints since your previous visit in this browser.
   - The full brief refreshes after each checkpoint (`BRIEFING_AFTER_CHECKPOINT`) or when you press **Refresh** in its header. Each full refresh includes a new status and restarts the timer.
 - **Run health and storage** appear only when there's a problem: single-reviewed steps, a team holding up a checkpoint, a very long turn, or disk space. Sloop warns when free space drops below `DISK_WARN_FREE_GB` (20 GB), pauses the run below `DISK_PAUSE_FREE_GB` (5 GB), and flags a checkpoint that grew the project by more than `DISK_SPIKE_GB` or large files committed to git. *Inspect* (or *Clean up storage…* in the File Explorer) shows where the space went and frees it.
-- **Scheduled triggers** show as small pills you can dismiss, only while one is active. Add them from the header's **Schedule** menu (*Run checkpoint after current steps*, *Pause* or *Stop after next checkpoint*, *Pause* or *Notify after next step*, or *Custom watchpoint…*), from the **When done** menu on a milestone, or by telling the planner (*"stop once the new model beats 90%"*).
+- **Schedule** lets you turn **Pause after each task** on or off for the rest of the run. You can also request a checkpoint after the current steps, pause once after the next checkpoint or step, get a notification after the next step, or add a custom watchpoint. Active one-time triggers appear above Direct the Planner, where you can cancel them.
   - A custom watchpoint fires when an agent explicitly reports the condition met, with evidence. A scheduled pause or stop takes effect before teams leave the checkpoint. Independently running jobs can continue.
 - **Teams:** what every agent is doing right now. When a team waits on a long experiment, you see the live end of its log. Clicking an agent opens its terminal in the **Agents** tab.
-- **Direct the Planner:** tell the planner how to steer, in plain words (*"try approach B in parallel"*, *"stop chasing the last half-point"*, or persistent constraints like *"never touch split X"*). The planner keeps durable human constraints in `NOTEBOOK.md` (`## Human constraints`), prunes them once superseded, and propagates active ones into team directives. A small receipt above the reply box lists exactly what changed, or says nothing did. One-off notes for a team show as chips on that team's card, where you can withdraw them.
+- **Direct the Planner:** tell the planner how to steer, in plain words (*"try approach B in parallel"*, *"stop chasing the last half-point"*, or persistent constraints like *"never touch split X"*). The planner keeps durable human constraints in `NOTEBOOK.md` (`## Human constraints`), prunes them once superseded, and propagates active ones into team directives. The private transcript shows each reply and what the planner did or queued. You can steer while paused. Enter sends, Shift+Enter adds a line and ↑ in an empty box recalls an earlier message. Scroll up for history or use **Latest** to return to the newest reply. One-off notes for a team show as chips on that team's card, where you can withdraw them.
 - **Checkpoints** (with *Roll back*), folded away by default.
 
 The header also has **Search** (⌘K), **Settings**, **Export snapshot** and **Show in Finder**. The page updates live as the run moves.
@@ -169,7 +170,7 @@ Below Command Center, and also when no loop is running: every step, checkpoint, 
 
 ### Overview Slides
 
-A project with a record gets a slide deck that explains it. Where Milestones and the Research Feed track the work, the deck tells the project's story in terms of its ideas, for someone from a neighboring field.
+A project with a record gets a slide deck that explains it. Where Research Record and the Research Feed track the work, the deck tells the project's story in terms of its ideas, for someone from a neighboring field.
 
 **How the deck is organized**, in three acts:
 1. **The system.** A cover and the scientific objective, then the whole system on one page, then two slides for each of its main technical pieces: the idea (what it does and why it's needed) and the method (how it works, traced through a running example). The pieces come from [`CAPABILITIES.md`](#the-project-record) when the project has one.
@@ -177,7 +178,7 @@ A project with a record gets a slide deck that explains it. Where Milestones and
 3. **Where the system stands.** The same pieces again, each with its status, what works today and what's left. Optionally the decisions and next steps, and an appendix.
 
 **How it's made.** A separate **reporter** agent writes the deck, separate from the teams so they never wait for it:
-- **From checked plain words.** Before each update, Sloop gathers the story contract, the milestones, findings and claims in the same plain words the Milestones tab shows, each claim's status (which sets how firmly a slide may state it), what changed since the last deck, the project's terms, and the brief's big picture. The agents' own wording is used only to check numbers. After a checkpoint, the update waits for the plain words to be rewritten first, for at most `SLIDES_PLAIN_WAIT_SEC` (15 minutes).
+- **From checked plain words.** Before each update, Sloop gathers the story contract, the milestones, findings and claims in the same plain words Research Record shows, each claim's status (which sets how firmly a slide may state it), what changed since the last deck, the project's terms, and the brief's big picture. The agents' own wording is used only to check numbers. After a checkpoint, the update waits for the plain words to be rewritten first, for at most `SLIDES_PLAIN_WAIT_SEC` (15 minutes).
 - **Story first** (`SLIDES_STORY`). The reporter keeps a short story contract (`story.md`): the audience, the main point, the key findings, the running examples, which terms to teach and which to avoid, and what stays out of the main story. Then it writes the deck's headlines alone, as a storyline. Code checks that every key finding is covered, that each claim cited exists, and that no slide uses a concept before the slide that teaches it. For a new deck, or when the storyline's shape changes, a critic model also reads the headlines alone to check that they tell the story. Only then is the HTML written.
 - **Automatic checks** catch broken structure, slides that are too long or full of numbers, internal names, undefined acronyms, numbers with no source, headlines that overstate a claim still being tested, and stock filler phrases. A failed check gets one automatic fix. The limits and word lists are in `rules/slides-lint.md`.
 - **A two-part review by another model** (`SLIDES_COLD_READ`, `rules/slides-review.md`). First a **cold read**: from an empty folder, the reviewer sees only the deck's text and answers the questions a newcomer would ask. Then an **accuracy check** against the record: are the numbers, statuses and caveats right, and is anything jargon-heavy or too thin? With Chrome installed, the reviewer also gets a picture of every slide and a list of slides that overflow or show broken images. A deck that fails gets a revision.
@@ -194,13 +195,13 @@ Automatic checkpoint updates still follow `SLIDES_AFTER_CHECKPOINT`.
 **Reading it:**
 - **What changed in version …** lists new slides, changed takeaways (*was → now*) and new evidence. **Compare with v{N-1}** shows a changed slide beside its previous version, with a text diff.
 - **Storyline** (next to *Slides*) shows the whole argument as numbered headlines grouped by act, so you can read it in a minute. Click a headline to jump to its slide. **Edit story** opens `story.md`. Your edits take precedence over the reporter's rewrites and start a fresh update.
-- Links to a milestone or claim open it in Milestones. Choose the writer and reviewer models in the toolbar.
+- Links to a milestone or claim open it in Research Record. Choose the writer and reviewer models in the toolbar.
 
 **Exporting:** *Export HTML* downloads the deck as one self-contained file, with a *Start here* slide for newcomers after the cover and a closing list of the terms the deck uses. From the Storyline view, an option adds a five-question *Check yourself* quiz. *Print / PDF* opens the deck in your browser to print.
 
 The deck is `.herdr-loop/slides/deck.html`, one `<section>` per slide, with its earlier versions beside it. At each checkpoint it's copied, with `story.md`, into `research/slides/` and committed with the record. The app strips scripts and unknown styles before showing it.
 
-### Milestones
+### Research Record
 
 Where the project stands, organized by its objective and milestones rather than by steps.
 
@@ -212,7 +213,10 @@ What the tab shows:
 - **Findings** come next: what the project has learned toward the milestone, each with why it matters. The planner writes them, and their status follows from their claims: *established* when every claim under them is supported, *emerging* while some are only proposed, *in question* when one is contested or refuted.
 - **Claims** are folded under their finding. Each says why it stands where it does and what work it came from. *The evidence* lists each source with a sentence on what it shows; click a source to open it. Then comes who changed the claim's status, when and why. *Pre-registered* requires a confirmation prediction and evidence that registration preceded observation. Sloop checks the captured registration against the file or uses independent science review of an external record. *Independently reviewed* means a different agent supported the claim. *Replicated* requires the science reviewer to identify two current experiments from distinct result lineages and confirm that the repeat agrees with the original. A correction needs fresh review. *Challenge this claim* marks it contested and tells the planner why. *View code* and *Visualize evidence* open the Code and DataViz tabs.
 - **Technical capabilities**, when the project has them: each piece's idea, its current approach and its status.
-- **Experiments**: every experiment, with *Predicted* and *Observed* side by side, filters, and the claims each one backs.
+- **Hypotheses** tracks explanations under investigation and why the team revised or ruled them out. **Knowledge** brings together findings across studies, with links to sources.
+- **Experiments** groups compatible comparisons and keeps runs from the same step together when possible. A step batch can include unrelated tests. Open a group to see predictions, raw metrics, controls, links to claims and later interpretations. **Key evidence** narrows the view to cited or designated results. Filters also search older pages. Use **Table** to sort and select two runs to compare.
+- Each new directive can specify `### Kind`. **Scout** maps unfamiliar behavior, **Test** checks a prediction or comparison and **Build** verifies a tool needed for research. Confirmation always uses Test. Sloop asks the planner to reassess prolonged builds. Older work without a recorded kind stays unlabeled.
+- When automatic plain-language updates are on, each refresh covers up to 20 recent or key experiment groups. Use the summary controls in Experiments for older groups or individual runs on demand. Summaries stay available in snapshots.
 - **The planner's proposals** to change the milestones, at the top, with *Approve* and *Reject*.
 - **Not tied to a milestone** (work that advances none of them) and **Your decisions** (your answers and milestone decisions).
 
@@ -272,7 +276,7 @@ A read-only chat, opened with **Advisor** at the right of the tabs, for understa
 
 ### Exploration and confirmation
 
-The planner records changes in understanding in the hypothesis ledger. **Memory** also shows tentative ideas that appear only in the planner’s notebook. The Feed distinguishes the team's assignment at launch, predictions reported alongside a result, and the planner's later interpretation. A long job keeps its original assignment across replanning and restart.
+The planner records changes in understanding in the hypothesis ledger. Open **Research Record → Hypotheses** for the live ledger and closed explanations. The Feed distinguishes the team's assignment at launch, predictions reported alongside a result, and the planner's later interpretation. A long job keeps its original assignment across replanning and restart.
 
 A single informal prediction can cover a sweep. Compare the outcome with the expectation and diagnose surprises before trying more variants. Initial observations can help form a hypothesis.
 
@@ -325,13 +329,13 @@ These checks catch accidental changes and sharing. They cannot detect every read
 - **Look in archives** appears in search when older objections are missing. It reads retained reports in batches and saves a local copy of eligible excerpts. You can close search and continue later. Gaps can remain if a report is missing, ambiguous or unreadable. An explicit reviewer follow-up can link an objection to a later correction.
 - **Terms explain themselves.** Terms from the objective's `## Terms` list, from the brief, and common research terms are underlined throughout the app. Hover or click one for a short definition, with *Ask Advisor* for more. Select (or Option-click) any other word or short phrase for an **Explain** button; its explanation is saved for the next hover.
 
-### Project memory
+### Agent Skills
 
-Open **Memory** to see lessons, your standing instructions and the planner’s notebook. Amber cards are labeled **Mistake to avoid** and green cards are labeled **Method to reuse**. Each lesson starts with what to do and explains when to try it, why it matters and when to skip it. Open **Sources and scope** to see which work the lesson applies to and where the evidence came from.
+Open **Agent Skills** to see the Skill Bank. Amber cards are labeled **Mistake to avoid** and green cards are labeled **Method to reuse**. Each lesson starts with what to do and explains when to try it, why it matters and when to skip it. Open **Sources and scope** to see which work the lesson applies to and where the evidence came from.
 
-**Plain** explains each standing instruction under a short heading. The planner’s notebook tells you where things stand, what the team decided and what comes next. Open **Read exact instructions** or **Read full notebook** to check the source. Agents keep using the original instructions and lessons.
+**Project instructions** under Direct the Planner shows your current constraints and their original wording. For an audit, expand the planner’s internal scratchpad in Agent Skills to read the original `NOTEBOOK.md`. Its contents are no longer summarized separately.
 
-With learning enabled, opening Memory in **Plain** sends new or changed instructions, notebook text and approved lessons to the Memory summary writer and reviewer. The reviewer checks for missing conditions, limits and exceptions. Sloop saves each approved summary immediately. It sends only rejected items back to the writer with the previous draft and corrections, for up to three revisions per refresh. If more work is needed, **Refresh** continues from the saved feedback. Within each group, mistakes appear first, followed by methods to reuse. Each lesson shows its complete plain summary when available. Otherwise, it shows the full lesson. **Original** always shows the source text. Switching views lets work in progress finish. **Stop summaries** cancels the current pass.
+With learning enabled, opening Agent Skills in **Plain** sends new or changed instructions and approved lessons to the summary writer and reviewer. The reviewer checks for missing conditions, limits and exceptions. Sloop saves each approved summary immediately. It sends only rejected items back to the writer with the previous draft and corrections, for up to three revisions per refresh. If more work is needed, **Refresh** continues from the saved feedback. Within each group, mistakes appear first, followed by methods to reuse. Each lesson shows its complete plain summary when available. Otherwise, it shows the full lesson. **Original** always shows the source text. Switching views lets work in progress finish. **Stop summaries** cancels the current pass.
 
 When you opt into learning, **All teams (automatic)** is the default. The planner checks evidence at full research checkpoints, keeps up to **48 lessons** (at most **16 project-wide**) and selects useful ones for each new assignment. There’s no separate approval step. Each coder can receive up to two strategies and one warning within 320 words on the first task card. A team may get no suggestions if none apply. Independent reviewers and swarm explorers receive no automatic advice.
 
@@ -345,7 +349,7 @@ When you opt into learning, **All teams (automatic)** is the default. The planne
 
 **Reusable checks.** Open **Sources and scope** to see supporting lessons and any linked repository helper. The planner checks that the helper went through the normal review process. Sloop verifies the committed file and checks the team's copy before including a usage hint. If the file has changed or is missing, the text can still appear without the hint. Sloop never runs a helper automatically.
 
-**Reviewing past work is optional.** The planner already learns from a sample of recent and older work at full checkpoints. If you're importing a project with substantial earlier work, the [import invitation](#add-a-project-and-start-a-run) offers a more thorough review. To revisit older work later, open **Settings → Memory → Reanalyze project history** for the selected project. Check the sources and click **Start review**. This starts immediately and leaves the project's sharing settings unchanged.
+**Reviewing past work is optional.** The planner already learns from a sample of recent and older work at full checkpoints. If you're importing a project with substantial earlier work, the [import invitation](#add-a-project-and-start-a-run) offers a more thorough review. To revisit older work later, open **Settings → Agent Skills → Reanalyze project history** for the selected project. Check the sources and click **Start review**. This starts immediately and leaves the project's sharing settings unchanged.
 
 The review uses multiple model calls. It defaults to **Claude Opus** with **High** effort (`HISTORY_MODEL`), independently of Project Brief. If Claude is unavailable, the built-in default falls back to an installed model. Your choice of model and effort applies to this review only.
 
@@ -354,7 +358,7 @@ The review uses multiple model calls. It defaults to **Claude Opus** with **High
 
 Project memory shows the active batch and elapsed time. After 15 minutes on one call, **Taking longer than usual** appears while the review continues. Each call has a two-hour limit by default (`HISTORY_REVIEW_TIMEOUT_SEC`). A timeout, model error or unusable reply triggers one retry. Sloop splits a failed reading batch in two and saves each half separately. Single cases and joint rankings retry intact.
 
-You can switch tabs or keep researching. **Cancel review** or quitting the app interrupts the review. In **Memory**, click **Resume review** to continue with the same model and effort. Sloop reuses completed batches whose inputs still match. **Dismiss** hides the reminder and keeps the saved work. To resume later or change models, use **Settings → Memory → Reanalyze project history**.
+You can switch tabs or keep researching. **Cancel review** or quitting the app interrupts the review. In **Agent Skills**, click **Resume review** to continue with the same model and effort. Sloop reuses completed batches whose inputs still match. **Dismiss** hides the reminder and keeps the saved work. To resume later or change models, use **Settings → Agent Skills → Reanalyze project history**.
 
 Once the review finishes, its controls disappear. The planner considers up to 24 suggestions at the next full research checkpoint. It can revise, combine, approve or discard them. The **Skill Bank** section shows the lessons the planner has approved, including those learned from new work. Open **Sources and scope** on any lesson to check its evidence. Only approved lessons with supporting evidence can reach coders.
 
@@ -362,24 +366,24 @@ Use **Suspend** to prevent future use of an individual lesson. **Recent assignme
 
 The bank and delivery history live under `.herdr-loop/skills/`. The archive excerpts live under `.herdr-loop/recall/`. Neither is part of the project record or exported snapshot. Agents running as the same user may be able to read these files. Use separate environments where genuine blindness is required. See the [research memory plan](RESEARCH_MEMORY_PLAN.md) for eligibility, rollback and pilot evaluation.
 
-#### Bringing earlier work into Hypotheses and Topics
+#### Bringing earlier work into Hypotheses and Knowledge
 
-Existing projects keep their run and project record. At the first ordinary checkpoint after upgrading, the planner checks for unresolved notebook ideas or missing Topics when earlier findings exist. This uses the regular planning turn. A deeper retrospective review is optional. You can preview what is eligible for a one-time historical review from the Sloop directory.
+Existing projects keep their run and project record. At the first ordinary checkpoint after upgrading, the planner checks for unresolved notebook ideas or gaps in Knowledge when earlier findings exist. This uses the regular planning turn. A deeper retrospective review is optional. You can preview what is eligible for a one-time historical review from the Sloop directory.
 
 ```sh
 python3 herdr_loop.py backfill --repo /path/to/project
 ```
 
-To request a draft, add `--model claude:opus@high`. This sends the working hypotheses, ledger summaries, Topic titles, established findings and brief result labels to your Claude CLI in one tool-free call. It uses your quota. Only current results from steps approved by both reviewers qualify. The review covers up to ten explanations and eight Topics. Large records exceeding the single-call limit can use ordinary planner checkpoints instead.
+To request a draft, add `--model claude:opus@high`. This sends the working hypotheses, ledger summaries, Topic titles, established findings and brief result labels to your Claude CLI in one tool-free call. It uses your quota. Only current results from steps approved by both reviewers qualify. The review covers up to ten explanations and eight Knowledge entries. Large records exceeding the single-call limit can use ordinary planner checkpoints instead.
 
 Read `.herdr-loop/backfill-proposal.json`. Check that the chosen comparisons support each interpretation and that suggested notebook aliases refer to the same explanations. Delete unwanted entries from the arrays. The preview command rechecks the draft without calling a model. Once the loop is idle and paused or stopped, run the same command with `--apply`. Sloop checks for changed sources and makes a local commit limited to the two ledgers. It leaves the notebook, original predictions, results, claims and milestone decisions intact. Move the draft aside before requesting another review.
 
-**Explorer → Hypotheses & dead ends** separates retrospective entries from current assignments. Their dates identify the review, and they never count as advance predictions. A planner can revisit a historical entry through a new update. Topics link back to the original findings. **Settings → Memory → Reanalyze project history** separately prepares reusable lessons for the planner.
+**Research Record → Hypotheses** separates retrospective entries from current assignments. Their dates identify the review, and they never count as advance predictions. A planner can revisit a historical entry through a new update. Knowledge entries link back to the original findings. **Settings → Agent Skills → Reanalyze project history** separately prepares reusable lessons for the planner.
 
 ### Sharing a snapshot
 
 **Export snapshot**, in the header, saves a read-only copy of the project as one HTML file in your Downloads folder, to email or share however you like. It opens offline, with nothing to install, in any recent browser (Chrome, Safari, Edge or Firefox from 2023 on).
-- **What it shows:** Current Status, the Project Brief and Research Feed, Milestones, the slides (including the Storyline view) and the DataViz charts, as they were when you exported. Whoever opens it can look around but can't change or run anything.
+- **What it shows:** Current Status, the Project Brief and Research Feed, Research Record, the slides (including the Storyline view) and the DataViz charts, as they were when you exported. Whoever opens it can look around but can't change or run anything.
 - **What else is in it:** previews of the files the record points to and of its images. Commits keep their message and list of changed files.
 - **What it leaves out:** the agents, the Advisor, the File Explorer and source code, search, the app's token, and your computer's file paths.
 - Before saving, the dialog shows what's in it and how big it is; a typical project is 3 to 5 MB. Anyone who gets the file can read everything in it and pass it on.
@@ -387,7 +391,7 @@ Read `.herdr-loop/backfill-proposal.json`. Check that the chosen comparisons sup
 ### Settings and models
 
 **Settings** (in the header) edits `herdr_loop_config.py` safely. It covers:
-- In **Memory**, choose a model and thinking effort for **Summary writer** and **Summary reviewer**, then click **Save settings**. The defaults are Claude Opus High (`MEMORY_MODEL`) and Gemini 4 Neon High (`MEMORY_REVIEW_MODEL`). The choices apply to new and changed summaries across all projects. Sloop keeps existing summaries. The Milestones reviewer and the model used to [reanalyze project history](#project-memory) have separate settings.
+- In **Agent Skills**, choose a model and thinking effort for **Summary writer** and **Summary reviewer**, then click **Save settings**. The defaults are Claude Opus High (`MEMORY_MODEL`) and Gemini 4 Neon High (`MEMORY_REVIEW_MODEL`). The choices apply to new and changed summaries across all projects. Sloop keeps existing summaries. The Research Record reviewer and the model used to [reanalyze project history](#agent-skills) have separate settings.
 - **Loop agent models:** the tool, model and thinking effort for the planner, the coders, the bug reviewers and the science reviewers. Each applies to every team. A running loop restarts each affected agent with its new model before that agent's next task (or right away when you resume a run). The restarted agent starts with an empty context.
 - **Network access** defaults to on for coders and planners and off for reviewers and swarms. Changes are saved for the selected project. The four switches cover coders, the planner, bug and science reviewers (including headless reviews), and swarm explorers and synthesizers. Each applies across teams and follows the role when you change models. The original Codex switch carries over as individual coder grants. An explicit role list such as `PLANNER_NETWORK_PROJECTS = []` still restricts access to the listed projects. During a swarm, planners and reviewers keep their own settings and brainstorming stays tool-free.
   - Saving a change restarts affected agents with fresh context before their next task. Running tasks keep their current access. Sloop leaves the provider’s filesystem policy in place.
@@ -396,7 +400,7 @@ Read `.herdr-loop/backfill-proposal.json`. Check that the chosen comparisons sup
 - **Swarm exploration:** whether the planner may suggest swarms, their size, and the model and effort for each explorer and for the synthesizer (see [Swarms](#swarms-trying-several-approaches-at-once)).
 - **Loop & automation:** how many teams may run at once (`MAX_TEAMS`), how often to checkpoint, whether to refresh the brief, slides and plain words after checkpoints, how often each agent's context is compacted or cleared, and the storage limits.
 
-Models for everything else are picked right where they're used, each as a *model* and *effort* pair: the Project Brief, the plain words in Milestones (writer and reviewer), Overview Slides (writer and reviewer), DataViz (builder and reviewer) and the Advisor. By default, a surface's reviewer comes from a different provider than its writer. The default models are listed in `herdr_loop_config.example.py`.
+Models for everything else are picked right where they're used, each as a *model* and *effort* pair: the Project Brief, the plain words in Research Record (writer and reviewer), Overview Slides (writer and reviewer), DataViz (builder and reviewer) and the Advisor. By default, a surface's reviewer comes from a different provider than its writer. The default models are listed in `herdr_loop_config.example.py`.
 
 The app follows your system's light or dark mode. Its server listens only on your own machine (127.0.0.1) and requires a secret token, kept in `~/.local/state/herdr-loop/app.json`.
 
@@ -496,7 +500,7 @@ Each capability in `CAPABILITIES.md` is a section too (`## C1: <name>`), with a 
 - **Every workstream names the milestone it advances**, and so does every step that comes from it.
 - **Agents record claims as they go.** An agent proposes a new claim only for a result that changes what the project believes about a milestone. Diagnostics, corrections and reruns become evidence on an existing claim, and the science reviewer merges near-duplicates. Each claim links its evidence (an experiment, a file or a commit), each with a sentence saying what it shows. Only the science reviewer can mark a claim *supported* or *refuted*, and never one it proposed itself. Either reviewer can mark it *contested*, saying what would settle it. The details are in `rules/claims.md`.
 - **The planner sums the claims up as findings.** At each checkpoint it places every new claim under a finding (or starts one), rewords findings that later results changed, and drops ones that turned out wrong (`rules/milestones.md`).
-- **The milestones stay yours.** The planner marks each milestone's status, keeps its "where it stands" line current and marks the progress of its criteria, but it can't rewrite the milestones. It proposes changes instead, with its reasons, and you approve or reject them in Milestones.
+- **The milestones stay yours.** The planner marks each milestone's status, keeps its "where it stands" line current and marks the progress of its criteria, but it can't rewrite the milestones. It proposes changes instead, with its reasons, and you approve or reject them in Research Record.
 - **Only the loop writes `research/`, and only at checkpoints.** Changes the agents ask for wait until the next checkpoint, when every team is paused. The loop then applies them and commits `research/` on its own, so a step never leaves those files half-changed and merges stay clean. A rollback drops waiting changes, except yours.
 
 ### Customizing the agents
@@ -516,7 +520,7 @@ The agents' rules are Markdown files in `rules/`:
 | `setup.md` | How the model in the record editor works with you: what to read first, what to ask, what to draft |
 | `reporter.md`, `slides-story.md`, `slides-kit.html` | How the deck is built: its acts, the story contract and storyline, and the HTML building blocks |
 | `slides-review.md`, `slides-lint.md` | The slide reviewer's questions and scoring, and the limits and word lists for the automatic checks |
-| `plain.md` | How the plain words in Milestones and in rewritten requests are written and checked |
+| `plain.md` | How the plain words in Research Record and in rewritten requests are written and checked |
 
 Edit them freely. Each agent picks up a change with its next task, even mid-run. The mechanics the loop depends on (marker lines, file formats, report sections) stay in the code. `rules/README.md` has the details.
 
@@ -577,7 +581,7 @@ KICKOFF.md                your description of the run (optional NOTES.md is stil
 NOTEBOOK.md, PLAN.md      the planner's summary (including Human constraints) and plan; directives/ has each team's assignments
 results.jsonl             the experiment registry (parallel teams' results are copied in, tagged by team)
 feed.jsonl                what happened, in order: steps, checkpoints, questions and answers (kept across runs)
-briefing.json, plain.json the Project Brief, and the plain words shown in Milestones
+briefing.json, plain.json the Project Brief, and the plain words shown in Research Record
 glossary.json             explanations of terms, saved for the hover definitions
 slides/                   the deck, its versions, story.md and storyline.json
 record-pending.json       changes to the record waiting for the next checkpoint

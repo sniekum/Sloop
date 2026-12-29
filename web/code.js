@@ -321,9 +321,9 @@ function treeNodeHtml(node, ctxPaths, refsMap, filtering) {
 function contextRailHtml() {
   if (!cdContext) return "";
   const c = cdContext;
-  const backBtn = c.kind === "claim" ? `<button type="button" class="link" data-cd-back="claim:${esc(c.id)}">Open in Milestones</button>`
-    : c.kind === "experiment" ? `<button type="button" class="link" data-cd-back="exp:${esc(c.id)}">Open in Milestones</button>`
-    : c.kind === "milestone" ? `<button type="button" class="link" data-cd-back="ms:${esc(c.id)}">Open in Milestones</button>`
+  const backBtn = c.kind === "claim" ? `<button type="button" class="link" data-cd-back="claim:${esc(c.id)}">Open in Research Record</button>`
+    : c.kind === "experiment" ? `<button type="button" class="link" data-cd-back="exp:${esc(c.id)}">Open in Research Record</button>`
+    : c.kind === "milestone" ? `<button type="button" class="link" data-cd-back="ms:${esc(c.id)}">Open in Research Record</button>`
     : c.milestone ? `<button type="button" class="link" data-cd-back="ms:${esc(c.milestone)}">${esc(c.milestone)}</button>` : "";
   const fileBtns = (c.files || []).map(f => {
     const sel = cdFile && cdFile.path === f.path;

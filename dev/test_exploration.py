@@ -41,6 +41,46 @@ class ExplorationTests(unittest.TestCase):
         self.loop.phase_review("t1")
         return jsonl_dicts(self.p.feed)[-1]
 
+    def test_build_recheck_and_reviewed_reset(self):
+        self.loop.add_team("t2")
+        self.loop.team("t2").update(active=True, workstream="other", phase="wait", wait={"kind":"file"})
+        self.t.update(step_directive_kind="build", directive_kind="build", step_directive="D001")
+        with patch.object(cfg, "TEAM_LOCAL_REPLAN", True), \
+             patch.object(self.loop, "local_replan_team", return_value=True) as local:
+            for n in range(1, 4):
+                row = self.review(n, "MEASUREMENT")
+                self.assertNotIn("exploration_progress", row)
+            local.assert_called_once_with("t1")
+            self.assertIsNone(self.loop.st["checkpoint"])
+        self.t["step_directive"] = "D002"
+        self.review(4, "PREPARATION")
+        self.assertTrue(exploration.build_notice(self.t))
+        self.t.update(step_directive_kind="test", directive_kind="test")
+        self.review(5, "LAUNCH", waiting=True)
+        self.review(6, "MEASUREMENT", wake=True)
+        self.assertEqual(self.t["build_directive_streak"], 2)
+        self.review(7, "MEASUREMENT")
+        self.assertEqual(self.t["build_directive_streak"], 0)
+
+    def test_build_reassessment_preserves_scheduled_deferral(self):
+        self.loop.st["checkpoint_every"] = 3
+        self.loop.add_team("t2")
+        self.loop.team("t2").update(active=True, workstream="other", phase="coder", step=7)
+        self.t.update(step_directive_kind="build", directive_kind="build", step_directive="D001")
+        with patch.object(self.loop, "_routine_checkpoint") as routine:
+            for n in range(1, 4):
+                self.review(n, "PREPARATION")
+            routine.assert_called_once()
+        self.assertTrue(routine.call_args[0][2])
+        self.assertIsNone(self.loop.st["checkpoint"])
+
+    def test_third_distinct_build_escalates(self):
+        self.t.update(step_directive_kind="build", directive_kind="build")
+        for n in range(1, 4):
+            self.t["step_directive"] = str(n)
+            self.review(n, "PREPARATION")
+        self.assertIn("repeated builds", self.loop.st["checkpoint"]["reason"])
+
     def test_progress_is_not_measured_by_row_count(self):
         self.p.results.write_text('{"id":"smoke","team":"t1","metrics":{"tests":400}}\n')
         row = self.review(1, "PREPARATION")

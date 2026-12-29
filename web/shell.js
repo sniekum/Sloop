@@ -85,11 +85,7 @@ function headerState(snapshot = ST, disconnected = disconnectedRepo === SEL && !
   if (u.run) return ["Stopped", "stopped"];
   return ["No run yet", "stopped"];
 }
-function recordTabLabel(simple) {
-  return simple ? "Results" : "Milestones";
-}
 function setRecordLayout(simple) {
-  $("#tab-explorer").textContent = recordTabLabel(simple);
   const filter = $("#f-ms");
   if (filter) {
     filter.hidden = !!simple;
@@ -132,6 +128,9 @@ function renderHeader() {
     rt.textContent = u.run ? "Resume" : "Pause"; rt.dataset.mode = ""; rt.className = ""; rt.disabled = true;
     rt.title = "";
   }
+  const taskPause = $("#pause-each-task");
+  taskPause.parentElement.hidden = typeof s?.checkin !== "boolean";
+  if (!taskPause.disabled) taskPause.checked = !!s?.checkin;
   const sched = $("#schedmenu");
   sched.classList.toggle("off", !s || !!s.stopping);
   sched.querySelector("summary").setAttribute("aria-disabled", String(!s || !!s.stopping));
@@ -155,7 +154,7 @@ async function runCmd(cmd, args = []) {
     while (true) {
       await new Promise(res => setTimeout(res, 1000));
       const j = await get("/api/job?id=" + r.job);
-      if (j.done) { refreshProject(); if (VIEW === "overview") loadFeed(); const last = (j.responses || []).slice(-1)[0] || {}; return {ok: !!last.ok, msg: last.msg || ""}; }
+      if (j.done) { refreshProject(); if (VIEW === "overview") loadFeed(); const last = (j.responses || []).slice(-1)[0] || {}; return {...last, ok: !!last.ok, msg: last.msg || ""}; }
     }
   }
   setTimeout(() => { refreshProject(); if (VIEW === "overview") loadFeed(); }, 150);
@@ -249,11 +248,28 @@ $("#no-ask").onchange = async ({target}) => {
     const r = await runCmd("no-ask", [on ? "on" : "off"]);
     if (repo === SEL) {
       if (!r.ok) target.checked = !on;
-      toast(on && r.ok && ($("#live-cadence") || $("#start-cadence"))?.value === "on"
-        ? "No-ask skips questions. Choose Keep iterating to continue across tasks." : r.msg || "Couldn’t change No-ask.");
+      const pauses = ST.running ? ST.state?.checkin : $("#start-cadence")?.value === "on";
+      if (on && r.ok && pauses) {
+        toast(ST.running ? "No-ask skips questions. To keep iterating, turn off Pause after each task in Schedule."
+          : "No-ask skips questions. Choose Keep iterating for automatic follow-ups.");
+      } else toast(r.msg || "Couldn’t change No-ask.");
     }
   } finally {
     delete target.dataset.saving;
+    await refreshProject();
+  }
+};
+$("#pause-each-task").onchange = async ({target}) => {
+  const repo = SEL, on = target.checked;
+  target.disabled = true;
+  try {
+    const r = await runCmd("checkin", [on ? "on" : "off"]);
+    if (!r.ok && repo === SEL) {
+      target.checked = !on;
+      toast(r.msg || "Couldn’t change task pauses.");
+    }
+  } finally {
+    target.disabled = false;
     await refreshProject();
   }
 };
@@ -294,21 +310,53 @@ $("#stop").onclick = async () => {
   if (ok) { const r = await runCmd("stop"); setBusy(r.msg, !r.ok); }
 };
 $("#reveal").onclick = () => post("/api/reveal", {repo: SEL});
-$("#composer").onsubmit = async (e) => {
-  e.preventDefault();
-  const text = $("#msg").value.trim(); if (!text) return;
-  $("#msg").value = ""; if (typeof lastInstPrefill !== "undefined") lastInstPrefill = "";
-  $("#send").disabled = true; setBusy("Waiting for the planner to reply. This can take a minute.", false);
-  try { const r = await runCmd("msg", ["planner", text]);
-        if (r.ok) { setBusy("", false); } else { if (!$("#msg").value.trim()) $("#msg").value = text; setBusy(r.msg); } }
-  catch (err) { if (!$("#msg").value.trim()) $("#msg").value = text; setBusy("Couldn't reach the loop."); }
-  $("#send").disabled = false;
+$("#composer").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const box = $("#msg"), text = box.value.trim(), repo = SEL;
+  if (!text || sending.has(repo) || !ST?.running) return;
+  const local = {client_id:crypto.randomUUID(), prompt:text, sent_at:Date.now()/1000};
+  sending.set(repo,local);
+  box.value = ""; recallIndex = -1; lastInstPrefill = ""; sizeComposer();
+  $("#send").disabled = true; setBusy(""); transcript.follow = true; renderTranscript();
+  try {
+    const res = ST.state.planner_status ? await runCmd("steer", [local.client_id, text]) : await runCmd("msg", ["planner", text]);
+    if (!res.ok) throw Error(res.msg || "Could not send message.");
+    Object.assign(local,{msg_id:res.msg_id,run_id:res.run_id});
+    if (SEL === repo) await fetchTranscript();
+  } catch (err) {
+    const draft = (repo === SEL ? box.value : msgDrafts.get(repo)) || "";
+    const restored = text + (draft ? "\n\n" + draft : "");
+    if (repo === SEL) {
+      box.value = restored; sizeComposer(); setBusy(err.message || "Couldn't reach the loop.");
+    } else msgDrafts.set(repo,restored);
+  } finally {
+    sending.delete(repo);
+    if (repo === SEL) { $("#send").disabled = false; renderTranscript(); }
+  }
 };
-$("#msg").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("#composer").requestSubmit(); };
+$("#msg").oninput = () => { recallIndex = -1; sizeComposer(); };
+$("#msg").onkeydown = e => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault(); if (!e.repeat) $("#composer").requestSubmit();
+  } else if (["ArrowUp","ArrowDown"].includes(e.key) && (!e.target.value || recallIndex >= 0)) {
+    const prompts = transcript.rows.map(m => m.prompt).reverse();
+    if (!prompts.length) return;
+    e.preventDefault();
+    recallIndex = Math.max(-1, Math.min(prompts.length - 1, recallIndex + (e.key === "ArrowUp" ? 1 : -1)));
+    e.target.value = prompts[recallIndex] || ""; sizeComposer();
+  }
+};
 
 // ── Global Search (Cmd-K / Ctrl-K) ──
 let searchTimer = null;
 let memoryRepo = null, memoryPlain = true;
+let sharingDraft = null, sharingSaved = null;
+function editSharing() {
+  sharingDraft = {mode: $("#memory-mode").value, team: $("#memory-team").value};
+  sharingSaved = null;
+  memoryMode();
+}
 const wordingJobs = new Map();
 function memoryWording(data) {
   const repo = memoryRepo, {missing, stamp} = data.words;
@@ -385,6 +433,8 @@ function memoryMode() {
     inspect: "The planner can save and use lessons. Coders won’t receive them.",
     off: "Sloop keeps saved lessons but stops learning and sharing them."
   }[mode];
+  if (sharingSaved?.mode === mode && sharingSaved.team === $("#memory-team").value)
+    $("#memory-note").textContent = "Saved for this project. " + $("#memory-note").textContent;
 }
 let inviteRepo = null, firstRunMemory = false;
 function historyFiles(sources) {
@@ -456,7 +506,7 @@ function historyInvitation() {
         if (repo !== SEL) return;
         box.hidden = true;
         if (start) return showMemory();
-        toast(op === "later" ? "Sloop will ask again in a day." : "You can review history later in Settings → Memory.");
+        toast(op === "later" ? "Sloop will ask again in a day." : "You can review history later in Settings → Agent Skills.");
       } catch (err) {
         if (repo !== SEL) return;
         box.querySelector(".err").textContent = err.message;
@@ -609,7 +659,7 @@ function historyPanel(data) {
   dismiss.onclick = () => {
     store.set(key, true);
     box.hidden = true;
-    toast("You can resume later in Settings → Memory.");
+    toast("You can resume later in Settings → Agent Skills.");
   };
   const available = job.repository ? !!data.sources?.digest : data.reviewed > 0;
   $("#learn-files").innerHTML = !job.busy && job.repository ? historyFiles(data.sources) : "";
@@ -632,8 +682,8 @@ function historyPanel(data) {
   } else {
     const saved = job.total ? ` ${job.done} of ${plural(job.total, job.repository ? "source" : "step")} complete.` : "";
     note.textContent = (job.error || "Review stopped.") + saved + (available
-      ? ` Resume with ${job.model} to reuse matching batches. You can change models in Settings → Memory.`
-      : " The available history has changed. Check the sources in Settings → Memory.");
+      ? ` Resume with ${job.model} to reuse matching batches. You can change models in Settings → Agent Skills.`
+      : " The available history has changed. Check the sources in Settings → Agent Skills.");
   }
   btn.onclick = async () => {
     if (!current()) return;
@@ -651,84 +701,17 @@ function historyPanel(data) {
     }
   };
 }
-function memoryNote(id, original, rows, empty, label) {
-  if (!original) return `<p class="hint">${esc(empty)}</p>`;
-  const source = `<div class="prose mem-nb">${md(original)}</div>`;
-  if (!memoryPlain) return source;
-
-  const open = $("#" + id)?.open;
-  const parts = rows.filter(([, text]) => text).map(([title, text]) =>
-    `<div><dt>${esc(title)}</dt><dd>${esc(text)}</dd></div>`);
-  const brief = parts.length ? `<dl class="mem-brief">${parts.join("")}</dl>`
-    : '<p class="hint">No summary has passed review yet.</p>';
-  return brief + `<details id="${id}" class="mem-source"${open ? " open" : ""}>
-    <summary>${esc(label)}</summary>${source}</details>`;
-}
-// Stack wide notebook tables by hypothesis. Keep the Markdown renderer’s sanitized
-// inline content, including links and code, and leave prose and lists alone.
-function renderMemoryHypotheses(text) {
-  const panel = $("#mem-hypotheses"), body = panel.querySelector(".mem-nb");
-  panel.hidden = !text?.trim();
-  body.innerHTML = panel.hidden ? "" : md(text);
-  for (const table of body.querySelectorAll("table")) {
-    const headings = Array.from(table.tHead?.rows[0]?.cells || [], cell => cell.textContent.trim());
-    const rows = table.tBodies[0]?.rows;
-    if (!headings.length || !rows?.length) continue;
-    const list = document.createDocumentFragment();
-    for (const row of rows) {
-      const item = document.createElement("article"), head = document.createElement("div");
-      item.className = "mem-hyp";
-      head.className = "hyp-h";
-      for (const cell of row.cells) {
-        const label = headings[cell.cellIndex] || "";
-        const id = /^(?:stable |hypothesis )?id$/i.test(label), status = /^status$/i.test(label);
-        const field = document.createElement(id ? "strong" : status ? "span" : "p");
-        if (!id && !status && label && !/^(explanation|hypothesis|statement)\b/i.test(label)) {
-          const title = document.createElement("span");
-          title.className = "mem-hyp-label";
-          title.textContent = label;
-          field.append(title, " ");
-        }
-        field.append(...cell.childNodes);
-        if (id) head.prepend(field);
-        else if (status) head.append(field);
-        else item.append(field);
-      }
-      if (head.childElementCount) item.prepend(head);
-      list.append(item);
-    }
-    table.replaceWith(list);
-  }
-}
 function renderNotebookPanel(data) {
-  const {instructions, notebook} = data.words.items;
+  const {instructions} = data.words.items;
   if (ST && memoryRepo === SEL && typeof renderProjectInstructions === "function") {
     ST.project_instructions = {raw: (data.human_constraints || "").trim(), rules: instructions?.rules || []};
     renderProjectInstructions(ST.project_instructions, !!ST.running);
   }
 
   $("#mem-nb-meta").textContent = data.notebook_mtime ? `Updated ${ago(data.notebook_mtime)}` : "";
-  // Instructions live under Direct the Planner; hypotheses have their own panel in both wording modes.
-  const nbBody = data.notebook.trim().replace(/^#[ \t]+[^\n]*\bnotebook\b[^\n]*/i, "")
-    .split(/(?=^##[ \t]+)/m).filter(part => !/^##[ \t]+(?:Human constraints|Working hypotheses)\b/i.test(part))
-    .join("").trim();
-  $("#mem-nb-panel").hidden = !nbBody && !!data.hypotheses;
-  const notes = [["Where things stand", notebook?.progress], ["What the team decided", notebook?.decisions],
-    ["What’s next", notebook?.next]];
-  $("#mem-notebook").innerHTML = memoryNote("mem-exact-notes", nbBody, notes,
-    "The planner records progress, decisions and open questions here after the first checkpoint.", "Read original notes");
-  const original = data.notebook.split(/^##[ \t]+Working hypotheses[ \t]*\r?$/im)[1]?.split(/^##[ \t]+/m)[0].trim();
-  const expanded = $("#mem-original-hypotheses")?.open;
-  renderMemoryHypotheses(data.hypotheses);
-  if (original && original !== data.hypotheses?.trim()) {
-    const details = document.createElement("details");
-    details.id = "mem-original-hypotheses";
-    details.className = "mem-source";
-    details.open = !!expanded;
-    details.innerHTML = "<summary>Original notebook entry</summary><pre></pre>";
-    details.querySelector("pre").textContent = original;
-    $("#mem-hypotheses .mem-nb").append(details);
-  }
+  $("#mem-nb-panel").hidden = !data.notebook.trim();
+  $("#mem-notebook").innerHTML = md(data.notebook);
+  markTerms($("#mem-notebook"));
   const legBox = $("#mem-legacy-box"), legEl = $("#mem-legacy-notes");
   const leg = (data.legacy_notes || "").trim();
   legBox.hidden = !leg;
@@ -743,12 +726,13 @@ function resetMemory() {
   clearTimeout(learnTimer);
   learnSerial++;
   memoryRepo = null;
+  sharingDraft = sharingSaved = null;
   if ($("#v-memory")) delete $("#v-memory").dataset.ready;
   if ($("#mem-history")) $("#mem-history").hidden = true;
   if ($("#memory-bank")) $("#memory-bank").innerHTML = "";
   if ($("#mem-notebook")) $("#mem-notebook").innerHTML = "";
   if ($("#mem-nb-panel")) $("#mem-nb-panel").hidden = false;
-  if ($("#mem-hypotheses")) renderMemoryHypotheses("");
+  $("#mem-nb-panel").open = false;
   if ($("#mem-legacy-box")) $("#mem-legacy-box").hidden = true;
 }
 async function loadMemory(refresh = false) {
@@ -763,10 +747,12 @@ async function loadMemory(refresh = false) {
   memoryPlain = store.get("memoryPlain:" + repo, true);
   memoryWording(data);
   const openSources = new Set([...document.querySelectorAll(".mem-card:has(.mem-source[open])")].map(el => el.dataset.lesson));
-  $("#memory-mode").value = data.mode;
-  $("#memory-team").innerHTML = [...new Set([...data.teams, data.team])].map(t =>
+  // History and summary polling must not undo a selection between editing and Save.
+  const sharing = sharingDraft || data;
+  $("#memory-mode").value = sharing.mode;
+  $("#memory-team").innerHTML = [...new Set([...data.teams, data.team, sharing.team])].map(t =>
     `<option value="${esc(t)}">${esc(teamName(t))}</option>`).join("");
-  $("#memory-team").value = data.team;
+  $("#memory-team").value = sharing.team;
   memoryMode();
   historyPanel(data);
   // Stable within each group. The planner's saved order stays untouched.
@@ -806,22 +792,27 @@ function showMemory(refresh = false) {
 }
 async function updateMemory(fields) {
   if (!memoryRepo || memoryRepo !== SEL) return;
-  const result = await post("/api/skills", {repo: SEL, ...fields});
+  const repo = SEL, draft = sharingDraft;
+  const result = await post("/api/skills", {repo, ...fields});
+  if (repo !== SEL) return;
   if (!result?.ok) return toast(result?.msg || "Could not update project memory.");
   if (fields.op === "mode") {
+    if (sharingDraft === draft) {
+      sharingDraft = null;
+      sharingSaved = fields;
+    }
     firstRunMemory = false;
     if ($("#new-memory-field")) $("#new-memory-field").hidden = true;
     if (fields.mode !== "inspect") $("#learn-invite").hidden = true;
   }
   await loadMemory(true);
-  if (fields.op === "mode") $("#memory-note").textContent = "Saved for this project. " + $("#memory-note").textContent;
 }
 $("#memory-open").onclick = () => showMemory();
 $("#memory-refresh")?.addEventListener("click", () => {
   if (!wordingJobs.get(SEL)?.busy) wordingJobs.delete(SEL);
   loadMemory(true);
 });
-$("#memory-mode").onchange = memoryMode;
+$("#memory-mode").onchange = $("#memory-team").onchange = editSharing;
 $("#memory-save").onclick = () => updateMemory({op: "mode", mode: $("#memory-mode").value, team: $("#memory-team").value});
 $("#v-memory").addEventListener("toggle", event => {
   if (event.target.open) markTerms(event.target);
@@ -866,7 +857,7 @@ function openSearch() {
   if (!SEL || SNAP) return;
   const dlg = $("#search-dlg"), inp = $("#search-q"), res = $("#search-res");
   inp.value = "";
-  res.innerHTML = `<div class="hint">Type to search milestones, topics, findings, claims, experiments, decisions, notebook, skill bank, steering, feed, and slides.</div>`;
+  res.innerHTML = `<div class="hint">Type to search milestones, knowledge, findings, claims, experiments, decisions, notebook, skill bank, steering, feed, and slides.</div>`;
   dlg.showModal();
   inp.focus();
 }
@@ -925,6 +916,7 @@ $("#search-res")?.addEventListener("click", async (e) => {
   if (tab === "memory") {
     setView("memory");
     setTimeout(() => {
+      if (!target.startsWith("skill:")) $("#mem-nb-panel").open = true;
       const sel = target.startsWith("skill:") ? `#memory [data-skill="${CSS.escape(target.slice(6))}"]` : "#memory .mem-nb, #memory";
       const el = document.querySelector(sel);
       if (el) { el.classList.add("flash"); el.scrollIntoView({block: "center", behavior: "smooth"}); }
@@ -1006,7 +998,7 @@ const SETTING_META = {
   SLIDES_COLD_READ: ["Cold-read slide review", "Have the slides reviewer answer newcomer and operator questions from the deck alone before checking accuracy against the record"],
   BRIEFING_AFTER_CHECKPOINT: ["Auto-refresh Project Brief after checkpoints", "Synthesize recent progress, sticking points, and next steps after each checkpoint"],
   BRIEFING_STATUS_MIN: ["Current status refresh interval (minutes)", "Update only Current status while the loop runs. Default 15 minutes. Set to 0 to turn off the timer."],
-  PLAIN_AFTER_CHECKPOINT: ["Plain words in Milestones after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
+  PLAIN_AFTER_CHECKPOINT: ["Plain words in Research Record after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
   PLAIN_COLD_READ: ["Cold-read Milestones review", "Have the Milestones reviewer answer newcomer questions from the plain text alone before checking accuracy against the record"],
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],
   HEADLESS_EXPLORATION_REVIEWS: ["Headless exploration step reviews (opt-in)", "Run exploration-mode step reviews headless (medium effort) while keeping full interactive reviewers for confirmation and checkpoints"],
@@ -1031,14 +1023,14 @@ function addMemorySettings(body, repo, values) {
   const section = document.createElement("div");
   section.id = "settings-memory";
   const rows = [
-    ["MEMORY_MODEL", "Summary writer", "Explains lessons, instructions and notebook entries.", "Auto (first installed)"],
+    ["MEMORY_MODEL", "Summary writer", "Explains lessons and project instructions.", "Auto (first installed)"],
     ["MEMORY_REVIEW_MODEL", "Summary reviewer", "Checks accuracy and clarity against the originals.", "Auto (other provider)"],
   ].map(([key, title, help, autoLabel]) => {
     const picker = modelSelectHtml(key, values[key], {ariaLabel: `Memory ${title.toLowerCase()}`, autoLabel, deferSave: true});
     return `<div class="set-row set-role-row" data-memory-value="${esc(values[key])}">
       <span><strong>${title}</strong><span class="hint">${help}</span></span>${picker}</div>`;
   }).join("");
-  section.innerHTML = `<div class="set-group-head"><h4>Memory</h4>
+  section.innerHTML = `<div class="set-group-head"><h4>Agent Skills</h4>
     <span class="hint">These models write and check new summaries for all projects. Saved summaries stay as they are.</span></div>
     ${rows}${repo ? `<details><summary>Reanalyze project history · ${esc(repo.split("/").pop())}</summary><div class="history-preview"></div></details>` : ""}`;
   body.querySelector("#phone-set").after(section);
@@ -1052,8 +1044,8 @@ function addMemorySettings(body, repo, values) {
     const message = text => { preview.textContent = text; };
     if (!data?.ok) return message("Could not load project memory. Reopen this section to retry.");
     const job = data.learning;
-    if (job.busy) return message("A review is running. Follow its progress or cancel it in Memory.");
-    if (data.mode === "off") return message("Learning is off. Choose who can use lessons in the Memory tab and click Apply first.");
+    if (job.busy) return message("A review is running. Follow its progress or cancel it in Agent Skills.");
+    if (data.mode === "off") return message("Learning is off. Choose who can use lessons in the Agent Skills tab and click Apply first.");
     if (!data.reviewed && !data.sources?.digest) return message("There are no completed reviews or eligible project files to analyze yet.");
     const retry = ["stopped", "error"].includes(job.phase) && !!job.repository === !!data.sources?.digest;
     preview.innerHTML = historyPreview(data, retry ? job.spec : data.default_model)
@@ -1066,7 +1058,7 @@ function addMemorySettings(body, repo, values) {
       run.disabled = true;
       try {
         await startHistory(repo, preview.querySelector(".mpick").dataset.mpickVal, data);
-        preview.textContent = "Review started. You can follow progress or cancel in Memory.";
+        preview.textContent = "Review started. You can follow progress or cancel in Agent Skills.";
         if (repo === SEL && VIEW === "memory") loadMemory(true);
       else if (repo === SEL && VIEW === "overview") refreshProject();
       } catch (err) {
@@ -1545,6 +1537,7 @@ const msgDrafts = new Map();
 function setView(v, {save = true} = {}) {
   if (!VALID_VIEWS.has(v)) v = "overview";
   if (SNAP && !SNAP.tabs.includes(v)) v = "overview";
+  if (v !== VIEW) rememberVisit();
   VIEW = v;
   if (save && SEL) store.set("view:" + SEL, v);
   for (const x of ["overview", "explorer", "slides", "viz", "memory", "code", "agents"]) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
@@ -1571,7 +1564,8 @@ function selectProject(p) {
     if (typeof stashChatForProject === "function") stashChatForProject(SEL);
     const oldMsg = $("#msg"); if (oldMsg) msgDrafts.set(SEL, oldMsg.value || "");
   }
-  SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); lastCleanupActive = false; lastCleanupEnded = 0; if (typeof convoHistOpen !== "undefined") convoHistOpen = false; if (typeof resetProjectInstructions === "function") resetProjectInstructions(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
+  rememberVisit();
+  SEL = p; beginVisit(p); store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); lastCleanupActive = false; lastCleanupEnded = 0; resetTranscript(); if (typeof resetProjectInstructions === "function") resetProjectInstructions(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
   const newMsg = $("#msg"); if (newMsg) newMsg.value = msgDrafts.get(p) || "";
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; if ($("#steer-wrap")) $("#steer-wrap").hidden = true; setHtml($("#banners"), "");
   const hb = $("#health-bar"); if (hb) { hb.hidden = true; hb.innerHTML = ""; delete hb.dataset.sig; }
@@ -1677,6 +1671,11 @@ else {
     if (!sseSrc || sseSrc.readyState === 2) connectEvents(SEL);
     refreshProject();
   };
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") onWake(); });
+  window.addEventListener("pagehide", rememberVisit);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (SEL && VIEW === "overview") { beginVisit(SEL); loadBriefing(true); }
+    onWake();
+  });
   window.addEventListener("focus", onWake);
 }

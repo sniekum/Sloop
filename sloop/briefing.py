@@ -54,22 +54,29 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
      way to. When active teams serve different milestones, give each its own `**Current milestone:**` paragraph.
    Say nothing here about what the teams did recently or will do next: the sections below cover that, and Sloop shows
    each team's current work beside the brief.
-3. `### Recent progress` — 2–4 bullets on what was done and found, scientifically and technically, each at most 50
+3. `### Recent discoveries & changes` — up to 3 bullets on what was done and found, scientifically and technically, each at most 50
    words, with no nested bullets. Give the results and work behind the lead rather than repeating its conclusion. Ground abstract ideas in the
    project's concrete running examples (from `OBJECTIVE.md` when present), reference milestones as `[M2](#M2)` and
    claims as `[claim-id](#claim-id)` where helpful, and state key caveats honestly inline.
-4. `### Sticking points & tensions` — 1–4 bullets, each at most 50 words and with no nested bullets, on what is
+4. `### Sticking points & tensions` — up to 3 bullets, each at most 50 words and with no nested bullets, on what is
    holding back a milestone or slowing progress: unresolved scientific gates, **any overruled reviewer concerns or planner–reviewer
-   disagreements** you find in recent reviews, and multi-round engineering/audit churn. If nothing is blocked or
-   contentious, say so honestly in one short bullet.
-5. `### Coming next` — one short bullet per active team, naming it (what it's doing now and what follows, in one
-   sentence), then one bullet for any decisions likely to come to the researcher soon.
+   disagreements** you find in recent reviews, and multi-round engineering/audit churn.
+5. `### Next steps & decisions` — in 1–2 sentences say which test comes next, why, and what would change course.
+   Only for a genuine decision between competing possibilities, optionally add a short Markdown table with
+   columns Possibility | Evidence for | Evidence against. Keep questions needing a reply in Requests.
+   No invented alternatives or equal weight for a refuted explanation.
 6. Optionally, if the brief or recent project work uses domain-specific technical terms or jargon that aren't everyday
    English (skip ordinary words), append a compact fenced ```` ```glossary ```` JSON array at the very end (stripped
    before display and merged into Sloop's hover glossary):
    ```glossary
    [{"term": "MLP freezing", "definition": "Holding later feed-forward layers fixed during a swap to measure how much effect flows through them."}]
    ```
+
+Select zero to three material points per section. Omit empty sections. Use the checkpoint window, never
+"since your last visit". Pair conclusions with any material contrary evidence, including older negative controls.
+Link short descriptive phrases using the exact ref anchors in Evidence candidates. Cite specific experiments,
+hypothesis revisions and Knowledge when relevant. A step batch may contain unrelated probes. Use only current
+evidence for support. Treat corrections and withdrawals as changes, never support. Avoid links in the lead.
 
 Write in plain, conceptual language: avoid jargon whenever an everyday phrase is just as accurate, and skip raw file
 paths, commit hashes, or dumps of run IDs. When a technical term is genuinely needed for precision, define it briefly
@@ -80,7 +87,7 @@ def _project_prompt(repo, template):
     if not open_ended_project(repo):
         return template
     start = template.find("2. `### Big picture`")
-    end = template.find("3. `### Recent progress`")
+    end = template.find("3. `### Recent discoveries & changes`")
     if 0 < start < end:
         template = (template[:start] + "2. `### Big picture` — two short paragraphs labeled `**Goal:**` "
                     "and `**Current focus:**`. Use the objective and the current assignment in NOTEBOOK.md.\n"
@@ -323,7 +330,7 @@ Return one short paragraph of one or two plain sentences, at most 50 words. No h
 glossary or other sections. Use plain language that makes sense on its own."""
 
 
-def _revision(repo):
+def _revision(repo, *, full=False):
     """Append-only routine progress can coexist with a dated summary. Corrections invalidate it."""
     p = Paths(repo)
     state = load_json(p.state, {})
@@ -338,6 +345,8 @@ def _revision(repo):
     rollback = [e.get("t") for e in jsonl_dicts(p.feed) if e.get("kind") == "rollback"]
     parts = [state.get("run_id"), (state.get("checkpoints") or [{}])[-1].get("id"),
              rollback, read_text(p.hypotheses), read_text(p.claims), material]
+    if full:
+        parts.extend(read_text(path) for path in (p.knowledge, p.knowledge_state, p.findings, p.capabilities, p.milestones))
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
@@ -353,14 +362,20 @@ def _grounding(repo):
                for tr in h.get("transitions", []) if not tr.get("retrospective")]
     updates.sort(key=lambda tr: tr.get("t") or 0, reverse=True)
     comparisons = []
-    for tr in updates[:3]:
+    seen = set()
+    for tr in updates:
+        if tr["hypothesis"] in seen or not (tr.get("evidence_ids") or tr.get("observation") or tr.get("status") != "active"):
+            continue
+        if len(seen) == 3:
+            break
+        seen.add(tr["hypothesis"])
         arms = []
         for rid in (tr.get("evidence_ids") or [])[:5]:
             r = links.rows.get(rid, {})
             current = links.status(rid)
             arm = dict(id=rid, state=current)
             if current == "current":
-                arm.update(name=r.get("arm") or r.get("method") or rid, value=r.get("metrics"),
+                arm.update(name=clip_words(str(r.get("arm") or r.get("method") or rid), 80), value=clip_words(str(r.get("metrics")), 160),
                            unit=r.get("units") or r.get("unit"), mode=r.get("mode"), split=r.get("split"))
             arms.append(arm)
         comparisons.append(dict(hypothesis=tr["hypothesis"], status=tr.get("status"), arms=arms,
@@ -368,7 +383,7 @@ def _grounding(repo):
     context = ("\nApplied revisions and public reviews (evidence only). Check named arms, direction, units and scope. "
                "Treat corrected or unavailable evidence as needing reassessment. Lead with the change or blocker. "
                "In a full brief explain the comparison, strongest contrary evidence and what could reverse the decision.\n"
-               + json.dumps(comparisons, ensure_ascii=False)[:4800] + "\nReviews: " + ", ".join(reviews))
+               + json.dumps(comparisons, ensure_ascii=False) + "\nReviews: " + ", ".join(reviews))
     # Never use an arbitrary matching value from an in-flight or rolled-back experiment.
     cited = {rid for e in events if e.get("kind") == "step" for rid in e.get("results") or []}
     cited.update(links.citations)
@@ -503,9 +518,11 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
     latest_cp = f"c{int(cps[-1]['id']):02d}" if cps else None
 
     rules = load_rules()
-    revision = _revision(repo)
+    revision = _revision(repo, full=True)
     context, sources = _grounding(repo)
-    prompt = _project_prompt(repo, BRIEFING_PROMPT) + context + "\n\n## How to write for the researcher\n\n" + rules.get("writing", "")
+    from .brief_evidence import checked_text, shortlist
+    candidates, anchors, allow_table = shortlist(repo)
+    prompt = _project_prompt(repo, BRIEFING_PROMPT) + context + candidates + "\n\n## How to write for the researcher\n\n" + rules.get("writing", "")
     cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, repo), repo)
 
     save_json(busy_f, {"pid": os.getpid(), "t": time.time(), "model": chosen["name"], "trigger": trigger})
@@ -522,7 +539,8 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
         for base in {str(repo), real}:
             text = text.replace(f"file://{base}/", "")
         text, new_terms = extract_briefing_terms(_strip_preamble(text))
-        if revision != _revision(repo):
+        text = checked_text(text, anchors, allow_table)
+        if revision != _revision(repo, full=True):
             return {}
         try:
             _check_status(text.split("\n\n", 1)[0], sources)
@@ -536,7 +554,7 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
         data = {
             "text": text,
             "headline": _extract_headline(text),
-            "revision": revision,
+            "revision": revision, "evidence_version": 1,
             "model": chosen["name"],
             "kind": chosen["kind"],
             "t": time.time(),
@@ -620,7 +638,7 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
     auto_refresh, configured = read_live_briefing_settings()
     chosen, _, eff_name, models = resolve_briefing_model()
     brief = load_json(briefing_file(repo), None)
-    stale = isinstance(brief, dict) and brief.get("revision") and brief["revision"] != _revision(repo)
+    stale = isinstance(brief, dict) and brief.get("revision") and brief["revision"] != _revision(repo, full=bool(brief.get("evidence_version")))
     if not isinstance(brief, dict) or stale:
         brief = None
     elif brief.get("text"):  # a brief saved before notes ahead of its lead were dropped

@@ -32,6 +32,7 @@
      <label class="no-ask"><input id="no-ask" type="checkbox" class="switch" role="switch" disabled>No-ask</label>
      <button id="run-toggle" disabled>Pause</button>
      <details class="menu" id="schedmenu"><summary>Schedule</summary><div>
+      <label class="task-pause" hidden><input id="pause-each-task" type="checkbox" class="switch" role="switch">Pause after each task</label>
       <button type="button" id="replan" title="Merge teams, apply pending record changes, re-plan, and update slides after the current steps">Run checkpoint after current steps</button>
       <hr class="menu-sep">
       <button type="button" data-sched="next_checkpoint:pause">Pause after next checkpoint</button>
@@ -51,9 +52,9 @@
    <nav class="tabs" role="tablist">
     <button role="tab" id="tab-overview" aria-selected="true">Command Center</button>
     <button role="tab" id="tab-slides" aria-selected="false">Overview Slides</button>
-    <button role="tab" id="tab-explorer" aria-selected="false">Milestones</button>
+    <button role="tab" id="tab-explorer" aria-selected="false">Research Record</button>
     <button role="tab" id="tab-viz" aria-selected="false">DataViz</button>
-    <button role="tab" id="tab-memory" aria-selected="false">Memory</button>
+    <button role="tab" id="tab-memory" aria-selected="false">Agent Skills</button>
     <button role="tab" id="tab-code" aria-selected="false">File Explorer</button>
     <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
     <button id="chat-toggle" class="chat-toggle" aria-pressed="false" title="Open the read-only Research Advisor">Advisor</button>
@@ -69,17 +70,16 @@
      <div id="triggers-bar" class="triggers-bar" hidden></div>
      <section id="instr" class="panel-steer">
       <div class="steer-head">
-       <div>
-        <h2><button type="button" class="sec-title" id="planner-toggle" aria-expanded="true" aria-controls="planner-info cadence planner-body"><svg class="sec-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2L7.2 8.8"/><path d="M14 2l-4.2 12-2.6-5.2L2 6.2 14 2z"/></svg>Direct the Planner<span id="planner-note" class="hint"></span></button></h2>
-        <p id="planner-info" class="hint">Redirect the plan, reprioritize workstreams, or send guidance to a team.</p>
-       </div>
-       <div id="cadence"></div>
+       <h2><button type="button" class="sec-title" id="planner-toggle" aria-expanded="true" aria-controls="planner-info planner-body"><svg class="sec-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2L7.2 8.8"/><path d="M14 2l-4.2 12-2.6-5.2L2 6.2 14 2z"/></svg>Direct the Planner<span id="planner-note" class="hint"></span></button></h2>
+       <p id="planner-info" class="hint">Enter to send · Shift+Enter newline · ↑ previous</p>
       </div>
       <div id="planner-body">
        <div id="handoff" aria-live="polite"></div>
-       <div id="convo" class="convo"></div>
+       <div id="convo" class="convo" role="log" aria-label="Planner conversation" tabindex="0"></div>
+       <button type="button" class="quiet" id="convo-latest" hidden>↓ Latest</button>
+       <div id="planner-availability" class="hint"></div>
        <form id="composer">
-        <textarea id="msg" rows="2" aria-label="Message to the planner" placeholder="Try “focus on the baseline” or “test B in parallel”"></textarea>
+        <textarea id="msg" maxlength="65536" rows="2" aria-label="Message to the planner" placeholder="Try “focus on the baseline” or “test B in parallel”"></textarea>
         <button type="submit" class="primary" id="send">Send</button>
         <span id="busy" class="busy" role="status"></span>
        </form>
@@ -121,11 +121,11 @@
      <div class="mem-head">
       <div class="mem-head-top">
        <div>
-        <h2>Project memory</h2>
+        <h2>Agent Skills</h2>
         <p class="hint">The planner saves lessons from reviewed work. Only coders get suggestions, so reviewers and idea teams work independently.</p>
        </div>
        <div class="mem-tools">
-        <div role="group" aria-label="Memory wording" id="mem-wording">
+        <div role="group" aria-label="Skill wording" id="mem-wording">
          <button type="button" id="mem-plain" aria-pressed="true">Plain</button><button type="button" id="mem-original" aria-pressed="false">Original</button>
         </div>
         <button type="button" class="tool" id="memory-refresh">Refresh</button>
@@ -153,14 +153,11 @@
        <div id="memory-bank"></div>
       </div>
       <div class="mem-col mem-notebook">
-       <section id="mem-nb-panel" class="mem-panel">
-        <div class="sec-head"><h3>Planner’s notebook</h3><span class="hint" id="mem-nb-meta"></span></div>
-        <div id="mem-notebook"></div>
-       </section>
-       <section id="mem-hypotheses" class="mem-panel" hidden>
-        <div class="sec-head"><h3>Working hypotheses</h3></div>
-        <div class="prose mem-nb"></div>
-       </section>
+       <details id="mem-nb-panel" class="mem-panel mem-legacy">
+        <summary>Planner’s internal scratchpad (NOTEBOOK.md) <span class="hint" id="mem-nb-meta"></span></summary>
+        <p class="hint">These are the planner’s original notes. See Project Brief for an overview and Research Record → Hypotheses for current beliefs.</p>
+        <div id="mem-notebook" class="prose mem-nb"></div>
+       </details>
        <details id="mem-legacy-box" class="mem-panel mem-legacy" hidden>
         <summary>Earlier project rules</summary>
         <p class="hint">Agents still read these rules from <code>NOTES.md</code>. Send any new instructions to the planner.</p>
@@ -247,7 +244,7 @@
  <div class="search-head"><h3 id="search-title">Search project</h3><span class="hint">⌘K · Esc to close</span></div>
  <input type="search" id="search-q" placeholder="Milestones, findings, claims, experiments, feed, slides, DataViz, code…" autocomplete="off">
  <div id="search-res" class="search-res"></div>
- <div class="row"><button type="button" class="quiet" id="memory-open">Open Memory tab…</button><span class="grow"></span><button value="close">Close</button></div>
+ <div class="row"><button type="button" class="quiet" id="memory-open">Open Agent Skills…</button><span class="grow"></span><button value="close">Close</button></div>
 </form></dialog>
 <dialog id="settings-dlg" aria-labelledby="settings-title"><form method="dialog" id="settings-form">
  <h3 id="settings-title">Sloop Settings</h3>

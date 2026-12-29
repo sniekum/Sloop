@@ -34,6 +34,23 @@ class ResearchModeTests(unittest.TestCase):
         self.p.cp(k).mkdir(parents=True, exist_ok=True)
         self.loop.st["checkpoint"] = {"id": k, "stage": "planner", "reason": "test", "stage_started": time.time()}
 
+    def test_kinds(self):
+        from sloop.record import directive_fields, plan_kind
+        self.assertEqual(plan_kind("```\n### Kind: build\n```"), "")
+        self.assertEqual(plan_kind("### Mode: confirmation"), "test")
+        self.assertEqual(plan_kind("### Kind\nSCOUT"), "scout")
+        for body in ("### Kind: miss", "### Kind: scout\n### Kind: scout", "### Kind\nbuild\ntest",
+                     "### Mode: confirmation\n### Kind: build", "### Kind: scout\n### Mode: confirmation"):
+            with self.assertRaises(ValueError):
+                directive_fields(body)
+        self.checkpoint(1)
+        self.p.plan.write_text("## Workstream: ws1\n### Kind: build\n### Why\nMeasure costs")
+        self.loop.cp_apply(1)
+        self.assertIn("### Kind\nbuild", (self.loop.loop_dir("t1") / "DIRECTIVE.md").read_text())
+        self.assertIn("Activity kind: build", self.loop.coder_card("t1", 1, False))
+        self.assertNotIn("PROGRESS:", self.loop.review_card("t1", "science", 1, False))
+        self.assertIn("Quick independent", self.loop.review_card("t1", "science", 1, False))
+
     def test_optional_mode_field(self):
         for text in ("", "### Objective\nconfirmation", "### Model\nconfirmation",
                      "```md\n### Mode\nconfirmation\n```", "> ### Mode\n> confirmation"):
@@ -143,7 +160,7 @@ class ResearchModeTests(unittest.TestCase):
     def test_job_carries_mode_until_result_review(self):
         loop = self.loop
         self.team.update(phase="wait", wait=dict(kind="file", target="done", step=2, since=time.time(),
-                                                 mode="exploration", directive="D001"))
+                                                 mode="exploration", directive_kind="scout", directive="D001"))
         self.checkpoint(1)
         self.p.plan.write_text("## Workstream: ws1\n### Mode\nconfirmation")
         loop.cp_apply(1)
@@ -159,9 +176,12 @@ class ResearchModeTests(unittest.TestCase):
             loop.phase_coder("t1")
         self.assertIsNone(self.team["wait_result"])
         self.assertEqual(jsonl_dicts(self.p.results)[0]["mode"], "exploration")
+        self.assertEqual(jsonl_dicts(self.p.results)[0]["directive_kind"], "scout")
+        self.assertEqual(jsonl_dicts(self.p.results)[0]["run"], loop.st["run_id"])
         self.assertIn("late recorded as exploration", loop.review_card("t1", "science", 3, False))
         loop.phase_review("t1")
         step = [e for e in jsonl_dicts(self.p.feed) if e["kind"] == "step"][-1]
+        self.assertEqual(step["directive_kind"], "scout")
         self.assertEqual((step["mode"], step["launch_step"], step["directive"]), ("exploration", 2, "D001"))
         self.assertIsNotNone(loop.st["checkpoint"])
 

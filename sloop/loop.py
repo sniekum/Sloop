@@ -65,7 +65,7 @@ from .record import (
     parse_capabilities,
     parse_milestones,
     parse_record_lines,
-    directive_mode,
+    directive_fields, step_directive_kind,
     is_registration_path,
     plan_milestone,
     with_default_milestone,
@@ -1611,6 +1611,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     return
                 origin = t.get("wait_result") or t.get("wait") or (t.get("wait_review_wake") or {}).get("wait")
                 t["step_mode"] = origin.get("mode", "unknown") if origin else t.get("mode", "exploration")
+                t["step_directive_kind"] = (origin or t).get("directive_kind") or "unknown"
                 t["step_directive"] = (origin or {}).get("directive", t.get("directive"))
                 t["launch_step"] = (origin or {}).get("step")
                 t["origin_registrations"] = dict((origin or {}).get("registrations") or {})
@@ -1707,7 +1708,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     self.ev(f"{tid} step {n}: cleared unfinished background job monitor "
                             f"({prev_wait['kind']} {prev_wait['target']}) after review wake; reviewers asked to verify termination")
         if w and w.get("step") == n:
-            w.update(assignment=t.get("assignment"), mode=t.get("step_mode", "unknown"), directive=t.get("step_directive", t.get("directive")))
+            w.update(assignment=t.get("assignment"), directive_kind=step_directive_kind(t),
+                     mode=t.get("step_mode", "unknown"), directive=t.get("step_directive", t.get("directive")))
         if t.get("step_mode") == "confirmation":
             captured = self._capture_registrations(tid, read_text(out), read_text(self.loop_dir(tid) / "DIRECTIVE.md"))
             if captured:
@@ -1903,7 +1905,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             if plan_milestone(body) != "M1":
                 return False
         try:
-            mode, body = directive_mode(body)
+            mode, dkind, body = directive_fields(body)
         except ValueError as exc:
             self.ev(f"team {tid}: invalid local replan ({exc}), requesting a full checkpoint")
             return False
@@ -1937,7 +1939,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             (self.p.directives / f"{label}-{tid}.md").write_text(text)
             if slug_changed:
                 t.update(prep_streak=0, prep_reason="")
-            t.update(workstream=slug, title=name, mode=mode, directive=label, new_directive=True, directive_held_back=False,
+            t.update(workstream=slug, title=name, mode=mode, directive_kind=dkind, directive=label, new_directive=True, directive_held_back=False,
                      rot_flag=False, directive_completed=False, milestone=new_ms,
                      directive_registrations={}, origin_registrations={},
                      steps_since_cp=0, health=new_health(), error=None, wait_review_wake=None,
@@ -2022,7 +2024,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         if isinstance(row, dict):
             row["review_seconds"] = review_sec
         progress = ""
-        if (exploration.active(t, self.st.get("code_cleanup")) and not t.get("review_wake_step")):
+        if (exploration.active(t, self.st.get("code_cleanup")) and step_directive_kind(t) != "build"
+                and not t.get("review_wake_step")):
             progress = exploration.classify(
                 read_text(d / "review-science.md") if verdicts.get("science") in ("OK", "CHANGES", "OFF_TRACK") else "",
                 bool(t.get("wait") and t.get("coder_status") == "WAITING"))
@@ -2055,6 +2058,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 cstreak[role] = cstreak.get(role, 0) + 1 if v == "CHANGES" else 0
             t["steps_since_cp"] = t.get("steps_since_cp", 0) + 1
             t.setdefault("cp_steps", []).append(n)
+            t.setdefault("cp_kinds", {})[str(n)] = step_directive_kind(t)
             t.setdefault("cp_modes", {})[str(n)] = t.get("step_mode", t.get("mode", "exploration"))
             reasons = []
             if directive_accepted:
@@ -2083,9 +2087,21 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             if t.get("replan_after_wait") and not t.get("wait"):
                 t.pop("replan_after_wait")
                 reasons.append(f"team {tid} has reviewed the deferred job result")
-            local_check = (intervention == 3 and not reasons and not scheduled and not cl
+            build_due = ""
+            if not cleaning and not is_cleanup(t.get("workstream")):
+                confirmed = (t.get("step_mode") == "confirmation" and not wait_obj and
+                             any(r.get("id") in (row or {}).get("results", []) and r.get("mode") == "confirmation"
+                                 and r.get("team") == tid and r.get("step") in (n, t.get("launch_step") or n)
+                                 for r in jsonl_dicts(self.p.results)))
+                build_due = exploration.build_review(t, progress, verdicts, confirmed)
+            local_check = ((intervention == 3 or build_due == "local") and not reasons and not scheduled and not cl
                            and not t.get("integrate") and not wait_obj and not t.get("wait_dropped")
                            and all(v == "OK" for v in verdicts.values()))
+            # A coincident scheduled checkpoint already performs the first scope review.
+            # Leave that checkpoint eligible for the normal guarded local deferral.
+            if build_due and not (build_due == "local" and scheduled):
+                reasons.append("reassess the build scope" if build_due == "local" else
+                               "repeated builds without a reviewed measurement")
             if intervention:
                 reasons.append(f"{intervention} preparation steps without a scientific measurement")
             # Health and cleanup take precedence over both routine triggers, even when they coincide.
@@ -2304,7 +2320,12 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                                 if cur_sha:
                                     row["registration_sha256"] = cur_sha
                                 reg_changed = True
-                    if default_goal or reg_changed or row.get("mode") != actual or row.get("team") != tid:
+                    identity = {}
+                    if owned and not row.get("swarm"):
+                        identity = {"directive_kind": step_directive_kind(t), "run": self.st["run_id"]}
+                    if (default_goal or reg_changed or row.get("mode") != actual or row.get("team") != tid
+                            or any(row.get(k) != v for k, v in identity.items())):
+                        row.update(identity)
                         row.update(mode=actual, team=tid)
                         lines[i] = (json.dumps(row) + "\n").encode()
                 if isolated:

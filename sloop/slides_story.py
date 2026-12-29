@@ -764,7 +764,7 @@ def canonical_capabilities_problems(storyline: dict, rv: dict = None) -> list:
 
 def capability_title_problems(slides: list, storyline: dict = None, rv: dict = None) -> list:
     """A slide about one technical capability from `research/CAPABILITIES.md` (its Idea or Method slide) starts its
-    title with the capability's number, as the Milestones tab shows it: `C2 (Idea): ...`. `slides` are dicts with
+    title with the capability's number, as the Research Record tab shows it: `C2 (Idea): ...`. `slides` are dicts with
     id, kind, beat and title. Returns [(index in `slides`, problem)]."""
     if not isinstance(rv, dict) or not rv.get("on"):
         return []
@@ -801,10 +801,10 @@ def capability_title_problems(slides: list, storyline: dict = None, rv: dict = N
         name = cap.get("name") or cap["id"]
         if have:
             out.append((i, f'Its title starts with {have}, but the slide covers technical capability {cap["id"]} '
-                           f'("{name}"): start it with {cap["id"]}, the number the Milestones tab gives it.'))
+                           f'("{name}"): start it with {cap["id"]}, the number the Research Record tab gives it.'))
         else:
             out.append((i, f'The slide covers technical capability {cap["id"]} ("{name}"), so start its title with '
-                           f'{cap["id"]}, the number the Milestones tab gives it (for example "{cap["id"]} (Idea): ...").'))
+                           f'{cap["id"]}, the number the Research Record tab gives it (for example "{cap["id"]} (Idea): ...").'))
     return out
 
 
@@ -1260,7 +1260,7 @@ def _build(repo: Path, since: float) -> Path:
               "For each capability, write **2 consecutive Conceptual System slides**: Slide 1 from its **Idea** (what it "
               "accomplishes and why), and Slide 2 from its **Approach** (how it is or will be implemented algorithmically, "
               "plus its success bar). Return to these exact pieces on Act 3's System Status Board._", "",
-              "_Number them as the Milestones tab does: start each of a capability's slide titles (and its "
+              "_Number them as the Research Record tab does: start each of a capability's slide titles (and its "
               "`headline`s in `storyline.json`) with its number, as in `C1 (Idea): ...` and `C1 (Method): ...`, and "
               "label each piece with the same number on the Full System Overview and the System Status Board._", ""]
         for cap in live_caps:

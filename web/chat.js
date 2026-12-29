@@ -15,14 +15,14 @@ function chatLooking() {
   }
   if (VIEW === "explorer" && XP && XP.on) {
     const m = (XP.milestones || []).find(m => m.id === xpSel);
-    return m ? `the Milestones tab, milestone ${m.id} (“${m.title}”)` : `the Milestones tab (${xpSel || "scientific objective"})`;
+    return m ? `the Research Record tab, milestone ${m.id} (“${m.title}”)` : `the Research Record tab (${xpSel || "scientific objective"})`;
   }
   if (VIEW === "viz" && typeof vzCurrent === "function" && vzCurrent()) {
     const v = vzCurrent();
     return `the DataViz tab, visualization “${v.title}”`;
   }
   if (VIEW === "viz") return "the DataViz tab";
-  if (VIEW === "memory") return "the Memory tab (approved lessons and the planner's notebook)";
+  if (VIEW === "memory") return "the Agent Skills tab (approved lessons and the planner's notebook)";
   if (VIEW === "code" && typeof cdCurrent === "function" && cdCurrent()) {
     const c = cdCurrent();
     return `the File Explorer, ${c.title}${c.lines ? ` (${c.lines})` : ""}`;

@@ -10,6 +10,8 @@ import threading
 import time
 import traceback
 
+from .record import step_directive_kind
+from .steering import LIMIT as STEERING_LIMIT
 from . import config as cfg, exploration
 from .gitops import dirty, git_head
 from .feed import checkpoint_list_view, question_for_display
@@ -107,7 +109,7 @@ class ControlMixin:
         self.p.status_md.write_text(f"# Loop status, {time.strftime('%Y-%m-%d %H:%M')}\n\n"
                                     + format_status(self.status(), plain=True) + "\n")
 
-    def converse(self, a: Agent, text: str, qid: str = ""):
+    def converse(self, a: Agent, text: str, qid: str = "", client_id: str = ""):
         q = None
         with self.lock:
             waiting = self.st.get("waiting_checkin")
@@ -119,13 +121,14 @@ class ControlMixin:
                 q.setdefault("thread", []).append({"who": "you", "text": text[:4000], "t": time.time()})
             self.st["msg_seq"] += 1
             mid = f"m{self.st['msg_seq']:04d}"
+            ids = dict(run_id=self.st.get("run_id"), msg_id=mid, client_id=client_id, sent_at=time.time())
             self.save()
         inbox = self.loop_dir(a.team) / "inbox"
         card, reply, actions = inbox / f"{mid}.task.md", inbox / f"{mid}.reply.md", inbox / f"{mid}.actions.json"
         grant = None
         next_swarm = False
         if not q:
-            self.say_convo("you", (f"@{a.label} " if a.role != "planner" else "") + text, kind="msg", to=a.label)
+            self.say_convo("you", (f"@{a.label} " if a.role != "planner" else "") + text, kind="msg", to=a.label, **ids)
             if a.role == "planner":
                 sw_act = eval_swarm_approval(text)
                 if sw_act == "grant":
@@ -208,19 +211,22 @@ class ControlMixin:
                     self.save()
         if a.role == "planner" and section(read_text(self.p.notebook), "Human constraints") != before:
             done.append("Updated human constraints in the planner notebook")
-        self.say_convo(a.label, answer + (("\n\nDone: " + "; ".join(done)) if done else ""), kind="msg", done=done,
-                       reply=answer[:4000])
-        try:
-            with self.lock:
+        with self.lock:
+            saved = True
+            try:
                 self.p.steering.parent.mkdir(parents=True, exist_ok=True)
+                if self.p.steering.is_symlink():
+                    raise OSError("linked history file")
                 with self.p.steering.open("a") as f:
-                    f.write(json.dumps({
-                        "t": time.time(), "id": mid, "to": a.label, "run": self.st.get("run_id"),
-                        "prompt": text[:4000], "reply": answer[:4000], "done": list(done),
-                    }) + "\n")
-        except OSError:
-            pass
-        yield {"ok": True, "msg": f"{a.label}: {answer}" + (("\n\nDone: " + "; ".join(done)) if done else "")}
+                    f.write(json.dumps(dict(ids, t=time.time(), id=mid, to=a.label, run=ids["run_id"],
+                                            prompt=text[:STEERING_LIMIT], reply=answer[:STEERING_LIMIT],
+                                            done=list(done))) + "\n")
+            except OSError as exc:
+                saved = False
+                cfg.log.warning("Could not persist planner exchange %s: %s", mid, exc)
+            self.st["steering_rev"] = self.st.get("steering_rev", 0) + 1
+            self.say_convo(a.label, answer, kind="msg", done=done, reply=answer[:4000], saved=saved, **ids)
+        yield dict(ids, ok=True, msg=f"{a.label}: {answer}" + (("\n\nDone: " + "; ".join(done)) if done else ""))
 
     def resume_assignment(self, request=""):
         """The caller holds the controller lock. Install the barrier before releasing any team."""
@@ -505,7 +511,7 @@ class ControlMixin:
             "steps_total": total,
             "exploration": exploration.summary(recent, self.st.get("run_id")),
             "preparing": {tid: self.team(tid)["prep_streak"] for tid in self.active_teams()
-                          if self.team(tid).get("prep_streak", 0) >= 2 and
+                          if self.team(tid).get("prep_streak", 0) >= 2 and step_directive_kind(self.team(tid)) != "build" and
                           exploration.active(self.team(tid), self.st.get("code_cleanup"))},
             "dual_reviewed": dual,
             "single_reviewed": single,
@@ -530,6 +536,7 @@ class ControlMixin:
                     continue
                 w = t.get("wait") or self.refactor_waits.get(tid)
                 teams.append({"id": tid, "workstream": t.get("workstream"), "directive": t.get("directive"),
+                              "directive_kind": "unknown" if t.get("swarm") else step_directive_kind(t),
                               "mode": "exploration" if t.get("swarm") else (
                                   (t.get("step_mode") if t.get("step") else None) or t.get("mode", "exploration")),
                               "plain": directive_plain(self.p.root, t.get("directive"), tid).get("title"),
@@ -601,7 +608,11 @@ class ControlMixin:
     def gui_state(self) -> dict:
         s = self.status()
         with self.lock:
-            s["convo"] = [{"t": time.strftime("%H:%M", time.localtime(c["t"])), "who": c["who"], "text": c["text"]}
+            pl = self.agents["planner"]
+            s["planner_status"] = dict(busy=pl.lock.locked(), activity=pl.activity, paused=s.get("paused"),
+                                       msg_seq=self.st.get("msg_seq", 0), revision=self.st.get("steering_rev", 0),
+                                       run_id=self.st.get("run_id"))
+            s["convo"] = [dict(c, t=time.strftime("%H:%M", time.localtime(c["t"])))
                           for c in self.st["convo"][-40:]]
             live = [a for a in self.agents.values() if a.team is None or self.team(a.team).get("active")]
             s["agents_list"] = [a.label for a in live]
@@ -634,8 +645,6 @@ class ControlMixin:
         s["health"] = self.health_summary()
         s["telemetry"] = telemetry_summary(self.repo, run_id=run_id)
         with self.lock:
-            s["convo"] = [dict(c, **{k: v for k, v in raw.items() if k in ("id", "kind", "to", "done", "reply", "qid")})
-                          for c, raw in zip(s["convo"], self.st["convo"][-40:])]
             s["requests"] = [self.request_context(q) for q in self.st["pending"]]
             s["review_errors"] = list(self.st.get("review_errors", []))
             s["orders_view"] = self.orders_view()
@@ -784,6 +793,10 @@ class ControlMixin:
                     yield ok(self.answer(None, text))
                 else:
                     yield from self.converse(self.agents["planner"], text)
+            elif cmd == "steer":
+                if len(args) != 2 or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", args[0]) or not args[1].strip():
+                    raise ValueError("Missing planner message or invalid client ID.")
+                yield from self.converse(self.agents["planner"], args[1], client_id=args[0])
             elif cmd == "msg":
                 if len(args) < 2:
                     raise ValueError("usage: @<agent> <message>")

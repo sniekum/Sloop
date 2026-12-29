@@ -280,10 +280,7 @@ class SkillTests(unittest.TestCase):
                 return {key: approved for key in items}
             out = {}
             for k, v in items.items():
-                if v["type"] == "notebook":
-                    self.assertNotIn("Do not exceed", v["text"])
-                    out[k] = dict(progress="Testing.", decisions="", next="Repeat.")
-                elif v["type"] == "instructions":
+                if v["type"] == "instructions":
                     self.assertNotIn("Test again", v["text"])
                     out[k] = dict(rules=[dict(topic="Budget", text="Spend at most $20.")])
                 else:
@@ -301,10 +298,10 @@ class SkillTests(unittest.TestCase):
                 patch.object(memory_words, "resolve_cross_provider_reviewer", return_value=({"kind": "codex"}, "", "")), \
                 patch.object(memory_words, "_call", side_effect=model):
             first = view()
-            self.assertEqual(first["missing"], 3)
+            self.assertEqual(first["missing"], 2)
             refresh(first["stamp"])
             self.assertEqual(view()["items"]["lesson/W1"], simple)
-            self.assertEqual(view()["items"]["notebook"]["next"], "Repeat.")
+            self.assertNotIn("notebook", view()["items"])
             with patch.object(cfg, "MEMORY_MODEL", "Codex"), patch.object(cfg, "MEMORY_REVIEW_MODEL", ""):
                 updated = view()
                 self.assertNotEqual(updated["stamp"], first["stamp"])
@@ -321,6 +318,7 @@ class SkillTests(unittest.TestCase):
             refresh(first["stamp"])
             self.assertEqual(len(calls), 2)
             approved["accurate"] = False
+            self.p.notebook.write_text("## Human constraints\nDo not exceed $15.")
             refresh(view()["stamp"])
             self.assertEqual(calls[-2:], [["0"], ["0"]])
             self.assertEqual(view()["missing"], 1)
@@ -401,12 +399,12 @@ class SkillTests(unittest.TestCase):
         repo = self.p.repo
         terms = memory_words.plain._repo_term_context(repo)
         inputs = {"0": dict(type="instructions", text="Do not spend over $20 across teams."),
-                  "1": dict(type="notebook", text="We finished testing.")}
+                  "1": dict(type="instructions", text="Use the test set once.")}
         bad = dict(rules=[dict(topic="Budget", text="Spend up to $20 per team.")])
         good = dict(rules=[dict(topic="Budget", text="Spend at most $20 across all teams.")])
-        notebook = dict(progress="We finished testing.", decisions="", next="")
+        second = dict(rules=[dict(topic="Testing", text="Use the test set once.")])
         ok = {"accurate": True, "answerable": 5, "clarity": 5, "pass": True}
-        replies = [{"0": bad, "1": notebook}, {"0": {"notes": "Keep the shared limit."}, "1": ok},
+        replies = [{"0": bad, "1": second}, {"0": {"notes": "Keep the shared limit."}, "1": ok},
                    {"0": good}, {"0": ok}]
         cache = {}
         with patch.object(memory_words, "state_dir", return_value=repo.parent), \
@@ -417,7 +415,7 @@ class SkillTests(unittest.TestCase):
         self.assertIn("shared limit", retry["0"]["notes"])
         self.assertEqual(retry["0"]["previous"], bad)
         self.assertEqual(cache[memory_words.plain._hash(inputs["0"])], good)
-        self.assertEqual(cache[memory_words.plain._hash(inputs["1"])], notebook)
+        self.assertEqual(cache[memory_words.plain._hash(inputs["1"])], second)
 
     def test_memory_words_let_the_reader_judge_compounds_and_retry_specific_problems(self):
         repo = self.p.repo

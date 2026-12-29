@@ -358,8 +358,11 @@ def write_record(repo: Path, objective: str, milestones: str, msg: str, capabili
 RESEARCH_MODES = ("exploration", "confirmation")
 
 
-def directive_mode(body: str) -> tuple:
-    """Resolve one optional workstream field and materialize it in the directive."""
+DIRECTIVE_KINDS = ("scout", "test", "build")
+
+
+def _directive_field(body, name, choices, default=""):
+    """Read one workstream field, ignoring examples inside code fences."""
     lines = body.splitlines()
     headings, fence = [], ""
     for i, line in enumerate(lines):
@@ -370,26 +373,56 @@ def directive_mode(body: str) -> tuple:
         code = re.match(r"^\s*(`{3,}|~{3,})", line)
         if code:
             fence = code[1]
-        elif re.match(r"^###\s+Mode\b", line, re.I):
+        elif re.match(rf"^###\s+{name}\b", line, re.I):
             headings.append(i)
     if not headings:
-        return "exploration", "### Mode\nexploration\n" + body
+        return default, body
     if len(headings) != 1:
-        raise ValueError("give each workstream only one ### Mode")
+        raise ValueError(f"give each workstream only one ### {name}")
     start = end = headings[0]
-    field = re.fullmatch(r"###\s+Mode\s*(?::\s*(.+))?", lines[start].strip(), re.I)
+    field = re.fullmatch(rf"###\s+{name}\s*(?::\s*(.+))?", lines[start].strip(), re.I)
     value = field and field[1]
     if field and value is None:
         end = next((i for i in range(start + 1, len(lines)) if lines[i].strip()), len(lines))
         value = lines[end] if end < len(lines) else ""
     mode = (value or "").strip().lower()
     following = next((s.strip().lower() for s in lines[end + 1:] if s.strip()), "")
-    if following in RESEARCH_MODES:
-        raise ValueError("give each workstream only one mode value")
-    if mode not in RESEARCH_MODES:
-        raise ValueError("### Mode must be exploration or confirmation")
-    lines[start:end + 1] = ["### Mode", mode]
+    if following in choices:
+        raise ValueError(f"give each workstream only one {name} value")
+    if mode not in choices:
+        raise ValueError(f"### {name} must be " + " or ".join(choices))
+    lines[start:end + 1] = [f"### {name}", mode]
     return mode, "\n".join(lines)
+
+
+def directive_mode(body: str) -> tuple:
+    mode, body = _directive_field(body, "Mode", RESEARCH_MODES)
+    return (mode, body) if mode else ("exploration", "### Mode\nexploration\n" + body)
+
+
+def directive_kind(body: str, mode: str = "exploration") -> tuple:
+    kind, body = _directive_field(body, "Kind", DIRECTIVE_KINDS)
+    if mode == "confirmation":
+        if kind and kind != "test":
+            raise ValueError("confirmation mode requires ### Kind: test")
+        if not kind:
+            return "test", "### Kind\ntest\n" + body
+    return kind, body
+
+
+def directive_fields(body: str) -> tuple:
+    mode, body = directive_mode(body)
+    kind, body = directive_kind(body, mode)
+    return mode, kind, body
+
+
+def plan_kind(body: str, mode: str = "") -> str:
+    return directive_kind(body, mode or directive_mode(body)[0])[0]
+
+
+def step_directive_kind(t) -> str:
+    kind = t.get("step_directive_kind") if t.get("step") else t.get("directive_kind")
+    return kind if kind in DIRECTIVE_KINDS else "unknown"
 
 
 def step_mode(t):
@@ -1110,6 +1143,9 @@ def _constraints_ok(metrics: dict, constraints) -> bool:
     return True
 
 
+_COMPARISON_BASIS = ("run", "mode", "milestone", "comparison_group", "dataset", "split", "target", "budget")
+
+
 def _mark_best_feasible(exps: list) -> None:
     """Assign `eligible` and `best_feasible` strictly within groups sharing an explicit comparison basis.
     Never awards a blind Best badge across experiments without a shared `comparison_group`, `primary_metric`,
@@ -1119,11 +1155,12 @@ def _mark_best_feasible(exps: list) -> None:
         e["eligible"] = None
         e["best_feasible"] = False
         grp = str(e.get("comparison_group") or "").strip()
-        if grp:
-            basis = tuple(json.dumps(e.get(k), sort_keys=True) for k in
-                          ("mode", "dataset", "split", "target", "budget"))
-            groups.setdefault((grp, basis), []).append(e)
-    for grp, rows in groups.items():
+        if grp and e.get("_comparison", True):
+            basis = json.dumps([e.get(k) for k in _COMPARISON_BASIS], sort_keys=True)
+            groups.setdefault(basis, []).append(e)
+    for rows in groups.values():
+        if len(rows) < 2:
+            continue
         pms = {str(r.get("primary_metric") or "").strip() for r in rows if str(r.get("primary_metric") or "").strip()}
         dirs = {str(r.get("metric_direction") or "").strip().lower() for r in rows if str(r.get("metric_direction") or "").strip()}
         norm_dirs = {"max" if d in ("max", "higher", "maximize", "up") else "min" if d in ("min", "lower", "minimize", "down") else ""
@@ -1217,10 +1254,55 @@ class ResultLinks:
         return chosen
 
 
+def _group_experiments(p, exps):
+    """Resolve old owners only from unambiguous published evidence. A batch is not a comparison."""
+    from .history import published
+    owners = {}
+    if any(not e.get("run") for e in exps):
+        for event in published(p):
+            if event.get("kind") == "step" and event.get("run"):
+                for rid in event.get("results") or []:
+                    owners.setdefault(str(rid), set()).add((event["run"], event.get("team"), event.get("step")))
+    for e in exps:
+        rid, team, step = e["id"], e.get("team"), e.get("step")
+        runs = owners.get(rid, set())
+        if not e.get("run") and len(runs) == 1:
+            run, source_team, source_step = next(iter(runs))
+            if team == source_team and step == source_step:
+                e["run"] = run
+    _mark_best_feasible(exps)
+    for e in exps:
+        rid, team, step = e["id"], e.get("team"), e.get("step")
+        basis = [e.get(k) for k in ("run", "mode", "milestone")]
+        explicit = e.pop("_comparison", False)
+        if e.get("run") and explicit:
+            basis = [e.get(k) for k in _COMPARISON_BASIS]
+            prefix = "cg:"
+        elif e.get("run") and team and isinstance(step, int) and step > 0:
+            basis.extend((team, step))
+            prefix = "step:"
+        else:
+            prefix = ""
+        e["group_key"] = (prefix + hashlib.sha256(json.dumps(basis, sort_keys=True).encode()).hexdigest()[:24]
+                          if prefix else "exp:" + rid)
+        e["key_evidence"] = e["evidence_status"] == "current" and bool(
+            e["preregistered"] or e["best_feasible"] or e["is_baseline"] or e["planner_citations"]
+            or any(c["status"] != "retracted" for c in e["claims"]))
+
+
+def experiment_groups(experiments):
+    """Newest first. Keep the same identities for filtered views, snapshots and plain words."""
+    grouped = {}
+    for row in experiments:
+        grouped.setdefault(row.get("group_key") or "exp:" + row["id"], []).append(row)
+    return grouped
+
+
 def experiments_view(repo: Path, claims: dict = None) -> list:
     """Structured list of experiments from results.jsonl, newest first, with pre-registration & claim links."""
     p = Paths(repo)
     raw_results = jsonl_dicts(p.results)
+    titles = {m["id"]: m["title"] for m in parse_milestones(read_text(p.milestones))}
     if claims is None:
         claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id")}
     claim_by_res: dict = {}
@@ -1229,7 +1311,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             if e.get("kind") == "result" and e.get("ref"):
                 claim_by_res.setdefault(str(e["ref"]), []).append({
                     "id": cid, "status": c.get("status"), "milestone": c.get("milestone"),
-                    "shows": e.get("shows", ""),
+                    "shows": e.get("shows", ""), "statement": c.get("statement", ""),
                 })
     links = ResultLinks(p, raw_results, claims.values())
     external = {rid for c in claims.values() for rid in reviewed_ids(c, "external_registration_ids")}
@@ -1267,7 +1349,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "id": rid,
             "team": r.get("team"),
             "step": r.get("step"),
-            "milestone": ms,
+            "milestone": ms, "milestone_title": titles.get(ms, ""),
             "commit": r.get("commit"),
             "command": r.get("command"),
             "seed": r.get("seed"),
@@ -1277,8 +1359,11 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "hypothesis_ids": list(dict.fromkeys([links.aliases.get(i, i) for i in hids] + [x["id"] for x in links.citations.get(rid, [])])),
             "expected": exp,
             "mode": r.get("mode"),
+            "directive_kind": step_directive_kind({"directive_kind": r.get("directive_kind")}),
+            "run": r.get("run"),
             "registration": str(r.get("registration") or ""),
             "registration_verified": str(r.get("registration_verified") or ""),
+            "_comparison": bool(str(r.get("comparison_group") or "").strip()),
             "comparison_group": str(r.get("comparison_group") or r.get("protocol") or ""),
             "primary_metric": str(r.get("primary_metric") or ""),
             "metric_direction": str(r.get("metric_direction") or r.get("direction") or "").lower(),
@@ -1289,6 +1374,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "preregistered": prereg,
             "metrics": metrics if isinstance(metrics, dict) else None,
             "metrics_text": metrics_str[:800],
+            "raw_metrics": metrics if not isinstance(metrics, dict) else None,
             "notes": str(r.get("notes") or ""),
             "artifacts": arts,
             "claims": linked,
@@ -1299,7 +1385,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             **{k: r.get(k) for k in ("dataset", "split", "target", "budget")},
             "is_correction": bool(cid or CORRECTION_RE.search(rid)),
         })
-    _mark_best_feasible(out)
+    _group_experiments(p, out)
     return list(reversed(out))
 
 
