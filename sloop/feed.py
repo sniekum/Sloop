@@ -179,17 +179,15 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
         return [dict(x) for x in hit[1]]
 
     rows = jsonl_dicts(feed_p)
-    all_cp_feed: dict = {}
     run_cp_feed: dict = {}
-    for e in rows:
+    for n, e in enumerate(rows):
         if e.get("kind") == "checkpoint" and e.get("id") is not None:
             try:
                 cid = int(e["id"])
             except (TypeError, ValueError):
                 continue
-            all_cp_feed[cid] = e
             if not run_id or not e.get("run") or e.get("run") == run_id:
-                run_cp_feed[cid] = e
+                run_cp_feed[cid] = (n, e)
 
     # Activity leading into each checkpoint within the same run
     run_rows = [e for e in rows if not run_id or not e.get("run") or e.get("run") == run_id]
@@ -250,7 +248,8 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
     out_list: list = []
     for c in cps:
         cid = int(c["id"])
-        fe = run_cp_feed.get(cid) or all_cp_feed.get(cid) or {}
+        # The same cNN can occur in another run, or again after rollback.
+        feed_n, fe = run_cp_feed.get(cid, (None, {}))
         cp_dir = loop_root / "checkpoints" / f"c{cid:02d}"
         planner_md = cp_dir / "planner.md"
         planner_file = rel(planner_md, repo) if planner_md.is_file() else ""
@@ -334,6 +333,7 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
 
         out_list.append({
             "id": cid,
+            "feed_n": feed_n,
             "tag": tag,
             "commit": commit,
             "reason": str(c.get("reason") or ""),

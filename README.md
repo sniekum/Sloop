@@ -143,9 +143,9 @@ Start here after a long run. Check **Requests**, read **Current Status**, then u
 | **Requests** | Questions, terminal prompts, review outages, milestone proposals, fired triggers, team errors, and cleanup suggestions. |
 | **Current Status** | A short update above the brief. It refreshes every 15 minutes while the loop runs. Click **↻** beside the timestamp to refresh only this text. Change **Current status refresh interval (minutes)** in Settings or set it to 0 for manual updates. |
 | **Project Brief** | The goal, recent progress, sticking points, and likely next steps. Follow links to experiments, claims, hypotheses, and Knowledge. A separate count links to changes since your previous visit in this browser. |
-| **Teams** | Each active assignment, the agents working on it, and the latest log output for monitored jobs. Click an agent to open its terminal. |
-| **Checkpoints & beliefs** | Expand a checkpoint to see the reviews, plan decisions, team assignments, merge notes, and record changes. **Working hypotheses** links to the latest revision, including explanations the team just ruled out. |
-| **Run health** | Review gaps, long turns, stalled checkpoints, repeated preparation, and storage warnings. Wall time merges overlapping intervals. Agent time adds up active work across teams. |
+| **Teams** | See each team’s assignment, what it aims to learn, and what it’s doing now. Expand **Agents** on a team to open a terminal or inspect a monitored job. **Run statistics** shows timing and review counts. |
+| **Research Feed** | Read the latest three events. Select **Checkpoints** to inspect reviews, plans, and rollback options. |
+| **Run health** | Look for review gaps, long turns, stalled checkpoints, repeated preparation, and storage warnings. If a request is holding up a checkpoint, the request itself says so. Click **Waiting for you** in the header to jump to Requests. |
 
 The Project Brief is a read-only synthesis. Sloop gives the writer a shortlist of evidence, including counterexamples, corrected results, and disagreements. The writer can compare alternatives when a decision is open. The brief normally refreshes after a checkpoint or when you click **Refresh**. Current Status can change in between. Check the linked measurements before making a decision that depends on a number.
 
@@ -164,25 +164,31 @@ Click **Planner** beside **Advisor** on any tab. Both use the right side of the 
 
 **Planner messages can change the work.** For example, “Have Team 2 check whether the speedup survives a fixed batch size. Keep Team 1 on accuracy.” The transcript shows replies and the actions taken or queued. A blue dot indicates an unread reply. Enter sends, Shift+Enter inserts a line, and ↑ in an empty box recalls an earlier message. Scroll up for history or use **Latest** to return to the newest reply.
 
-Use **Project instructions** for constraints that should survive a new assignment. **Add instruction…**, **Revise**, and **Retire** let you ask the planner to maintain them. Check **Read exact wording** for what the planner saved under `## Human constraints` in `NOTEBOOK.md`. **Always** applies across both modes. **Confirmation only** applies during formal validation. A one-off team note appears on the team card and can be withdrawn while pending.
+Use **Project instructions** for constraints that should survive a new assignment. **Add instruction…**, **Revise**, and **Retire** let you ask the planner to maintain them. Check **Read exact wording** for what the planner saved under `## Human constraints` in `NOTEBOOK.md`. **Always** applies across both modes. **Confirmation only** applies during formal validation. Find one-off messages under **Agents → Pending instructions**.
 
 ### Research Advisor
 
 Use **Advisor** for questions about the project. For example, “What evidence would distinguish a real speedup from a change in the workload?” Choose **Plain** for a conceptual explanation or **Technical** for equations, metrics, and code details.
 
 - Select text or use **Ask** or **Ask Advisor** on a claim, experiment, request, file, slide, or feed entry to attach it to the question.
-- Ask what the teams are doing. The Advisor gets a fresh guide to saved plans, task cards, reviews, handoffs, job markers, and available lessons on each question. Work in progress can be ahead of that record. The Advisor does not see live terminal conversations.
+- Ask what the teams are doing. The Advisor gets a fresh guide to saved plans, task cards, reviews, handoffs, job markers, and available lessons on each question. Work in progress can be ahead of that record.
+- For questions like “Why is Team 2 stuck?”, the Advisor can request recent terminal output from the running project’s planner, coders and interactive reviewers. You don’t need to attach anything. The reply identifies each terminal consulted and when Sloop read it. Treat these observations as provisional. A line saying a test started doesn’t establish that it passed.
 - The Advisor can draft a planner message, a slide change, or a Visualization request. Review or edit it before sending. The Advisor itself has no loop controls.
 - Choose a model in the panel header. The app saves conversations per project. **New** starts a separate conversation. Switching models can share the existing conversation with the new provider.
+
+**Terminal access is on by default.** To turn it off across projects, uncheck **Settings → Loop & automation → Allow the Advisor to read agent terminals**. The Advisor can request up to three excerpts per question, each limited to 200 lines and 12,000 characters. Asking for more from one agent goes further back in the same snapshot. The lookup cannot type, interrupt work, or read private swarm sessions. It needs a running controller. A stopped run still has its saved files.
+
+Each lookup sends an excerpt to the selected Advisor model and uses an extra model turn. Sloop masks common credentials, but output may still contain sensitive information. Sloop saves the answer and source times in the chat. The CLI or provider may retain the excerpt, and the answer may quote it.
 
 Sloop requests read-only access for Advisor calls. On macOS with `sandbox-exec`, it also denies writes under the project directory. On other systems it relies on the provider tools and their settings. See [Protecting files and data](#protecting-files-and-data).
 
 ### Research Feed
 
-Scroll down in Command Center for a chronological account, newest first. Filter by team, entry type, or milestone. **Mark all as read** clears the new-entry markers.
+The feed starts with the three most recent events. Choose **Show more** to browse earlier events, newest first. Filter by team, entry type, or milestone. The link to updates since your last visit in Project Brief opens the expanded feed. **Mark all as read** clears the new-entry markers.
 
 - A step links the assignment, what the coder tried, experiment results, commits, review objections, and proposed record changes. Follow a commit or **View step code** into File Explorer.
-- Checkpoints show what the planner decided, the critic’s outcome when it ran, and the next assignments. Swarm rounds, questions, answers, and decisions have their own entries.
+- Select **Checkpoints** to see checkpoints and rollbacks. Expand a checkpoint for the planner’s decision, reviewer verdicts, Plan Critic objections, assignments, merge notes, and record changes. For the current run’s 20 most recent checkpoints, Sloop also links available reports and offers rollback to tagged checkpoints. Select **Checkpoints** again to return to recent events.
+- Swarm rounds, questions, answers, and decisions have their own entries.
 - When evaluating a prediction, distinguish the expectation in the assignment at launch, the prediction the coder reported with the result, and the planner’s later explanation. Only the first is known to have been in that assignment before the step.
 
 ### Overview Slides
@@ -321,6 +327,7 @@ A parallel refactor waits for outstanding steps and jobs, parks research session
 
 Open **Agents** to inspect interactive herdr terminals, handle a permission prompt, or talk directly to an agent. Headless calls such as the Plan Critic have no terminal here.
 
+- Expand **Pending instructions** to see one-off messages awaiting delivery with an agent’s next task. A shared message appears once with all its recipients. Use **Withdraw** beside a recipient to cancel delivery to that agent only. The section disappears when the queue is empty.
 - Typing holds new tasks for 60 seconds after your last key by default. Sloop also waits for the agent to finish answering. **Keep holding** extends the hold until you hand the agent back.
 - On macOS, Option-drag selects text. Use ⌘C and ⌘V to copy and paste. On Linux, use Shift-drag and Ctrl+Shift+C to copy. **Take over** transfers input control from another window.
 - **Reset context** clears conversational context for subsequent work. **Restart process** replaces the agent process. For an instruction that should persist across sessions, send it to the planner.
@@ -416,7 +423,7 @@ The **Plan Critic** is on by default. It checks the draft against the human’s 
 - **Who decides.** Approval lets the plan proceed immediately. A challenge raises up to three specific objections. The planner gets one revision round and can revise or overrule each objection with a reason. The planner retains the final decision. Sloop waits to publish record edits, milestone proposals, and standing-order actions until the plan is final.
 - **What happens on failure.** If the critic is missing, times out, or returns an unusable verdict, Sloop records the failure and keeps the validated draft. An invalid revision gets one format correction attempt. If it still fails, Sloop keeps the draft. Stopping the controller preserves the checkpoint stage so completed reviews can be reused on resume.
 
-Open **Command Center → Checkpoints** to see the trigger, model, elapsed time, outcome, objections, and planner responses. **Open critique** shows the saved report when available. The feed records the outcome. Overruled concerns are available to the Project Brief writer.
+Open **Command Center → Research Feed → Checkpoints** and expand a checkpoint to see the trigger, model, elapsed time, outcome, objections, and planner responses. **Open critique** shows the saved report when available. Overruled concerns are available to the Project Brief writer.
 
 In **Settings**, choose a model, turn off **Review plans independently**, or change the default 480-second timeout. Auto prefers Astra High for a Neon planner and Neon High for an Astra planner. Other combinations use the available providers. A same-provider critique is labeled in checkpoint history. An Antigravity critique needs the macOS read-only wrapper. If that protection is unavailable, Sloop records the review as unavailable and keeps the validated plan.
 

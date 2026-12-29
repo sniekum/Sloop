@@ -728,6 +728,10 @@ if st["mode"] == "record":
         f"- Done when:\n  - {t.lower()} is reviewed" + (f"\n- Source: {src}" if src else "")
         for i, (t, src) in enumerate(ms, 1)) + "\n```")
 reply = "\n\n".join(lines)
+if q == "Check the planner terminal." and "SLOOP_READ_TERMINAL" in prompt:
+    reply = "SLOOP_READ_TERMINAL planner"
+elif prompt.startswith("Provisional terminal output for planner.") and "planner is ready" in prompt:
+    reply = "The planner appears ready."
 if prompt.startswith("# Independent swarm proposals"):
     with open(fd / "swarm-ideas.jsonl", "a") as f:
         f.write(json.dumps({"kind": kind, "session": session, "cwd": os.getcwd(), "prompt": prompt,

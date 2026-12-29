@@ -106,7 +106,23 @@ function renderHeader() {
     return;
   }
   const [t, c] = headerState();
-  $("#state").textContent = t; $("#state").className = "state " + c;
+  const state = $("#state");
+  state.className = "state " + c;
+  const actionable = ST.running && (c === "you" || (c === "failed" &&
+    (ST.state.review_errors?.length || ST.state.teams?.some(t => t.error))));
+  if (actionable) {
+    if (!state.firstElementChild) {
+      const jump = document.createElement("button");
+      jump.className = "link";
+      jump.title = "Go to Requests";
+      jump.onclick = () => {
+        if (VIEW !== "overview") setView("overview");
+        $("#requests").scrollIntoView({block:"start"});
+      };
+      state.replaceChildren(jump);
+    }
+    state.firstElementChild.textContent = t;
+  } else state.textContent = t;
   // the run's controls stay in place, greyed out when they can't act; Resume continues a paused or stopped run, or
   // a team an error stopped
   const s = ST.running ? ST.state : null, u = ST.setup || {};
@@ -238,12 +254,15 @@ document.addEventListener("click", async (e) => {
   if (d.wake && await ask({title: "Stop waiting for the job?", body: "<p>The team's coder gets its next task now, without waiting for the background job to finish.</p>", ok: "Stop waiting"})) return runCmd("wake", [d.wake]);
   if (d.cancel) { const r = await runCmd("cancel", [d.cancel]); if (r.ok) toast("Trigger cancelled"); return; }
   if (d.rollback) {
-    const preview = await runCmd("rollback-preview", [d.rollback]);
+    const repo = SEL, args = [d.rollback, d.run];
+    if (!ST?.running || d.run !== ST.state.run) return toast("Select a checkpoint from the current run.");
+    const preview = await runCmd("rollback-preview", args);
     if (!preview.ok) return tell("Cannot roll back", `<p>${esc(preview.msg)}</p>`);
     if (!await ask({title: `Roll back to ${d.rollback}?`,
       body: `<p>${esc(preview.msg).replaceAll("\\n", "<br>")}</p><p>The planner will replan. Saved decisions require separate review.</p>`,
       ok: "Roll back", danger: true})) return;
-    const r = await runCmd("rollback", [d.rollback]); await tell(r.ok ? "Rolling back" : "Couldn't roll back", `<p>${esc(r.msg)}</p>`); }
+    if (repo !== SEL || !ST?.running || d.run !== ST.state.run) return toast("The run changed. Rollback cancelled.");
+    const r = await runCmd("rollback", args); await tell(r.ok ? "Rolling back" : "Couldn't roll back", `<p>${esc(r.msg)}</p>`); }
 });
 $("#no-ask").onchange = async ({target}) => {
   const repo = SEL, on = target.checked;
@@ -947,6 +966,10 @@ $("#search-res")?.addEventListener("click", async (e) => {
     return setView("code");
   }
   if (tab === "feed" && hit) {
+    if (!hit.review && FD && !fdExpanded && FD.entries.some(e => "event:" + e.n === target && e.run === hit.run)) {
+      fdExpanded = true;
+      renderFeed();
+    }
     const el = $("#feed")?.querySelector(`[data-event="${CSS.escape(target)}"][data-run="${CSS.escape(hit.run || "")}"]`);
     if (!el || hit.review) return excerpt();
     setView("overview");
@@ -1001,6 +1024,7 @@ const SETTING_META = {
   SLIDES_COLD_READ: ["Cold-read slide review", "Have the slides reviewer answer newcomer and operator questions from the deck alone before checking accuracy against the record"],
   BRIEFING_AFTER_CHECKPOINT: ["Auto-refresh Project Brief after checkpoints", "Synthesize recent progress, sticking points, and next steps after each checkpoint"],
   BRIEFING_STATUS_MIN: ["Current status refresh interval (minutes)", "Update only Current status while the loop runs. Default 15 minutes. Set to 0 to turn off the timer."],
+  ADVISOR_TERMINALS: ["Allow the Advisor to read agent terminals", "Across all projects, the Advisor can request recent output from the current project’s planner, coders and reviewers. Excerpts go to your selected model and may contain sensitive text."],
   PLAIN_AFTER_CHECKPOINT: ["Plain words in Research Record after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
   PLAIN_COLD_READ: ["Cold-read Milestones review", "Have the Milestones reviewer answer newcomer questions from the plain text alone before checking accuracy against the record"],
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],
@@ -1572,6 +1596,9 @@ function selectProject(p) {
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; if ($("#steer-wrap")) $("#steer-wrap").hidden = true; setHtml($("#banners"), "");
   const hb = $("#health-bar"); if (hb) { hb.hidden = true; hb.innerHTML = ""; delete hb.dataset.sig; }
   $("#state").textContent = ""; $("#sub").textContent = ""; $("#pname").textContent = p.split("/").pop();
+  setHtml($("#teams"), "");
+  $("#run-stats").open = false;
+  renderAgentQueue([], []);
   showTerm(null); resetExplorer(); resetFeed(); resetBriefing(); resetSlides(); resetMemory(); if (typeof resetViz === "function") resetViz(); if (typeof resetCode === "function") resetCode(); resetChat();
   if (typeof reSync === "function") reSync();
   glossRepo = null; glossFullRepo = null; GLOSSARY = []; GLOSS_MAP = new Map(); GLOSS_RE = null; ensureGlossary(p, true); connectEvents(p);
@@ -1598,6 +1625,7 @@ function renderProject() {
   if ($("#steer-wrap")) $("#steer-wrap").hidden = !ST.running;
   $("#dash").hidden = !ST.running; $("#start").hidden = ST.running || !!SNAP;   // a snapshot shows the brief and the feed
   if (ST.running) { startSig = ""; renderDash(ST.state); } else { $("#requests").hidden = true; $("#reqs").innerHTML = ""; if (!SNAP) renderStart(ST.setup); }
+  syncFeedState();
   if (typeof renderProjectInstructions === "function") renderProjectInstructions(ST.project_instructions, !!ST.running);
   syncPlannerDrawer();
   historyInvitation();

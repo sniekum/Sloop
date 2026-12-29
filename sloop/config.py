@@ -42,6 +42,7 @@ PLAN_CRITIC_ENABLED = True         # independent challenge before high-leverage 
 PLAN_CRITIC_MODEL = ""             # Auto prefers a different provider from the active planner
 PLAN_CRITIC_TIMEOUT_SEC = 480      # time limit for the read-only critique
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
+ADVISOR_TERMINALS = True           # allow the Advisor to request recent agent output for this project
 ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)
 DATAVIZ_MODEL = "claude:opus@high"         # model for Visualization generation (empty = first installed)
 DATAVIZ_REVIEW_MODEL = "codex:gpt-6.3-astra@high"  # model that reviews Visualization figures (empty = auto other provider)
@@ -447,6 +448,7 @@ EDITABLE_KEYS = (
     "SLIDES_COLD_READ",
     "BRIEFING_AFTER_CHECKPOINT",
     "BRIEFING_STATUS_MIN",
+    "ADVISOR_TERMINALS",
     "BRIEFING_MODEL",
     "ADVISOR_MODEL",
     "DATAVIZ_MODEL",

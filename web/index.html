@@ -75,28 +75,23 @@
     <div id="status-slot"></div>
     <div id="briefing-slot"></div>
     <div id="dash" hidden>
-     <div class="cols">
-      <div class="lcol">
-       <div class="col-kicker">Running now</div>
-       <section id="teams-sec" class="panel-live"><h2 class="sec-title"><svg class="sec-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8h2.6l1.7-4.5 2.4 9 1.7-4.5h4.6"/></svg>Teams</h2><div id="planner" class="planner"></div><div id="planner-queued"></div><div id="teams"></div><div id="exploration-progress" class="hint" hidden></div><div id="telemetry-strip" class="telemetry-strip hint" hidden></div></section>
-      </div>
-      <div class="rcol">
-       <div class="col-kicker">Checkpoints &amp; beliefs</div>
-       <section id="cps-sec" class="panel-quiet"><details id="cps-box"><summary><svg class="sec-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5A6 6 0 1 1 3 11.5"/><path d="M2.5 2.5v3h3"/><path d="M8 5v3.2l2.2 1.3"/></svg><strong>Checkpoints</strong> <span id="cps-count" class="hint"></span></summary><div id="cps"></div></details></section>
-       <section id="hyp-sec" class="panel-quiet" hidden></section>
-      </div>
-     </div>
+     <section id="teams-sec" class="panel-live"><h2 class="sec-title"><svg class="sec-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 8h2.6l1.7-4.5 2.4 9 1.7-4.5h4.6"/></svg>Teams</h2>
+      <div id="planner" class="planner"></div><div id="teams"></div>
+      <details id="run-stats" hidden><summary>Run statistics</summary>
+       <div id="exploration-progress" class="hint" hidden></div><div id="telemetry-strip" class="telemetry-strip hint" hidden></div>
+      </details>
+     </section>
     </div>
     <div id="start" class="start" hidden></div>
     <div id="start-inst-slot" class="start-inst-slot" hidden></div>
     <section id="feedsec" class="feedsec" hidden>
      <div class="feedhead"><h2>Research Feed <span id="feed-new" class="newcount"></span></h2>
-      <div class="row filters"><select id="f-team" aria-label="Team"></select><select id="f-kind" aria-label="Kind">
+      <div class="row filters"><button type="button" class="tool" id="feed-checkpoints" aria-pressed="false">Checkpoints</button><select id="f-team" aria-label="Team"></select><select id="f-kind" aria-label="Kind">
         <option value="">Everything</option><option value="steps">Steps</option><option value="swarms">Swarm rounds</option><option value="checkpoints">Checkpoints</option>
         <option value="questions">Questions and answers</option><option value="decisions">Decisions and changes</option></select>
        <select id="f-ms" aria-label="Milestone"></select><button type="button" class="tool" id="feed-read">Mark all as read</button></div></div>
      <div id="feed"></div>
-     <div class="row"><button type="button" id="feed-more" hidden>Show older</button></div>
+     <div class="row feed-controls"><button type="button" id="feed-more" hidden>Show more</button><button type="button" class="quiet" id="feed-less" hidden>Show latest 3</button></div>
     </section>
    </div>
    <div id="v-explorer" class="view" hidden><div id="explorer"></div><div id="record-ed" hidden></div></div>
@@ -155,6 +150,10 @@
    </div>
    <div id="v-code" class="view" hidden><div id="code"></div></div>
    <div id="v-agents" class="view" hidden>
+    <details id="agent-queue" hidden>
+     <summary>Pending instructions <span class="hint" id="agent-queue-count"></span></summary>
+     <div id="agent-queue-items"></div>
+    </details>
     <div class="agentsview">
      <div class="alist" id="alist"></div>
      <div class="tpane">

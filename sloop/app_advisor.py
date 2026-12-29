@@ -14,6 +14,7 @@ import traceback
 from pathlib import Path
 
 from . import advisor_context, config as cfg
+from .advisor_terminals import REQUEST, TerminalReads
 from .app_terminal import child_env
 from .jobs import SANDBOX_EXEC, sandbox_readonly_cmd
 from .prompts import load_rules
@@ -291,7 +292,7 @@ def chat_drafts(text: str, mode: str = "chat", default_qid: str = "") -> tuple:
     return CHAT_DRAFT.sub("", text).strip(), drafts
 
 
-def chat_prompt(th: dict, first: bool, repo: Path = None) -> str:
+def chat_prompt(th: dict, first: bool, repo: Path = None, *, terminals=None) -> str:
     q = th["msgs"][-2]  # the question; the last message is the reply being written
     parts = []
     if first and th.get("mode") == "record":
@@ -322,8 +323,10 @@ def chat_prompt(th: dict, first: bool, repo: Path = None) -> str:
                      + q["about"]["detail"])
     if th.get("mode", "chat") == "chat":
         if repo:
-            state = advisor_context.read_state(repo)
+            state = terminals.state if terminals else advisor_context.read_state(repo)
             parts.append(advisor_context.activity_prompt(repo, state))
+            if terminals:
+                parts.append(terminals.instructions())
         req_qid = _thread_request_qid(th)
         if req_qid:
             parts.append(f"This conversation concerns open question `{req_qid}`. If you draft a reply to it, "
@@ -347,6 +350,12 @@ def kill_group(p, sig) -> None:
 
 
 def chat_call(repo: Path, key: str, m: dict, prompt: str, session: str) -> tuple:
+    run = CHAT_RUNS.get(key, {})
+    if run.get("stopped"):
+        return "", "", "Stopped."
+    left = run.setdefault("deadline", time.monotonic() + cfg.CHAT_TIMEOUT_SEC) - time.monotonic()
+    if left <= 0:
+        return "", "", "The Advisor ran out of time."
     cmd = guarded(chat_command(m["kind"], m.get("args") or [], prompt, session, repo), repo)
     p = subprocess.Popen(cmd, cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, env=child_env(), start_new_session=True)
@@ -357,7 +366,7 @@ def chat_call(repo: Path, key: str, m: dict, prompt: str, session: str) -> tuple
     if stopped:
         kill_group(p, signal.SIGTERM)
     try:
-        out, err_out = p.communicate(timeout=cfg.CHAT_TIMEOUT_SEC)
+        out, err_out = p.communicate(timeout=left)
     except subprocess.TimeoutExpired:
         kill_group(p, signal.SIGKILL)
         p.communicate()
@@ -371,21 +380,59 @@ def chat_call(repo: Path, key: str, m: dict, prompt: str, session: str) -> tuple
     return text, sid, err
 
 
+def _answer(repo, key, chosen, th, session, terminals):
+    def initial(first):
+        return chat_prompt(th, first, repo, terminals=terminals)
+
+    text, sid, err = chat_call(repo, key, chosen, initial(not session), session)
+    if session and not text and err != "Stopped.":  # the tool may have cleaned up its session
+        session = ""
+        text, sid, err = chat_call(repo, key, chosen, initial(True), session)
+    if not terminals:
+        return text, sid, err
+
+    # All three CLIs can return a standalone request and continue the same conversation.
+    # Never interpret an embedded marker, draft, user message or terminal line as a request.
+    excerpts = []
+    while match := REQUEST.fullmatch(text.strip()):
+        if not terminals.remaining or err:
+            return "", "", "The Advisor reached its terminal lookup limit without answering."
+        if CHAT_RUNS.get(key, {}).get("stopped"):
+            return "", "", "Stopped."
+        excerpt = terminals.followup(match[1])
+        if CHAT_RUNS.get(key, {}).get("stopped"):
+            return "", "", "Stopped."
+        if not cfg.ADVISOR_TERMINALS:
+            excerpt = "Terminal access is off. Answer from saved evidence now."
+            excerpts.clear()
+        excerpts.append(excerpt)
+        session = sid or session
+        prompt = excerpt if session else initial(True) + "\n\n" + "\n\n".join(excerpts)
+        text, sid, err = chat_call(repo, key, chosen, prompt, session)
+        if not text and err != "Stopped.":
+            return "", "", "The Advisor could not finish the terminal lookup. Try again."
+    return text, sid, err
+
+
 def chat_reply(repo: Path, tid: str, chosen: dict) -> None:
     """Runs in a thread: asks the model, then stores its reply."""
     key = f"{loop_key(repo)}/{tid}"
     sess_key = str(chosen.get("spec") or chosen.get("name") or chosen.get("kind") or "")
     text, sid, err = "", "", ""
+    terminals = None
     try:
         with CHAT_LOCK:
             th = chat_thread(chat_load(repo), tid)
         session = th["sessions"].get(sess_key, "")
-        text, sid, err = chat_call(repo, key, chosen, chat_prompt(th, not session, repo), session)
-        if session and not text and err != "Stopped.":  # the tool may have cleaned the session up: start a new one
-            text, sid, err = chat_call(repo, key, chosen, chat_prompt(th, True, repo), "")
+        if th.get("mode", "chat") == "chat":
+            terminals = TerminalReads(repo, advisor_context.read_state(repo))
+        text, sid, err = _answer(repo, key, chosen, th, session, terminals)
     except Exception as e:
-        log_error(traceback.format_exc())
-        err = f"error: {e}"
+        if terminals and terminals.sources:  # CLI exceptions can contain the prompt
+            err = "The Advisor could not finish the terminal lookup."
+        else:
+            log_error(traceback.format_exc())
+            err = f"error: {e}"
     real = os.path.realpath(str(repo))
     for base in {str(repo), real}:  # links to files in the project, relative (Antigravity writes file:// links)
         text = text.replace(f"file://{base}/", "")
@@ -395,7 +442,11 @@ def chat_reply(repo: Path, tid: str, chosen: dict) -> None:
         body, drafts = chat_drafts(text, th.get("mode", "chat") if th else "chat", default_qid=_thread_request_qid(th))
         if th:
             th["msgs"][-1].update(text=body, drafts=drafts, busy=False, error="" if text else err, t=time.time())
-            if sid:
+            if terminals and terminals.sources:
+                # Rebuild the next turn from visible chat so the raw excerpts stay out of future requests.
+                th["msgs"][-1]["terminal_sources"] = terminals.sources
+                th["sessions"].pop(sess_key, None)
+            elif sid:
                 th["sessions"][sess_key] = sid
             chat_save(repo, d)
         CHAT_RUNS.pop(key, None)
@@ -412,7 +463,8 @@ def chat_view(repo: Path, mode: str = "chat") -> dict:
             chat_save(repo, d)
     th = chat_thread(d, d["current_record" if mode == "record" else "current"])
     chosen, configured, eff_name, _ = cfg.resolve_model_setting("ADVISOR_MODEL")
-    return {"models": chat_models(), "guard": chat_guard(), "current": th["id"] if th else "", "thread": th,
+    return {"models": chat_models(), "guard": chat_guard(),
+            "terminals": mode == "chat" and cfg.ADVISOR_TERMINALS, "current": th["id"] if th else "", "thread": th,
             "model_configured": configured, "model_effective": eff_name, "model_ok": bool(chosen and chosen.get("ok")),
             "threads": [{"id": t["id"], "title": t["title"], "t": t["t"]} for t in reversed(d["threads"])
                         if t.get("mode", "chat") == mode]}
@@ -435,6 +487,8 @@ def chat_post(repo: Path, body: dict) -> dict:
         with CHAT_LOCK:
             d = chat_load(repo)
             th = chat_thread(d, tid) if tid else None
+            if th and th.get("mode", "chat") != mode:
+                return {"ok": False, "msg": "Open a conversation in this panel first."}
             ab = body.get("about") if mode == "chat" and isinstance(body.get("about"), dict) else {}
             about = {
                 "label": str(ab.get("label") or "")[:200],

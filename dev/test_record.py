@@ -3557,6 +3557,16 @@ def interrupted_steps(H):
         enriched = H.checkpoint_list_view(repo, cps_raw, run_id="run1")
         check(len(enriched) == 2, f"checkpoint_list_view returns both checkpoints ({len(enriched)})")
         c0, c1 = enriched[0], enriched[1]
+        check(c0["feed_n"] == 0 and c1["feed_n"] == 4,
+              "live checkpoint actions are keyed to the exact events in the feed")
+        other = H.checkpoint_list_view(repo, cps_raw, run_id="other")
+        check(all(c["feed_n"] is None for c in other) and "91%**" not in other[1]["digest"],
+              "checkpoints without matching feed events never borrow another run's summary")
+        with (loop_d / "feed.jsonl").open("a") as f:
+            f.write(json.dumps(dict(feed_rows[-1], t=1040, digest="Replanned")) + "\n")
+        repeated = H.checkpoint_list_view(repo, cps_raw, run_id="run1")
+        check(repeated[-1]["feed_n"] == 5 and repeated[-1]["digest"] == "Replanned",
+              "repeated checkpoint IDs resolve to the latest event in this run")
         check("Initial assessment complete" in c0["digest"] and c0["record"] == ["MILESTONE_STATUS: M1: active: start"]
               and c0["planner_file"] == ".herdr-loop/checkpoints/c00/planner.md",
               f"c00 falls back to planner.md and record-applied.json when feed digest/record missing ({c0})")

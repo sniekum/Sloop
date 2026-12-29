@@ -3,6 +3,8 @@
 // marked new; pre-registered experiments show compact Predict -> Observe cards.
 
 let FD = null, fdSig = "", fdRepo = null, fdLimit = 60, fdSeen = 0, fdOpen = new Set(), fdLoading = false, fdAgain = false;
+const FEED_PREVIEW = 3;
+let fdExpanded = false, fdState = "";
 const STEP_STATUS = {DIRECTIVE_DONE: "Assignment done", WAITING: "Started a background job", NEEDS_HUMAN: "Asked you"};
 const VERDICT = {
   OK: ["fine", "ok"],
@@ -22,16 +24,15 @@ async function loadFeed(force = false) {
   fdLoading = true;
   try {
     const want = SEL;
-    if (fdRepo !== SEL) { fdRepo = SEL; fdLimit = 60; fdOpen = new Set(); fdSeen = null; for (const f of ["#f-team", "#f-ms"]) { $(f).innerHTML = ""; delete $(f).dataset.sig; } $("#f-kind").value = ""; force = true; }
+    if (fdRepo !== SEL) { fdRepo = SEL; fdExpanded = false; fdLimit = 60; fdOpen = new Set(); fdSeen = null; for (const f of ["#f-team", "#f-ms"]) { $(f).innerHTML = ""; delete $(f).dataset.sig; } $("#f-kind").value = ""; force = true; }
     const q = `repo=${encodeURIComponent(SEL)}&team=${encodeURIComponent($("#f-team").value || "")}&kind=${encodeURIComponent($("#f-kind").value)}`
       + `&milestone=${encodeURIComponent($("#f-ms").value || "")}&limit=${fdLimit}`;
     const r = await get("/api/feed?" + q);
-    if (want !== SEL || !r || !r.entries) return;
+    if (want !== SEL || fdAgain || !r || !r.entries) return;
     const newest = r.entries.length ? r.entries[0].t : 0;
     if (fdSeen === null) { const s = store.get("feedSeen:" + SEL, null); fdSeen = s === null ? newest : s; }
     if (VIEW === "overview" && !document.hidden && newest) store.set("feedSeen:" + SEL, Math.max(newest, store.get("feedSeen:" + SEL, 0)));
-    const pending = (ST && ST.running && ST.state.pending || []).map(x => x.id).join();
-    const sig = JSON.stringify([r.revision, r.total, r.entries.length, r.entries[0] && r.entries[0].n, fdSeen, q, pending, ST && ST.running && ST.state.run]);
+    const sig = JSON.stringify([r.revision, r.total, r.entries.length, r.entries[0] && r.entries[0].n, fdSeen, q]);
     if (!force && sig === fdSig) return;
     fdSig = sig; FD = r; renderFeed();
   } catch (e) { } finally { fdLoading = false; if (fdAgain) { fdAgain = false; loadFeed(true); } }
@@ -44,7 +45,31 @@ function fillSelect(sel, first, items) {
   sel.hidden = !items.length;
 }
 
+// Live checkpoint data and request state can change independently of feed.jsonl.
+function feedStateKey() {
+  const s = ST?.running && ST.state;
+  return sigOf([s?.run, s?.pending?.map(x => x.id), s?.checkpoint_list]);
+}
+function syncFeedState() {
+  if (FD && fdRepo === SEL && fdState !== feedStateKey()) renderFeed();
+}
+function feedRows() {
+  const rows = FD.entries;
+  if (!ST?.running || !["", "checkpoints"].includes($("#f-kind").value)) return rows;
+  // A saved checkpoint can predate the feed or be saved just before the feed append.
+  const missing = (ST.state.checkpoint_list || []).filter(c => c.feed_n === null &&
+    !rows.some(e => e.kind === "checkpoint" && e.run === ST.state.run && e.id === c.id));
+  if (!missing.length) return rows;
+  const merged = rows.slice();
+  for (const c of missing) {
+    const index = merged.findIndex(e => e.t < c.at);
+    if (index < 0 && FD.more) continue;
+    merged.splice(index < 0 ? merged.length : index, 0, {kind:"checkpoint", id:c.id, t:c.at, run:ST.state.run, n:"saved-" + c.id});
+  }
+  return merged;
+}
 function renderFeed() {
+  fdState = feedStateKey();
   const sec = $("#feedsec"), box = $("#feed");
   sec.hidden = !(FD.total || (ST && ST.running));
   if (sec.hidden) return;
@@ -55,11 +80,20 @@ function renderFeed() {
   $("#feed-new").textContent = nNew ? `${nNew} new` : "";
   $("#feed-read").hidden = !nNew;
   const scroller = $("#v-overview"), top = scroller.scrollTop;
-  box.innerHTML = FD.entries.length ? FD.entries.map(entryHtml).join("")
+  const checkpoints = $("#f-kind").value === "checkpoints";
+  $("#feed-checkpoints").setAttribute("aria-pressed", String(checkpoints));
+  $("#feed-checkpoints").title = checkpoints ? "Return to all activity" : "Show checkpoints and rollbacks";
+  const filtered = !!($("#f-kind").value || $("#f-team").value || $("#f-ms").value);
+  const rows = feedRows(), preview = !filtered && !fdExpanded && rows.length > FEED_PREVIEW;
+  const visible = preview ? rows.slice(0, FEED_PREVIEW) : rows;
+  box.innerHTML = visible.length ? visible.map(entryHtml).join("")
     : `<div class="hint">${FD.total ? "Nothing matches these filters." : "Nothing yet. Each step, checkpoint, question and decision appears here as it happens."}</div>`;
   markTerms(box);
   scroller.scrollTop = top;
-  $("#feed-more").hidden = !FD.more;
+  const more = $("#feed-more");
+  more.hidden = !preview && (!FD.more || fdLimit >= 500);
+  more.textContent = preview ? "Show more" : "Show older";
+  $("#feed-less").hidden = filtered || !fdExpanded || rows.length <= FEED_PREVIEW;
   for (const d of box.querySelectorAll("details[data-open]")) d.ontoggle = () => { d.open ? fdOpen.add(d.dataset.open) : fdOpen.delete(d.dataset.open); };
 }
 
@@ -123,6 +157,116 @@ function skippedEdits(e) {
   return (e.outcomes || []).filter(o => o.outcome === "skipped").map(o =>
     `<p class="note">Skipped ${esc(recordLineText(o.line))} · ${esc(o.reason)}</p>`).join("");
 }
+const CP_ASSESS = {
+  ON_TRACK: ["on track", "ok"],
+  DRIFTING: ["drifting", "warn"],
+  STUCK: ["stuck", "bad"],
+  OFF_TRACK: ["off track", "bad"],
+  NEEDS_HUMAN: ["asked you", "warn"],
+  UNAVAILABLE: ["unavailable", "bad"],
+  SKIPPED: ["skipped", "bad"],
+};
+function critiqueHtml(info, file = "") {
+  if (!info || info.outcome === "skipped") return "";
+  const result = {approved: "Approved", revised: "Plan revised", revised_partial: "Some objections overruled",
+    overruled: "Planner kept the plan", error_skipped: "Review unavailable · draft kept",
+    revision_failed_kept_draft: "Revision failed · draft kept"}[info.outcome];
+  if (!result) return "";
+  const title = `Plan Critic · ${result}`;
+  const source = [info.model, info.cross_provider === false ? "same provider as planner" : "",
+    info.duration_sec != null ? `${Math.round(info.duration_sec)}s` : ""].filter(Boolean).join(" · ");
+  const link = file ? `<button type="button" class="cp-rev-pill" data-cp-report="${esc(file)}">Open critique</button>` : "";
+  const issues = (info.objections || []).map(o => `<li>${esc(teamText(o.concern))}
+    ${o.reason ? `<div><strong>${o.decision === "overrule" ? "Overruled" : "Revised"}</strong> · ${esc(teamText(o.reason))}</div>` : ""}</li>`).join("");
+  const reason = info.error || (!issues && info.summary);
+  const triggers = (info.trigger_reasons || []).join(", ");
+  return `<div class="cp-sec"><div class="cp-sec-h">${title}</div>
+    <div class="hint">${esc(source)} ${link}</div>
+    ${triggers ? `<div class="hint">Review prompted by ${esc(triggers)}</div>` : ""}
+    ${reason ? `<div>${esc(teamText(reason))}</div>` : ""}${issues ? `<ol>${issues}</ol>` : ""}</div>`;
+}
+
+// Only a matching event in the current controller's checkpoint list can supply live files and actions.
+function liveCheckpoint(e) {
+  if (!ST?.running || ST.state.run !== e.run) return null;
+  return ST.state.checkpoint_list?.find(c => c.id === e.id && (c.feed_n ?? "saved-" + c.id) === e.n);
+}
+function checkpointData(e, live = liveCheckpoint(e)) {
+  const teams = Object.entries(e.teams || {}).map(([id, w]) => ({id, ...(typeof w === "string" ? {workstream: w} : w),
+    milestone_title: FD?.milestones?.[w?.milestone]}));
+  const reviews = Object.entries(e.assessments || {}).map(([k, verdict]) => {
+    const [team, role] = k.includes(".") ? k.split(".") : ["t1", k];
+    return {team, role, verdict};
+  });
+  return {...e, ...live, digest: e.digest || live?.digest, teams: live?.teams?.length ? live.teams : teams,
+    reviews: live?.reviews?.length ? live.reviews : reviews, record: e.record?.length ? e.record : live?.record,
+    merge_notes: e.merge_notes?.length ? e.merge_notes : live?.merge_notes};
+}
+function checkpointHtml(e, isNew, key, time) {
+  const live = liveCheckpoint(e), c = checkpointData(e, live), id = cpName(c.id);
+  const {teams, reviews: revs, record: rec = [], experiments: exps = [], merge_notes: merges = []} = c;
+  const headline = c.headline || (c.digest || "").split("\n").find(l => l.trim() && !l.startsWith("#"))?.replace(/[*_`]/g, "");
+  const sumBits = [
+    c.steps ? plural(c.steps, "step") : "",
+    exps.length ? plural(exps.length, "experiment") : "",
+    rec.length ? plural(rec.length, "record update") : "",
+  ].filter(Boolean).join(" · ");
+  const actBits = [
+    c.steps ? plural(c.steps, "step") : "",
+    c.commits ? plural(c.commits, "commit") : "",
+    c.swarms ? plural(c.swarms, "swarm round") : "",
+  ].filter(Boolean).join(" · ");
+  const multiRevTeams = new Set(revs.map(r => r.team).filter(Boolean)).size > 1;
+  const revHtml = revs.length ? `<div class="cp-sec"><div class="cp-sec-h">Reviews</div><div class="cp-revs">${revs.map(r => {
+    const [vTxt, vCls] = CP_ASSESS[r.verdict] || [r.verdict ? String(r.verdict).toLowerCase() : "report", ""];
+    const lbl = `${(multiRevTeams || r.team !== "t1") && r.team ? teamName(r.team) + " " : ""}${nice[r.role] || r.role}: ${vTxt}`;
+    return r.file
+      ? `<button type="button" class="cp-rev-pill ${vCls}" data-cp-report="${esc(r.file)}" title="Open ${esc(r.file)}">${esc(lbl)}</button>`
+      : `<span class="cp-rev-pill ${vCls}">${esc(lbl)}</span>`;
+  }).join("")}</div></div>` : "";
+  const actHtml = (actBits || exps.length) ? `<div class="cp-sec"><div class="cp-sec-h">Activity leading in</div><div class="cp-act-line">
+    ${actBits ? `<span>${esc(actBits)}</span>` : ""}
+    ${exps.length ? `<span class="cp-exps">${actBits ? "· " : ""}Experiments: ${exps.map(eid => `<button type="button" class="link" data-xexp="${esc(eid)}"><code>${esc(eid)}</code></button>`).join(" ")}</span>` : ""}
+  </div></div>` : "";
+  const teamsHtml = teams.length ? `<div class="cp-sec"><div class="cp-sec-h">Plan set at ${esc(id)}</div><ul class="cp-list">${teams.map(t => {
+    const ms = t.milestone ? `<button type="button" class="link mschip" data-xms="${esc(t.milestone)}" title="${esc(t.milestone_title || "")}">${esc(t.milestone)}${t.milestone_title ? " " + esc(t.milestone_title) : ""}</button>` : "";
+    const nw = t.new_directive ? `<span class="cp-tag">new directive</span>` : "";
+    return `<li><span class="fteam">${esc(teamName(t.id))}</span> <span title="${esc(t.workstream || "")}">${esc(teamText(t.plain || t.workstream || "no workstream"))}</span> ${ms} ${nw}</li>`;
+  }).join("")}</ul></div>` : "";
+  const recHtml = skippedEdits(c) + (rec.length ? `<div class="cp-sec"><div class="cp-sec-h">Record updates · ${rec.length} ${c.outcomes?.length ? "applied" : "reported"}</div><ul class="cp-list cp-rec">${rec.map(l => `<li>${esc(recordLineText(l))}</li>`).join("")}</ul></div>` : "");
+  const mergeHtml = merges.length ? `<div class="cp-sec"><div class="cp-sec-h">Merge notes</div><ul class="cp-list hint">${merges.map(n => `<li>${esc(teamText(n))}</li>`).join("")}</ul></div>` : "";
+  const reportBtn = live?.planner_file ? `<button type="button" class="quiet" data-cp-report="${esc(live?.planner_file)}" title="Open ${esc(live?.planner_file)}">Planner report</button>` : "";
+  return `<article class="fe cp${isNew}" data-event="event:${esc(e.n)}" data-run="${esc(e.run || "")}" data-cp-key="${esc(e.id)}">
+    <details class="cp-item" data-cp="${esc(id)}" data-open="${esc(key)}"${fdOpen.has(key) ? " open" : ""}>
+    <summary class="cp-sum">
+      <span class="cp-sum-main">
+        <span class="cp-sum-top">
+          <strong class="cp-id">Checkpoint ${esc(id)}</strong>
+          ${c.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}
+          ${c.reason ? `<span class="cp-reason">${esc(teamText(c.reason))}</span>` : ""}
+          <span class="grow"></span>
+          ${time}
+        </span>
+        ${(headline || sumBits) ? `<span class="cp-sum-sub">
+          ${headline ? `<span class="cp-head-txt">${esc(teamText(headline))}</span>` : ""}
+          ${sumBits ? `<span class="cp-sum-meta">${esc(sumBits)}</span>` : ""}
+        </span>` : ""}
+      </span>
+    </summary>
+    <div class="cp-body">
+      ${c.digest ? `<div class="prose cp-digest">${md(c.digest)}</div>` : `<p class="hint cp-empty">No planner summary was recorded for this checkpoint.</p>`}
+      ${actHtml}${critiqueHtml(c.plan_critique, live?.critique_file)}${revHtml}${teamsHtml}${recHtml}${mergeHtml}
+      <div class="cp-acts">
+        <div class="cp-acts-l">
+          ${reportBtn}
+          <button type="button" class="quiet" data-ask="checkpoint" data-askid="event:${esc(e.n)}">Ask Advisor</button>
+        </div>
+        ${live?.tag && !SNAP ? `<button type="button" class="quiet cp-rb" data-rollback="${esc(id)}" data-run="${esc(e.run)}" title="Git tag: ${esc(c.tag)}">Roll back to here</button>` : ""}
+      </div>
+    </div>
+  </details></article>`;
+}
+
 function entryHtml(e) {
   const isNew = e.t > fdSeen ? " new" : "", key = "e" + e.n;
   const time = `<span class="ftime">${esc(fdWhen(e.t))}</span>`;
@@ -150,16 +294,7 @@ function entryHtml(e) {
           ${(com.length || res.length) ? `<div style="margin-top:4px"><button type="button" class="quiet" data-code="step" data-codeid="${esc(e.team + ":" + e.step)}">View step code</button></div>` : ""}`) : ""}
       </article>`;
     }
-    case "checkpoint": {
-      const teams = Object.entries(e.teams || {});
-      return `<article class="fe cp${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-cp-key="${esc(e.id)}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
-          <span class="hint">${esc(teamText(e.reason || ""))}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}${time}${askBtn("checkpoint", e.id)}</div>
-        ${critiqueHtml(e.plan_critique, "", true)}${longProse(key, e.digest)}
-        ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(teamName(t))}</span> <span title="${esc(w.workstream || "")}">${esc(teamText(w.plain || w.workstream || ""))}</span> ${msChip(w.milestone)}</li>`).join("")}</ul>` : ""}
-        ${(e.merge_notes || []).length ? `<ul class="flist hint">${e.merge_notes.map(n => `<li>${esc(teamText(n))}</li>`).join("")}</ul>` : ""}
-        ${skippedEdits(e)}${(e.record || []).length ? det(key + "r", `The project record · ${plural(e.record.length, "change")}${e.outcomes ? " applied" : " reported"}`, `<ul class="flist">${e.record.map(l => `<li>${esc(recordLineText(l))}</li>`).join("")}</ul>`) : ""}
-      </article>`;
-    }
+    case "checkpoint": return checkpointHtml(e, isNew, key, time);
     case "question": {
       const open = ST && ST.running && ST.state.run === e.run && (ST.state.pending || []).some(q => q.id === e.id);
       const th = e.thread || [];
@@ -235,8 +370,24 @@ function entryHtml(e) {
   return "";
 }
 
-for (const id of ["#f-team", "#f-kind", "#f-ms"]) $(id).onchange = () => { fdLimit = 60; loadFeed(true); };
-$("#feed-more").onclick = () => { fdLimit += 60; loadFeed(true); };
+function filterFeed() { fdExpanded = false; fdLimit = 60; loadFeed(true); }
+for (const id of ["#f-team", "#f-kind", "#f-ms"]) $(id).onchange = filterFeed;
+$("#feed-checkpoints").onclick = () => {
+  $("#f-team").value = $("#f-ms").value = "";
+  $("#f-kind").value = $("#f-kind").value === "checkpoints" ? "" : "checkpoints";
+  filterFeed();
+};
+$("#feed-more").onclick = () => {
+  if (!fdExpanded && !$("#f-kind").value && !$("#f-team").value && !$("#f-ms").value) {
+    fdExpanded = true;
+    renderFeed();
+  } else { fdLimit = Math.min(500, fdLimit + 60); loadFeed(true); }
+};
+$("#feed-less").onclick = () => {
+  fdExpanded = false;
+  renderFeed();
+  $("#feedsec").scrollIntoView({block:"start"});
+};
 $("#feed-read").onclick = () => { if (FD && FD.entries.length) { fdSeen = Math.max(fdSeen, FD.entries[0].t); store.set("feedSeen:" + SEL, fdSeen); } loadFeed(true); };
 document.addEventListener("click", (e) => {
   const o = e.target.closest("[data-slopen]"); if (o) { setView("slides"); return; }

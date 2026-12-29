@@ -1,9 +1,11 @@
-"""Live PTY terminal sessions (`herdr agent attach`) and RFC 6455 WebSocket framing for the Sloop app."""
+"""Local loop client, live PTY terminal sessions and WebSocket framing for the Sloop app."""
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -15,6 +17,24 @@ CTTY = ("import fcntl, os, sys, termios\n"  # make the pty the child's controlli
         "try:\n    fcntl.ioctl(0, req, 0)\nexcept OSError:\n"
         "    try:\n        os.close(os.open(os.ttyname(0), os.O_RDWR))\n    except OSError:\n        pass\n"
         "os.execvp(sys.argv[1], sys.argv[1:])")
+
+
+def ask(sock: Path, cmd: str, args: list, timeout: float = 5.0, on_resp=None) -> dict:
+    """One command to a loop's control socket; returns the last response."""
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(timeout)
+    try:
+        s.connect(str(sock))
+        s.sendall((json.dumps({"cmd": cmd, "args": [str(a) for a in args]}) + "\n").encode())
+        last = {"ok": False, "msg": "no response"}
+        with s.makefile("r") as f:
+            for line in f:
+                last = json.loads(line)
+                if on_resp:
+                    on_resp(last)
+        return last
+    finally:
+        s.close()
 
 
 def child_env() -> dict:

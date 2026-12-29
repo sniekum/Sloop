@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import traceback
+from pathlib import Path
 
 from .record import step_directive_kind
 from .steering import LIMIT as STEERING_LIMIT
@@ -876,6 +877,9 @@ class ControlMixin:
                     q = self.st["tells"].get(a.id, [])
                     if not 1 <= n <= len(q):
                         raise ValueError(f"no queued message {n} for {a.label}")
+                    # A delivery or another withdrawal may have shifted the queue since the page rendered.
+                    if len(args) > 2 and q[n - 1] != args[2]:
+                        raise ValueError("The pending instruction changed. Check the current queue.")
                     q.pop(n - 1)
                     self.save()
                 yield ok(f"Withdrawn; {a.label} won't get it.")
@@ -915,6 +919,8 @@ class ControlMixin:
                 yield ok(f"Ending {team_name(tid)}'s wait; its coder gets its next task.")
             elif cmd in ("rollback", "rollback-preview"):
                 k = int(args[0].lower().lstrip("c"))
+                if len(args) > 1 and args[1] != self.st["run_id"]:
+                    raise ValueError("The run has changed. Select a checkpoint from the current run.")
                 if not any(c["id"] == k and c.get("tag") for c in self.st["checkpoints"]):
                     raise ValueError(f"no tagged checkpoint c{k:02d}")
                 cp = self.st.get("checkpoint")

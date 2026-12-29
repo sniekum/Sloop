@@ -43,9 +43,9 @@ def _find(obj, key):
     return None
 
 
-def herdr(*args: str) -> dict:
+def herdr(*args: str, timeout=None) -> dict:
     t0 = time.time()
-    proc = subprocess.run(["herdr", *args], capture_output=True, text=True)
+    proc = subprocess.run(["herdr", *args], capture_output=True, text=True, timeout=timeout)
     if proc.returncode != 0:
         try:
             payload = json.loads(proc.stderr)
@@ -65,11 +65,11 @@ def agent_status(resp: dict):
     return s if isinstance(s, str) else None
 
 
-def agent_read_tail(name: str, lines: int = 25) -> str:
-    """Capture the last lines of an agent's visible terminal output (ANSI-stripped) for crash/outage diagnostics."""
-    for source in ("visible", "recent"):
+def agent_read_tail(name: str, lines: int = 25, *, recent=False, **options) -> str:
+    """Read terminal text without attaching. Diagnostics prefer the visible screen, the Advisor wants scrollback."""
+    for source in (("recent", "visible") if recent else ("visible", "recent")):
         try:
-            resp = herdr("agent", "read", name, "--source", source, "--lines", str(lines))
+            resp = herdr("agent", "read", name, "--source", source, "--lines", str(lines), **options)
         except HerdrError:
             continue
         text = (

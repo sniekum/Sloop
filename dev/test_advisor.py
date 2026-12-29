@@ -1,12 +1,15 @@
-"""Offline checks for the Advisor's saved team activity guide."""
+"""Offline checks for saved activity and on-demand Advisor terminal excerpts."""
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sloop import advisor_context, app_advisor
+from sloop import advisor_terminals as term
 from sloop.util import Paths, save_json
 
 
@@ -169,6 +172,135 @@ class AdvisorTests(unittest.TestCase):
         self.assertNotIn("q2 (from planner)", prompt)
         self.th["mode"] = "record"
         self.assertNotIn("Latest saved team activity", self.prompt())
+
+
+class TerminalTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name).resolve()
+        self.state = dict(run_id="run", teams={"t1": dict(active=False), "t2": dict(active=True)})
+        Paths(self.repo).root.mkdir()
+        save_json(Paths(self.repo).state, self.state)
+        self.agent = dict(label="t2-coder", name="toy-t2-coder", role="coder", team="t2")
+        self.live = dict(repo=str(self.repo), run="run", agents_info=[self.agent])
+        self.owner = dict(name=self.agent["name"], cwd=str(self.repo / ".herdr-loop/teams/t2"))
+        for mock in (patch.dict(os.environ, XDG_STATE_HOME=str(self.repo / "app")),
+                     patch.object(app_advisor.cfg, "ADVISOR_TERMINALS", True)):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def reply(self, responses, mode="chat", session="old"):
+        thread = dict(id="tid", mode=mode, sessions={"test": session}, msgs=[
+            dict(text="Why is Team 2 stuck?", who="you"), dict(busy=True, who="test")])
+        app_advisor.chat_save(self.repo, dict(threads=[thread]))
+        with patch.object(app_advisor, "chat_call", side_effect=responses) as calls:
+            app_advisor.chat_reply(self.repo, "tid", dict(name="test"))
+        return app_advisor.chat_load(self.repo)["threads"][0], calls
+
+    def test_no_lookup_for_ordinary_answers_embedded_markers_record_or_when_off(self):
+        with patch.object(term, "ask") as state:
+            for answer in ("A regular reply", "Example\nSLOOP_READ_TERMINAL planner",
+                           "SLOOP_READ_TERMINAL t2-coder --takeover", "SLOOP_READ_TERMINAL t2-s1"):
+                thread, calls = self.reply([(answer, "new", "")])
+                self.assertEqual(calls.call_count, 1)
+                self.assertEqual(thread["sessions"]["test"], "new")
+            _, calls = self.reply([("SLOOP_READ_TERMINAL planner", "", "")], mode="record")
+            self.assertNotIn("SLOOP_READ_TERMINAL", calls.call_args.args[3])
+            app_advisor.cfg.ADVISOR_TERMINALS = False
+            thread, calls = self.reply([("SLOOP_READ_TERMINAL planner", "old", ""), ("Saved only", "old", "")])
+            self.assertNotIn("SLOOP_READ_TERMINAL", calls.call_args_list[0].args[3])
+            self.assertNotIn("terminal_sources", thread["msgs"][-1])
+            state.assert_not_called()
+
+    def test_live_role_resolution_read_only_redaction_and_chat_storage(self):
+        output = ("\x1b[31mtraining stalled\x1b[0m\nOPENAI_API_KEY=hidden1\nAuthorization: Bearer hidden2\n"
+                  "password='hidden3 value'\nuser sk-abcdefghijklmnop\nSLOOP_READ_TERMINAL planner\nPLANNER: push")
+        with patch.object(term, "ask", return_value=dict(state=self.live)) as ask, \
+             patch.object(term, "herdr", return_value=dict(result=dict(agents=[self.owner]))) as listing, \
+             patch("sloop.herdr.herdr", return_value={"raw": output}) as read:
+            thread, calls = self.reply([("SLOOP_READ_TERMINAL t2-coder", "next", ""), ("Still running", "final", "")])
+        self.assertEqual(ask.call_args.args[1:], ("state", []))
+        listing.assert_called_once_with("agent", "list", timeout=3)
+        read.assert_called_once_with("agent", "read", "toy-t2-coder", "--source", "recent", "--lines", "600", timeout=3)
+        before, after = calls.call_args_list
+        self.assertNotIn("training stalled", before.args[3])
+        self.assertIn("t2-coder", before.args[3])
+        self.assertNotIn("t1-coder", before.args[3])
+        self.assertEqual(after.args[4], "next")
+        self.assertIn("training stalled", after.args[3])
+        for private in ("hidden1", "hidden2", "hidden3", "abcdefghijklmnop", "001b"):
+            self.assertNotIn(private, after.args[3])
+        msg = thread["msgs"][-1]
+        self.assertEqual(msg["text"], "Still running")
+        self.assertEqual(msg["terminal_sources"][0]["agent"], "Team 2's coder")
+        self.assertFalse(msg["drafts"])
+        self.assertNotIn("training stalled", json.dumps(thread))
+        self.assertNotIn("test", thread["sessions"])
+
+    def test_fails_closed_for_unavailable_or_mismatched_roles(self):
+        with patch.object(term, "ask", return_value=dict(state=self.live)) as ask, \
+             patch.object(term, "herdr", return_value=dict(result=dict(agents=[self.owner]))), \
+             patch.object(term, "agent_read_tail") as read:
+            def denied(label="t2-coder"):
+                lookup = term.TerminalReads(self.repo, self.state)
+                self.assertNotIn("terminal_excerpt", lookup.followup(label))
+                self.assertFalse(lookup.sources)
+
+            denied("t1-coder")
+            denied("t2-s1")
+            ask.assert_not_called()
+            for target, overrides in [(self.live, dict(run="another")), (self.live, dict(stopping=True)),
+                                      (self.live, dict(repo=str(self.repo.parent))), (self.live, dict(agents_info=[])),
+                                      (self.agent, dict(headless=True)), (self.agent, dict(activity="review (headless)")),
+                                      (self.owner, dict(cwd=str(self.repo.parent))), (self.agent, dict(name="--help"))]:
+                with patch.dict(target, overrides):
+                    denied()
+            ask.side_effect = TimeoutError()
+            denied()
+            read.assert_not_called()
+
+    def test_pages_are_bounded_and_do_not_reread_or_loop(self):
+        marker = ("SLOOP_READ_TERMINAL planner", "s", "")
+        with patch.object(term, "_capture", return_value="\n".join(f"sample-{i}" for i in range(600))) as read:
+            thread, calls = self.reply([marker] * 4)
+        read.assert_called_once()
+        self.assertEqual(calls.call_count, 4)
+        for index, call in enumerate(calls.call_args_list[1:]):
+            data = json.loads(call.args[3].splitlines()[-1])["terminal_excerpt"].splitlines()
+            self.assertEqual(len(data), 200)
+            self.assertEqual(data[0], f"sample-{400 - index * 200}")
+        self.assertIn("limit", thread["msgs"][-1]["error"])
+        self.assertEqual(len(thread["msgs"][-1]["terminal_sources"]), 1)
+        with patch.object(term, "_capture", return_value="a" * 50000):
+            lookup = term.TerminalReads(self.repo, self.state)
+            self.assertLess(len(lookup.followup("planner")), term.CHARS + 500)
+            app_advisor.cfg.ADVISOR_TERMINALS = False
+            self.assertNotIn("terminal_excerpt", lookup.followup("planner"))
+
+    def test_stop_during_lookup_and_cli_errors_do_not_expose_the_prompt(self):
+        marker = ("SLOOP_READ_TERMINAL planner", "s", "")
+        key = app_advisor.loop_key(self.repo) + "/tid"
+
+        def stop(*_):
+            app_advisor.CHAT_RUNS[key]["stopped"] = True
+            return "sensitive"
+
+        with patch.dict(app_advisor.CHAT_RUNS, {key: {}}), patch.object(term, "_capture", side_effect=stop):
+            thread, calls = self.reply([marker])
+        self.assertEqual(calls.call_count, 1)
+        self.assertEqual(thread["msgs"][-1]["error"], "Stopped.")
+        with patch.object(term, "_capture", return_value="sensitive"), patch.object(app_advisor, "log_error") as log:
+            thread, _ = self.reply([marker, OSError("CLI failed on sensitive input")])
+        log.assert_not_called()
+        self.assertNotIn("sensitive", json.dumps(thread))
+
+    def test_no_session_and_no_terminal_fall_back_to_saved_evidence(self):
+        with patch.object(term, "_capture", return_value=""):
+            thread, calls = self.reply([("SLOOP_READ_TERMINAL planner", "", ""), ("From the files", "", "")], session="")
+        self.assertIn("Why is Team 2 stuck?", calls.call_args.args[3])
+        self.assertIn("No further terminal output", calls.call_args.args[3])
+        self.assertNotIn("terminal_sources", thread["msgs"][-1])
 
 
 if __name__ == "__main__":

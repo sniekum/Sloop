@@ -10,6 +10,38 @@ const enc = new TextEncoder();
 const agentsNow = () => ST ? (ST.running ? ST.state.agents_info || [] : ST.setup.agents || []) : [];
 const selAgent = () => store.get("agent:" + SEL, "planner");
 
+// A shared instruction appears once. Each recipient still has a separate delivery.
+function renderAgentQueue(agents, queued) {
+  const box = $("#agent-queue"), groups = new Map();
+  for (const item of queued) {
+    const agent = agents.find(a => a.label === item.agent);
+    if (!agent) continue;
+    if (!groups.has(item.text)) groups.set(item.text, []);
+    groups.get(item.text).push({...item, title: agentTitle(agent)});
+  }
+  box.hidden = !groups.size;
+  if (box.hidden) box.open = false;
+  $("#agent-queue-count").textContent = `(${groups.size}) · Delivered with each agent’s next task`;
+  setHtml($("#agent-queue-items"), [...groups].map(([text, recipients]) =>
+    `<div class="queued-note"><div class="row">${recipients.map(r =>
+      `<span class="recipient">${esc(r.title)}
+        <button type="button" class="quiet" data-untell="${esc(r.agent)}" data-n="${esc(r.n)}"
+          aria-label="Withdraw instruction for ${esc(r.title)}">Withdraw</button></span>`).join("")}</div>
+      <p>${esc(text)}</p></div>`).join(""));
+  box.onclick = async e => {
+    const button = e.target.closest("button[data-untell]");
+    if (!button) return;
+    const {untell, n} = button.dataset;
+    const item = queued.find(x => x.agent === untell && String(x.n) === n);
+    if (!item) return;
+    button.disabled = true;
+    try {
+      const r = await runCmd("untell", [untell, n, item.text]);
+      toast(r.ok ? "Instruction withdrawn" : "Couldn’t withdraw the instruction. Check the current queue.");
+    } finally { button.disabled = false; }
+  };
+}
+
 function renderAgents() {
   const roleOrder = {planner: 0, coder: 1, explorer: 2, synthesizer: 2, bugs: 3, science: 4};
   const list = agentsNow().filter(a => a.role !== "reporter").sort((a, b) => {
@@ -20,6 +52,7 @@ function renderAgents() {
     const ro = (roleOrder[a.role] ?? 5) - (roleOrder[b.role] ?? 5);
     return ro || String(a.label || "").localeCompare(String(b.label || ""));
   });
+  renderAgentQueue(list, ST?.running ? ST.state.queued || [] : []);
   if (!list.length) {
     $("#alist").innerHTML = ""; $("#tname").textContent = "No agents yet"; $("#tact").textContent = ""; $("#tag-acts").innerHTML = "";
     $("#holdbar").innerHTML = `<span>They start with the run. Start or resume it from Command Center.</span>`; $("#holdbar").className = "holdbar";

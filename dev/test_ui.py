@@ -239,7 +239,7 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         kinds = pg.evaluate("""() => ["scout","build","test"].map((directive_kind, i) =>
           teamActivity({directive_kind,mode:i===2?"confirmation":"exploration"}))""")
         check(kinds == ["Scout · dev", "Build · dev", "Test · confirm"], "Teams show activity and evidence mode together")
-        check("exploration" in pg.locator("#teams .tstep").first.inner_text(), "Command Center shows the team's research mode")
+        check("exploration" in pg.locator("#teams .tstep").first.inner_text().lower(), "Command Center shows the team's research mode")
         check(pg.locator('.tab-list [role="tab"]').all_inner_texts() == [
             "Command Center", "Overview Slides", "Research Record", "Agent Skills", "Visualization", "File Explorer", "Agents"
         ], "Agent Skills comes between Research Record and Visualization in the tab bar")
@@ -869,15 +869,22 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
           and sp.inner_text("#tab-viz") == "Visualization",
           f"it shows the brief, the feed, the Explorer, the slides and the charts, and none of the app's controls "
           f"({[h for h in hidden if sp.locator(h).first.is_visible()]})")
+    if sp.is_visible("#feed-more"):
+        sp.click("#feed-more")
     n_all = sp.locator("#feed .fe").count()
     sp.select_option("#f-kind", "checkpoints")
     sp.wait_for_function("n => document.querySelectorAll('#feed .fe').length < n", arg=n_all, timeout=5000)
     check(sp.locator("#feed .fe.step").count() == 0 and sp.locator("#feed .fe").count() > 0,
           "the feed's filters work in the snapshot")
-    sp.select_option("#f-kind", "")
+    sp.click("#feed-checkpoints")
+    sp.wait_for_selector('#feed-checkpoints[aria-pressed="false"]')
     check(sp.evaluate("post('/api/cmd', {cmd: 'stop'}).then(r => r.ok)") is False, "nothing in it can act")
     sp.wait_for_selector("#status-slot .term, #briefing-slot .term", timeout=10000)
-    sp.locator("#status-slot .term, #briefing-slot .term").first.hover()
+    # Scrolling closes the popover. Finish scrolling back from the feed before hovering.
+    term = sp.locator("#status-slot .term, #briefing-slot .term").first
+    term.scroll_into_view_if_needed()
+    sp.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    term.hover()
     sp.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
     pop = sp.locator("#term-pop").inner_text()
     sp.evaluate("""() => { const n = document.querySelector('#status-slot .br-lead'); const r = document.createRange();
@@ -1583,6 +1590,9 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.select_option("#settings-dlg select[data-model-key='SCIENCE_MODEL']", "claude:opus")
     pg.wait_for_selector("#settings-dlg select[data-effort-key='SCIENCE_MODEL']", timeout=5000)
     pg.select_option("#settings-dlg select[data-effort-key='SCIENCE_MODEL']", "max")
+    terminals = pg.locator("#settings-dlg [data-setk='ADVISOR_TERMINALS']")
+    check(terminals.is_checked(), "Advisor terminal excerpts start enabled")
+    terminals.uncheck()
     planner_net.uncheck()
     swarm_net.check()
     minutes.fill("45")
@@ -1592,6 +1602,9 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     cfg_saved = app.get("/api/config").get("values", {})
     check(cfg_saved.get("BRIEFING_STATUS_MIN") == 45, "Settings saves the separate status interval")
     fresh_url = "/api/config?repo=" + urllib.request.quote(str(fresh))
+    check(cfg_saved.get("ADVISOR_TERMINALS") is False
+          and app.get(fresh_url)["values"]["ADVISOR_TERMINALS"] is False,
+          "Disabling Advisor terminal excerpts applies across projects")
     check(app.get(net_url)["network"]["enabled"] == dict(defaults, planner=False, swarm=True)
           and app.get(fresh_url)["network"]["enabled"] == defaults,
           "Saving network permissions affects only the selected roles and project")
@@ -1611,6 +1624,7 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector("#settings-dlg[open] select[data-model-key='SWARM_EXPLORER_1_MODEL']", timeout=5000)
     check(network.is_checked() and not planner_net.is_checked() and swarm_net.is_checked(),
           "network settings survive model and provider changes")
+    terminals.check()
     network.uncheck()
     shown = lambda: pg.locator("#settings-dlg [data-swslot]:visible").count()
     n_before = shown()
@@ -1719,6 +1733,9 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.fill("#msg", "")
     pg.click("#chat-toggle")
     pg.click("#tab-overview")
+    lookup = ask("Check the planner terminal.").inner_text()
+    check("The planner appears ready." in lookup and "Provisional terminal output from the planner" in lookup
+          and "SLOOP_READ_TERMINAL" not in lookup, "Advisor labels its on-demand terminal source")
     # stopping a reply; a new conversation; going back to an earlier one
     pg.fill("#chat-text", "Answer slowly, please.")
     pg.press("#chat-text", "Enter")
@@ -2447,8 +2464,8 @@ def refactor_wait_checks(pg):
           and blocked["report"] == "inspect-t1-result.md" and "retry this stage" in blocked["text"]
           and blocked["acceptBtn"] and not result["pause"]["acceptBtn"]
           and result["pause"]["title"] == "Paused" and "Resume" in result["pause"]["text"]
-          and "Free up space" in result["disk"]["text"] and "Requests" in result["question"]["text"]
-          and "retry the review" in result["review"]["text"]
+          and "Free up space" in result["disk"]["text"] and "Requests" not in result["question"]["text"]
+          and "retry the review" not in result["review"]["text"]
           and all(not result[k]["active"] for k in ("blocked", "pause", "question", "review"))
           and result["inspect"]["active"] and result["inspect"]["pulse"] and result["inspect"]["cancelBtn"]
           and not result["stages"][5]["cancelBtn"] and not result["stages"][6]["cancelBtn"]
@@ -2457,7 +2474,7 @@ def refactor_wait_checks(pg):
           and "Baseline recorded with pre-existing failures" in result["knownWarn"]["text"]
           and result["knownWarn"]["report"] == "inspect-t1.md"
           and all("No action needed" not in result[k]["text"] for k in ("blocked", "pause", "disk", "question", "review")),
-          "actual pauses, questions and reviews give the right next action, active stages show live team progress, and known-failure baselines warn without pausing")
+          "refactor pauses give an action, requests stay in one place, active stages show live progress, and baseline failures warn without pausing")
     cl_ban = pg.evaluate("""() => {
       const box = document.createElement("div");
       const s = {pending: [], teams: [{id: "t1", phase: "coder", step: 278, steps_since_cp: 0, agents: {coder: ["step 278", 5]}}],
@@ -2554,9 +2571,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
         digest:"**Team t2** is ready.", merge_notes:["team t2's work was merged."], teams:{}};
       const el = document.createElement("div");
       el.innerHTML = entryHtml(cp) + externalJobNotes([{team:"t12",directive:"D003",wait:{target:"t12/out"}}]);
-      renderCheckpoints({checkpoint_list:[{...cp,teams:[]}]});
-      const checkpoint = $("#cps").textContent;
-      renderCheckpoints(ST.state);
+      const checkpoint = el.querySelector(".cp-item").textContent;
       const prose = document.createElement("div");
       prose.innerHTML = md("**Team t12** and [Team t1](#M1). `Team t1`. Team t1-coder and team t2.csv.");
       return [checkpoint, el.textContent].every(t => t.includes("Team 1: scheduled") &&
@@ -2671,6 +2686,29 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "Ask Advisor on Project Brief attaches the brief to the Advisor")
     pg.click("#chat-about-x")
     pg.click("#chat-close")
+    check("So the baseline result can be trusted" in pg.inner_text("#teams")
+          and pg.locator("#teams .team-tools[open]").count() == 0
+          and pg.is_hidden("#teams .team-tools [data-term] >> nth=0") and not pg.is_visible("#telemetry-strip"),
+          "Teams surfaces the assignment's purpose and hides agent activity and routine timings")
+    pg.locator("#teams-sec").evaluate("el => el.scrollIntoView({block:'start'})")
+    pg.screenshot(path=str(out / "teams-and-feed.png"))
+    pg.click('#state button[title="Go to Requests"]')
+    check(pg.locator("#requests").bounding_box()["y"] < 160,
+          "The run status links to the actionable request instead of repeating it")
+    pg.locator("#teams .team-tools > summary").first.click()
+    pg.evaluate("() => refreshProject()")
+    check(pg.locator("#teams .team-tools [data-term]").first.is_visible(), "Agent details remain open on refresh")
+    pg.locator("#teams .team-tools > summary").first.click()
+    check(pg.evaluate("""() => {
+      const s = {...ST.state, health:{checkpoint_waiters:[
+          {team:"t1",kind:"question",min:3},{team:"t2",kind:"turn",phase:"review",min:5}],
+          long_turns:[{agent:"t1-coder",min:90},{agent:"t3-coder",min:61,activity:"coding"}]}};
+      try {
+        renderRequests(s); renderHealth(s);
+        const h = $("#health-bar").textContent;
+        return $("#reqs .cp-hold") && !h.includes("Team 1") && h.includes("Team 2") && h.includes("61m") && !h.includes("90m");
+      } finally { renderRequests(ST.state); renderHealth(ST.state); }
+    }"""), "A request explains the checkpoint delay once while unrelated alerts remain visible")
     hb_txt = pg.locator("#health-bar").inner_text() if pg.locator("#health-bar").is_visible() else ""
     check("Dual-reviewed" not in hb_txt and "First-pass OK" not in hb_txt,
           f"Run Health stays quiet about routine stats ({hb_txt!r})")
@@ -2823,7 +2861,11 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
         }],
       });
       renderRequests(fakeState);
+      // Keep this fixture outside the live request list while Playwright captures it.
       const rq = document.querySelector("#reqs .rq");
+      rq.id = "example-request";
+      $("#requests").append(rq);
+      renderRequests(ST.state);
       const visibleText = rq.innerText;
       const optBox = rq.querySelector('.opt-cards');
       const qtext = rq.querySelector('.qtext');
@@ -2856,8 +2898,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
       buildQuestion(el, q);
       return el.querySelector("textarea").value === "";
     }"""), "a draft survives a late rewrite and reconnection, and stays private to its run")
-    pg.locator('#reqs .rq').screenshot(path=str(out / "request-clean.png"))
-    pg.evaluate("renderRequests(ST.state)")
+    pg.locator("#example-request").screenshot(path=str(out / "request-clean.png"))
+    pg.evaluate('$("#example-request").remove()')
     check(req_chk["optVisible"] and req_chk["qtextHidden"] and req_chk["rawPresent"]
           and req_chk["cruxCount"] == 1 and req_chk["titleCount"] == 1 and not req_chk["hasEllipsis"]
           and req_chk["hasStance"] and req_chk["hasRec"],
@@ -2970,10 +3012,36 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     comp_box = pg.locator("#composer").bounding_box()
     check(convo_box and comp_box and convo_box["y"] + convo_box["height"] <= comp_box["y"] + 2,
           f"Direct the Planner conversation renders above the blank reply box ({convo_box}, {comp_box})")
-    pg.wait_for_selector("#planner-queued .qchip-tell:has-text('Keep the ablation small')", timeout=10000)
-    pg.click("#planner-queued [data-untell]")
-    pg.wait_for_function("() => !document.querySelector('#planner-queued .qchip-tell')", timeout=10000)
-    check(True, "a queued message shows inline and can be withdrawn")
+    pg.wait_for_function("() => ST.state.queued.some(q => q.agent === 'planner')", timeout=10000)
+    check(pg.locator("#v-overview [data-untell], #planner-queued, #hyp-sec").count() == 0
+          and "Checkpoints & beliefs" not in pg.inner_text("#dash")
+          and not pg.locator("#cps-sec").count()
+          and pg.evaluate('$("#feedsec").getBoundingClientRect().top >= $("#teams-sec").getBoundingClientRect().bottom'),
+          "Command Center keeps Teams above the unified feed without redundant sections")
+    shared = "Check the same control for both reviewers. <img src=x onerror=alert(1)>"
+    for recipient in ("t1-bugs", "t1-science"):
+        assert app.post("/api/cmd", dict(repo=str(toy), cmd="tell", args=[recipient, shared]))["ok"]
+    stale = app.post("/api/cmd", dict(repo=str(toy), cmd="untell", args=["t1-bugs", "1", "old instruction"]))
+    check(not stale["ok"], "An outdated queue position cannot withdraw a different instruction")
+    pg.click("#tab-agents")
+    pg.wait_for_selector("#agent-queue:not([hidden])", timeout=10000)
+    check(not pg.locator("#agent-queue").evaluate("el => el.open"), "Pending instructions start collapsed in Agents")
+    pg.click("#agent-queue > summary")
+    pg.wait_for_selector('#agent-queue [data-untell="t1-science"]', timeout=10000)
+    queue = pg.locator("#agent-queue")
+    check(queue.inner_text().count(shared) == 1 and queue.locator("img").count() == 0
+          and "Team 1 · Bug reviewer" in queue.inner_text() and "Team 1 · Science reviewer" in queue.inner_text()
+          and "Keep the ablation small" in queue.inner_text(),
+          "Shared instructions appear once with named recipients beside the queued planner message")
+    for recipient in ("t1-bugs", "t1-science", "planner"):
+        button = queue.locator(f'[data-untell="{recipient}"]')
+        button.click()
+        button.wait_for(state="detached", timeout=10000)
+        if recipient == "t1-bugs":
+            check(queue.is_visible() and shared in queue.inner_text() and "Team 1 · Science reviewer" in queue.inner_text(),
+                  "Withdrawing the bug reviewer's copy leaves the science reviewer's copy pending")
+    check(queue.is_hidden(), "The empty queue disappears in Agents")
+    pg.click("#tab-overview")
     st_file = toy / ".herdr-loop" / "steering.jsonl"
     check(st_file.is_file() and "keep the ablation small" in st_file.read_text().lower()
           and "keep the ablation small" not in (toy / ".herdr-loop" / "feed.jsonl").read_text().lower(),
@@ -3034,6 +3102,15 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.evaluate("() => refreshProject()")
 
     # the feed: steps with their milestones, checkpoints, the open question, filters, what's new
+    pg.wait_for_selector("#feedsec:not([hidden]) .fe", timeout=10000)
+    check(pg.locator("#feed .fe").count() == 3 and pg.inner_text("#feed-more") == "Show more",
+          "Research Feed starts with the latest three events")
+    pg.click("#feed-more")
+    check(pg.locator("#feed .fe").count() > 3 and pg.is_visible("#feed-less"),
+          "Show more reveals the chronological history")
+    pg.click("#feed-less")
+    check(pg.locator("#feed .fe").count() == 3, "The feed folds back to the latest three events")
+    pg.click("#feed-more")
     pg.wait_for_selector("#feedsec:not([hidden]) .fe.step", timeout=10000)
     check(pg.locator(".fe.step").count() >= 4 and pg.locator(".fe.cp").count() >= 2
           and pg.locator(".fe.step .mschip").count() >= 4, "the feed shows steps with their milestones, and checkpoints")
@@ -3060,6 +3137,9 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_function("() => !document.querySelector('#feed-new').textContent", timeout=10000)
     check(pg.locator(".fe.new").count() == 0, "marking the feed as read clears what's new")
 
+    # Answers stay with the original question even when it has moved off the preview.
+    pg.click("#feed-more")
+    pg.wait_for_selector("#feed .fe.ask", timeout=10000)
     # answering an open question via a Research Advisor draft clears the blockage directly (no copy-paste)
     card.locator("[data-ask='request']").click()
     pg.wait_for_selector("#chat:not([hidden]) #chat-about:has-text('question')", timeout=10000)
@@ -3578,14 +3658,15 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.screenshot(path=str(out / "swarm-feed.png"))
     pg.select_option("#f-kind", "")
 
-    # ── Command Center Checkpoints expandable dropdowns: headline preview, rich details, poll stability, actions ──
-    pg.locator("#cps-box > summary").scroll_into_view_if_needed()
-    pg.click("#cps-box > summary")
-    pg.wait_for_selector("#cps details.cp-item", timeout=10000)
-    cp_count_txt = pg.locator("#cps-count").inner_text().strip()
-    check(pg.locator('#cps [data-cp-report$="plan-critique.md"]').count() >= 1,
+    # Command Center checkpoints live in the feed, including planner and reviewer reports.
+    pg.click("#feed-checkpoints")
+    pg.wait_for_selector('#feed-checkpoints[aria-pressed="true"]')
+    pg.wait_for_selector('#feed [data-rollback]', state="attached", timeout=10000)
+    check(pg.input_value("#f-kind") == "checkpoints" and not pg.locator("#feed .fe:not(.cp)").count(),
+          "Checkpoints shortcut opens only checkpoints and rollbacks")
+    check(pg.locator('#feed [data-cp-report$="plan-critique.md"]').count() >= 1,
           "Checkpoint detail links to the independent plan review")
-    reviewed_cp = pg.locator('#cps details.cp-item:has([data-cp-report$="plan-critique.md"])').first
+    reviewed_cp = pg.locator('#feed details.cp-item:has([data-cp-report$="plan-critique.md"])').first
     reviewed_cp.locator("summary.cp-sum").click()
     reviewed_cp.locator('[data-cp-report$="plan-critique.md"]').click()
     pg.wait_for_selector("#dlg[open]", timeout=5000)
@@ -3599,20 +3680,22 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("Some objections overruled" in critique and "same provider" in critique
           and "Replicated twice" in critique and "&lt;wrong&gt;" in critique,
           "Plan review labels mixed decisions and same-provider reviews and escapes objections")
-    first_cp = pg.locator("#cps details.cp-item").first
+    first_cp = pg.locator("#feed details.cp-item").first
     first_cp_id = first_cp.get_attribute("data-cp")
     first_sum_txt = first_cp.locator("summary.cp-sum").inner_text()
-    check(bool(cp_count_txt) and first_cp_id in cp_count_txt and first_cp_id in first_sum_txt
-          and pg.locator("#cps details.cp-item").count() >= 2,
-          f"Checkpoints section shows live count and scannable dropdown rows ({cp_count_txt!r}, {first_sum_txt[:100]!r})")
+    check(first_cp_id in first_sum_txt and pg.locator("#feed details.cp-item").count() >= 2,
+          f"Checkpoint events have scannable headlines ({first_sum_txt[:100]!r})")
     first_cp.locator("summary.cp-sum").click()
-    pg.wait_for_selector(f'#cps details.cp-item[data-cp="{first_cp_id}"][open] .cp-body', timeout=5000)
+    pg.wait_for_selector(f'#feed details.cp-item[data-cp="{first_cp_id}"][open] .cp-body', timeout=5000)
     body_txt = first_cp.locator(".cp-body").inner_text()
     check(("Plan set at " + first_cp_id in body_txt or "Record updates" in body_txt or len(body_txt.strip()) > 40)
-          and first_cp.locator("[data-cp-feed]").count() == 1
+          and first_cp.locator("[data-cp-feed]").count() == 0
           and first_cp.locator('[data-ask="checkpoint"]').count() == 1
           and first_cp.locator("[data-rollback]").count() == 1,
-          f"expanding checkpoint {first_cp_id} reveals rich context and Feed / Advisor / Rollback actions ({body_txt[:140]!r})")
+          f"expanding checkpoint {first_cp_id} reveals rich context with Advisor and rollback actions ({body_txt[:140]!r})")
+    stale = app.post("/api/cmd", dict(repo=str(toy), cmd="rollback-preview", args=[first_cp_id, "another-run"]))
+    check(not stale["ok"] and "run has changed" in stale["responses"][-1]["msg"],
+          f"A stale rollback preview cannot target a different run ({stale})")
     # Refreshing state keeps the expanded checkpoint dropdown open
     pg.evaluate("() => refreshProject()")
     pg.wait_for_timeout(400)
@@ -3632,11 +3715,16 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(f"About checkpoint {first_cp_id}" in pg.locator("#chat-about").inner_text(),
           f"Ask Advisor from checkpoint {first_cp_id} attaches checkpoint context")
     pg.click("#chat-toggle")
-    # View in Feed jumps to and flashes the matching Research Feed checkpoint card
-    first_cp.locator("[data-cp-feed]").click()
-    cp_num = str(int(first_cp_id.lstrip("c")))
-    pg.wait_for_selector(f'#feed article.fe.cp[data-cp-key="{cp_num}"].flash', timeout=5000)
-    check(True, f"View in Feed jumps to and highlights checkpoint {first_cp_id} in Research Feed")
+    check(pg.evaluate("""() => {
+      const e = FD.entries.find(e => e.kind === "checkpoint" && liveCheckpoint(e)?.tag);
+      return !!e && !entryHtml({...e,run:"past"}).includes("data-rollback") &&
+        !entryHtml({...e,n:-1}).includes("data-rollback") &&
+        !entryHtml({...e,run:"past"}).includes("data-cp-report");
+    }"""), "Old or superseded checkpoints with reused IDs cannot access current rollback or report controls")
+    pg.click("#feed-checkpoints")
+    pg.wait_for_selector('#feed-checkpoints[aria-pressed="false"]')
+    check(pg.input_value("#f-kind") == "" and pg.locator("#feed .fe").count() == 3,
+          "Leaving Checkpoints returns to the three-event preview")
 
 
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00"

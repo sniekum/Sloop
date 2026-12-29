@@ -121,9 +121,8 @@ function aboutItem(kind, id) {
     return {kind: "step", label: `swarm round ${e.round || 1} of ${teamName(e.team)}`, detail: L.join("\n")};
   }
   if (kind === "checkpoint") {
-    const list = (ST && ST.running && ST.state && ST.state.checkpoint_list) || [];
-    const c = list.find(x => String(x.id) === String(id))
-      || (FD && FD.entries.find(x => x.kind === "checkpoint" && String(x.id) === String(id)));
+    const event = FD && feedRows().find(x => x.kind === "checkpoint" && "event:" + x.n === id);
+    const c = event ? checkpointData(event) : ST?.state?.checkpoint_list?.find(x => String(x.id) === String(id));
     if (!c) return null;
     const cid = "c" + String(c.id).padStart(2, "0");
     L.push(`Checkpoint ${cid}${c.reason ? ` (${c.reason})` : ""}${c.plan ? `, planner decision: ${c.plan}` : ""}${c.at || c.t ? `, ${when(c.at || c.t)}` : ""}.`);
@@ -435,10 +434,12 @@ function renderChat() {
   if (ts.dataset.sig !== opts) { ts.dataset.sig = opts; ts.innerHTML = opts; }
   ts.value = CH.current || "";
   const intro = `<div class="cm empty"><p><strong>Read-only Research Advisor.</strong> Ask what a claim rests on, red-team an assumption, walk through a decision, or test an idea.</p>
-    <p class="hint">It reads the project without modifying files${CH.guard ? "" : " (relying on each tool's read-only setting)"} and never steers the loop directly — if you want a change, it drafts a one-click message for the live Planner or Reporter.</p></div>`;
+    <p class="hint">It reads project files${CH.guard ? "" : " using the tool’s read-only setting"} and can draft changes for you to send.
+    ${CH.terminals ? "For live questions, it can send short terminal excerpts to the selected model. You can turn this off in Settings." : "Terminal access is off."}</p></div>`;
   const html = intro + msgs.map((m, i) => m.who === "you"
       ? `<div class="cm me"><div class="who"><strong>You</strong> at ${esc(clock(m.t))}${m.depth ? ` · <span class="hint">${esc(m.depth)}</span>` : ""}</div>${m.about ? `<div class="about-tag">About ${esc(m.about.label)}</div>` : ""}<div class="prose">${md(m.text, {verbatim: true})}</div></div>`
       : `<div class="cm"><div class="who"><strong>${esc(m.who)}</strong>${m.busy ? "" : ` at ${esc(clock(m.t))}`}</div>
+         ${(m.terminal_sources || []).map(s => `<div class="hint">Provisional terminal output from ${esc(s.agent)} at ${esc(clock(s.t))}</div>`).join("")}
          ${m.busy ? `<div class="hint thinking">Reading the project and thinking. This can take a minute. <button class="quiet" data-chstop>Stop</button></div>`
            : m.text ? `<div class="prose">${md(m.text, {repo: SEL, base: ""})}</div>` : `<div class="err">${esc(m.error || "No reply.")}</div>`}
          ${(m.drafts || []).map((d, j) => draftHtml(d, i, j)).join("")}</div>`).join("");

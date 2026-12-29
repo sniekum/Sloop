@@ -89,7 +89,7 @@ def augment_path() -> None:
     os.environ["PATH"] = os.pathsep.join(p for p in parts if p)
 
 
-from sloop.app_terminal import child_env  # noqa: E402
+from sloop.app_terminal import ask, child_env  # noqa: E402
 
 
 # ─────────────────────────────── herdr's server ───────────────────────────────
@@ -308,24 +308,6 @@ def live_info(repo: Path):
     except (OSError, KeyError, ValueError, json.JSONDecodeError):
         return None
     return info if sock_alive(Path(info["sock"]), 0.5) else None
-
-
-def ask(sock: Path, cmd: str, args: list, timeout: float = 5.0, on_resp=None) -> dict:
-    """One command to a loop's control socket; returns the last response."""
-    s = socket.socket(socket.AF_UNIX)
-    s.settimeout(timeout)
-    try:
-        s.connect(str(sock))
-        s.sendall((json.dumps({"cmd": cmd, "args": [str(a) for a in args]}) + "\n").encode())
-        last = {"ok": False, "msg": "no response"}
-        with s.makefile("r") as f:
-            for line in f:
-                last = json.loads(line)
-                if on_resp:
-                    on_resp(last)
-        return last
-    finally:
-        s.close()
 
 
 def read_state(repo: Path):
@@ -1370,8 +1352,15 @@ def make_handler(conf: dict):
                             if r.get("ok"):
                                 enrich_agents_models(r["state"].get("agents_info") or [])
                                 enrich_refactor_progress(repo, r["state"])
+                                for team in r["state"].get("teams", []):
+                                    wait = team.get("wait") or {}
+                                    directive = wait.get("directive") or team.get("directive")
+                                    words = H.directive_plain(repo / H.LOOP, directive, team["id"])
+                                    team["plain_summary"] = words.get("summary", "")
+                                    if words.get("title"):
+                                        team["plain"] = words["title"]
                                 cps = r["state"].get("checkpoint_list")
-                                if isinstance(cps, list) and cps and "headline" not in cps[0]:
+                                if isinstance(cps, list) and cps and "feed_n" not in cps[0]:
                                     st_disk = read_state(repo) or {}
                                     disk_cps = st_disk.get("checkpoints") or cps
                                     r["state"]["checkpoint_list"] = H.checkpoint_list_view(

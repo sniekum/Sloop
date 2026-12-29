@@ -217,6 +217,7 @@ function renderBriefing() {
     const repo = SEL;
     for (const id of ["#f-team","#f-ms","#f-kind"]) $(id).value = "";
     fdSeen = visitSince;
+    fdExpanded = true;
     fdLimit = Math.min(500, Math.max(fdLimit, updates + 20));
     await loadFeed(true);
     if (repo === SEL) $("#feedsec").scrollIntoView({block:"start"});
@@ -238,6 +239,20 @@ function renderBriefing() {
 }
 
 // ── Run Health & Storage warnings (hidden unless there is a problem) ──
+// Match a health warning to a visible request by team and cause. Keep unrelated warnings visible.
+function requestBlockers(s) {
+  const causes = new Set(), agents = new Set();
+  function add(kind, agent, team) {
+    if (agent) agents.add(agent);
+    if (team) causes.add(team + ":" + kind);
+  }
+  for (const q of s.requests || []) add("question", q.agent, q.team || q.agent?.split("-")[0]);
+  for (const a of s.blocked || []) add("terminal", a, a.split("-")[0]);
+  for (const t of s.teams || []) if (t.error) add("error", null, t.id);
+  for (const r of s.review_errors || []) add("turn", r.agent, r.team || r.agent?.split("-")[0]);
+  const covered = w => causes.has(w.team + ":" + w.kind);
+  return {agents, covered, waiting: new Map((s.health?.checkpoint_waiters || []).filter(covered).map(w => [w.team, w.kind]))};
+}
 function renderHealth(s, extraDiskAlerts = null) {
   const bar = $("#health-bar"); if (!bar) return;
   const h = s && s.health;
@@ -280,7 +295,9 @@ function renderHealth(s, extraDiskAlerts = null) {
         : "Step counts from this run (phase intervals are recorded going forward).";
     }
   }
+  $("#run-stats").hidden = progress.hidden && tStrip.hidden;
   if (h) {
+    const {agents, covered} = requestBlockers(s);
     for (const [tid, count] of Object.entries(h.preparing || {})) {
       items.push(`<span class="hpill warn" title="The team has been asked to prioritize a real test. No action needed.">${esc(teamName(tid))} · ${esc(count)} preparation steps without a measurement</span>`);
     }
@@ -292,12 +309,14 @@ function renderHealth(s, extraDiskAlerts = null) {
       items.push(`<span class="hpill warn" title="${esc(teamText(dc.reason || "Routine checkpoint waiting on peer work"))}">Routine checkpoint deferred (${dc.due_min}m${dc.stalled ? " · independent teams continuing" : ""})</span>`);
     }
     for (const w of h.checkpoint_waiters || []) {
+      if (covered(w)) continue;
       const kindLbl = w.kind === "error" ? "error" : w.kind === "question" ? "needs answer" : w.kind === "terminal" ? "terminal prompt" : w.phase;
       const act = w.action ? ` — ${w.action}` : "";
       const cls = w.kind === "error" ? "bad" : "warn";
       items.push(`<span class="hpill ${cls}"${w.action ? ` title="${esc(w.action)}"` : ""}>Checkpoint waiting on <strong>${esc(teamName(w.team))}</strong> (${esc(kindLbl)}${w.step ? ` step ${w.step}` : ""}, ${w.min}m${esc(act)})</span>`);
     }
     for (const lt of h.long_turns || []) {
+      if (agents.has(lt.agent)) continue;
       items.push(`<span class="hpill warn">Long turn: <strong>${esc(whoIs(lt.agent))}</strong> (${esc(lt.activity)}, ${lt.min}m)</span>`);
     }
   }
@@ -332,14 +351,6 @@ function renderTriggers(s) {
     <button type="button" class="trig-x" data-cancel="${esc(o.id)}" title="Cancel trigger" aria-label="Cancel trigger">×</button>
   </span>`).join("");
   setHtml(bar, html);
-}
-
-function queuedHtml(items, forPlanner = false) {
-  if (!items.length) return "";
-  return `<div class="team-queued">${items.map(x => {
-    const role = forPlanner ? "planner" : (x.agent.split("-").slice(1).join("-") || x.agent);
-    return `<span class="qchip-tell"><span class="qt-lbl">Next ${esc(activeRole(role))}:</span> ${esc(x.text)}<button type="button" class="trig-x" data-untell="${esc(x.agent)}" data-n="${x.n}" title="Withdraw queued message" aria-label="Withdraw queued message">×</button></span>`;
-  }).join("")}</div>`;
 }
 
 function refactorJob({baseline, label, t, p}) {
@@ -380,9 +391,7 @@ function refactorNotice(s, wait) {
     return `<div class="note bad"><strong>Refactor paused.</strong> ${reason}</div>
       <div>${c.baseline_report ? "Check the missing or failing tests, then choose <strong>Resume</strong> to retry this stage." : "Resolve the issue, then choose <strong>Resume</strong> to retry this stage."}</div>${acceptBtn}`;
   }
-  if (s.review_errors?.length) return '<div class="note bad">A review needs attention. Check the output in <strong>Requests</strong> below and retry the review.</div>';
-  if (s.teams?.some(t => t.error)) return '<div class="note bad">A team stopped. Follow the steps in <strong>Requests</strong> below before resuming.</div>';
-  if (s.pending?.length || s.blocked?.length) return '<div class="note">An agent needs your input. Respond in <strong>Requests</strong> below.</div>';
+  if (s.review_errors?.length || s.teams?.some(t => t.error) || s.pending?.length || s.blocked?.length) return "";
   if (s.health?.disk_alerts?.some(a => a.code === "low_disk_critical"))
     return `<div class="note bad">Disk space is critically low. Free up space${s.paused ? ", then choose <strong>Resume</strong>" : " to avoid a pause"}.</div>`;
   if (s.paused) return '<div class="note">Refactor paused. Choose <strong>Resume</strong> when you’re ready to continue.</div>';
@@ -499,8 +508,6 @@ function cleanupBanner(s) {
   }
   const notice = s.paused
     ? `<div class="note">Cleanup paused. Choose <strong>Resume</strong> when you’re ready to continue.</div>`
-    : (s.pending?.length || s.blocked?.length)
-    ? `<div class="note">An agent needs your input. Respond in <strong>Requests</strong> below.</div>`
     : "";
   return `<div class="banner refactor cleanup-banner">
     <div class="job-top"><span><strong>${esc(sizeLbl)}</strong> <span class="hint">· ${esc(othersLbl)}</span></span><span class="row" style="margin:0;gap:10px"><span class="hint">${esc(rightLbl)}</span>${cancelAct}</span></div>
@@ -515,18 +522,31 @@ function teamActivity(t) {
   const mode = {exploration:"dev", confirmation:"confirm"}[t.mode] || t.mode;
   return activity ? `${activity} · ${mode}` : t.mode;
 }
+function teamStatus(s, t) {
+  const belongs = a => a?.startsWith(t.id + "-");
+  if (t.error) return {text:"Stopped", cls:"bad"};
+  if (s.review_errors?.some(r => r.team === t.id || belongs(r.agent))) return {text:"Review paused", cls:"bad"};
+  if (s.requests?.some(q => q.team === t.id || belongs(q.agent)) || s.blocked?.some(belongs))
+    return {text:"Waiting for input", cls:"waiting"};
+  const job = refactorWait(s, t.id);
+  if (job) return {text:job.baseline ? "Running baseline tests" : "Running " + job.label, cls:"working"};
+  if (t.wait && t.phase === "wait") return {text:"Waiting for job to finish", cls:"waiting"};
+  if (t.parked || s.paused && Object.values(t.agents || {}).every(([act]) => act === "idle"))
+    return {text:s.paused ? "Paused" : s.checkpoint ? "At checkpoint" : "On hold", cls:""};
+  if (s.starting) return {text:"Starting", cls:""};
+  const phase = {coder:"Working", review:"Reviewing", wait:"Waiting for job to finish", swarm:"Exploring in parallel"};
+  return {text:phase[t.phase] || t.phase || "Assigned", cls:"working"};
+}
 function renderDash(s) {
   renderRequests(s);
   renderHealth(s);
   renderTriggers(s);
-  const queued = s.queued || [];
   const [pa, pm] = s.planner;
   const cleanup = s.cleanup?.now;
   const plannerAct = agentActivity(pa);
   const plannerWait = plannerAct !== pa;
-  $("#planner").innerHTML = `<button type="button" class="ag-row" data-term="planner" title="Open Planner in Agents"><span class="dot ${plannerAct === "idle" ? "" : /held|waiting|blocked|failed/.test(plannerAct) ? "waiting" : "working"}"></span><strong>${activeRole("planner")}</strong>
+  $("#planner").innerHTML = pa === "idle" ? "" : `<button type="button" class="ag-row" data-term="planner" title="Open Planner in Agents"><span class="dot ${plannerAct === "idle" ? "" : /held|waiting|blocked|failed/.test(plannerAct) ? "waiting" : "working"}"></span><strong>${activeRole("planner")}</strong>
     <span class="act">${plannerWait || pa === "idle" ? esc(plannerAct) : esc(pa) + ", " + pm + " min"}</span></button>`;
-  setHtml($("#planner-queued"), queuedHtml(queued.filter(x => x.agent === "planner"), true));
   const swarmStageLabel = {
     brainstorm: "Proposing ideas independently",
     charter: "Choosing distinct approaches",
@@ -536,7 +556,9 @@ function renderDash(s) {
     synthesize: "Synthesizing top 2",
     synth_review: "Reviewing synthesis",
   };
-  $("#teams").innerHTML = externalJobNotes(s.detached_jobs) + s.teams.map(t => {
+  const box = $("#teams");
+  const open = new Set([...box.querySelectorAll(".team-tools[open]")].map(el => el.closest(".team").dataset.team));
+  const html = externalJobNotes(s.detached_jobs) + s.teams.map(t => {
     const sw = t.swarm;
     const agents = Object.entries(t.agents).filter(([r]) => !(sw && r === "coder")).map(([r, [act, min]]) => {
       const activity = agentActivity(act, t.id);
@@ -545,7 +567,7 @@ function renderDash(s) {
       return `<li><button type="button" class="ag-row" data-term="${label}" title="Open in Agents"><span class="dot ${cls}"></span><span class="role">${activeRole(r)}</span>
         <span class="act">${activity !== act || act === "idle" ? esc(activity) : esc(act) + ", " + min + " min"}</span></button></li>`;
     }).join("");
-    let swarmBlock = "";
+    let swarmBlock = "", swarmAgents = "";
     if (sw) {
       const stgTxt = swarmStageLabel[sw.stage] || sw.stage || "";
       const expRows = (sw.explorers || []).map(e => {
@@ -573,242 +595,58 @@ function renderDash(s) {
         synthRow = `<li><button type="button" class="ag-row swarm-row" data-term="${esc(sy.label)}" title="Open Synthesizer in Agents"><span class="dot ${cls}"></span><span class="role">Synthesizer</span><span class="sw-app">${esc(fromTxt)}</span>
           <span class="act">${esc(actBits.join(" · "))}</span></button></li>`;
       }
-      swarmBlock = `<div class="swarm-box"><div class="swarm-head"><strong>Swarm · Round ${esc(sw.round)} of ${esc(sw.max_rounds)}</strong><span class="hint">${esc(stgTxt)}</span></div>
-        ${(expRows || synthRow) ? `<ul class="agents swarm-agents">${expRows}${synthRow}</ul>` : ""}</div>`;
+      swarmAgents = expRows + synthRow;
+      swarmBlock = `<div class="swarm-box"><div class="swarm-head"><strong>Swarm · Round ${esc(sw.round)} of ${esc(sw.max_rounds)}</strong><span class="hint">${esc(stgTxt)}</span></div></div>`;
     } else if (t.pending_swarm || s.swarm_auth?.team === t.id) {
       const grant = t.pending_swarm || s.swarm_auth;
       swarmBlock = `<div class="note">Swarm ${t.pending_swarm ? "queued" : "approved"} · ${esc(grant.goal)}
         <button class="small" data-cancel-swarm="${esc(t.id)}">Cancel swarm</button></div>`;
     }
-    const teamWait = refactorWait(s, t.id);
-    let waitNote = "";
-    if (t.wait) {
-      const wl = t.wait_log;
-      const open = $(`#teams .team[data-team="${CSS.escape(t.id)}"] .wlog`)?.open;
-      const tailBox = wl && wl.tail ? `<details class="wlog"${open ? " open" : ""}><summary>Job log: <code>${esc(wl.path)}</code> <span class="hint">(updated ${wl.age_sec < 60 ? wl.age_sec + "s" : Math.round(wl.age_sec / 60) + "m"} ago)</span></summary><pre class="wlog-pre">${esc(wl.tail)}</pre></details>` : "";
-      waitNote = teamWait
-        ? `<details class="wlog job-details"${open ? " open" : ""}><summary>Background job details</summary>
-          Waiting for <code>${esc(t.wait.target)}</code>
-          ${wl?.tail ? `<div>Runner log <code>${esc(wl.path)}</code></div><pre class="wlog-pre">${esc(wl.tail)}</pre>` : ""}</details>`
-        : `<div class="note">Waiting on background job (<code>${esc(t.wait.target || "")}</code>). ${cleanup?.mode === "refactor" ? "" : `<button class="quiet" data-wake="${t.id}">Stop waiting</button>`}${tailBox}</div>`;
-    }
-    const tQueued = queuedHtml(queued.filter(x => x.agent.startsWith(t.id + "-")));
-    const notes = (t.assessments || []).map(x => `<div class="note">${esc(teamText(x))}</div>`).join("") + (t.error ? `<div class="note bad">Stopped by an error: ${esc(teamText(t.error))}. Check its agents' terminals, then press Resume.</div>` : "") + waitNote;
     const job = cleanup?.waves?.[cleanup.wave]?.[t.id];
-    if (refactorNow() && job) swarmBlock += `<div class="note">${esc(job.task)}<br><code>${esc(job.paths.join(", "))}</code></div>`;
-    const stepRight = teamWait ? (t.step ? "step " + t.step : "") : refactorNow() ? (cleanup.pending?.includes(t.id) ? "assigned" : "") : sw
-      ? `swarm round ${sw.round}/${sw.max_rounds}`
-      : `${t.step ? "step " + t.step + ", " : ""}${t.parked ? "holding" : phaseText[t.phase] || t.phase}`;
-    return `<div class="team" data-team="${esc(t.id)}"><div class="thead"><strong>${esc(teamName(t.id))}</strong><span class="ws" title="${esc(t.workstream || "")}">${esc(teamText(t.plain || t.workstream || "no workstream yet"))}</span>
-      <span class="tstep">${!cleanup && t.mode ? esc(teamActivity(t)) + " · " : ""}${esc(stepRight)}</span></div>
-      ${swarmBlock}<ul class="agents">${agents}</ul>${tQueued}${notes}</div>`;
-  }).join("") || `<div class="team">No teams yet; the planner sets them up at the first checkpoint.</div>`;
-  renderCheckpoints(s);
-  renderHypothesesSummary(s);
+    const wl = t.wait_log;
+    const log = wl?.tail ? `<div class="job-details">Job log <code>${esc(wl.path)}</code>
+      <span class="hint">updated ${wl.age_sec < 60 ? wl.age_sec + "s" : Math.round(wl.age_sec / 60) + "m"} ago</span>
+      <pre class="wlog-pre">${esc(wl.tail)}</pre></div>` : "";
+    const target = t.wait?.target ? `<div class="job-details">Waiting for <code>${esc(t.wait.target)}</code></div>` : "";
+    const wake = t.wait && !refactorNow() ? `<button class="quiet" data-wake="${esc(t.id)}">Stop waiting</button>` : "";
+    const mode = !cleanup && t.mode ? teamActivity(t) : "";
+    const meta = [mode, t.step && "Step " + t.step].filter(Boolean).join(" · ");
+    const purpose = job?.task || sw?.goal || t.plain_summary || "";
+    const title = t.plain || t.workstream || "Awaiting assignment";
+    const status = teamStatus(s, t);
+    return `<div class="team" data-team="${esc(t.id)}">
+      <div class="thead"><strong>${esc(teamName(t.id))}</strong><span class="ws">${esc(teamText(title))}</span>
+        <span class="team-state"><span class="dot ${status.cls}"></span>${esc(status.text)}</span></div>
+      ${purpose && purpose !== title ? `<div class="team-purpose">${esc(teamText(purpose))}</div>` : ""}
+      ${swarmBlock}${(t.assessments || []).map(x => `<div class="note">${esc(teamText(x))}</div>`).join("")}
+      <div class="team-meta"><span class="tstep">${esc(meta)}</span>${wake}</div>
+      <details class="team-tools"${open.has(t.id) ? " open" : ""}><summary>Agents${log || target ? " and job details" : ""}</summary>
+        ${job?.paths ? `<div class="job-details"><code>${esc(job.paths.join(", "))}</code></div>` : ""}
+        <ul class="agents">${agents}${swarmAgents}</ul>${target}${log}
+      </details></div>`;
+  }).join("") || `<div class="team">The planner assigns teams at the first checkpoint.</div>`;
+  setHtml(box, html);
   renderInstructions(s);
   firstLoad = false;
-}
-const cpOpen = new Set();
-let cpSig = "", cpRepo = null;
-const CP_ASSESS = {
-  ON_TRACK: ["on track", "ok"],
-  DRIFTING: ["drifting", "warn"],
-  STUCK: ["stuck", "bad"],
-  OFF_TRACK: ["off track", "bad"],
-  NEEDS_HUMAN: ["asked you", "warn"],
-  UNAVAILABLE: ["unavailable", "bad"],
-  SKIPPED: ["skipped", "bad"],
-};
-function cpWhen(t) {
-  if (!t) return "";
-  const d = new Date(t * 1000), now = new Date();
-  if (d.toDateString() === now.toDateString()) return clock(t);
-  return d.toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"});
 }
 function externalJobNotes(jobs) {
   return (jobs || []).map(j => `<div class="note">External job from ${esc(teamName(j.team))} · ${esc(j.wait?.directive || j.directive)}.
     Sloop stopped monitoring it. It may still be running. Check <code>${esc(j.wait?.target)}</code>.</div>`).join("");
 }
-function renderHypothesesSummary(s) {
-  const sec = $("#hyp-sec"); if (!sec) return;
-  const h = s && s.record && s.record.hypotheses;
-  if (!h || !h.total) { sec.hidden = true; return; }
-  sec.hidden = false;
-  const closed = (h.counts?.falsified || 0) + (h.counts?.inconclusive || 0) + (h.counts?.abandoned || 0);
-  const meta = [`${h.active_count ?? (h.active || []).length} active`, closed ? `${closed} closed` : "",
-    h.historical ? `${h.historical} historical` : ""].filter(Boolean).join(" · ");
-  const change = h.latest;
-  const latest = change ? `<p><strong>${esc(change.id)} · ${esc(change.status)}</strong> ${esc(change.why)}
-    <button class="link" data-xhyp="${esc(change.id)}" data-revision="${esc(change.eid || "")}">See the comparison</button></p>` : "";
-  const items = (h.active || []).map(x => `<li><button type="button" class="link" data-xhyp="${esc(x.id)}"><code>${esc(x.id)}</code></button> <span class="pill hyp-${esc(x.status)}">${esc(x.status)}</span> <span class="hyp-mini-stmt">${esc(x.statement)}</span></li>`).join("");
-  const html = `<div class="sec-head"><strong>Working hypotheses</strong><span class="hint">${esc(meta)}</span><button type="button" class="quiet" data-xhyp="" style="margin-left:auto">Open ledger</button></div>`
-    + latest + (items ? `<ul class="hyp-mini-list">${items}</ul>` : `<p class="hint">No active hypotheses. Open the ledger to see earlier work.</p>`);
-  if (setHtml(sec, html)) markTerms(sec);
-}
-function critiqueHtml(info, file = "", compact = false) {
-  if (!info || info.outcome === "skipped") return "";
-  const result = {approved: "Approved", revised: "Plan revised", revised_partial: "Some objections overruled",
-    overruled: "Planner kept the plan", error_skipped: "Review unavailable · draft kept",
-    revision_failed_kept_draft: "Revision failed · draft kept"}[info.outcome];
-  if (!result) return "";
-  const title = `Plan Critic · ${result}`;
-  if (compact) return `<div class="hint">${title}</div>`;
-  const source = [info.model, info.cross_provider === false ? "same provider as planner" : "",
-    info.duration_sec != null ? `${Math.round(info.duration_sec)}s` : ""].filter(Boolean).join(" · ");
-  const link = file ? `<button type="button" class="cp-rev-pill" data-cp-report="${esc(file)}">Open critique</button>` : "";
-  const issues = (info.objections || []).map(o => `<li>${esc(teamText(o.concern))}
-    ${o.reason ? `<div><strong>${o.decision === "overrule" ? "Overruled" : "Revised"}</strong> · ${esc(teamText(o.reason))}</div>` : ""}</li>`).join("");
-  const reason = info.error || (!issues && info.summary);
-  const triggers = (info.trigger_reasons || []).join(", ");
-  return `<div class="cp-sec"><div class="cp-sec-h">${title}</div>
-    <div class="hint">${esc(source)} ${link}</div>
-    ${triggers ? `<div class="hint">Review prompted by ${esc(triggers)}</div>` : ""}
-    ${reason ? `<div>${esc(teamText(reason))}</div>` : ""}${issues ? `<ol>${issues}</ol>` : ""}</div>`;
-}
-function renderCheckpoints(s) {
-  const box = $("#cps"), cnt = $("#cps-count"), outer = $("#cps-box");
-  if (!box) return;
-  if (cpRepo !== SEL) {
-    cpRepo = SEL;
-    cpSig = "";
-    if (outer) outer.open = !!store.get("cpsBoxOpen:" + SEL, false);
-  }
-  const list = s.checkpoint_list || [];
-  const total = Number(s.checkpoints_total || list.length);
-  if (cnt) {
-    if (!list.length) cnt.textContent = "";
-    else {
-      const latest = list[list.length - 1];
-      const lid = "c" + String(latest.id).padStart(2, "0");
-      const whenTxt = cpWhen(latest.at);
-      const countLbl = total > list.length ? `latest ${list.length} of ${total}` : String(total);
-      cnt.textContent = `(${countLbl} · ${lid}${whenTxt ? " · " + whenTxt : ""})`;
-    }
-  }
-  const sig = sigOf([SEL, list, total]);
-  if (sig === cpSig) return;
-  cpSig = sig;
-  if (!list.length) {
-    box.innerHTML = `<div class="hint">None yet.</div>`;
-    return;
-  }
-  const fmtRec = (l) => typeof recordLineText === "function" ? recordLineText(l) : String(l);
-  const pl = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
-  box.innerHTML = `<div class="cp-list-wrap">${[...list].reverse().map(c => {
-    const id = "c" + String(c.id).padStart(2, "0");
-    const openKey = SEL + ":" + id;
-    const isOpen = cpOpen.has(openKey);
-    const teams = Array.isArray(c.teams) ? c.teams : [];
-    const rec = Array.isArray(c.record) ? c.record : [];
-    const revs = Array.isArray(c.reviews) ? c.reviews : [];
-    const exps = Array.isArray(c.experiments) ? c.experiments : [];
-    const merges = Array.isArray(c.merge_notes) ? c.merge_notes : [];
-    const whenTxt = cpWhen(c.at);
-    const sumBits = [
-      c.steps ? pl(c.steps, "step") : "",
-      exps.length ? pl(exps.length, "experiment") : "",
-      rec.length ? pl(rec.length, "record update") : "",
-    ].filter(Boolean).join(" · ");
-    const actBits = [
-      c.steps ? pl(c.steps, "step") : "",
-      c.commits ? pl(c.commits, "commit") : "",
-      c.swarms ? pl(c.swarms, "swarm round") : "",
-    ].filter(Boolean).join(" · ");
-    const multiRevTeams = new Set(revs.map(r => r.team).filter(Boolean)).size > 1;
-    const revHtml = revs.length ? `<div class="cp-sec"><div class="cp-sec-h">Reviews</div><div class="cp-revs">${revs.map(r => {
-      const [vTxt, vCls] = CP_ASSESS[r.verdict] || [r.verdict ? String(r.verdict).toLowerCase() : "report", ""];
-      const lbl = `${multiRevTeams && r.team ? teamName(r.team) + " " : ""}${nice[r.role] || r.role}: ${vTxt}`;
-      return r.file
-        ? `<button type="button" class="cp-rev-pill ${vCls}" data-cp-report="${esc(r.file)}" title="Open ${esc(r.file)}">${esc(lbl)}</button>`
-        : `<span class="cp-rev-pill ${vCls}">${esc(lbl)}</span>`;
-    }).join("")}</div></div>` : "";
-    const actHtml = (actBits || exps.length) ? `<div class="cp-sec"><div class="cp-sec-h">Activity leading in</div><div class="cp-act-line">
-      ${actBits ? `<span>${esc(actBits)}</span>` : ""}
-      ${exps.length ? `<span class="cp-exps">${actBits ? "· " : ""}Experiments: ${exps.map(eid => `<button type="button" class="link" data-xexp="${esc(eid)}"><code>${esc(eid)}</code></button>`).join(" ")}</span>` : ""}
-    </div></div>` : "";
-    const teamsHtml = teams.length ? `<div class="cp-sec"><div class="cp-sec-h">Plan set at ${id}</div><ul class="cp-list">${teams.map(t => {
-      const ms = t.milestone ? `<button type="button" class="link mschip" data-xms="${esc(t.milestone)}" title="${esc(t.milestone_title || "")}">${esc(t.milestone)}${t.milestone_title ? " " + esc(t.milestone_title) : ""}</button>` : "";
-      const nw = t.new_directive ? `<span class="cp-tag">new directive</span>` : "";
-      return `<li><span class="fteam">${esc(teamName(t.id))}</span> <span title="${esc(t.workstream || "")}">${esc(teamText(t.plain || t.workstream || "no workstream"))}</span> ${ms} ${nw}</li>`;
-    }).join("")}</ul></div>` : "";
-    const recHtml = skippedEdits(c) + (rec.length ? `<div class="cp-sec"><div class="cp-sec-h">Record updates (${rec.length})</div><ul class="cp-list cp-rec">${rec.map(l => `<li>${esc(fmtRec(l))}</li>`).join("")}</ul></div>` : "");
-    const mergeHtml = merges.length ? `<div class="cp-sec"><div class="cp-sec-h">Merge notes</div><ul class="cp-list hint">${merges.map(n => `<li>${esc(teamText(n))}</li>`).join("")}</ul></div>` : "";
-    const reportBtn = c.planner_file ? `<button type="button" class="quiet" data-cp-report="${esc(c.planner_file)}" title="Open ${esc(c.planner_file)}">Planner report</button>` : "";
-    return `<details class="cp-item" data-cp="${id}"${isOpen ? " open" : ""}>
-      <summary class="cp-sum">
-        <span class="cp-sum-main">
-          <span class="cp-sum-top">
-            <strong class="cp-id">${id}</strong>
-            ${c.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}
-            ${c.reason ? `<span class="cp-reason">${esc(teamText(c.reason))}</span>` : ""}
-            <span class="grow"></span>
-            ${whenTxt ? `<span class="cp-time" title="${esc(new Date(c.at * 1000).toLocaleString())}">${esc(whenTxt)}</span>` : ""}
-          </span>
-          ${(c.headline || sumBits) ? `<span class="cp-sum-sub">
-            ${c.headline ? `<span class="cp-head-txt">${esc(teamText(c.headline))}</span>` : ""}
-            ${sumBits ? `<span class="cp-sum-meta">${esc(sumBits)}</span>` : ""}
-          </span>` : ""}
-        </span>
-      </summary>
-      <div class="cp-body">
-        ${c.digest ? `<div class="prose cp-digest">${md(c.digest)}</div>` : `<p class="hint cp-empty">No planner summary was recorded for this checkpoint.</p>`}
-        ${actHtml}${critiqueHtml(c.plan_critique, c.critique_file)}${revHtml}${teamsHtml}${recHtml}${mergeHtml}
-        <div class="cp-acts">
-          <div class="cp-acts-l">
-            <button type="button" class="quiet" data-cp-feed="${esc(c.id)}">View in Feed</button>
-            ${reportBtn}
-            <button type="button" class="quiet" data-ask="checkpoint" data-askid="${esc(c.id)}">Ask Advisor</button>
-          </div>
-          ${c.tag ? `<button type="button" class="quiet cp-rb" data-rollback="${id}" title="Git tag: ${esc(c.tag)}">Roll back to here</button>` : ""}
-        </div>
-      </div>
-    </details>`;
-  }).join("")}</div>`;
-  markTerms(box);
-  for (const d of box.querySelectorAll("details.cp-item")) {
-    d.ontoggle = () => {
-      const k = SEL + ":" + d.dataset.cp;
-      if (d.open) cpOpen.add(k); else cpOpen.delete(k);
-    };
-  }
-}
-async function jumpToFeedCheckpoint(cid) {
-  const sel = `[data-cp-key="${CSS.escape(String(cid))}"]`;
-  const flashEl = (el) => {
-    el.classList.remove("flash");
-    void el.offsetWidth;
-    el.classList.add("flash");
-    el.scrollIntoView({block: "center", behavior: "smooth"});
-  };
-  let el = $("#feed")?.querySelector(sel);
-  if (el) { flashEl(el); return; }
-  if (typeof loadFeed === "function") {
-    if ($("#f-kind")) $("#f-kind").value = "";
-    if ($("#f-team")) $("#f-team").value = "";
-    if ($("#f-ms")) $("#f-ms").value = "";
-    if (typeof fdLimit !== "undefined" && fdLimit < 200) fdLimit = 200;
-    await loadFeed(true);
-    el = $("#feed")?.querySelector(sel);
-    if (el) { flashEl(el); return; }
-  }
-  toast("Checkpoint isn't in the loaded feed entries yet");
-}
-$("#cps-box")?.addEventListener("toggle", () => {
-  const el = $("#cps-box");
-  el.dataset.userSet = "1";
-  if (SEL) store.set("cpsBoxOpen:" + SEL, !!el.open);
-});
 
 // ── requests: everything that needs the human, from any agent (including fail-closed review outages) ──
 // Keep drafts only in this window. A restarted coordinator can reuse a question number in a new run.
 const requestDrafts = new Map();
 function renderRequests(s) {
   const box = $("#reqs"), want = [];
+  const {waiting} = requestBlockers(s);
+  const checkpointNote = (team, kind) => team && waiting.get(team) === kind
+    ? '<span class="hint cp-hold">Holding up the checkpoint</span>' : "";
   // Fail-closed review outages appear at the very top so they are never missed
   for (const re of s.review_errors || []) {
     const whereTxt = re.scope === "refactor" ? "refactoring" : re.scope === "checkpoint" ? `checkpoint c${String(re.checkpoint ?? 0).padStart(2, "0")}` : `step ${re.step ?? "?"}`;
     const crashTag = re.fast_crash ? `<span class="spill bad">exited in ${esc(re.elapsed)}s — possible CLI/auth/quota outage</span>` : `<span class="hint">${esc(re.elapsed)}s</span>`;
-    want.push(["re:" + re.id, `<div class="rhead"><mark class="bad">${esc(whoIs(re.agent))} review failed (${esc(whereTxt)})</mark><span class="qid">${esc(re.id)}</span>${crashTag}</div>
+    want.push(["re:" + re.id, `<div class="rhead"><mark class="bad">${esc(whoIs(re.agent))} review failed (${esc(whereTxt)})</mark><span class="qid">${esc(re.id)}</span>${crashTag}${checkpointNote(re.team || re.agent?.split("-")[0], "turn")}</div>
       <p>The loop paused this review instead of auto-approving it. No valid <code>${esc(re.key)}</code> marker was written to <code>${esc(re.file)}</code>.</p>
       ${re.tail ? `<details class="more" open><summary>Terminal / CLI output tail</summary><pre class="rev-tail">${esc(re.tail)}</pre></details>` : ""}
       <div class="row end rev-acts">
@@ -840,7 +678,7 @@ function renderRequests(s) {
     // what its terminal asks, read by the loop: a plain sentence, the question as shown, and the menu's options
     const i = asks.get(b) || {}, opts = i.options || [];
     const exact = i.question && !["trust", "update"].includes(i.kind);
-    want.push(["b:" + b, `<div class="rhead"><mark>${esc(whoIs(b))} is waiting in its terminal</mark></div>
+    want.push(["b:" + b, `<div class="rhead"><mark>${esc(whoIs(b))} is waiting in its terminal</mark>${checkpointNote(b.split("-")[0], "terminal")}</div>
       <p>${esc(i.plain || "It may need you to approve a command or answer a prompt there. The loop waits until it's done.")}</p>
       ${exact ? `<pre class="term-q">${esc(i.question)}</pre>` : ""}
       ${opts.length ? `<div class="term-opts">${opts.map((o, n) => `<button data-tpick="${esc(b)}" data-ti="${n}" data-tsig="${esc(i.sig)}">${esc(o)}</button>`).join("")}</div>` : ""}
@@ -848,7 +686,7 @@ function renderRequests(s) {
       <div class="row end"><button class="${opts.length ? "quiet" : "primary"}" data-term="${esc(b)}">Open its terminal</button></div>`]);
   }
   for (const t of s.teams.filter(t => t.error))
-    want.push(["e:" + t.id, `<div class="rhead"><mark>${esc(teamName(t.id))} stopped because of an error</mark></div>
+    want.push(["e:" + t.id, `<div class="rhead"><mark>${esc(teamName(t.id))} stopped because of an error</mark>${checkpointNote(t.id, "error")}</div>
       <p>${esc(teamText(t.error))}</p><p class="hint">Check its agents' terminals, then resume.</p>
       <div class="row end"><button class="primary" data-resume="1">Resume</button></div>`]);
   // least urgent last: a suggested code cleanup (Sloop's own, not an agent's)
@@ -870,7 +708,10 @@ function renderRequests(s) {
     let el = box.querySelector(`[data-key="${CSS.escape(key)}"]`);
     if (!el) { el = document.createElement("div"); el.className = "req q" + (firstLoad || seenQ.has(key) ? "" : " new"); el.dataset.key = key;
       if (q) buildQuestion(el, q); seenQ.add(key); }
-    if (q) updateQuestion(el, q); else if (setHtml(el, html)) markTerms(el);
+    if (q) {
+      updateQuestion(el, q);
+      setHtml(el.querySelector(".rq-hold"), checkpointNote(q.team || q.agent?.split("-")[0], "question"));
+    } else if (setHtml(el, html)) markTerms(el);
     if (el.previousElementSibling !== prev || el.parentNode !== box) box.insertBefore(el, prev ? prev.nextSibling : box.firstChild);
     prev = el;
   }
@@ -880,7 +721,7 @@ function renderRequests(s) {
 
 function buildQuestion(el, q) {
   el.classList.add("rq");
-  el.innerHTML = `<div class="rhead"><mark>${esc(whoIs(q.agent))} needs you</mark><span class="qid">${esc(q.id)}</span><span class="hint since"></span>${askBtn("request", q.id)}</div>
+  el.innerHTML = `<div class="rhead"><mark>${esc(whoIs(q.agent))} needs you</mark><span class="qid">${esc(q.id)}</span><span class="hint since"></span><span class="rq-hold"></span>${askBtn("request", q.id)}</div>
     <div class="ctx"></div>
     <div class="opt-cards" hidden></div>
     <div class="prose qtext"></div>
@@ -1339,7 +1180,7 @@ $("#watch-form")?.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-untell],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-feed],[data-cp-report]"); if (!b) return;
+  const b = e.target.closest("[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-report]"); if (!b) return;
   const d = b.dataset;
   if (d.instAdd) {
     fillPlannerComposer("Please remember this project instruction: ");
@@ -1385,11 +1226,9 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (d.ack) { await runCmd("ack", [d.ack]); return; }
-  if (d.untell) { const r = await runCmd("untell", [d.untell, d.n]); toast(r.ok ? "Withdrawn" : "Couldn't withdraw it"); return; }
   if (d.xms) { openMilestone(d.xms); return; }
   if (d.xclaim) { openClaim(d.xclaim); return; }
   if (d.xopen) { setView("explorer"); return; }
-  if (d.cpFeed) { jumpToFeedCheckpoint(d.cpFeed); return; }
   if (d.cpReport) { openPreview("file", d.cpReport); return; }
   if (d.cancelSwarm) { await runCmd("cancel-swarm", [d.cancelSwarm]); return; }
   if (d.resume) { await runCmd("resume"); return; }
