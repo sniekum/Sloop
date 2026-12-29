@@ -30,7 +30,8 @@ _feed_cache: dict = {}
 _cp_list_cache: dict = {}
 
 
-def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", limit: int = 60) -> dict:
+def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", limit: int = 60, *,
+              since: float | None = None) -> dict:
     """The Research Feed, newest first, from .herdr-loop/feed.jsonl alone (it works with no loop running).
     Each question carries its answer; steps carry pre-registered experiment POE snippets when present.
     Filters: a team, a kind of entry (FEED_KINDS), a milestone; checkpoints stay in every filtered view, as dividers."""
@@ -115,10 +116,15 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
     limit = max(1, min(int(limit or 60), 500))
     ms = parse_milestones(read_text(Path(repo) / cfg.RECORD_DIR / "MILESTONES.md"))
     coverage = {"expected": 0, "context": 0, "unknown": 0}
+    # Count matching entries before pagination. A first visit has no saved boundary.
+    new_count = 0
     for event in rows:
+        if since is not None and (event.get("t") or 0) > since:
+            new_count += 1
         if event.get("kind") == "step":
             coverage[(event.get("assignment") or {}).get("kind") or "unknown"] += 1
-    return {"revision": key, "assignment_coverage": coverage, "entries": rows[::-1][:limit], "more": len(rows) > limit, "teams": teams,
+    return {"revision": key, "assignment_coverage": coverage, "new_count": new_count,
+            "entries": rows[::-1][:limit], "more": len(rows) > limit, "teams": teams,
             "milestones": {m["id"]: m["title"] for m in ms}, "total": len(hit[1])}
 
 

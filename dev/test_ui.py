@@ -2606,16 +2606,9 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
         briefKind("Next steps & decisions")];
     }""")
     check(links == ["closed-test","exp-2","baseline-topic","done","next"], "Project Brief links target exact revisions, experiments and Knowledge")
-    delta = pg.evaluate("""() => {
-      const keep = BR, since = visitSince;
-      visitSince = 100;
-      BR = {...BR, since:100,steps:3,checkpoints:1};
-      renderBriefing();
-      const text = document.querySelector("[data-visit-feed]")?.innerText;
-      BR = keep; visitSince = since; renderBriefing();
-      return text;
-    }""")
-    check(delta and "4 updates since last visit" in delta, "Activity since this browser's last visit is separate from checkpoint text")
+    check(pg.locator("#briefing-slot [data-visit-feed]").count() == 0
+          and "since last visit" not in pg.inner_text("#briefing-slot .br-head"),
+          "The Project Brief header omits the visit count and feed link")
     br_txt = pg.locator("#briefing-slot .briefing").text_content() or ""
     check("Project Brief" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
           and "Coming next" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
@@ -3189,13 +3182,18 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.select_option("#f-kind", "")
     pg.evaluate("localStorage.setItem('feedSeen:' + SEL, '0'); fdSeen = 0; loadFeed(true)")
     pg.wait_for_selector("#feed .fe.new", timeout=10000)
-    check(pg.inner_text("#feedsec h2") == "Research Feed" and pg.is_visible("#feed-read"),
-          "New entries keep their dots and read action without a count in the feed heading")
+    check(pg.inner_text("#feed-new") == f"{pg.evaluate('FD.new_count')} new" and pg.is_visible("#feed-read"),
+          "The new-entry count sits beside Research Feed")
+    pg.focus("#feed-new")
+    pg.wait_for_selector('#term-pop:has-text("last opened this project")')
+    check("filters" in pg.inner_text("#term-pop"), "The badge explains which feed entries count on focus")
+    pg.focus("#feed-read")
     pg.locator("#feedsec").scroll_into_view_if_needed()
     pg.screenshot(path=str(out / "feed.png"))
     pg.click("#feed-read")
     pg.wait_for_selector("#feed-read", state="hidden", timeout=10000)
-    check(pg.locator(".fe.new").count() == 0, "marking the feed as read clears what's new")
+    check(pg.locator(".fe.new").count() == 0 and pg.is_hidden("#feed-new"),
+          "Marking the feed as read clears both the dots and the count")
 
     # Answers stay with the original question even when it has moved off the preview.
     pg.click("#feed-more")

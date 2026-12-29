@@ -1481,7 +1481,8 @@ def make_handler(conf: dict):
                 if u.path == "/api/feed":  # the Research Feed (from files)
                     return self._json(H.feed_view(known_project(q.get("repo", "")), q.get("team", ""),
                                                   q.get("kind", ""), q.get("milestone", ""),
-                                                  int(q.get("limit") or 60)))
+                                                  int(q.get("limit") or 60),
+                                                  since=float(q["since"]) if q.get("since") else None))
                 if u.path == "/api/file":  # an image in a project, for agent content (see web/render.js)
                     try:
                         f = project_image(known_project(q.get("repo", "")), q.get("path", ""))

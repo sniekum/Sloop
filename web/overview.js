@@ -1,4 +1,4 @@
-// Command Center tab: running dashboard, Welcome-Back Delta briefing, run health, triggers, Direct the Planner, and start/resume panel.
+// Command Center tab: running dashboard, Project Brief, run health, triggers, Direct the Planner, and start/resume panel.
 // ── overview: running dashboard ──
 const whoIs = (label) => {
   if (!label || label === "planner") return refactorNow() ? "The lead architect" : "The planner";
@@ -15,15 +15,6 @@ function setHtml(el, html) { if (el.dataset.sig !== html) { el.dataset.sig = htm
 
 // ── Independent Project Brief (synthesized progress, sticking points, overruled concerns, coming next) ──
 let BR = null, brSig = "", brRepo = null, brLastT = 0, brLoading = false, brPendingForce = false, brPoll = null;
-let visitRepo = null, visitSince = 0;
-function beginVisit(repo) {
-  visitRepo = repo;
-  visitSince = !SNAP && repo ? Number(store.get("lastOverview:" + repo, 0)) || 0 : 0;
-}
-function rememberVisit() {
-  if (SEL && SEL === visitRepo && VIEW === "overview" && !document.hidden && !SNAP)
-    store.set("lastOverview:" + SEL, Date.now()/1000);
-}
 async function loadBriefing(force = false) {
   if (!SEL) return;
   if (brLoading) { if (force) brPendingForce = true; return; }
@@ -33,12 +24,8 @@ async function loadBriefing(force = false) {
   try {
     const want = SEL, seq0 = typeof modelSaveSeq !== "undefined" ? modelSaveSeq : 0;
     if (brRepo !== SEL) { brRepo = SEL; brSig = ""; brLastT = 0; force = true; }
-    if (visitRepo !== SEL) beginVisit(SEL);
-    const boundary = visitSince;
-    const r = await get(`/api/briefing?repo=${encodeURIComponent(SEL)}${boundary ? "&since=" + boundary : ""}`);
-    if (boundary !== visitSince) { brPendingForce = true; return; }
+    const r = await get(`/api/briefing?repo=${encodeURIComponent(want)}`);
     if (want !== SEL || !r) return;
-    rememberVisit();
     if (typeof modelSaveSeq !== "undefined" && modelSaveSeq !== seq0 && MODEL_CAT && MODEL_CAT.values) {
       if ("BRIEFING_MODEL" in MODEL_CAT.values) r.model_configured = MODEL_CAT.values.BRIEFING_MODEL;
       brPendingForce = true;
@@ -160,9 +147,6 @@ function renderBriefing() {
     metaBits.push(`<span>${esc(modelLbl || "No model available")}</span>`);
     if (BR.latest_cp) metaBits.push(`<span>latest ${esc(BR.latest_cp)}</span>`);
   }
-  const updates = (BR.steps || 0) + (BR.checkpoints || 0);
-  const visit = !SNAP && visitSince && BR.since === visitSince && updates
-    ? `<button class="link" data-visit-feed title="${BR.steps || 0} steps and ${BR.checkpoints || 0} checkpoints">${updates} ${updates === 1 ? "update" : "updates"} since last visit →</button>` : "";
   const modelSel = !SNAP && !BR.busy ? modelSelectHtml("BRIEFING_MODEL", BR.model_configured, {ariaLabel: "Project Brief model"}) : "";
   const actions = BR.busy
     ? `<button type="button" class="tool" data-brief-stop="1">Stop</button>`
@@ -207,21 +191,11 @@ function renderBriefing() {
         <span class="br-title">Project Brief</span>
         <span class="br-meta">${metaBits.join('<span class="br-sep">·</span>')}</span>
       </button>
-      <span class="br-acts">${visit}${actions}</span>
+      <span class="br-acts">${actions}</span>
     </div>
     <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div></section>`;
   const steer = slot.querySelector("[data-brief-steer]");
   if (steer) steer.onclick = () => fillPlannerComposer("About the next steps in the Project Brief, ");
-  const jump = slot.querySelector("[data-visit-feed]");
-  if (jump) jump.onclick = async () => {
-    const repo = SEL;
-    for (const id of ["#f-team","#f-ms","#f-kind"]) $(id).value = "";
-    fdSeen = visitSince;
-    fdExpanded = true;
-    fdLimit = Math.min(500, Math.max(fdLimit, updates + 20));
-    await loadFeed(true);
-    if (repo === SEL) $("#feedsec").scrollIntoView({block:"start"});
-  };
   const tog = $("#br-toggle"), body = $("#br-body");
   if (tog && body) {
     if (open) body.dataset.termsMarked = "1";

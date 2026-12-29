@@ -186,7 +186,7 @@ Sloop requests read-only access for Advisor calls. On macOS with `sandbox-exec`,
 
 ### Research Feed
 
-The feed starts with the three most recent events. Choose **Show more** to browse earlier events, newest first. Filter by team, entry type, or milestone. The link to updates since your last visit in Project Brief opens the expanded feed. **Mark all as read** clears the new-entry markers.
+The feed starts with the three most recent events. Choose **Show more** to browse earlier events, newest first. Filter by team, entry type, or milestone. The **new** badge counts matching feed entries since you last opened the project or marked the feed as read, including entries beyond the preview. **Mark all as read** clears the badge and the dots beside new entries.
 
 - A step links the assignment, what the coder tried, experiment results, commits, review objections, and proposed record changes. Follow a commit or **View step code** into File Explorer.
 - Select **Checkpoints** to see checkpoints and rollbacks. Expand a checkpoint for the planner’s decision, reviewer verdicts, Plan Critic objections, assignments, merge notes, and record changes. For the current run’s 20 most recent checkpoints, Sloop also links available reports and offers rollback to tagged checkpoints. Select **Checkpoints** again to return to recent events.

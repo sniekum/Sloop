@@ -24,13 +24,19 @@ async function loadFeed(force = false) {
   fdLoading = true;
   try {
     const want = SEL;
-    if (fdRepo !== SEL) { fdRepo = SEL; fdExpanded = false; fdLimit = 60; fdOpen = new Set(); fdSeen = null; for (const f of ["#f-team", "#f-ms"]) { $(f).innerHTML = ""; delete $(f).dataset.sig; } $("#f-kind").value = ""; force = true; }
+    if (fdRepo !== SEL) {
+      fdRepo = SEL; fdExpanded = false; fdLimit = 60; fdOpen = new Set();
+      fdSeen = SNAP ? null : store.get("feedSeen:" + SEL, null);
+      for (const f of ["#f-team", "#f-ms"]) { $(f).innerHTML = ""; delete $(f).dataset.sig; }
+      $("#f-kind").value = ""; force = true;
+    }
     const q = `repo=${encodeURIComponent(SEL)}&team=${encodeURIComponent($("#f-team").value || "")}&kind=${encodeURIComponent($("#f-kind").value)}`
-      + `&milestone=${encodeURIComponent($("#f-ms").value || "")}&limit=${fdLimit}`;
+      + `&milestone=${encodeURIComponent($("#f-ms").value || "")}&limit=${fdLimit}`
+      + (Number.isFinite(fdSeen) ? "&since=" + fdSeen : "");
     const r = await get("/api/feed?" + q);
     if (want !== SEL || fdAgain || !r || !r.entries) return;
     const newest = r.entries.length ? r.entries[0].t : 0;
-    if (fdSeen === null) { const s = store.get("feedSeen:" + SEL, null); fdSeen = s === null ? newest : s; }
+    if (!Number.isFinite(fdSeen)) fdSeen = newest;
     if (VIEW === "overview" && !document.hidden && newest) store.set("feedSeen:" + SEL, Math.max(newest, store.get("feedSeen:" + SEL, 0)));
     const sig = JSON.stringify([r.revision, r.total, r.entries.length, r.entries[0] && r.entries[0].n, fdSeen, q]);
     if (!force && sig === fdSig) return;
@@ -76,7 +82,11 @@ function renderFeed() {
   fillSelect($("#f-team"), "All teams", FD.teams.map(t => [t, teamName(t)]));
   setRecordLayout(!Object.keys(FD.milestones).length);
   fillSelect($("#f-ms"), "All milestones", Object.entries(FD.milestones).map(([id, t]) => [id, `${id} ${t}`]));
-  $("#feed-read").hidden = !FD.entries.some(e => e.t > fdSeen);
+  const count = SNAP ? 0 : FD.new_count ?? FD.entries.filter(e => e.t > fdSeen).length;
+  const badge = $("#feed-new");
+  badge.hidden = !count;
+  badge.textContent = count ? `${count} new` : "";
+  $("#feed-read").hidden = !count;
   const scroller = $("#v-overview"), top = scroller.scrollTop;
   const checkpoints = $("#f-kind").value === "checkpoints";
   $("#feed-checkpoints").setAttribute("aria-pressed", String(checkpoints));

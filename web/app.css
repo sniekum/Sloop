@@ -383,6 +383,7 @@ button.link:hover{text-decoration:underline}
 .feed-controls{justify-content:center}
 .feed-controls:has(> #feed-more[hidden] + #feed-less[hidden]){display:none}
 .feedhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+#feed-new{font-size:12px;background:var(--hl);color:var(--hlink);border-radius:9px;padding:0 7px;margin-left:6px;vertical-align:2px;cursor:help}
 .feedhead h2{margin:0}.feedhead .filters{margin:0}.feedhead select[hidden]{display:none}
 .fe{padding:12px 0 12px 14px;border-top:1px solid var(--rule);position:relative}
 .fe.new::before{content:"";position:absolute;left:0;top:19px;width:7px;height:7px;border-radius:50%;background:var(--wait)}

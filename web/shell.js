@@ -1571,7 +1571,6 @@ const msgDrafts = new Map();
 function setView(v, {save = true} = {}) {
   if (!VALID_VIEWS.has(v)) v = "overview";
   if (SNAP && !SNAP.tabs.includes(v)) v = "overview";
-  if (v !== VIEW) rememberVisit();
   VIEW = v;
   if (save && SEL) store.set("view:" + SEL, v);
   for (const x of ["overview", "explorer", "slides", "viz", "memory", "code", "agents"]) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
@@ -1599,8 +1598,7 @@ function selectProject(p) {
     if (typeof stashChatForProject === "function") stashChatForProject(SEL);
     const oldMsg = $("#msg"); if (oldMsg) msgDrafts.set(SEL, oldMsg.value || "");
   }
-  rememberVisit();
-  SEL = p; beginVisit(p); store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); lastCleanupActive = false; lastCleanupEnded = 0; resetTranscript(); if (typeof resetProjectInstructions === "function") resetProjectInstructions(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
+  SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); lastCleanupActive = false; lastCleanupEnded = 0; resetTranscript(); if (typeof resetProjectInstructions === "function") resetProjectInstructions(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
   const newMsg = $("#msg"); if (newMsg) newMsg.value = msgDrafts.get(p) || "";
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; if ($("#steer-wrap")) $("#steer-wrap").hidden = true; setHtml($("#banners"), "");
   const hb = $("#health-bar"); if (hb) { hb.hidden = true; hb.innerHTML = ""; delete hb.dataset.sig; }
@@ -1715,10 +1713,9 @@ else {
     if (!sseSrc || sseSrc.readyState === 2) connectEvents(SEL);
     refreshProject();
   };
-  window.addEventListener("pagehide", rememberVisit);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
-    if (SEL && VIEW === "overview") { beginVisit(SEL); loadBriefing(true); }
+    if (SEL && VIEW === "overview") loadBriefing(true);
     onWake();
   });
   window.addEventListener("focus", onWake);

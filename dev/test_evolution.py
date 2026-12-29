@@ -294,6 +294,16 @@ class Evolution(unittest.TestCase):
         self.assertFalse(unsettled_results(cl, result_supersession(rows)))
         self.assertIsNone(check())
 
+    def test_feed_new_count_precedes_pagination_and_follows_filters(self):
+        from sloop.feed import feed_view
+        rows = [dict(kind="step", t=i, step=i, team="t1" if i % 2 else "t2") for i in range(1, 66)]
+        rows.extend([dict(kind="question", t=66, id=1), dict(kind="answer", t=67, id=1)])
+        self.p.feed.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.assertEqual(feed_view(self.p.repo)["new_count"], 0)
+        self.assertEqual(feed_view(self.p.repo, since=2)["new_count"], 64)
+        self.assertEqual(feed_view(self.p.repo, since=2, limit=1, team="t2")["new_count"], 31)
+        self.assertEqual(feed_view(self.p.repo, since=66)["new_count"], 0)
+
     def test_reverse_citations_and_as_of_cutoff(self):
         from sloop import feed, record, skills
         p = self.p
