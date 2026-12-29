@@ -1255,7 +1255,39 @@ $("#handoff").onclick = async e => {
   toast(reply.msg);
   await refreshProject();
 };
-function launchFormHtml(u, {exploratory = false, quick = false} = {}) {
+function objectiveFormHtml(u) {
+  return `<section class="onboard-step quick-start">
+    <div class="field"><label for="kick">Start with an objective</label>
+    <textarea id="kick" rows="3" placeholder="Find a faster configuration without losing accuracy, or investigate where the model makes mistakes…"></textarea></div>
+    <p class="hint">Include any limits. You can add milestones later. Agents wait until you press <strong>Start</strong>.</p>
+    ${u.dirty ? `<p class="hint">You have uncommitted changes. Sloop only commits the new objective during setup.</p>` : ""}
+    ${u.git ? `<div class="field">${u.branch
+      ? `<label class="check"><input type="checkbox" id="save-branch" checked><span>Commit the objective on a new branch from <code>${esc(u.branch)}</code></span></label>`
+      : "Sloop commits the objective to this repository."}</div>` : ""}
+    <div class="row"><button type="button" class="primary" id="create-project">Create project</button>
+      <span class="busy" id="create-busy" role="status"></span></div></section>`;
+}
+
+async function createProject() {
+  const repo = SEL, field = $("#kick"), busy = $("#create-busy"), btn = $("#create-project");
+  const objective = field.value.trim();
+  if (!objective) { busy.className = "busy err"; busy.textContent = "Enter an objective."; field.focus(); return; }
+  btn.disabled = true; busy.className = "busy"; busy.textContent = "Saving…";
+  const r = await post("/api/record/initialize", {repo, objective, branch: !!$("#save-branch")?.checked})
+    .catch(() => ({ok: false, msg: "Lost connection. Check Research Record before retrying."}));
+  if (r.ok) store.set("objectiveBranch:" + repo, r.branch);
+  if (SEL !== repo) return;
+  if (!r.ok) { btn.disabled = false; busy.className = "busy err"; busy.textContent = r.msg || "Couldn't save the objective."; return; }
+  startSig = "";
+  setView("overview");
+  await refreshAll();
+  loadExplorer(true);
+}
+
+const launchingProjects = new Set();
+function launchFormHtml(u, {exploratory = false} = {}) {
+  const first = !u.run && u.record;
+  const reuseBranch = first && u.branch && (store.get("objectiveBranch:" + SEL) === u.branch || /^loop\/\d{8}-\d{4}$/.test(u.branch));
   const rs = u.record_summary || {};
   const activeMs = (rs.active || []).map(m => `${m.id}: ${m.title}`).join(", ") || (rs.first ? `${rs.first.id}: ${rs.first.title}` : "");
   const capMeta = rs.capabilities ? `${rs.capabilities} capabilit${rs.capabilities === 1 ? "y" : "ies"} · ` : "";
@@ -1272,19 +1304,18 @@ function launchFormHtml(u, {exploratory = false, quick = false} = {}) {
       <ul class="goals" id="goals">${goals || `<li class="hint">None found.</li>`}</ul>
       <div class="row"><input type="text" id="goal-add" placeholder="docs/spec.md" style="flex:1;min-width:200px"><button type="button" id="goal-add-btn">Add file</button></div></div>`;
   const pf = u.preflight || {ok: true};
-  const blocked = !u.herdr.found || !pf.ok;
+  const blocked = u.starting || !u.herdr.found || !pf.ok;
   return recStrip
-    + `<div class="field"><label for="kick">${quick ? "Start with an objective" : "Starting note for the planner (optional)"}</label>
-      <textarea id="kick" rows="${quick ? 3 : 2}" placeholder="${quick || !rs.total ? "Find a faster configuration without losing accuracy, or investigate where the model makes mistakes…" : "e.g. Focus on M2 first. Leave blank to start from your milestones."}"></textarea></div>
+    + `<div class="field"><label for="kick">Starting note for the planner (optional)</label>
+      <textarea id="kick" rows="2" placeholder="${rs.total ? "e.g. Focus on M2 first. Leave blank to start from your milestones." : "Leave blank to start from your objective."}"></textarea></div>
       <div class="cadence-choice">
        <label for="start-cadence">Run behavior</label>
        <select id="start-cadence"><option value="on">One task at a time</option>
         <option value="off" selected>Keep iterating</option></select>
       </div>`
-    + (quick ? `<p class="hint">Include your limits. You can add milestones later. ${u.git ? (u.branch ? "Sloop commits your objective on the selected branch." : "Create a first commit to use branches.") : "Without Git, one team runs with no rollback."} Agents send context to their model providers and may use authorized compute.</p>` : "")
     + (u.dirty ? `<div class="field note">You have uncommitted changes. Agents can see and may commit them.</div>` : "")
     + `<details class="field"><summary>More options</summary>`
-    + (u.git ? `<div class="field"><label class="check"><input type="checkbox" id="branch"${u.branch ? " checked" : " disabled"}><span><strong>Work on a new branch</strong><br><span class="hint">A new <code>loop/…</code> branch from <code>${esc(u.branch || "HEAD")}</code>. Parallel teams need a branch to merge into.</span></span></label></div>`
+    + (u.git ? `<div class="field"><label class="check"><input type="checkbox" id="branch"${!u.branch ? " disabled" : reuseBranch ? "" : " checked"}><span><strong>Work on a new branch</strong><br><span class="hint">A new <code>loop/…</code> branch from <code>${esc(u.branch || "HEAD")}</code>. Parallel teams need a branch to merge into.</span></span></label></div>`
             : `<div class="field hint">This folder isn't a git repo, so the run uses a single team and can't roll back to checkpoints.</div>`)
     + (!u.run ? `<div class="field" id="new-memory-field" hidden><label class="check"><input type="checkbox" id="new-memory" checked><span><strong>Learn from completed reviews</strong><br><span class="hint">The planner saves lessons at research checkpoints and automatically shares approved advice with all matching teams on new assignments.</span></span></label></div>` : "")
     + `
@@ -1293,13 +1324,14 @@ function launchFormHtml(u, {exploratory = false, quick = false} = {}) {
         <div class="hint">Agents are named like <code>${esc(u.defaults.name)}-t1-coder</code> in herdr.</div></div>
       ${extraDocs}
     </details>
-    <div class="row"><button type="button" class="primary" id="new-btn"${blocked ? " disabled" : ""}>Start run</button><span class="busy" id="new-busy"></span></div>`
+    ${first ? `<p class="hint">Press <strong>Start</strong> in the header when you're ready. Agents send context to their model providers and may use authorized compute.</p>` : ""}
+    <div class="row">${first ? "" : `<button type="button" class="primary" id="new-btn"${blocked ? " disabled" : ""}>Start run</button>`}<span class="busy" id="new-busy" role="status"></span></div>`
     + (pf.ok && pf.fallback_note ? `<p class="hint" style="margin:8px 0 0">${esc(pf.fallback_note)}</p>` : "");
 }
 function renderStart(u) {
   renderHealth(null, u.disk_alerts || []);
   const pf = u.preflight || {ok: true};
-  const blocked = !u.herdr.found || !pf.ok;
+  const blocked = u.starting || !u.herdr.found || !pf.ok;
   const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, !!u.dirty, u.goal_files, u.record, u.can_create_objective, u.record_summary, u.prior_work, pf, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
   if (sig === startSig) { const o = $("#lastout"); if (o) o.textContent = u.output || ""; return; }
   startSig = sig;
@@ -1339,12 +1371,12 @@ function renderStart(u) {
       ? `<div class="field note">Existing work detected${esc(priorWorkSummary(u.prior_work))}. Sloop will inspect what's already done, mark finished milestones, and backfill prior claims and experiments at the starting checkpoint.</div>`
       : "";
     if (u.can_create_objective) {
-      html += `<section class="onboard-step quick-start">${launchFormHtml(u, {quick: true})}</section>`;
+      html += objectiveFormHtml(u);
     }
     html += `<section class="onboard-step"><h2>${u.can_create_objective ? "Or set up with milestones and capabilities" : "Finish setting up this project"}</h2>
       ${priorNote}${setupChoicesHtml(u.goal_files || [])}</section>`;
   } else {
-    html += `<section><h2>${r && r.phase === "done" ? "Start a new run (the last one finished)" : "Start a run"}</h2>${launchFormHtml(u, {exploratory: false})}</section>`;
+    html += `<section><h2>${r && r.phase === "done" ? "Start a new run (the last one finished)" : "Before you start"}</h2>${launchFormHtml(u, {exploratory: false})}</section>`;
   }
   if (!pf.ok && pf.message) {
     const canFix = (pf.installed_clis || []).length > 0;
@@ -1358,28 +1390,33 @@ function renderStart(u) {
   if (add) add.onclick = (e) => { e.preventDefault(); const v = $("#goal-add").value.trim(); if (!v) return;
     const li = document.createElement("li"); li.innerHTML = `<label><input type="checkbox" class="goal" value="${esc(v)}" checked> <code>${esc(v)}</code></label>`;
     const ul = $("#goals"); if (ul.querySelector(".hint")) ul.innerHTML = ""; ul.appendChild(li); $("#goal-add").value = ""; };
+  if ($("#create-project")) $("#create-project").onclick = createProject;
   if ($("#resume-btn")) $("#resume-btn").onclick = () => startRun("resume");
   if ($("#new-btn")) $("#new-btn").onclick = () => startRun("new");
 }
 async function startRun(mode) {
-  if (!ST || ST.running) return;
-  const btn = $(mode === "resume" ? "#resume-btn" : "#new-btn"), busy = $(mode === "resume" ? "#resume-busy" : "#new-busy");
+  if (!ST || ST.running || ST.setup.starting || launchingProjects.has(SEL)) return;
+  const first = mode === "new" && !ST.setup.run && ST.setup.record;
+  const btn = $(first ? "#run-toggle" : mode === "resume" ? "#resume-btn" : "#new-btn");
+  const busy = $(mode === "resume" ? "#resume-busy" : "#new-busy");
+  if (!btn || btn.disabled || !busy) return;
   const body = {repo: SEL, mode};
   if (mode === "new") {
     if (ST.setup.run && ST.setup.run.phase !== "done" &&
         !await ask({title: "Start a new run?", body: "<p>The current run is archived inside the project, and a new planner and teams start from your project record. The planner can still read the old run.</p>", ok: "Start new run"})) return;
     if ($("#new-memory-field") && !$("#new-memory-field").hidden && $("#new-memory").checked) body.memory = "auto";
-    body.create_objective = !!ST.setup.can_create_objective && !ST.setup.record && !ST.setup.run;
+    if (first) body.first_run = true;
     body.checkin = $("#start-cadence").value === "on";
-    if (body.create_objective && !$("#kick").value.trim()) {
-      busy.className = "busy err"; busy.textContent = "Enter an objective to start."; $("#kick").focus(); return;
-    }
     Object.assign(body, {prompt: $("#kick").value, goal_files: [...document.querySelectorAll(".goal:checked")].map(x => x.value),
       branch: $("#branch") ? $("#branch").checked : false, checkpoint_every: +$("#every").value || 0, name: $("#aname").value});
   }
+  if (body.repo !== SEL) return;
+  launchingProjects.add(SEL);
   btn.disabled = true; busy.className = "busy"; busy.textContent = "Starting. This can take a minute while herdr starts the agents.";
-  const r = await post("/api/start", body);
-  btn.disabled = false;
+  const r = await post("/api/start", body).catch(() => ({ok: false, msg: "Connection lost. Check the run status before retrying."}));
+  launchingProjects.delete(body.repo);
+  if (body.repo !== SEL) return;
+  if (first) renderHeader(); else btn.disabled = false;
   if (!r.ok) { busy.className = "busy err"; busy.textContent = r.msg || "Couldn't start.";
     if (r.output) { const o = $("#lastout"); if (o) { o.textContent = r.output; o.closest("details").open = true; } } return; }
   busy.textContent = r.msg; startSig = ""; await refreshAll();

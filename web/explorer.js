@@ -109,7 +109,7 @@ function renderExplorer() {
     box.innerHTML = `<div class="start"><section><h2>Set up your project record</h2><div class="prose">
       <p>Start with a scientific objective. Sloop records findings, claims and the evidence behind them. Add milestones and technical capabilities whenever they help.</p></div>
       ${setupChoicesHtml(cands)}
-      <p class="hint">Saved in the project as <code>research/OBJECTIVE.md</code> and <code>research/MILESTONES.md</code>. A running loop starts using them at its next checkpoint.</p></section></div>`;
+      <p class="hint">The objective and any optional milestones or capabilities are saved in <code>research/</code>. A running loop applies changes at its next checkpoint.</p></section></div>`;
     return;
   }
   const ids = XP.milestones.map(m => m.id);
@@ -122,7 +122,8 @@ function renderExplorer() {
   if (fFocus) {
     xpSel = ids.includes(fFocus.milestone) ? fFocus.milestone : "unlinked"; store.set("xp:" + SEL, xpSel); xpOpen.add("finding:" + xpFindingFocus);
   }
-  if (!xpSel || !(["goals", "capabilities", "topics", "hypotheses", "experiments", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))
+  if (xpSel === "milestones" && (ids.length || SNAP)) xpSel = null;
+  if (!xpSel || !(["goals", "milestones", "capabilities", "topics", "hypotheses", "experiments", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))
     xpSel = (XP.milestones.find(m => m.status === "active") || XP.milestones[0] || {id: "unlinked"}).id;
   const detail = box.querySelector(".xdetail"), scroll = detail ? detail.scrollTop : 0;
   const nav = box.querySelector(".xlist-nav"), navScroll = nav ? nav.scrollTop : 0;
@@ -157,6 +158,7 @@ function renderExplorer() {
   box.innerHTML = `<div class="xp"><nav class="xlist"><div class="xlist-nav">
       <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
       ${showCapsNav ? `<button class="xi${xpSel === "capabilities" ? " sel" : ""}" data-xsel="capabilities"><span class="xt">Technical capabilities</span><span class="xs">${liveCaps.length ? `${liveCaps.length} ${liveCaps.length === 1 ? "piece" : "pieces"} · ${capsDone} validated` : "Optional · not outlined yet"}</span></button>` : ""}
+      ${!ids.length && !SNAP ? `<button class="xi${xpSel === "milestones" ? " sel" : ""}" data-xsel="milestones"><span class="xt">Milestones</span><span class="xs">Optional · none yet</span></button>` : ""}
       ${!ids.length ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Findings &amp; claims</span></button>` : `<h3>Milestones</h3>${XP.milestones.map(msItem).join("")}<h3>Also</h3>`}
       <button class="xi${xpSel === "topics" ? " sel" : ""}" data-xsel="topics"><span class="xt">Knowledge</span><span class="xs">${esc(topicMeta)}</span></button>
       <button class="xi${xpSel === "hypotheses" ? " sel" : ""}" data-xsel="hypotheses"><span class="xt">Hypotheses</span><span class="xs">${esc(hypMeta)}</span></button>
@@ -903,6 +905,9 @@ function detailHtml() {
       : `<p class="hint">There's no <code>research/OBJECTIVE.md</code> yet. Add one with the scientific question, why it matters, and what success looks like.</p>`);
   }
   if (xpSel === "capabilities") return capabilitiesHtml();
+  if (xpSel === "milestones") return `<h2 class="xh">Milestones</h2>
+    <p class="prose">You can work directly from your objective. Add a milestone when you want to track a specific goal and define what counts as done.</p>
+    <p><button type="button" data-reedit="milestone">Add a milestone</button></p>`;
   if (xpSel === "topics") return topicsHtml();
   if (xpSel === "hypotheses") return hypothesesHtml();
   if (xpSel === "experiments") return experimentsHtml();

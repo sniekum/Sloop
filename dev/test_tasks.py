@@ -84,6 +84,29 @@ class TaskTests(unittest.TestCase):
                     cli.wizard(Paths(repo), args)
             self.assertFalse(Paths(repo).record.exists())
 
+    def test_setup_saves_only_the_objective_until_start(self):
+        import herdr_app as app
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder).resolve()
+            p = Paths(repo)
+            with patch.object(app, "ensure_herdr", side_effect=AssertionError("launched herdr")), \
+                 patch.object(app, "live_info", return_value=None), patch.object(app, "starting_proc", return_value=None):
+                with self.assertRaisesRegex(ValueError, "objective"):
+                    app.initialize_project(repo, {"objective": "  "})
+                result = app.initialize_project(repo, {"objective": "Review this dataset"})
+                self.assertTrue(result["ok"])
+                self.assertTrue(record.has_record(repo))
+                self.assertIn("Review this dataset", p.objective.read_text())
+                self.assertFalse(p.state.exists() or p.kickoff.exists() or p.milestones.exists())
+                with self.assertRaisesRegex(ValueError, "Existing project"):
+                    app.initialize_project(repo, {"objective": "Replace it"})
+                p.root.mkdir(exist_ok=True)
+                p.state.write_text("{}")
+                with self.assertRaisesRegex(ValueError, "project changed"):
+                    app.start_run(repo, {"mode": "new", "first_run": True})
+                self.assertEqual(p.state.read_text(), "{}")
+                self.assertIn("Review this dataset", p.objective.read_text())
+
     def test_cards_and_prior_measurement(self):
         l = self.loop
         l.request_checkpoint("check")

@@ -14,7 +14,7 @@ function projState(p) {
   if (p.failed) return ["Couldn't start", "bad"];
   if (p.phase === "done") return ["Done", ""];
   if (p.run) return ["Stopped", ""];
-  return ["No run yet", ""];
+  return [p.ready ? "Ready to start" : "No run yet", ""];
 }
 function renderSidebar() {
   if (SNAP) return;   // a snapshot has no project list
@@ -88,7 +88,7 @@ function headerState(snapshot = ST, disconnected = disconnectedRepo === SEL && !
   if (u.failed) return ["Couldn't start", "failed"];
   if (u.run && u.run.phase === "done") return ["Done", "stopped"];
   if (u.run) return ["Stopped", "stopped"];
-  return ["No run yet", "stopped"];
+  return [u.record ? "Ready to start" : "No run yet", "stopped"];
 }
 function setRecordLayout(hideMilestones) {
   const filter = $("#f-ms");
@@ -142,6 +142,10 @@ function renderHeader() {
   } else if (s) {
     rt.textContent = "Pause"; rt.dataset.mode = "pause"; rt.className = ""; rt.disabled = !!s.stopping;
     rt.title = "Hold new steps and checkpoints after active turns finish. Keep steering the planner and resume instantly.";
+  } else if (u.record && !u.run && u.exists && !u.old_loop) {
+    rt.textContent = "Start"; rt.dataset.mode = "start"; rt.className = "primary";
+    rt.disabled = u.starting || launchingProjects.has(SEL) || !u.herdr.found || u.preflight?.ok === false;
+    rt.title = rt.disabled ? "Check Command Center for startup details." : "Start the first run with the settings in Command Center.";
   } else if (canResumeStopped) {
     rt.textContent = "Resume"; rt.dataset.mode = "start-resume"; rt.className = "primary"; rt.disabled = false;
     rt.title = "Restart the loop coordinator and reconnect to this run.";
@@ -299,6 +303,11 @@ $("#pause-each-task").onchange = async ({target}) => {
 };
 $("#run-toggle").onclick = async () => {
   const rt = $("#run-toggle"), mode = rt.dataset.mode;
+  if (mode === "start") {
+    if (RE?.repo === SEL) return toast("Save or close the record editor before starting.");
+    setView("overview");
+    return startRun("new");
+  }
   if (mode === "pause") return runCmd("pause");
   if (mode === "resume") return runCmd("resume");
   if (mode === "start-resume") {

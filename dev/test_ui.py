@@ -325,14 +325,11 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
               and pg.locator("#start [data-resetup='import']").count() == 1
               and pg.locator("#start [data-gosetup]").count() == 0
               and pg.locator("#start .quick-start").count() == 1
-              and pg.input_value("#start-cadence") == "off" and pg.locator("#kick").is_visible(),
-              "The objective box defaults to continuous work and keeps optional record setup available")
-        pg.fill("#kick", "Understand this dataset")
-        pg.select_option("#start-cadence", "on")
-        check(pg.input_value("#kick") == "Understand this dataset" and pg.input_value("#start-cadence") == "on",
-              "Changing cadence keeps the objective")
-        pg.select_option("#start-cadence", "off")
-        pg.fill("#kick", "")
+              and pg.locator("#create-project").is_visible() and pg.locator("#kick").is_visible(),
+              "The objective box saves the project separately and keeps optional record setup available")
+        pg.click("#create-project")
+        check("Enter an objective" in pg.inner_text("#create-busy") and not (fresh / "research/OBJECTIVE.md").exists(),
+              "Submitting a blank objective doesn't create a project")
         check(pg.evaluate("""() => {
           const hand = {id: "r:c2", kind: "checkin", text: "Long answer. ".repeat(40) + "Last result."};
           const state = {checkin:true, waiting_checkin: hand, suggested_task:"Measure overhead",
@@ -358,19 +355,20 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pf_ui = pg.evaluate("""() => {
           const keep = ST, res = {};
           startSig = "";
-          renderStart({...keep.setup, preflight: {ok: false, installed_clis: ["claude"], missing: [{role: "coder"}], fallbacks: [],
+          const preview = setup => { ST = {...keep, setup}; renderHeader(); renderStart(setup); };
+          preview({...keep.setup, record: true, preflight: {ok: false, installed_clis: ["claude"], missing: [{role: "coder"}], fallbacks: [],
             message: "Coder is set to Codex (codex), which isn't installed on PATH.", fallback_note: ""}});
           res.badBanner = ($("#start .banner.bad")?.innerText || "").includes("Coder is set to Codex");
           res.openSetBtn = $("#start [data-open-settings]").length ? true : !!$("#start [data-open-settings]");
-          res.startDisabled = !!$("#new-btn")?.disabled;
+          res.startDisabled = $("#run-toggle").disabled && $("#run-toggle").innerText === "Start";
           startSig = "";
-          renderStart({...keep.setup, record: true, record_summary: {total: 1}, preflight: {ok: true, installed_clis: ["claude"], missing: [], fallbacks: [{role: "coder"}],
+          preview({...keep.setup, record: true, record_summary: {total: 1}, preflight: {ok: true, installed_clis: ["claude"], missing: [], fallbacks: [{role: "coder"}],
             message: "", fallback_note: "Antigravity and Codex aren't installed — roles on Default automatically use Claude Code."}});
           res.noBadOnFb = !$("#start .banner.bad");
           res.fbShown = ($("#start").innerText || "").includes("automatically use Claude Code");
-          res.startEnabled = !$("#new-btn")?.disabled;
+          res.startEnabled = !$("#run-toggle").disabled;
           startSig = "";
-          renderStart(keep.setup);
+          preview(keep.setup);
           const origCat = MODEL_CAT;
           MODEL_CAT = {...origCat, groups: origCat.groups.map(g => g.kind === "agy" ? {...g, ok: false, options: g.options.map(o => ({...o, ok: false}))} : g)};
           const html = modelSelectHtml("CODER_MODEL", "", {ariaLabel: "Coder", autoLabel: "Default (Claude Code)"});
@@ -413,6 +411,7 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         if pg.locator("#learn-invite").count():
             history_invitation_checks(pg, app, out)
         task_record_checks(pg, app, fresh.parent / "one-goal")
+        initialize_checks(pg, app, fresh.parent / "saved-first", out)
         if pg.locator("#recent").count():
             close_checks(pg, app, toy, fresh, out)   # last: it stops the toy's run
         check(not errors, "no errors in the page" + (": " + " | ".join(errors[:5]) if errors else ""))
@@ -738,6 +737,44 @@ def history_invitation_checks(pg, app, out):
           {"repo": str(prior), "op": "check"}).get("offer"), "Processed projects keep their choices")
 
 
+def initialize_checks(pg, app, repo, out):
+    make_repo(repo, {"README.md": "# Existing research project\n"})
+    repo = Path(app.post("/api/projects/add", {"path": str(repo)})["path"])
+    pg.evaluate("() => refreshAll()")
+    pg.click(f'button.proj[data-proj="{repo}"]')
+    pg.wait_for_selector("#create-project")
+    pg.fill("#kick", "Understand this dataset")
+    pg.click("#create-project")
+    pg.wait_for_selector('#v-overview:not([hidden]) .start-rec:has-text("Understand this dataset")')
+    pg.wait_for_selector('#run-toggle[data-mode="start"]:enabled')
+    branch = subprocess.check_output(["git", "branch", "--show-current"], cwd=repo, text=True).strip()
+    check(branch.startswith("loop/") and "research/OBJECTIVE.md" not in subprocess.check_output(
+          ["git", "ls-tree", "-r", "main"], cwd=repo, text=True), "Creation commits the objective on the selected branch")
+    pg.reload()
+    pg.wait_for_selector('#run-toggle[data-mode="start"]:enabled')
+    state = repo / ".herdr-loop" / "state.json"
+    check(not state.exists() and not pg.evaluate("ST.running") and pg.inner_text("#state") == "Ready to start"
+          and pg.inner_text("#run-toggle") == "Start" and pg.is_disabled("#stop") and not pg.is_checked("#branch")
+          and pg.input_value("#start-cadence") == "off" and not pg.input_value("#kick"),
+          "Reopening lands on Command Center with no run, a single Start control and the selected branch")
+    pg.screenshot(path=str(out / "objective-ready.png"))
+    pg.click("#tab-explorer")
+    pg.click('#explorer [data-xsel="milestones"]')
+    pg.wait_for_selector('#explorer [data-reedit="milestone"]')
+    pg.screenshot(path=str(out / "empty-milestones.png"))
+    check(not state.exists() and not (repo / "research/MILESTONES.md").exists(),
+          "Exploring an empty Milestones section doesn't start research or write milestones")
+    pg.click("#tab-overview")
+    pg.fill("#kick", "Check the missing labels first.")
+    pg.select_option("#start-cadence", "on")
+    pg.click("#run-toggle")
+    pg.wait_for_function("() => ST?.running && ST.state.checkin", timeout=30000)
+    check(pg.inner_text("#run-toggle") == "Pause" and state.exists() and
+          "missing labels" in (repo / ".herdr-loop/KICKOFF.md").read_text() and
+          json.loads(state.read_text())["branch"] == branch,
+          "Start launches the controller once with the requested cadence and note, on the existing project branch")
+
+
 def task_record_checks(pg, app, repo):
     make_repo(repo, {"research/OBJECTIVE.md": "# Objective\n\nFind a faster configuration\n",
                      "research/MILESTONES.md": "# Goal\n\n## M1: Faster\n- Status: active\n- Kind: open-ended\n- Objective: Faster\n"})
@@ -775,14 +812,16 @@ def task_record_checks(pg, app, repo):
     pg.wait_for_selector("#explorer .xdetail:has-text('CPU time matters')")
     check(pg.locator("#explorer .plbar").is_visible() and not pg.locator("#explorer [data-xsel=M1]").count(),
           "The objective-only evidence page uses the same finding cards and plain summaries")
-    pg.click("#explorer [data-reedit]")
-    pg.click("#re-add")
+    pg.click("#explorer [data-xsel=milestones]")
+    pg.click("#explorer [data-reedit=milestone]")
+    pg.wait_for_selector("#re-ms .mid")
     check(pg.inner_text("#re-ms .mid") == "M2", "The editor reserves previously used milestone IDs")
     pg.fill('#re-ms [data-f="title"]', "Check accuracy")
     pg.click("#re-save")
     pg.wait_for_selector("#explorer [data-xsel=M2]")
     pg.click("#explorer [data-xsel=unlinked]")
-    check("CPU time matters" in pg.inner_text("#explorer .xdetail") and
+    check(not pg.locator("#explorer [data-xsel=milestones]").count() and
+          "CPU time matters" in pg.inner_text("#explorer .xdetail") and
           "Not tied to a milestone" in pg.inner_text("#explorer [data-xsel=unlinked]"),
           "Adding a milestone leaves earlier findings visible under project-wide evidence")
 
@@ -2263,7 +2302,8 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector("#v-overview:not([hidden]) #start .start-rec", timeout=10000)
     pg.wait_for_timeout(400)
     pg.screenshot(path=str(out / "start-ready.png"))
-    check(pg.locator("#start .start-rec").is_visible() and pg.locator("#new-btn").is_visible()
+    check(pg.locator("#start .start-rec").is_visible() and pg.inner_text("#run-toggle") == "Start"
+          and pg.is_enabled("#run-toggle") and not (fresh / ".herdr-loop/state.json").exists()
           and "1 capability" in pg.locator("#start .start-rec").inner_text()
           and pg.locator("#kick").count() == 1 and pg.locator("#goals input.goal:checked").count() == 0,
           "saving Step 1 returns straight to Command Center's clean Start card with objective/capability summary and zero duplicate checked docs")

@@ -89,9 +89,11 @@ Choose **Add a project** in the sidebar and select the folder where the agents s
 
 Or start with an open question such as *Which examples does this model get wrong most often, and what do those failures have in common?*
 
-Choose **Run behavior**, check **More options**, and press **Start run**. More options includes the branch, reference documents, checkpoint interval, agent name prefix, and learning from completed reviews when available. Sloop creates the selected branch before committing your objective to `research/OBJECTIVE.md`. Keep secrets out of the request.
+Choose **Create project** to save the objective. In a Git project, Sloop commits `research/OBJECTIVE.md` on the selected branch. Command Center shows **Ready to start**. You can review the record or close Sloop and return later. No research agents launch during setup.
 
-**Add structure when useful.** Choose **Or set up with milestones and capabilities** to draft, import, or write the [project record](#setting-up-the-record). Both are optional. You can also add them later through **Research Record → Edit record**. For an existing project, use the optional starting note to focus this run.
+When you're ready, choose **Run behavior**, check **More options**, and press **Start** in the header. More options includes the branch, reference documents, checkpoint interval, agent name prefix, and learning from completed reviews when available. Keep secrets out of the request.
+
+**Add structure when useful.** Choose **Or set up with milestones and capabilities** to draft, import, or write the [project record](#setting-up-the-record). Both are optional. To add your first milestone later, choose **Research Record → Milestones → Add a milestone**. For an existing project, use the optional starting note to focus this run.
 
 **Continue an existing run.** Choose **Resume run** to pick up saved progress. **Start a new run instead** archives the previous run and starts a new planner and teams. Reopening the app reconnects to a controller that is still running.
 

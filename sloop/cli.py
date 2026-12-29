@@ -146,6 +146,42 @@ def base_state(run_id: str, repo: Path, prefix: str, branch, goals: list, prior:
     }
 
 
+def prepare_project(p: Paths, objective: str | None, run_id: str, *, new_branch: bool, yes: bool):
+    """Select the working branch and optionally save a new objective, without creating a run."""
+    repo = p.repo
+    creating = objective is not None
+    if creating:
+        if not objective.strip():
+            raise ValueError("Enter a scientific objective.")
+        if has_record_files(repo) or p.state.exists():
+            raise ValueError("Existing project files found. Review them before starting.")
+    branch = None
+    if is_git(repo):
+        try:
+            cur = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+        except RuntimeError:
+            cur = None
+        if creating and not cur and new_branch:
+            raise ValueError("No Git commit to branch from. Create one first or start without a new branch.")
+        branch = cur
+        if cur and new_branch and ask_yes(f"You're on '{cur}'. Do the loop's work on a new branch "
+                                                  f"'loop/{run_id}'?", yes):
+            try:
+                git(repo, "checkout", "-b", f"loop/{run_id}")
+                branch = f"loop/{run_id}"
+            except RuntimeError as e:
+                if creating:
+                    raise ValueError(f"Could not create the requested branch: {e}")
+                print(f"  couldn't create the branch ({e}); staying on '{cur}'")
+    if creating:
+        if has_record_files(repo) or p.state.exists():
+            raise ValueError("Project files appeared during setup. Review them before starting.")
+        saved = write_record(repo, "# Scientific objective\n\n" + objective.strip() + "\n", "", "Sloop: save the scientific objective")
+        if saved["commit"].startswith("not committed"):
+            raise ValueError("Goal saved but " + saved["commit"] + ". Resolve the Git error and start from the saved goal.")
+    return branch
+
+
 def wizard(p: Paths, args) -> dict:
     repo = p.repo
     run_id = time.strftime("%Y%m%d-%H%M")
@@ -180,37 +216,14 @@ def wizard(p: Paths, args) -> dict:
             lines.append(line)
         kickoff = "\n".join(lines)
     if creating:
-        if not kickoff.strip():
-            sys.exit("Enter an objective to start.")
         for goal in goals:
             path = (repo / goal).resolve()
             if not path.is_file() or repo.resolve() not in path.parents:
                 sys.exit(f"Invalid project reference: {goal}")
-        objective = "# Scientific objective\n\n" + kickoff.strip() + "\n"
-    branch = None
-    if is_git(repo):
-        try:
-            cur = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-        except RuntimeError:
-            cur = None
-        if creating and not cur and not args.no_branch:
-            sys.exit("No Git commit to branch from. Create one first or start without a new branch.")
-        branch = cur
-        if cur and not args.no_branch and ask_yes(f"You're on '{cur}'. Do the loop's work on a new branch "
-                                                  f"'loop/{run_id}'?", args.yes):
-            try:
-                git(repo, "checkout", "-b", f"loop/{run_id}")
-                branch = f"loop/{run_id}"
-            except RuntimeError as e:
-                if creating:
-                    sys.exit(f"Could not create the requested branch: {e}")
-                print(f"  couldn't create the branch ({e}); staying on '{cur}'")
-    if creating:
-        if has_record_files(repo):
-            sys.exit("Project files appeared during setup. Review them before starting.")
-        saved = write_record(repo, objective, "", "Sloop: save the scientific objective")
-        if saved["commit"].startswith("not committed"):
-            sys.exit("Goal saved but " + saved["commit"] + ". Resolve the Git error and start from the saved goal.")
+    try:
+        branch = prepare_project(p, kickoff if creating else None, run_id, new_branch=not args.no_branch, yes=args.yes)
+    except ValueError as e:
+        sys.exit(str(e))
     prior = archive_previous(p)
     if prior:
         print("Earlier loop material (the planner will read it): " + ", ".join(prior))

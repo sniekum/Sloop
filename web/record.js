@@ -97,7 +97,7 @@ async function openRecordEditor(task, {files = [], start = "", returnTo = ""} = 
     usedIds: [...(rec.reserved_milestones || []), ...(rec.milestones || []).map(m => m.id)],
     capPreamble: "# Technical capabilities", caps: [], capRaw: null,
     preamble: "# Milestones", ms: [], raw: null,
-    touched: false, problem: null, saved, returnTo: fromView,
+    touched: false, problem: null, saved, initial: !rec.on, returnTo: fromView,
   };
   if (saved.capabilities) await reCapsFromText(saved.capabilities);
   if (saved.milestones) await reFromText(saved.milestones);
@@ -109,9 +109,9 @@ async function openRecordEditor(task, {files = [], start = "", returnTo = ""} = 
   }
 }
 function closeRecordEditor(saved = false) {
-  const ret = RE && RE.returnTo;
+  const toOverview = RE?.returnTo === "overview" || (saved && RE?.initial && !ST?.running);
   RE = null; RC = null; clearTimeout(rcPoll); $("#record-ed").innerHTML = ""; reSync();
-  if (ret === "overview") {
+  if (toOverview) {
     startSig = ""; setView("overview"); refreshProject();
     if (saved) loadExplorer(true);
   } else {
@@ -142,7 +142,7 @@ function renderRecordEditor() {
       <button id="re-cancel">Cancel</button><button class="primary" id="re-save">Save</button></div>
      <div id="re-status" class="busy"></div>
      <p class="hint">${running ? "The loop is running, so what you save goes into the record at its next checkpoint, and the planner is told."
-       : "Saving writes <code>research/OBJECTIVE.md</code>, <code>research/MILESTONES.md</code> (and <code>research/CAPABILITIES.md</code> if outlined) and commits them to git."}</p>
+       : "Saving writes your objective and any milestones or capabilities to <code>research/</code> and commits them if you use Git. Saving does not start the run."}</p>
      <h3>Scientific objective</h3>
      <div class="hint">What the project is trying to show: the question, why it matters, what success looks like, what's out of scope.</div>
      <textarea id="re-goals" rows="9" placeholder="What should the project achieve, and how will you know?"></textarea>
@@ -312,6 +312,12 @@ document.addEventListener("click", async (e) => {
       return openRecordEditor("import", {files, returnTo: ret, start: `Please turn these documents into the project's scientific objective and milestones: ${files.join(", ")}.`});
     }
     return openRecordEditor(task, task === "setup" ? {returnTo: ret, start: "Please read the project, then help me set up its scientific objective and milestones."} : {returnTo: ret});
+  }
+  if (b.dataset.reedit === "milestone") {
+    const repo = SEL;
+    await openRecordEditor("write");
+    if (RE?.repo === repo && SEL === repo && !RE.ms.length && RE.raw === null) $("#re-add")?.click();
+    return;
   }
   if (b.dataset.reedit !== undefined) return openRecordEditor("edit", {returnTo: b.closest("#start") ? "overview" : ""});
   if (b.dataset.gosetup !== undefined) { setView("explorer"); return; }

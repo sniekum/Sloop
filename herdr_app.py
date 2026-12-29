@@ -438,6 +438,8 @@ def project_summary(repo: Path) -> dict:
     if st:
         d.update(run=st.get("run_id"), phase=st.get("phase"), paused=bool(st.get("paused")),
                  teams=sorted(t for t, v in st.get("teams", {}).items() if v.get("active")))
+    elif d["exists"]:
+        d["ready"] = H.has_record(repo)
     if H.loop_key(repo) in FAILED:
         d["failed"] = True
     return d
@@ -508,6 +510,17 @@ def memory_opt_in(body: dict) -> str:
     return body.get("memory") if body.get("memory") in ("inspect", "auto") else ""
 
 
+def initialize_project(repo: Path, body: dict) -> dict:
+    """Create the record only. The first Start goes through the normal new-run path."""
+    from sloop.cli import prepare_project
+    with LOCK:
+        if not repo.is_dir() or live_info(repo) or starting_proc(repo):
+            raise ValueError("This project is unavailable or already running.")
+        branch = prepare_project(H.Paths(repo), str(body.get("objective") or ""), time.strftime("%Y%m%d-%H%M"),
+                                 new_branch=body.get("branch") is True, yes=True)
+    return {"ok": True, "branch": branch}
+
+
 def start_run(repo: Path, body: dict) -> dict:
     with LOCK:
         if live_info(repo) or starting_proc(repo):
@@ -521,6 +534,8 @@ def start_run(repo: Path, body: dict) -> dict:
                 prev.wait(15)
             except subprocess.TimeoutExpired:
                 raise ValueError("The last loop is still shutting down. Try again in a moment.")
+        if body.get("first_run") and (body.get("mode") != "new" or H.Paths(repo).state.exists() or not H.has_record(repo)):
+            raise ValueError("The project changed. Refresh Command Center before starting.")
         creating = body.get("create_objective") is True or body.get("quick_task") is True
         if creating:
             if body.get("mode") != "new" or H.has_record_files(repo) or H.Paths(repo).state.exists():
@@ -1658,6 +1673,8 @@ def make_handler(conf: dict):
                     if str(body.get("kind") or "").lower() == "capabilities":
                         return self._json(H.capabilities_parts(str(body.get("text", ""))))
                     return self._json(H.milestones_parts(str(body.get("text", ""))))
+                if path == "/api/record/initialize":
+                    return self._json(initialize_project(repo, body))
                 if path == "/api/record/save":
                     return self._json(record_save(repo, body))
                 if path == "/api/storage":
