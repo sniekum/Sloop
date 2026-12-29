@@ -5,7 +5,7 @@ import re
 
 from . import config as cfg
 from .cleanup import is_cleanup
-from .record import step_directive_kind
+from .record import parse_record_lines, step_directive_kind
 
 GUIDANCE = (
     "**Exploration (scout or test):** Ask one focused question. What is the cheapest authorized observation that "
@@ -91,6 +91,28 @@ def build_notice(t):
         return []
     return [f"**{t.get('id')} has worked on {n} builds without a reviewed measurement.** "
             "Verify that another build is essential. Prefer the smallest test of the question it unblocks."]
+
+
+def science_objection(t):
+    """A job keeps its original directive until collection and review."""
+    if t.get("science_unresolved_directive") == (t.get("step_directive") or t.get("directive")):
+        return t.get("science_unresolved_step")
+
+
+def build_exempt_eligible(t, row, report, every, cleanup=None):
+    """Passive counterfactual only. Evaluate against pre-review counters, including deferred checks."""
+    if (not active(t, cleanup) or step_directive_kind(t) != "build"
+            or t.get("coder_status") != "STEP_DONE" or row.get("results")
+            or t.get("mode_warnings") or t.get("wait_dropped") or t.get("review_wake_step")
+            or t.get("wait") or t.get("build_pending") or science_objection(t)
+            or t.get("steps_since_cp", 0) + 1 >= every):
+        return False
+    new = t.get("build_last_directive") != (t.get("step_directive") or t.get("directive"))
+    count = 0 if new else t.get("build_steps_in_directive", 0)
+    if (count + 1) % 3 == 0 or t.get("build_directive_streak", 0) + int(new) >= 2:
+        return False
+    edits, errors = parse_record_lines(report)
+    return not errors and not any(e["do"].startswith("claim_") for e in edits)
 
 
 def build_review(t, progress, verdicts, confirmation_evidence=False):

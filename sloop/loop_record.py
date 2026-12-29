@@ -277,11 +277,11 @@ class RecordMixin:
             return None
         return f"cannot mark {mid} done yet: " + "; ".join(blockers)
 
-    def unfinished_milestones(self) -> list:
+    def unfinished_milestones(self, extra=()) -> list:
         """Milestones whose projected status (including pending changes) is not done or dropped."""
         if not self.record_on():
             return []
-        proj_ms, _, _ = self.projected_record_state(self.pending_record())
+        proj_ms, _, _ = self.projected_record_state(self.pending_record(), extra)
         return [m for m in proj_ms if (m.get("status") or "planned") not in ("done", "dropped")]
 
     def check_record(self, a: Agent, text: str, src: str, where: dict):
@@ -335,9 +335,9 @@ class RecordMixin:
             ok = kept
         return ok, problems
 
-    def scan_record(self, a: Agent, out: Path, where: dict) -> None:
+    def scan_record(self, a: Agent, out: Path, where: dict, *, hold=True) -> list:
         if not self.record_on():
-            return
+            return []
         src = rel(out, self.repo)
         changes, problems = self.check_record(a, read_text(out), src, where)
         if problems:
@@ -350,9 +350,11 @@ class RecordMixin:
                 changes, problems = self.check_record(a, read_text(out), src, where)
             for line, why in problems:
                 self.ev(f"{a.label}: dropped a record line ({why}): {line[:160]}")
-        self.hold_record(src, changes)
-        if changes:
-            self.ev(f"{a.label}: {len(changes)} record change(s) held for the next checkpoint")
+        if hold:
+            self.hold_record(src, changes)
+            if changes:
+                self.ev(f"{a.label}: {len(changes)} record change(s) held for the next checkpoint")
+        return changes
 
     def apply_change(self, c: dict, claims: dict, ms_text: str, decisions: list, progress: dict,
                      findings: dict = None, hypotheses: dict = None) -> str:
@@ -639,13 +641,15 @@ class RecordMixin:
             self.ev(f"couldn't commit the project record: {' '.join(str(e).split())[:200]}")
             return False
 
-    def check_proposal(self, a: Agent, k: int, since: float) -> None:
+    def check_proposal(self, a: Agent, k: int, since: float, *, publish=True, repair=True) -> bool:
         f = self.p.cp(k) / "milestones-proposed.md"
         if self.p.no_ask or not self.record_on() or not f.exists() or mtime(f) < since - 1:
-            return
+            return False
         if any(p.get("checkpoint") == k for p in self.st.get("proposals", [])):
-            return
+            return False
         prob = milestones_problem(read_text(f))
+        if prob and not repair:
+            return False
         if prob:
             self.followup(a, f"Your proposed milestones in `{self.R(a, f)}` can't be used: {prob}. Fix the file (the "
                              "format of MILESTONES.md: `## M<n>: <title>` sections with Status, Objective and Done when "
@@ -653,12 +657,14 @@ class RecordMixin:
             prob = milestones_problem(read_text(f))
             if prob:
                 self.ev(f"the planner's milestone proposal was dropped ({prob})")
-                return
+                return False
+        if not publish:
+            return True
         why = strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "Milestone proposal"))
         why_txt = why[:3000] or "(no reasons given)"
         with self.lock:
             if self.p.no_ask:
-                return
+                return False
             self.st["proposal_seq"] = self.st.get("proposal_seq", 0) + 1
             pid = f"mp{self.st['proposal_seq']}"
             prop = {"id": pid, "checkpoint": k, "status": "pending",
@@ -673,6 +679,7 @@ class RecordMixin:
 
         if why.strip():
             self.rewrite_pending(prop, "proposal", why_txt)
+        return True
 
     def decide_proposal(self, pid: str, approve: bool, why: str = "") -> str:
         with self.lock:

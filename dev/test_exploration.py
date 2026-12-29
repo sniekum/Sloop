@@ -41,6 +41,38 @@ class ExplorationTests(unittest.TestCase):
         self.loop.phase_review("t1")
         return jsonl_dicts(self.p.feed)[-1]
 
+    def test_build_candidate_keeps_both_reviews_and_earlier_objections(self):
+        self.t.update(step_directive_kind="build", directive_kind="build", step_directive="D001")
+        self.loop.parallel.return_value = [("OK", "", False), ("CHANGES", "", False)]
+        row = self.review(1, "PREPARATION")
+        self.assertTrue(row["science_build_exempt_eligible"])
+        self.assertEqual(row["verdicts"], {"bugs":"OK", "science":"CHANGES"})
+        self.assertEqual(exploration.science_objection(self.t), 1)
+        self.loop.parallel.return_value = [("OK", "", False), ("SKIPPED", "", False)]
+        self.assertFalse(self.review(2, "PREPARATION")["science_build_exempt_eligible"])
+        self.assertEqual(exploration.science_objection(self.t), 1)
+        self.assertIn("0001/review-science.md", self.loop.review_card("t1", "science", 3, True))
+        self.loop.parallel.return_value = [("OK", "", False)] * 2
+        self.assertFalse(self.review(3, "PREPARATION")["science_build_exempt_eligible"])
+        self.assertIsNone(exploration.science_objection(self.t))
+
+    def test_build_exclusions(self):
+        base = dict(step=2, step_mode="exploration", step_directive_kind="build",
+                    coder_status="STEP_DONE", step_directive="D1", build_last_directive="D1")
+        eligible = exploration.build_exempt_eligible
+        self.assertTrue(eligible(base, {}, "", 3))
+        for field, val in [("step_mode", "confirmation"), ("step_directive_kind", "scout"),
+                           ("coder_status", "DIRECTIVE_DONE"), ("coder_status", "WAITING"),
+                           ("mode_warnings", ["legacy"]), ("wait_dropped", True),
+                           ("build_pending", "global"), ("steps_since_cp", 2),
+                           ("build_steps_in_directive", 2), ("build_directive_streak", 2),
+                           ("review_wake_step", True)]:
+            with self.subTest(field=field):
+                self.assertFalse(eligible({**base, field: val}, {}, "", 3))
+        self.assertFalse(eligible(base, {"results":["r1"]}, "", 3))
+        self.assertFalse(eligible(base, {}, "## Record\nCLAIM_EVIDENCE: C1: r1", 3))
+        self.assertFalse(eligible(base, {}, "## Record\nCLAIM_NEW: malformed", 3))
+
     def test_build_recheck_and_reviewed_reset(self):
         self.loop.add_team("t2")
         self.loop.team("t2").update(active=True, workstream="other", phase="wait", wait={"kind":"file"})

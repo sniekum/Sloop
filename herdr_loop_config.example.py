@@ -27,6 +27,9 @@ AGENT_ARGS = {
 # Per-role model/effort overrides (also editable in Sloop's Settings dialog; empty = use the harness default above,
 # built-in defaults shown below):
 # PLANNER_MODEL = "agy:gemini-4-neon@xhigh"
+# PLAN_CRITIC_ENABLED = True  # challenge the initial plan and selected research checkpoints
+# PLAN_CRITIC_MODEL = ""      # Auto prefers another provider
+# PLAN_CRITIC_TIMEOUT_SEC = 480
 # CODER_MODEL = "codex:gpt-6.3-astra@high"
 # BUGS_MODEL = "agy:gemini-4-neon@high"
 # SCIENCE_MODEL = "claude:opus@xhigh"

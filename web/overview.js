@@ -645,6 +645,26 @@ function renderHypothesesSummary(s) {
     + latest + (items ? `<ul class="hyp-mini-list">${items}</ul>` : `<p class="hint">No active hypotheses. Open the ledger to see earlier work.</p>`);
   if (setHtml(sec, html)) markTerms(sec);
 }
+function critiqueHtml(info, file = "", compact = false) {
+  if (!info || info.outcome === "skipped") return "";
+  const result = {approved: "Approved", revised: "Plan revised", revised_partial: "Some objections overruled",
+    overruled: "Planner kept the plan", error_skipped: "Review unavailable · draft kept",
+    revision_failed_kept_draft: "Revision failed · draft kept"}[info.outcome];
+  if (!result) return "";
+  const title = `Plan Critic · ${result}`;
+  if (compact) return `<div class="hint">${title}</div>`;
+  const source = [info.model, info.cross_provider === false ? "same provider as planner" : "",
+    info.duration_sec != null ? `${Math.round(info.duration_sec)}s` : ""].filter(Boolean).join(" · ");
+  const link = file ? `<button type="button" class="cp-rev-pill" data-cp-report="${esc(file)}">Open critique</button>` : "";
+  const issues = (info.objections || []).map(o => `<li>${esc(teamText(o.concern))}
+    ${o.reason ? `<div><strong>${o.decision === "overrule" ? "Overruled" : "Revised"}</strong> · ${esc(teamText(o.reason))}</div>` : ""}</li>`).join("");
+  const reason = info.error || (!issues && info.summary);
+  const triggers = (info.trigger_reasons || []).join(", ");
+  return `<div class="cp-sec"><div class="cp-sec-h">${title}</div>
+    <div class="hint">${esc(source)} ${link}</div>
+    ${triggers ? `<div class="hint">Review prompted by ${esc(triggers)}</div>` : ""}
+    ${reason ? `<div>${esc(teamText(reason))}</div>` : ""}${issues ? `<ol>${issues}</ol>` : ""}</div>`;
+}
 function renderCheckpoints(s) {
   const box = $("#cps"), cnt = $("#cps-count"), outer = $("#cps-box");
   if (!box) return;
@@ -732,7 +752,7 @@ function renderCheckpoints(s) {
       </summary>
       <div class="cp-body">
         ${c.digest ? `<div class="prose cp-digest">${md(c.digest)}</div>` : `<p class="hint cp-empty">No planner summary was recorded for this checkpoint.</p>`}
-        ${actHtml}${revHtml}${teamsHtml}${recHtml}${mergeHtml}
+        ${actHtml}${critiqueHtml(c.plan_critique, c.critique_file)}${revHtml}${teamsHtml}${recHtml}${mergeHtml}
         <div class="cp-acts">
           <div class="cp-acts-l">
             <button type="button" class="quiet" data-cp-feed="${esc(c.id)}">View in Feed</button>

@@ -73,7 +73,12 @@ function headerState(snapshot = ST, disconnected = disconnectedRepo === SEL && !
     }
     const teams = s.teams || [], blocked = teams.filter(t => t.error).length;
     if (blocked) return [blocked === teams.length ? "Blocked" : "Running · " + blocked + " blocked", "failed"];
-    if (s.checkpoint) return [`Checkpoint c${String(s.checkpoint.id).padStart(2, "0")}`, "checkpoint"];
+    if (s.checkpoint) {
+      const stage = s.checkpoint.stage;
+      const work = stage === "plan_critique" ? (s.checkpoint.revising ? " · Revising plan" : " · Reviewing plan")
+        : stage === "finalize_plan" ? " · Finalizing plan" : "";
+      return [`Checkpoint c${String(s.checkpoint.id).padStart(2, "0")}${work}`, "checkpoint"];
+    }
     if (teams.length && teams.every(t => t.phase === "wait" && t.wait)) return ["Waiting for jobs to finish", "paused"];
     return ["Running", "running"];
   }
@@ -958,7 +963,7 @@ document.addEventListener("keydown", (e) => {
 
 // ── Settings Dialog (edits herdr_loop_config.py safely; single-surface models stay inline on their tabs, while shared loop agent role models live here) ──
 const MODEL_SETTING_KEYS = new Set(["BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL", "DATAVIZ_REVIEW_MODEL", "PLAIN_MODEL", "PLAIN_REVIEW_MODEL", "MEMORY_MODEL", "MEMORY_REVIEW_MODEL", "REPORTER_MODEL", "SLIDES_REVIEW_MODEL"]);
-const ROLE_MODEL_KEYS = ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"];
+const ROLE_MODEL_KEYS = ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL", "PLAN_CRITIC_MODEL"];
 const ROLE_MODEL_SET = new Set(ROLE_MODEL_KEYS);
 const SWARM_MODEL_KEYS = [1, 2, 3, 4, 5, 6].map(i => `SWARM_EXPLORER_${i}_MODEL`).concat("SWARM_SYNTH_MODEL");
 // show a picker for each explorer the swarm may have, as "Max explorers per swarm" changes
@@ -968,12 +973,15 @@ document.addEventListener("input", (e) => {
   for (const row of $("#settings-body").querySelectorAll("[data-swslot]")) row.hidden = Number(row.dataset.swslot) > Math.max(2, n);
 });
 const ROLE_MODEL_META = {
+  PLAN_CRITIC_MODEL: ["Plan Critic", "Checks the planner’s proposed direction before teams begin. Auto prefers a different provider."],
   PLANNER_MODEL: ["Planner", "Plans workstreams, updates the notebook, and coordinates checkpoints"],
   CODER_MODEL: ["Coder", "Implements code and runs experiments across all teams"],
   BUGS_MODEL: ["Bug / code reviewer", "Checks correctness, tests, and reproducibility on every step"],
   SCIENCE_MODEL: ["Science reviewer", "Checks methodology, validity, and claims on every step"],
 };
 const SETTING_META = {
+  PLAN_CRITIC_ENABLED: ["Review plans independently", "Ask the Plan Critic at launch, research checkpoints numbered 3, 6, 9… and on major changes or signs of trouble."],
+  PLAN_CRITIC_TIMEOUT_SEC: ["Plan Critic timeout (seconds)", "Keep the validated plan if the critic takes longer than this."],
   MAX_TEAMS: ["Max parallel teams", "1–8 workstreams running in parallel worktrees"],
   AUTONOMY_MODE: ["Autonomy & check-in frequency", "High autonomy acts on best judgment and checks in only on major strategic turns, re-scoping, or hard blockers"],
   SWARM_ALLOW_SUGGESTIONS: ["Planner may suggest swarms", "Let the planner propose a swarm via Requests when stuck or at a fork (never auto-launches without your approval)"],
@@ -1079,12 +1087,12 @@ async function openSettings() {
   const choices = r.choices || {}, roleDefs = r.role_defaults || {};
   const renderRoleRow = (k) => {
     const [lbl, help] = ROLE_MODEL_META[k] || [k, ""];
-    const autoLbl = roleDefs[k] ? `Default (${roleDefs[k]})` : "Default";
+    const autoLbl = k === "PLAN_CRITIC_MODEL" ? "Auto (prefer another provider)" : roleDefs[k] ? `Default (${roleDefs[k]})` : "Default";
     const picker = modelSelectHtml(k, r.values[k], {ariaLabel: `${lbl} model`, autoLabel: autoLbl, deferSave: true});
     return `<div class="set-row set-role-row"><span><strong>${esc(lbl)}</strong><span class="hint">${esc(help)}</span></span>${picker}</div>`;
   };
   const researchRoleRows = ["PLANNER_MODEL", "CODER_MODEL"].filter(k => k in r.values).map(renderRoleRow).join("");
-  const reviewRoleRows = ["BUGS_MODEL", "SCIENCE_MODEL"].filter(k => k in r.values).map(renderRoleRow).join("");
+  const reviewRoleRows = ["BUGS_MODEL", "SCIENCE_MODEL", "PLAN_CRITIC_MODEL"].filter(k => k in r.values).map(renderRoleRow).join("");
   const pf = r.preflight || {ok: true};
   const pfNote = !pf.ok && pf.message
     ? `<span class="err" style="display:block;font-size:12.5px;margin-top:4px">${esc(pf.message)}</span>`
@@ -1120,7 +1128,7 @@ async function openSettings() {
     : "";
   const roleSection = (researchRoleRows || reviewRoleRows)
     ? `<div class="set-group-head"><h4>Research models</h4><span class="hint">Planner and Coder models shared across teams. Leave on Default to use each CLI's own default model.</span>${pfNote}</div>${researchRoleRows}`
-      + `<div class="set-group-head"><h4>Review models</h4><span class="hint">Independent Bug and Science reviewers checking every step and checkpoint.</span></div>${reviewRoleRows}`
+      + `<div class="set-group-head"><h4>Review models</h4><span class="hint">Bug and Science check the work. The Plan Critic checks selected plans.</span></div>${reviewRoleRows}`
       + swarmSection + `<div class="set-group-head"><h4>Loop &amp; automation</h4><span class="hint">Per-surface summary, Slides, Visualization, Brief, and Advisor models are set inline on their own tabs.</span></div>`
     : swarmSection;
   const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k) && !SWARM_SET.has(k) && !SWARM_MODEL_KEYS.includes(k)).map(renderRow).join("");

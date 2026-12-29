@@ -1514,7 +1514,9 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     role_keys = pg.locator("#settings-dlg .set-role-row select[data-model-key]").evaluate_all("els => els.map(e => e.dataset.modelKey)")
     swarm_keys = [f"SWARM_EXPLORER_{i}_MODEL" for i in range(1, 7)] + ["SWARM_SYNTH_MODEL"]
     memory_keys = ["MEMORY_MODEL", "MEMORY_REVIEW_MODEL"]
-    check(role_keys == memory_keys + ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL"] + swarm_keys
+    check(role_keys == memory_keys + ["PLANNER_MODEL", "CODER_MODEL", "BUGS_MODEL", "SCIENCE_MODEL", "PLAN_CRITIC_MODEL"] + swarm_keys
+          and pg.locator("#settings-dlg [data-setk='PLAN_CRITIC_ENABLED']").count() == 1
+          and pg.locator("#settings-dlg [data-setk='PLAN_CRITIC_TIMEOUT_SEC']").count() == 1
           and pg.locator("#settings-dlg [data-setk$='_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='REPORTER_MODEL']").count() == 0
           and pg.locator("#settings-dlg select[data-model-key='SLIDES_REVIEW_MODEL']").count() == 0
@@ -3584,6 +3586,22 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#cps-box > summary")
     pg.wait_for_selector("#cps details.cp-item", timeout=10000)
     cp_count_txt = pg.locator("#cps-count").inner_text().strip()
+    check(pg.locator('#cps [data-cp-report$="plan-critique.md"]').count() >= 1,
+          "Checkpoint detail links to the independent plan review")
+    reviewed_cp = pg.locator('#cps details.cp-item:has([data-cp-report$="plan-critique.md"])').first
+    reviewed_cp.locator("summary.cp-sum").click()
+    reviewed_cp.locator('[data-cp-report$="plan-critique.md"]').click()
+    pg.wait_for_selector("#dlg[open]", timeout=5000)
+    check("The comparison directly tests the goal" in pg.locator("#dlg").inner_text(),
+          "The checkpoint critique opens the saved read-only model response")
+    pg.keyboard.press("Escape")
+    pg.wait_for_function("() => !document.querySelector('#dlg').open", timeout=5000)
+    reviewed_cp.locator("summary.cp-sum").click()
+    critique = pg.evaluate("""critiqueHtml({outcome:"revised_partial", cross_provider:false,
+        objections:[{concern:"<wrong>",decision:"overrule",reason:"Replicated twice"}]})""")
+    check("Some objections overruled" in critique and "same provider" in critique
+          and "Replicated twice" in critique and "&lt;wrong&gt;" in critique,
+          "Plan review labels mixed decisions and same-provider reviews and escapes objections")
     first_cp = pg.locator("#cps details.cp-item").first
     first_cp_id = first_cp.get_attribute("data-cp")
     first_sum_txt = first_cp.locator("summary.cp-sum").inner_text()

@@ -58,6 +58,15 @@ elif kind == "codex":
     prompt, session = args[-1], (args[-2] if "resume" in args else "")   # ... [resume ... SESSION] PROMPT
 else:
     prompt, session = opt("-p"), opt("--conversation")
+if prompt.startswith("# Independent plan review"):
+    reply = os.environ.get("FAKE_PLAN_CRITIQUE", "The comparison directly tests the goal.\nPLAN_VERDICT: APPROVE")
+    if kind == "claude":
+        print(json.dumps({"result": reply}))
+    elif kind == "codex":
+        print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": reply}}))
+    else:
+        print(json.dumps({"response": reply}))
+    sys.exit(0)
 if prompt.startswith("# Project memory"):
     with open(fd / "memory-calls.jsonl", "a") as log:
         log.write(json.dumps(dict(kind=kind, model=model_arg, effort=effort_arg, task=prompt.splitlines()[0])) + "\n")

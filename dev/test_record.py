@@ -1544,11 +1544,10 @@ def unit(code: Path) -> None:
             def resolve_human(self, a, card, out, key, v, det, default):
                 return v, det
 
-            def scan_record(self, a, out, where):
-                changes, _ = H.Loop.check_record(self, a, H.read_text(out), H.rel(out, self.repo), where)
-                H.Loop.hold_record(self, H.rel(out, self.repo), changes)
+            def scan_record(self, a, out, where, **kwargs):
+                return H.Loop.scan_record(self, a, out, where, **kwargs)
 
-            def check_proposal(self, a, k, started):
+            def check_proposal(self, a, k, started, **kwargs):
                 pass
 
             def write_status_md(self):

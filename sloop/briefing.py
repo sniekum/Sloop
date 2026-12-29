@@ -269,7 +269,8 @@ def run_readonly_session(
     except subprocess.TimeoutExpired:
         _kill_group(proc, signal.SIGKILL)
         proc.communicate()
-        duration = f"{limit // 3600} hours" if limit >= 7200 and not limit % 3600 else f"{limit // 60} minutes"
+        duration = (f"{limit // 3600} hours" if limit >= 7200 and not limit % 3600 else
+                    f"{limit // 60} minutes" if not limit % 60 else f"{limit} seconds")
         err = f"{what} timed out after {duration}."
     else:
         if is_stopped and is_stopped():
@@ -302,6 +303,7 @@ def run_readonly_turn(
     on_proc=None,
     is_stopped=None,
     what: str = "The model",
+    timeout: int = None,
 ) -> tuple:
     """Run a read-only turn, resuming `session` when given and automatically falling back to a fresh turn
     with `fresh_prompt or prompt` if resume fails. Returns (reply_text, session_id, error)."""
@@ -309,14 +311,14 @@ def run_readonly_turn(
         _cli_command(chosen["kind"], chosen.get("args") or [], prompt, repo, session=session, no_tools=no_tools, images=images),
         repo,
     )
-    text, sid, err = run_readonly_session(chosen, cmd, repo, env, on_proc, is_stopped, what)
+    text, sid, err = run_readonly_session(chosen, cmd, repo, env, on_proc, is_stopped, what, timeout=timeout)
     if session and (err or not text) and not (is_stopped and is_stopped()):
         fallback = fresh_prompt or prompt
         cmd2 = _guarded(
             _cli_command(chosen["kind"], chosen.get("args") or [], fallback, repo, session="", no_tools=no_tools, images=images),
             repo,
         )
-        text, sid, err = run_readonly_session(chosen, cmd2, repo, env, on_proc, is_stopped, what)
+        text, sid, err = run_readonly_session(chosen, cmd2, repo, env, on_proc, is_stopped, what, timeout=timeout)
     return text, (sid or session), err
 
 

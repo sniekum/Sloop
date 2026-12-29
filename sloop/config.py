@@ -38,6 +38,9 @@ SLIDES_STORY = True                # plan Overview Slides from a story contract 
 SLIDES_COLD_READ = True            # review Overview Slides with a separate cold read (deck text only) before accuracy check
 BRIEFING_AFTER_CHECKPOINT = True   # auto-refresh the independent Project Brief after every checkpoint
 BRIEFING_STATUS_MIN = 15           # refresh only Current status during a run (0 = manual only)
+PLAN_CRITIC_ENABLED = True         # independent challenge before high-leverage plans run
+PLAN_CRITIC_MODEL = ""             # Auto prefers a different provider from the active planner
+PLAN_CRITIC_TIMEOUT_SEC = 480      # time limit for the read-only critique
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
 ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)
 DATAVIZ_MODEL = "claude:opus@high"         # model for Visualization generation (empty = first installed)
@@ -149,6 +152,7 @@ _DEFAULT_SETTINGS["TEAM_ROLES"] = {k: dict(v) for k, v in TEAM_ROLES.items()}
 _DEFAULT_SETTINGS["CHAT_MODELS"] = [dict(x) for x in CHAT_MODELS]
 
 MODEL_SETTING_KEYS = (
+    "PLAN_CRITIC_MODEL",
     "BRIEFING_MODEL",
     "ADVISOR_MODEL",
     "DATAVIZ_MODEL",
@@ -415,6 +419,9 @@ def untrust_folder(folder) -> None:
 
 # Settings the app's Settings dialog and inline model pickers may safely inspect and edit (Mac-only)
 EDITABLE_KEYS = (
+    "PLAN_CRITIC_ENABLED",
+    "PLAN_CRITIC_MODEL",
+    "PLAN_CRITIC_TIMEOUT_SEC",
     "PLANNER_MODEL",
     "CODER_MODEL",
     "BUGS_MODEL",
@@ -995,6 +1002,7 @@ def editable_config(path: str = None, *, repo: Path = None) -> dict:
                 {"value": "diverse_frontier", "label": "Diverse frontier models (recommended)", "ok": True},
                 {"value": "same", "label": "Same model (Coder on all explorers)", "ok": True},
             ],
+            "PLAN_CRITIC_MODEL": [dict(flat_choices[0], label="Auto (other provider)")] + flat_choices[1:],
             "BRIEFING_MODEL": flat_choices,
             "ADVISOR_MODEL": flat_choices,
             "DATAVIZ_MODEL": flat_choices,
@@ -1155,6 +1163,7 @@ def _coerce_setting(key: str, val):
             "SWARM_MAX_EXPLORERS": (2, 6),
             "SWARM_MAX_ROUNDS": (1, 4),
             "CHECKPOINT_EVERY": (1, 50),
+            "PLAN_CRITIC_TIMEOUT_SEC": (1, 7200),
             "TRIGGER_SINGLE_REVIEWER_CHANGES": (1, 20),
             "PLANNER_COMPACT_CHECKPOINTS": (0, 100),
             "PLANNER_RESET_CHECKPOINTS": (0, 100),
@@ -1282,6 +1291,7 @@ ROLE_TITLE = {"planner": "PLANNER", "coder": "CODER", "bugs": "BUG REVIEWER", "s
 SHARED_FILES = ("PROTOCOL.md", "PROTOCOL-coder.md", "PROTOCOL-reviewer.md", "PROTOCOL-planner.md", "NOTEBOOK.md", "NOTES.md", "KICKOFF.md", "PLAN.md")
 CHUNK_MS = 120_000
 MARKERS = {
+    "PLAN_VERDICT": ["APPROVE", "CHALLENGE"],
     "STATUS": ["STEP_DONE", "DIRECTIVE_DONE", "WAITING", "NEEDS_HUMAN"],
     "VERDICT": ["OK", "CHANGES", "OFF_TRACK", "NEEDS_HUMAN"],
     "ASSESSMENT": ["ON_TRACK", "DRIFTING", "STUCK", "NEEDS_HUMAN"],

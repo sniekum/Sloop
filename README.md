@@ -104,6 +104,16 @@ From a terminal, run `python3 herdr_loop.py run --quick-task --prompt "Investiga
 
 Every run begins with **checkpoint c00**. The reviewers assess what already exists: your planning documents, the code, `git log` and earlier runs. If they find earlier work, they go through its commits and results and add the claims, findings and experiments it supports to the record. Then the planner writes its notebook and the first plan. That's how Sloop picks up a project that's partway done.
 
+### Independent plan review
+
+Before teams start, the **Plan Critic** checks the proposed experiment against the evidence and your instructions. It looks for overlooked findings, missing controls, premature confirmation and simpler ways to answer the question. It runs at c00, at research checkpoints numbered c03, c06 and so on, and on major decisions such as a new investigation, a challenged hypothesis or entry into confirmation. The planner can also request a review. Local replans must go through a full checkpoint to enter confirmation.
+
+An approval lets the plan proceed immediately. A challenge gives the planner one chance to revise the plan or explain why it disagrees with each objection. Open **Command Center → Checkpoints** to see those decisions and the original critique. The Research Feed shows the outcome. If the critic fails or times out, or the revision fails validation, Sloop records the problem and keeps the validated draft.
+
+In **Settings**, you can disable independent plan review, select a critic or change the eight-minute timeout. Auto prefers Astra High for a Neon planner and Neon High for an Astra planner. Sloop labels reviews that use the same provider as the planner.
+
+Both step reviewers still run on routine builds. Sloop records which steps might safely need only engineering review in the future. Each step in `.herdr-loop/feed.jsonl` includes `science_build_exempt_eligible` alongside the actual verdicts, so you can check what Science caught on those steps.
+
 ### No-ask mode
 
 No-ask suppresses mid-task questions. **One task at a time** still pauses to give you an answer. Choose **Keep iterating** for unattended follow-ups within your limits.

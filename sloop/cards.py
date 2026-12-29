@@ -704,8 +704,9 @@ class CardsMixin:
         if t.get("mode_warnings"):
             warnings = t["mode_warnings"]
             L.append(f"Check result attribution ({len(warnings)} warnings). " + ", ".join(warnings[:5]))
-        if int(t.get("last_step") or 0) > int(t.get("handoff_floor") or 0):
-            prev = self.step_dir(tid, t["last_step"]) / f"review-{role}.md"
+        previous = (exploration.science_objection(t) if role == "science" else None) or t.get("last_step")
+        if int(previous or 0) > int(t.get("handoff_floor") or 0):
+            prev = self.step_dir(tid, previous) / f"review-{role}.md"
             if prev.exists():
                 L.append(f"- Your previous review: `{self.R(a, prev)}`. Check that its MUST FIX items were handled.")
         L += ["- Review independently (don't read the other reviewer's review of this step). Don't edit code or commit.",
@@ -804,6 +805,9 @@ class CardsMixin:
             if edit.get("do") in ("milestones_replace", "goals_replace", "capabilities_replace"):
                 L += ["Pending human record edit for this checkpoint. Plan for the revised scope:",
                       *_quote_block(edit.get("text", ""))]
+        if cfg.PLAN_CRITIC_ENABLED:
+            L.append("For a major strategy change where an independent challenge would help, optionally put "
+                     "`REQUEST_CRITIQUE: <reason>` on its own line in the planner report before any orders and PLAN.")
         nxt = f"P{k + 1:03d}"
         cap = (f"You can run up to {self.max_teams()} workstreams in parallel." if self.max_teams() > 1 else
                "Parallel workstreams aren't available here (they need a git repository with at least one commit on "

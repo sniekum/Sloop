@@ -350,6 +350,9 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
             "swarms": int(win.get("swarms", 0)),
             "experiments": list(win.get("experiments", []))[:8],
             "planner_file": planner_file,
+            "plan_critique": c.get("plan_critique") or fe.get("plan_critique"),
+            "critique_file": (rel(cp_dir / "plan-critique.md", repo)
+                              if (cp_dir / "plan-critique.md").is_file() else ""),
         })
 
     if len(_cp_list_cache) > 64:
@@ -710,6 +713,12 @@ def briefing_since(repo: Path, since: float = 0.0) -> dict:
 
     # Extract tensions/overrules and looming decisions from latest checkpoints & NOTEBOOK.md
     tensions, horizon = [], []
+    for cp in reversed(cps[-3:]):
+        for issue in (cp.get("plan_critique") or {}).get("objections", []):
+            if issue.get("decision") == "overrule" and len(tensions) < 4:
+                text = (f"Plan Critic questioned {clip_words(issue['concern'], 145)} "
+                        f"Planner overruled it because {clip_words(issue['reason'], 145)}")
+                tensions.append({"src": f"c{int(cp.get('id') or 0):02d}", "text": text})
     for cp in reversed(cps[-3:]):
         dig = str(cp.get("digest") or "")
         for line in dig.splitlines():

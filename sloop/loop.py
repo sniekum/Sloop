@@ -1545,6 +1545,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 + [f"- **{o['id']}**: {self.order_text(o)}" for o in conds] + [""])
 
     def scan_orders(self, path: Path, a: Agent) -> None:
+        # All marker paths, including No-ask and human follow-ups, defer draft orders.
+        cp = self.st.get("checkpoint") or {}
+        if a.role == "planner" and cp.get("stage") == "planner" and path == self.p.cp(cp["id"]) / "planner.md":
+            return
         lines = read_text(path).strip().splitlines()
         for line in reversed(lines[:-1]):
             m = re.fullmatch(r"ORDER_MET:\s*(O\d+):\s*YES:\s*(\S.*)", line.strip().replace("`", ""))
@@ -1896,7 +1900,6 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
         if bad or v != "CONTINUE" or not dir_out.exists():
             return False
-        plan = skills.prepare(self, out.with_suffix(".skills-proposal.json"), tid=tid)
         ws = parse_plan(read_text(dir_out))
         if len(ws) != 1:
             return False
@@ -1910,6 +1913,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         except ValueError as exc:
             self.ev(f"{team_name(tid)}: invalid local replan ({exc}), requesting a full checkpoint")
             return False
+        if mode == "confirmation":
+            self.ev(f"{team_name(tid)}: confirmation requires a full checkpoint")
+            return False
+        plan = skills.prepare(self, out.with_suffix(".skills-proposal.json"), tid=tid)
         label = f"D{self.st.get('plan_no', 1):03d}L{seq}"
         text = (f"# Directive {label} · workstream `{slug}` ({team_name(tid)})\n"
                 f"_Local replan while other teams continue running._\n\n{body}\n")
@@ -2024,6 +2031,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         row = self.step_feed(tid, n, verdicts, directive_held_back=directive_held_back)
         if isinstance(row, dict):
             row["review_seconds"] = review_sec
+            row["science_build_exempt_eligible"] = exploration.build_exempt_eligible(
+                t, row, read_text(d / "coder.md"), self.N, self.st.get("code_cleanup"))
         progress = ""
         if (exploration.active(t, self.st.get("code_cleanup")) and step_directive_kind(t) != "build"
                 and not t.get("review_wake_step")):
@@ -2045,6 +2054,12 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 wake_mode = "early"
         with self.lock:
             h = t["health"]
+            if verdicts.get("science") == "CHANGES":
+                t.update(science_unresolved_step=n,
+                         science_unresolved_directive=t.get("step_directive") or t.get("directive"))
+            elif verdicts.get("science") == "OK":
+                t.pop("science_unresolved_step", None)
+                t.pop("science_unresolved_directive", None)
             intervention = 0
             if progress:
                 intervention = exploration.record(t, progress, read_text(self.loop_dir(tid) / "DIRECTIVE.md"))

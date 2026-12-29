@@ -154,7 +154,7 @@ function entryHtml(e) {
       const teams = Object.entries(e.teams || {});
       return `<article class="fe cp${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-cp-key="${esc(e.id)}"><div class="fhead"><span class="cpmark">Checkpoint ${esc(cpName(e.id))}</span>
           <span class="hint">${esc(teamText(e.reason || ""))}</span>${e.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}${time}${askBtn("checkpoint", e.id)}</div>
-        ${longProse(key, e.digest)}
+        ${critiqueHtml(e.plan_critique, "", true)}${longProse(key, e.digest)}
         ${teams.length ? `<ul class="flist">${teams.map(([t, w]) => `<li><span class="fteam">${esc(teamName(t))}</span> <span title="${esc(w.workstream || "")}">${esc(teamText(w.plain || w.workstream || ""))}</span> ${msChip(w.milestone)}</li>`).join("")}</ul>` : ""}
         ${(e.merge_notes || []).length ? `<ul class="flist hint">${e.merge_notes.map(n => `<li>${esc(teamText(n))}</li>`).join("")}</ul>` : ""}
         ${skippedEdits(e)}${(e.record || []).length ? det(key + "r", `The project record · ${plural(e.record.length, "change")}${e.outcomes ? " applied" : " reported"}`, `<ul class="flist">${e.record.map(l => `<li>${esc(recordLineText(l))}</li>`).join("")}</ul>`) : ""}

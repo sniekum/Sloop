@@ -115,8 +115,9 @@ class ResearchModeTests(unittest.TestCase):
                 return "CONTINUE", "", False
 
             with patch.object(loop, "marker_turn", side_effect=assign):
-                self.assertTrue(loop.local_replan_team("t1"))
-        self.assertEqual(self.team.pop("mode"), "confirmation")
+                self.assertFalse(loop.local_replan_team("t1"))
+        self.assertEqual(self.team.pop("mode"), "exploration")
+        (self.p.root / "DIRECTIVE.md").write_text("### Mode\nconfirmation\n")
         loop.save()
         restored = Loop(self.p, H.load_json(self.p.state, {}), loop.args)
         self.assertEqual(restored.team("t1")["mode"], "confirmation")
