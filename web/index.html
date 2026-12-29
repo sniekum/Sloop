@@ -49,44 +49,30 @@
      <button class="quiet" id="reveal">Show in Finder</button>
     </div>
    </header>
-   <nav class="tabs" role="tablist">
-    <button role="tab" id="tab-overview" aria-selected="true">Command Center</button>
-    <button role="tab" id="tab-slides" aria-selected="false">Overview Slides</button>
-    <button role="tab" id="tab-explorer" aria-selected="false">Research Record</button>
-    <button role="tab" id="tab-viz" aria-selected="false">DataViz</button>
-    <button role="tab" id="tab-memory" aria-selected="false">Agent Skills</button>
-    <button role="tab" id="tab-code" aria-selected="false">File Explorer</button>
-    <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
-    <button id="chat-toggle" class="chat-toggle" aria-pressed="false" title="Open the read-only Research Advisor">Advisor</button>
-   </nav>
+   <div class="tabs">
+    <nav class="tab-list" role="tablist" aria-label="Project views">
+     <button role="tab" id="tab-overview" aria-selected="true">Command Center</button>
+     <button role="tab" id="tab-slides" aria-selected="false">Overview Slides</button>
+     <button role="tab" id="tab-explorer" aria-selected="false">Research Record</button>
+     <button role="tab" id="tab-memory" aria-selected="false">Agent Skills</button>
+     <button role="tab" id="tab-viz" aria-selected="false">Visualization</button>
+     <button role="tab" id="tab-code" aria-selected="false">File Explorer</button>
+     <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
+    </nav>
+    <button id="planner-toggle" class="chat-toggle" aria-pressed="false" aria-controls="instr" disabled>Planner<span id="planner-note" aria-live="polite"></span></button>
+    <button id="chat-toggle" class="chat-toggle" aria-pressed="false" aria-controls="chat" title="Open the read-only Research Advisor">Advisor</button>
+   </div>
    <div class="pbody">
    <div id="v-overview" class="view">
     <div id="banners"></div>
     <section id="requests" class="requests" hidden><h2>Requests <span id="req-count" class="hint"></span></h2><div id="reqs"></div></section>
     <section id="learn-invite" hidden aria-labelledby="learn-invite-title"></section>
-    <div id="status-slot"></div>
-    <div id="health-bar" class="health-bar" hidden></div>
     <div id="steer-wrap" class="steer-wrap" hidden>
+     <div id="handoff" aria-live="polite"></div>
      <div id="triggers-bar" class="triggers-bar" hidden></div>
-     <section id="instr" class="panel-steer">
-      <div class="steer-head">
-       <h2><button type="button" class="sec-title" id="planner-toggle" aria-expanded="true" aria-controls="planner-info planner-body"><svg class="sec-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2L7.2 8.8"/><path d="M14 2l-4.2 12-2.6-5.2L2 6.2 14 2z"/></svg>Direct the Planner<span id="planner-note" class="hint"></span></button></h2>
-       <p id="planner-info" class="hint">Enter to send · Shift+Enter newline · ↑ previous</p>
-      </div>
-      <div id="planner-body">
-       <div id="handoff" aria-live="polite"></div>
-       <div id="convo" class="convo" role="log" aria-label="Planner conversation" tabindex="0"></div>
-       <button type="button" class="quiet" id="convo-latest" hidden>↓ Latest</button>
-       <div id="planner-availability" class="hint"></div>
-       <form id="composer">
-        <textarea id="msg" maxlength="65536" rows="2" aria-label="Message to the planner" placeholder="Try “focus on the baseline” or “test B in parallel”"></textarea>
-        <button type="submit" class="primary" id="send">Send</button>
-        <span id="busy" class="busy" role="status"></span>
-       </form>
-       <div id="proj-inst-slot"></div>
-      </div>
-     </section>
     </div>
+    <div id="health-bar" class="health-bar" hidden></div>
+    <div id="status-slot"></div>
     <div id="briefing-slot"></div>
     <div id="dash" hidden>
      <div class="cols">
@@ -183,6 +169,23 @@
      </div>
     </div>
    </div>
+   <aside id="instr" class="chat" hidden aria-label="Direct the Planner">
+    <div class="chat-head"><strong>Direct the Planner</strong>
+     <button class="quiet" id="planner-close" aria-label="Close the planner">✕</button></div>
+    <div class="hint">Messages here can change what the teams do.</div>
+    <div id="planner-body">
+     <div id="convo" class="convo" role="log" aria-label="Planner conversation" tabindex="0"></div>
+     <button type="button" class="quiet" id="convo-latest" hidden>↓ Latest</button>
+     <div id="planner-availability" class="hint"></div>
+     <form id="composer">
+      <textarea id="msg" maxlength="65536" rows="2" aria-label="Message to the planner" placeholder="Try “focus on the baseline” or “test B in parallel”"></textarea>
+      <button type="submit" class="primary" id="send">Send</button>
+      <span id="busy" class="busy" role="status"></span>
+     </form>
+     <div id="proj-inst-slot"></div>
+     <p id="planner-info" class="hint">Enter to send · Shift+Enter for a new line · ↑ to recall</p>
+    </div>
+   </aside>
    <aside id="chat" class="chat" hidden aria-label="Research Advisor (read-only)">
     <div class="chat-head"><strong>Research Advisor</strong><span class="hint">read-only</span>
      <button class="quiet" id="chat-new">New</button><button class="quiet" id="chat-close" aria-label="Close the advisor">✕</button></div>
@@ -242,7 +245,7 @@
 </form></dialog>
 <dialog id="search-dlg" aria-labelledby="search-title"><form method="dialog">
  <div class="search-head"><h3 id="search-title">Search project</h3><span class="hint">⌘K · Esc to close</span></div>
- <input type="search" id="search-q" placeholder="Milestones, findings, claims, experiments, feed, slides, DataViz, code…" autocomplete="off">
+ <input type="search" id="search-q" placeholder="Milestones, findings, claims, experiments, feed, slides, Visualization, code…" autocomplete="off">
  <div id="search-res" class="search-res"></div>
  <div class="row"><button type="button" class="quiet" id="memory-open">Open Agent Skills…</button><span class="grow"></span><button value="close">Close</button></div>
 </form></dialog>

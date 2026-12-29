@@ -1212,7 +1212,7 @@ def active_viz_ids(repo: Path) -> set:
 
 
 def viz_post(repo: Path, body: dict) -> dict:
-    """Create, refine, re-run, stop, or delete a DataViz item."""
+    """Create, refine, re-run, stop, or delete a Visualization item."""
     op = str(body.get("op") or "").strip()
     vid = str(body.get("id") or "").strip()
     key_prefix = H.loop_key(repo) + "/"
@@ -1481,7 +1481,7 @@ def make_handler(conf: dict):
                     return self._send(200, f.read_bytes(), IMAGE_TYPES[f.suffix.lower()], sandbox=True)
                 if u.path == "/api/chat":  # the chat about a project, or the record editor's (see chat_view)
                     return self._json(chat_view(known_project(q.get("repo", "")), q.get("mode", "chat")))
-                if u.path == "/api/viz":  # DataViz library list + staleness + starters + data catalog
+                if u.path == "/api/viz":  # Visualization library list + staleness + starters + data catalog
                     repo = known_project(q.get("repo", ""))
                     return self._json(H.viz_list_view(repo, active_viz_ids(repo)))
                 if u.path == "/api/viz/sources":  # Curated experiments & project data files catalog for manual scope control
@@ -1513,7 +1513,7 @@ def make_handler(conf: dict):
                 if u.path == "/api/code/context":  # Code tab claim/experiment/finding/milestone/step tracer
                     repo = known_project(q.get("repo", ""))
                     return self._json(H.code_context(repo, q.get("kind", ""), q.get("id", "")))
-                if u.path == "/api/viz/item":  # Single DataViz item details & provenance
+                if u.path == "/api/viz/item":  # Single Visualization item details & provenance
                     repo = known_project(q.get("repo", ""))
                     try:
                         return self._json(H.viz_item_view(repo, q.get("id", ""), int(q.get("v") or 0), active_viz_ids(repo)))

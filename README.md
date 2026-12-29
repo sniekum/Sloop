@@ -22,9 +22,9 @@ Sloop is built around those problems:
 - **Tools to manage, steer, and inspect agent orchestrators, teams, and swarms.** Questions arrive as decision briefs with options and a recommendation, and you can redirect the planner in a sentence, set standing rules, schedule pauses, or open a live terminal into any agent.
 - **Escalation to the user.** If a reviewer crashes or says nothing usable, Sloop stops and asks you rather than treating silence as approval.
 
-![Four of Sloop's tabs on a live research project: Command Center, Overview Slides, Milestones and DataViz](screenshots/sloop-overview.png)
+![Four of Sloop's tabs on a live research project: Command Center, Overview Slides, Research Record and Visualization](screenshots/sloop-overview.png)
 
-*Sloop on a live research project. Top: Command Center and Overview Slides. Bottom: Milestones and DataViz.*
+*Sloop on a live research project. Top: Command Center and Overview Slides. Bottom: Research Record and Visualization.*
 
 ## What it does
 
@@ -34,8 +34,8 @@ Sloop is built around those problems:
   - **Command Center:** what needs you, a project brief, the teams, and the controls for steering.
   - **Overview Slides:** a deck that tells the project's story, kept up to date after checkpoints.
   - **Research Record** links findings to experiments for both single goals and structured projects.
-  - **DataViz:** charts and visual explainers built from the project's data, with their sources shown.
   - **Agent Skills** shows reusable methods, mistakes to avoid and the planner’s original notebook.
+  - **Visualization** creates charts from project data and interactive diagrams that explain concepts and methods.
   - **File Explorer:** a read-only browser for the code and commits, linked to the claims and experiments. It's also where you ask for a code cleanup or free up disk space.
   - **Agents:** a live terminal into every agent.
 - **Answers your questions** in the **Research Advisor**, a read-only chat beside every tab.
@@ -122,10 +122,10 @@ The header has **Pause**, **Resume**, **Schedule** and **Stop**. They stay in pl
 - **Stop after the current turns** lets the agents finish what they're doing before the loop exits.
 - **Stop now** saves the run at once. The agents in herdr can keep working. On **Resume**, Sloop reuses reports that finished meanwhile and waits for agents that are still busy. If a step still needs a report, the agent is asked to continue the same task from its saved progress, with the team's commits, working files and experiment log to keep it from repeating work. A replacement agent recovers from what's on disk, but not from the earlier conversation.
 
-**Background writing jobs** (the slides, the plain words in Research Record, DataViz charts):
+**Background writing jobs** (the slides, the plain words in Research Record, charts and explainers):
 - A running loop owns its slide updates and plain-word rewrites, and they continue when you quit the app.
-- Jobs the app runs itself stop when you quit. When you reopen the app, slides resume at their next unfinished stage (if no loop is running for the project) and plain words at the pieces still left; the stage that was running may run again. Saved progress expires after 24 hours or three automatic restarts. DataViz jobs don't resume; retry them by hand.
-- **Cancel generation** in Overview Slides, Research Record or DataViz stops that job without stopping the research loop. Canceling slides also clears their queued updates. Finished pieces and earlier versions stay, and canceled work doesn't restart when the app opens.
+- Jobs the app runs itself stop when you quit. When you reopen the app, slides resume at their next unfinished stage (if no loop is running for the project) and plain words at the pieces still left; the stage that was running may run again. Saved progress expires after 24 hours or three automatic restarts. Visualization jobs don't resume; retry them by hand.
+- **Cancel generation** in Overview Slides, Research Record or Visualization stops that job without stopping the research loop. Canceling slides also clears their queued updates. Finished pieces and earlier versions stay, and canceled work doesn't restart when the app opens.
 
 ### Command Center
 
@@ -149,10 +149,11 @@ The page for running the project, top to bottom:
 - **Project Brief** gives an independent, read-only summary of the run. **Big picture** explains the scientific goal and how the current milestone serves it. Recent changes, sticking points and next steps point to relevant evidence, including contrary results. Follow links to individual experiments, changes of mind and Knowledge. A separate count links to steps and checkpoints since your previous visit in this browser.
   - The full brief refreshes after each checkpoint (`BRIEFING_AFTER_CHECKPOINT`) or when you press **Refresh** in its header. Each full refresh includes a new status and restarts the timer.
 - **Run health and storage** appear only when there's a problem: single-reviewed steps, a team holding up a checkpoint, a very long turn, or disk space. Sloop warns when free space drops below `DISK_WARN_FREE_GB` (20 GB), pauses the run below `DISK_PAUSE_FREE_GB` (5 GB), and flags a checkpoint that grew the project by more than `DISK_SPIKE_GB` or large files committed to git. *Inspect* (or *Clean up storage…* in the File Explorer) shows where the space went and frees it.
-- **Schedule** lets you turn **Pause after each task** on or off for the rest of the run. You can also request a checkpoint after the current steps, pause once after the next checkpoint or step, get a notification after the next step, or add a custom watchpoint. Active one-time triggers appear above Direct the Planner, where you can cancel them.
+- **Schedule** lets you turn **Pause after each task** on or off for the rest of the run. You can also request a checkpoint after the current steps, pause once after the next checkpoint or step, get a notification after the next step, or add a custom watchpoint. You can cancel active one-time triggers above Current Status in Command Center.
   - A custom watchpoint fires when an agent explicitly reports the condition met, with evidence. A scheduled pause or stop takes effect before teams leave the checkpoint. Independently running jobs can continue.
 - **Teams:** what every agent is doing right now. When a team waits on a long experiment, you see the live end of its log. Clicking an agent opens its terminal in the **Agents** tab.
-- **Direct the Planner:** tell the planner how to steer, in plain words (*"try approach B in parallel"*, *"stop chasing the last half-point"*, or persistent constraints like *"never touch split X"*). The planner keeps durable human constraints in `NOTEBOOK.md` (`## Human constraints`), prunes them once superseded, and propagates active ones into team directives. The private transcript shows each reply and what the planner did or queued. You can steer while paused. Enter sends, Shift+Enter adds a line and ↑ in an empty box recalls an earlier message. Scroll up for history or use **Latest** to return to the newest reply. One-off notes for a team show as chips on that team's card, where you can withdraw them.
+- **Direct the Planner** opens from the **Planner** button beside **Advisor** on any tab. Use Planner to steer a running or paused project and Advisor for read-only questions. They share the right side of the window. Switching between them keeps each draft in place. Sloop remembers which one you left open for each project. A blue dot on Planner signals an unread reply. Requests and completed-task handoffs stay in Command Center even when the drawer is closed.
+  - Tell the planner how to steer in plain words (*"try approach B in parallel"*, *"stop chasing the last half-point"*, or persistent constraints like *"never touch split X"*). The planner keeps durable human constraints in `NOTEBOOK.md` (`## Human constraints`), prunes them once superseded, and propagates active ones into team directives. The private transcript shows each reply and what the planner did or queued. Enter sends, Shift+Enter adds a line and ↑ in an empty box recalls an earlier message. Scroll up for history or use **Latest** to return to the newest reply. One-off notes for a team show as chips on that team's card, where you can withdraw them.
 - **Checkpoints** (with *Roll back*), folded away by default.
 
 The header also has **Search** (⌘K), **Settings**, **Export snapshot** and **Show in Finder**. The page updates live as the run moves.
@@ -211,7 +212,7 @@ What the tab shows:
 - **The scientific objective**, then each **milestone** with its status, a count of its findings and claims, and whether a team is working on it now.
 - **A milestone's page** leads with **where it stands**, what's **being worked on now** (click to see the assignment the team actually got), and how each of its **"done when" criteria** is going: met, partly met, not yet, or no longer needed. A folded **map** draws how the claims support the findings, and the findings the milestone.
 - **Findings** come next: what the project has learned toward the milestone, each with why it matters. The planner writes them, and their status follows from their claims: *established* when every claim under them is supported, *emerging* while some are only proposed, *in question* when one is contested or refuted.
-- **Claims** are folded under their finding. Each says why it stands where it does and what work it came from. *The evidence* lists each source with a sentence on what it shows; click a source to open it. Then comes who changed the claim's status, when and why. *Pre-registered* requires a confirmation prediction and evidence that registration preceded observation. Sloop checks the captured registration against the file or uses independent science review of an external record. *Independently reviewed* means a different agent supported the claim. *Replicated* requires the science reviewer to identify two current experiments from distinct result lineages and confirm that the repeat agrees with the original. A correction needs fresh review. *Challenge this claim* marks it contested and tells the planner why. *View code* and *Visualize evidence* open the Code and DataViz tabs.
+- **Claims** are folded under their finding. Each says why it stands where it does and what work it came from. *The evidence* lists each source with a sentence on what it shows; click a source to open it. Then comes who changed the claim's status, when and why. *Pre-registered* requires a confirmation prediction and evidence that registration preceded observation. Sloop checks the captured registration against the file or uses independent science review of an external record. *Independently reviewed* means a different agent supported the claim. *Replicated* requires the science reviewer to identify two current experiments from distinct result lineages and confirm that the repeat agrees with the original. A correction needs fresh review. *Challenge this claim* marks it contested and tells the planner why. *View code* and *Visualize evidence* open the File Explorer and Visualization tabs.
 - **Technical capabilities**, when the project has them: each piece's idea, its current approach and its status.
 - **Hypotheses** tracks explanations under investigation and why the team revised or ruled them out. **Knowledge** brings together findings across studies, with links to sources.
 - **Experiments** groups compatible comparisons and keeps runs from the same step together when possible. A step batch can include unrelated tests. Open a group to see predictions, raw metrics, controls, links to claims and later interpretations. **Key evidence** narrows the view to cited or designated results. Filters also search older pages. Use **Table** to sort and select two runs to compare.
@@ -222,9 +223,9 @@ What the tab shows:
 
 Changes made during a run wait for the next checkpoint, and the tab marks them as waiting until then. *Edit the objective and milestones* opens the [editor](#setting-up-the-record).
 
-### DataViz
+### Visualization
 
-Charts and visual explainers built on demand from the project's real files, whether or not a loop is running. Describe what you want to see, or press *Visualize* on a data file in Code or *Visualize evidence* on a claim.
+Ask for a chart of experimental results or an interactive explanation of an idea, even when the loop is stopped. Describe what you want to see in **Visualization**, press *Visualize* on a data file in File Explorer, or choose *Visualize evidence* on a claim.
 - **Data you can trace.** For a chart drawn from data, the model writes a small extraction script, and the chart is drawn from what it returns. The script runs in a sandbox with no network that can't change the project, and every file it opens is logged. A **Data used** table under the chart maps each series to its experiment, milestone and files. *Edit sources* changes them and redraws.
 - **Only comparable data, unless you say otherwise.** The default scope, *Current & comparable only*, never fills a gap with old, superseded or retracted runs; anything left out is named on the figure. *Allow historical comparison* lifts that, and *Only selected sources…* limits the script to the files you choose (enforced while it runs).
 - **Plain captions.** Labels use the project's terms instead of field names, and each chart gets a **Takeaway**, **How to read this** and **Caveats**.
@@ -239,7 +240,7 @@ A read-only browser for the project's code and history.
 - **From the research to the code:** *View code* on a claim, *Code* on an experiment, *View step code* in the Research Feed, and any file or commit link in the app open the files involved, with the changed lines highlighted.
 - **And back:** a file that claims or experiments cite shows *Referenced by* links to them. Data files have *Visualize*, and *Ask Advisor* sends the file, or the lines you selected, to the Research Advisor.
 - **The top line** shows the project's lines of code (its source files in git, not data, notes or vendored libraries) and its size on disk (everything in the folder, git's history and Sloop's files included).
-- **Clean up storage…** shows where the space went (your files, git's history, Sloop's own files, and the largest items) and frees Sloop's own files. Tick what may go, each with the space it frees: finished teams' working copies, old run and step archives and old slide versions (keeping the newest few; you choose how many), old DataViz versions, old logs, and compacting git's history. Two start unticked because what they delete can't come back: finished working copies that still hold files of their own, and compacting git's history, which also drops the tags that keep the steps a rollback undid (git then deletes those steps, at once or within about a month). *Delete selected* asks once more, listing what goes. It never touches your project's files or experiment outputs. You can also set a soft disk budget for the project here.
+- **Clean up storage…** shows where the space went (your files, git's history, Sloop's own files, and the largest items) and frees Sloop's own files. Tick what may go, each with the space it frees: finished teams' working copies, old run and step archives and old slide versions (keeping the newest few; you choose how many), older versions of visualizations, old logs, and compacting git's history. Two start unticked because what they delete can't come back: finished working copies that still hold files of their own, and compacting git's history, which also drops the tags that keep the steps a rollback undid (git then deletes those steps, at once or within about a month). *Delete selected* asks once more, listing what goes. It never touches your project's files or experiment outputs. You can also set a soft disk budget for the project here.
 ### Refactoring and code cleanup
 
 Open **File Explorer → Clean up the code…**. Add any boundaries you want the planner to respect, such as “simplify the experiment runners and keep the plotting API stable.” If the run is stopped or paused, you can have Sloop pause again afterward. A thorough cleanup can take hours.
@@ -270,7 +271,7 @@ A read-only chat, opened with **Advisor** at the right of the tabs, for understa
 - **Team activity** asks what each team is doing and where it may be blocked. On every question, including follow-ups, the Advisor gets a fresh guide to the saved plan, team task cards, recent reviews, handoffs, job markers and published lessons when learning is enabled. It can follow those links into each team's checkout. The guide can lag work in progress. It doesn't include live terminal conversations or give the Advisor control of other agents.
 - **Asking about one thing:** the small *Ask* button on a milestone, finding, claim, piece of work, feed step, term or request (and *Ask Advisor* on a slide or file) opens the Advisor with that item attached. Selecting a passage of text shows an *Ask Advisor* button that does the same with the text.
 - **It can read the project but not change it.** On macOS, the app runs it so that any write inside the project's folder is refused, whatever the tool tries. On Linux it relies on each tool's own read-only mode, which Codex and Antigravity don't always respect.
-- **Changes come back as drafts.** Ask for a change to the slides, and the reply ends with a request for the reporter. Ask for a change to the milestones or the work, and it ends with a message for the planner. Ask for a plot, and it can offer an *Open in DataViz* draft. *Send* passes a draft on, and *Edit and send* lets you reword it first.
+- **Changes come back as drafts.** Ask for a change to the slides, and the reply ends with a request for the reporter. Ask for a change to the milestones or the work, and it ends with a message for the planner. Ask for a plot, and it can offer an *Open in Visualization* draft. *Send* passes a draft on, and *Edit and send* lets you reword it first.
 - **Which model:** pick it in the Advisor's header (`ADVISOR_MODEL`, from the tools in `CHAT_MODELS`). Each runs as its command-line tool on your own subscription.
 - **Conversations are kept** per project in the app's state folder, not in the project. If you switch models partway, the new one gets the conversation so far. *New conversation* starts afresh, and the drop-down at the top goes back to an earlier one.
 
@@ -383,7 +384,7 @@ Read `.herdr-loop/backfill-proposal.json`. Check that the chosen comparisons sup
 ### Sharing a snapshot
 
 **Export snapshot**, in the header, saves a read-only copy of the project as one HTML file in your Downloads folder, to email or share however you like. It opens offline, with nothing to install, in any recent browser (Chrome, Safari, Edge or Firefox from 2023 on).
-- **What it shows:** Current Status, the Project Brief and Research Feed, Research Record, the slides (including the Storyline view) and the DataViz charts, as they were when you exported. Whoever opens it can look around but can't change or run anything.
+- **What it shows:** Current Status, the Project Brief and Research Feed, Research Record, the slides (including the Storyline view) and saved charts and explainers, as they were when you exported. Whoever opens it can look around but can't change or run anything.
 - **What else is in it:** previews of the files the record points to and of its images. Commits keep their message and list of changed files.
 - **What it leaves out:** the agents, the Advisor, the File Explorer and source code, search, the app's token, and your computer's file paths.
 - Before saving, the dialog shows what's in it and how big it is; a typical project is 3 to 5 MB. Anyone who gets the file can read everything in it and pass it on.
@@ -400,7 +401,7 @@ Read `.herdr-loop/backfill-proposal.json`. Check that the chosen comparisons sup
 - **Swarm exploration:** whether the planner may suggest swarms, their size, and the model and effort for each explorer and for the synthesizer (see [Swarms](#swarms-trying-several-approaches-at-once)).
 - **Loop & automation:** how many teams may run at once (`MAX_TEAMS`), how often to checkpoint, whether to refresh the brief, slides and plain words after checkpoints, how often each agent's context is compacted or cleared, and the storage limits.
 
-Models for everything else are picked right where they're used, each as a *model* and *effort* pair: the Project Brief, the plain words in Research Record (writer and reviewer), Overview Slides (writer and reviewer), DataViz (builder and reviewer) and the Advisor. By default, a surface's reviewer comes from a different provider than its writer. The default models are listed in `herdr_loop_config.example.py`.
+Models for everything else are picked right where they're used, each as a *model* and *effort* pair: the Project Brief, the plain words in Research Record (writer and reviewer), Overview Slides (writer and reviewer), Visualization (builder and reviewer) and the Advisor. By default, a surface's reviewer comes from a different provider than its writer. The default models are listed in `herdr_loop_config.example.py`.
 
 The app follows your system's light or dark mode. Its server listens only on your own machine (127.0.0.1) and requires a secret token, kept in `~/.local/state/herdr-loop/app.json`.
 
@@ -415,7 +416,7 @@ The app follows your system's light or dark mode. Its server listens only on you
   - a **science reviewer** (Claude Code by default) that checks methods, validity, and whether the results support the claims.
 - **Reporter** (Claude Code by default): writes the slides. It isn't on a team and isn't shown in the Agents tab; you steer it from Overview Slides.
 
-The Project Brief, the plain words, the reviews of slides and charts, DataViz and the Advisor run as one-off, read-only calls to the agent tools rather than as agents in herdr.
+The Project Brief, the plain words, the reviews of slides and charts, Visualization and the Advisor run as one-off, read-only calls to the agent tools rather than as agents in herdr.
 
 ### Steps, checkpoints and reviews
 
@@ -593,7 +594,7 @@ teams/tN/                 parallel teams' worktrees (each with its own .herdr-lo
 archive/, logs/           older material, and rotated logs
 ```
 
-In `~/.local/state/herdr-loop/`: the app's port and token (`app.json`), the project list (`projects.json`), each loop's output (`runs/`), Advisor conversations (`chat/`), DataViz figures (`viz/`), the phone remote's reminders, log, lock and output (`phone-reminders.json`, `phone.log`, `phone.lock`, `phone-run.out`), and logs (`app.log`, `herdr-server.log`).
+In `~/.local/state/herdr-loop/`: the app's port and token (`app.json`), the project list (`projects.json`), each loop's output (`runs/`), Advisor conversations (`chat/`), saved visualizations (`viz/`), the phone remote's reminders, log, lock and output (`phone-reminders.json`, `phone.log`, `phone.lock`, `phone-run.out`), and logs (`app.log`, `herdr-server.log`).
 
 ### Development
 

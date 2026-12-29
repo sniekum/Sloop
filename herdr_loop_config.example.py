@@ -51,8 +51,8 @@ AGENT_ARGS = {
 # HISTORY_MODEL = "claude:opus@high" # defaults for import and reanalysis only
 # HISTORY_REVIEW_TIMEOUT_SEC = 7200  # per call for Learn from history
 # ADVISOR_MODEL = ""               # Research Advisor & objective/milestone drafting (empty = first installed)
-# DATAVIZ_MODEL = "claude:opus@high"               # DataViz charts and visual explainers
-# DATAVIZ_REVIEW_MODEL = "codex:gpt-6.3-astra@high"  # reviews DataViz figures for clarity & comparability
+# DATAVIZ_MODEL = "claude:opus@high"               # Visualization charts and visual explainers
+# DATAVIZ_REVIEW_MODEL = "codex:gpt-6.3-astra@high"  # reviews Visualization figures for clarity & comparability
 # PLAIN_AFTER_CHECKPOINT = True     # rewrite the Explorer's changed parts in plain words after each checkpoint
 # PLAIN_COLD_READ = True            # run a separate blind cold read (plain text only) before accuracy review
 # PLAIN_MODEL = "claude:opus@high"                 # writes Milestones plain words

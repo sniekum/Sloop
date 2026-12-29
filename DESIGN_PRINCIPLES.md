@@ -9,7 +9,7 @@
 Every action should have **one obvious home**. Duplicating controls across tabs, cards, or menus creates visual noise and forces the user to wonder whether two buttons do slightly different things.
 
 - **Agent management lives in the `Agents` tab — nowhere else.** `Reset context`, `Restart process`, terminal access, and typing holds belong in the selected agent's header in `Agents`. On `Command Center`, the `Teams` card is strictly a live status overview: clicking an agent row jumps to that agent in `Agents`, with zero hover button clusters. Show only research-loop agents (Planner and Teams) in `Agents` — keep the background slide Reporter out of `Agents` since you steer slides in the `Slides` tab.
-- **Model selection lives where its scope belongs.** Single-surface tools (**Project Brief**, **Research Advisor**, **Record Editor**, **DataViz**, **Milestones Plain Words** writer/reviewer, and **Overview Slides** writer/reviewer) place a compact paired `[Model | Effort]` dropdown inline right on that surface. Shared multi-team loop agent roles (**Planner**, **Coder**, **Bug / code reviewer**, **Science reviewer**) live together in **Settings**, since each role applies across every team and run.
+- **Model selection lives where its scope belongs.** Single-surface tools (**Project Brief**, **Research Advisor**, **Record Editor**, **Visualization**, **Milestones Plain Words** writer/reviewer, and **Overview Slides** writer/reviewer) place a compact paired `[Model | Effort]` dropdown inline right on that surface. Shared multi-team loop agent roles (**Planner**, **Coder**, **Bug / code reviewer**, **Science reviewer**) live together in **Settings**, since each role applies across every team and run.
 - **Scheduling lives in `Schedule`.** Don't duplicate scheduling forms, milestone `When done` buttons, or describe scheduling as a job of `Direct the Planner`.
 - **Code and storage cleanups start in `File Explorer`.** Its *Clean up the code…* button opens the cleanup's options (a cleanup Sloop suggests in `Requests` opens the same dialog), and *Clean up storage…* opens Project Storage (a disk alert's *Inspect* opens the same dialog).
 - **Code & diff inspection lives in `File Explorer` — nowhere else.** Non-image file links, commit links, and "View code" buttons on claims, experiments, and steps open directly in the `File Explorer` tab (with relevant files and line ranges highlighted) rather than cramped text modals.
@@ -64,9 +64,10 @@ Never force the user to parse raw logs, flattened text walls, or mechanical coun
   - An always-visible **Big picture** holds only the slow-changing context (the scientific goal and how the current milestone serves it). **Say each thing once:** the lead is the only summary, and no section restates another or the Teams panel.
   - Each part is its own panel with a gentle tint (Current status blue, Recent progress green, Sticking points amber, the rest neutral), so a long brief is easy to scan. The tints belong to the sections and never change with what's in them, so they aren't alerts.
   - Auto-refresh in the background after checkpoints, always display clearly **which model** generated it, and let the user switch concrete models inline right beside `Refresh`.
-- **Keep `Direct the Planner` stateless and clutter-free (no chat history).**
-  - Show only the input composer + `Send` button when idle (no empty placeholder box, no multi-turn thread, no `Earlier exchanges`, and no `Last conversation` dump on stopped runs).
-  - After sending a directive, show a **single compact, dismissible (`×`) receipt card** for that latest directive (`Waiting for reply…` while in flight, then the action receipt and clamped reply) so you know what landed without accumulating chat history.
+- **Give Planner and Advisor one shared drawer beside any tab.**
+  - Make the distinction visible. Planner can direct work. Advisor provides read-only help. Switching preserves each draft and the current tab.
+  - Keep the private transcript and action receipts above the composer. Signal unread replies on the Planner button and preserve the reader’s place when they scroll up.
+  - Leave requests, completed-task handoffs, watchpoints and run health in Command Center above Current Status. Project Brief follows Current Status directly.
   - Instruct the planner to keep routine steering replies brief (2–4 lines, no boilerplate headers).
 - **Keep `Standing Rules` (`NOTES.md`) structured and selectively editable.**
   - Never flatten rules into one paragraph or render raw Markdown syntax (`**`, `` ` ``).
@@ -82,13 +83,13 @@ Keep each surface's role unmistakable:
 
 | Surface | Role | Can mutate loop/files? |
 |---|---|---|
-| **Research Advisor** (drawer) | Understand, explain with running examples, red-team claims/decisions, inspect dissent, draft optional messages or DataViz prompts | **No** (read-only, sandboxed, never blocks agents) |
-| **DataViz** (tab) | Interactive data visualizations computed from real project files (`extract.py` → Plotly) and on-demand conceptual visual explainers | **No** (read-only on repo; sandboxed execution & iframe) |
+| **Research Advisor** (drawer) | Understand, explain with running examples, red-team claims/decisions, inspect dissent, draft optional messages or Visualization prompts | **No** (read-only, sandboxed, never blocks agents) |
+| **Visualization** (tab) | Interactive data visualizations computed from real project files (`extract.py` → Plotly) and on-demand conceptual visual explainers | **No** (read-only on repo; sandboxed execution & iframe) |
 | **File Explorer** (tab) | Read-only repository browser, syntax-highlighted code & commit diffs, bidirectional claim/experiment/step code traceability, and the project's lines of code and size on disk | **No** (read-only; its actions are *Clean up the code…*, which asks the loop for a cleanup that Team 1 does, and *Clean up storage…*, which deletes only Sloop's own files) |
-| **Direct the Planner** (`Command Center`) | Steer priorities, redirect workstreams, send durable team guidance (with action receipts) | **Yes** (via planner `actions.json`) |
+| **Direct the Planner** (drawer) | Steer priorities, redirect workstreams, send durable team guidance (with action receipts) | **Yes** (via planner `actions.json`) |
 | **Agents** (tab) | Live terminal inspection, direct typing intervention, `Reset context`, `Restart process` | **Yes** (direct PTY) |
 
-- **The tabs go deeper from left to right.** Each tab to the right is a deeper level of abstraction: `Command Center` → `Overview Slides` → `Milestones` → `DataViz` → `File Explorer` → `Agents`, ending with the code and finally the raw agents. Put a new tab where its level puts it, not at the end.
+- **The tabs go deeper from left to right.** Each tab to the right is a deeper level of abstraction: `Command Center` → `Overview Slides` → `Research Record` → `Agent Skills` → `Visualization` → `File Explorer` → `Agents`, ending with the code and finally the raw agents. Put a new tab where its level puts it, not at the end.
 
 ---
 
@@ -96,7 +97,7 @@ Keep each surface's role unmistakable:
 
 - **Lead with the concept; keep the precise wording one click away without dropdown clutter.** The record is written by agents, for precision. Where a person reads it, show first the plain version a newcomer could answer basic questions from (what it says, why it matters, what backs it), checked by a second model, and offer a single `Plain | Original` toggle on the page rather than repeating per-item *In the team's words* disclosures everywhere. Never repeat status pill labels (`Supported`, `Met`, `Established`) at the start of reasons, and never let the plain version replace the record itself.
 - **Avoid unnecessary jargon, and make every technical term effortlessly hoverable.** Prefer plain language whenever it is just as accurate; when technical terms are needed, surface instant 0 ms hover popovers (backed by `OBJECTIVE.md` `## Terms` > auto-harvested Project Brief & explained terms in `.herdr-loop/glossary.json` > built-in ML/research core terms) plus an on-demand **Explain** pill when highlighting (or Alt/Option-clicking) any unfamiliar term or phrase, which caches the explanation for instant future hovers. Use the same instant hover popover (`data-tip`) for provenance badges and status glyphs instead of slow native `title` tooltips.
-- **Make scientific rigor visible where it matters** (in Explorer & Experiments): Predict → Observe → Explain comparisons, meaningful provenance badges (`pre-registered`, `independently reviewed`, `replicated` — with instant hover definitions), quiet checklist glyphs (never `"no mark yet"` pills), and direct Code/DataViz links.
+- **Make scientific rigor visible where it matters** (in Explorer & Experiments): Predict → Observe → Explain comparisons, meaningful provenance badges (`pre-registered`, `independently reviewed`, `replicated` — with instant hover definitions), quiet checklist glyphs (never `"no mark yet"` pills), and direct Code/Visualization links.
 - **Fail closed on safety & oversight.** Never silently auto-approve crashed/missing reviews; surface diagnostics and require an explicit human choice if proceeding single-reviewed.
 - **Structure human questions for fast, calibrated decisions:** clear crux, concrete options with trade-offs, and an explicit recommendation (rendered as clickable option cards).
 

@@ -972,16 +972,6 @@ function updateQuestion(el, q) {
 }
 
 // ── Direct the Planner ──
-let plannerRepo = null;
-function setPlannerOpen(open, remember = true) {
-  $("#planner-toggle").setAttribute("aria-expanded", String(open));
-  $("#planner-info").hidden = $("#planner-body").hidden = !open;
-  if (remember && SEL) store.set("plannerOpen:" + SEL, open);
-  if (open) { sizeComposer(); if (transcript.follow) latestChat(); }
-}
-$("#planner-toggle").onclick = () => setPlannerOpen($("#planner-body").hidden);
-
-
 let instBoxOpen = false, instExactOpen = false, instRepo = null, lastInstPrefill = "";
 
 function resetProjectInstructions() {
@@ -996,16 +986,15 @@ function resetProjectInstructions() {
 
 function fillPlannerComposer(prefill = "") {
   const msg = $("#msg");
-  if (!msg) return;
-  setPlannerOpen(true);
+  if (SNAP) return;
+  if (!ST?.running) return toast("Start or resume the run to direct the planner.");
+  setDrawer("planner");
   const cur = msg.value;
   if (prefill && (!cur.trim() || cur === lastInstPrefill)) {
     msg.value = prefill;
     lastInstPrefill = prefill;
     sizeComposer();
-  }
-  msg.scrollIntoView({behavior: "smooth", block: "center"});
-  msg.focus();
+  } else if (prefill) toast("Your unsent Planner draft is still here. Send or clear it to start a new message.");
   msg.setSelectionRange(msg.value.length, msg.value.length);
 }
 
@@ -1176,18 +1165,39 @@ function renderProjectInstructions(pi, canSteer = true) {
 let transcript = {}, recallIndex = -1;
 const sending = new Map();
 function resetTranscript() {
-  transcript = {repo: SEL, rows: [], checkpoints: [], earlier: 0, follow: true, rev: null, request: 0};
+  // Baseline the first visit so imported history never looks like a new reply.
+  const key = "plannerSeen:" + SEL;
+  const seen = store.get(key, null) ?? Date.now()/1000;
+  if (SEL && !SNAP) store.set(key, seen);
+  transcript = {repo: SEL, rows: [], checkpoints: [], earlier: 0, follow: true, rev: null, request: 0, seen, newest: 0};
+  $("#planner-note").textContent = "";
   recallIndex = -1;
   $("#convo-latest").hidden = true;
   $("#send").disabled = sending.has(SEL);
   setBusy("");
 }
 function chatKey(m) { return m.run_id + "/" + m.msg_id; }
+function plannerReplyNotice() {
+  const button = $("#planner-toggle"), note = $("#planner-note");
+  let unread = !button.disabled && transcript.repo === SEL && transcript.newest > transcript.seen;
+  if (unread && transcript.follow && !document.hidden && $("#convo").clientHeight) {
+    // A live reply can appear just before its durable timestamp arrives.
+    transcript.seen = Math.max(transcript.newest, Date.now()/1000);
+    store.set("plannerSeen:" + SEL, transcript.seen);
+    unread = false;
+  }
+  const label = unread ? " · New reply" : "";
+  if (note.textContent !== label) note.textContent = label;
+  button.title = button.disabled ? "Start or resume the run to direct the planner"
+    : unread ? "New reply from the planner" : "Direct the Planner";
+}
+document.addEventListener("visibilitychange", plannerReplyNotice);
 function latestChat() {
   const el = $("#convo");
   transcript.follow = true;
-  el.scrollTop = el.scrollHeight;
   $("#convo-latest").hidden = true;
+  el.scrollTop = el.scrollHeight;
+  plannerReplyNotice();
 }
 $("#convo-latest").onclick = latestChat;
 $("#convo").onscroll = () => {
@@ -1195,7 +1205,13 @@ $("#convo").onscroll = () => {
   if (!el.clientHeight) return;
   transcript.follow = el.scrollHeight - el.scrollTop - el.clientHeight < 36;
   $("#convo-latest").hidden = transcript.follow;
+  transcript.top = el.scrollTop;
+  plannerReplyNotice();
 };
+// Keep a pinned conversation at the bottom when the composer or instructions resize.
+new ResizeObserver(() => {
+  if (transcript.follow && $("#convo").clientHeight) latestChat();
+}).observe($("#convo"));
 function chatTime(t) {
   return t ? new Date(t*1000).toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "";
 }
@@ -1222,10 +1238,11 @@ function renderTranscript(earlier = false) {
   }
   const list = [...rows.values()], local = sending.get(SEL);
   if (local && !list.some(m => m.client_id === local.client_id || (local.msg_id && chatKey(m) === chatKey(local)))) list.push(local);
-  const last = list.at(-1);
-  $("#planner-note").textContent = ST.state.waiting_checkin ? "Ready for your next task"
-    : !last ? "" : last.reply == null ? "Waiting for reply…" : "Reply available";
-  const el = $("#convo"), top = el.scrollTop, height = el.scrollHeight;
+  for (const m of list) {
+    if (m.reply != null && (!m.to || m.to === "planner"))
+      transcript.newest = Math.max(transcript.newest, Number(m.t) || m.sent_at || 0);
+  }
+  const el = $("#convo"), top = el.clientHeight ? el.scrollTop : transcript.top || 0, height = el.scrollHeight;
   const items = list.concat(transcript.checkpoints).sort((a,b) => (a.sent_at || a.t) - (b.sent_at || b.t));
   el.innerHTML = (transcript.earlier ? '<button class="quiet" data-earlier>Load earlier messages</button>' : "")
     + items.map(m => m.msg_id || m.client_id ? exchangeHtml(m) :
@@ -1233,7 +1250,7 @@ function renderTranscript(earlier = false) {
   markTerms(el);
   if (earlier) el.scrollTop = top + el.scrollHeight - height;
   else if (transcript.follow) latestChat();
-  else { el.scrollTop = top; $("#convo-latest").hidden = false; }
+  else { el.scrollTop = top; $("#convo-latest").hidden = false; plannerReplyNotice(); }
 }
 async function fetchTranscript(earlier = false) {
   const ctx = transcript, request = ++ctx.request;
@@ -1263,15 +1280,12 @@ function sizeComposer() {
   box.style.height = Math.ceil(Math.min(max, box.scrollHeight) + box.offsetHeight - box.clientHeight) + "px";
 }
 function renderInstructions(s) {
-  if (plannerRepo !== SEL) {
-    plannerRepo = SEL;
-    setPlannerOpen(store.get("plannerOpen:" + SEL, true), false);
-  }
   const hand = s.waiting_checkin;
   if (setHtml($("#handoff"), hand ? `<div class="task-answer" data-handoff="${esc(hand.id)}">
       <strong>Ready for your next task</strong>
       <div class="prose">${md(hand.text)}</div>
       <p class="hint">Research paused. Resume replans within your existing limits. Any automatic slide or status refresh may wait.</p>
+      <button type="button" class="tool" data-direct-planner>Direct the Planner</button>
       ${s.suggested_task ? `<p>${esc(s.suggested_task)}</p><button type="button" class="primary" data-start-task>Start this task</button>` : ""}
       ${s.record?.open_ended && s.record.milestones[0]?.status === "done" ? '<button class="tool" data-finish-task>Conclude project</button>' : ""}
     </div>` : "") && hand) markTerms($("#handoff"));
@@ -1372,6 +1386,7 @@ function priorWorkSummary(pw) {
   return bits.length ? ` (${bits.join(" · ")})` : "";
 }
 $("#handoff").onclick = async e => {
+  if (e.target.closest("[data-direct-planner]")) return fillPlannerComposer();
   const start = e.target.closest("[data-start-task]"), finish = e.target.closest("[data-finish-task]");
   if (!start && !finish) return;
   (start || finish).disabled = true;

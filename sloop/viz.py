@@ -1,4 +1,4 @@
-"""Interactive DataViz engine: verified data extraction scripts + Plotly charts + sandboxed HTML explainers.
+"""Interactive Visualization engine: verified data extraction scripts + Plotly charts + sandboxed HTML explainers.
 
 Everything stays strictly read-only against the project repo:
 - Saved visualizations live under ~/.local/state/herdr-loop/viz/<loop_key>/ (never touching the repo).
@@ -34,7 +34,7 @@ SENSITIVE_RE = re.compile(r"(^|/)\.env($|\.)|\.(pem|key|p12|pfx)$|(^|/)id_(rsa|e
 
 VIZ_LOCK = threading.RLock()
 
-VIZ_PROMPT = """# Sloop DataViz (read-only visual analysis & explanation)
+VIZ_PROMPT = """# Sloop Visualization (read-only visual analysis & explanation)
 
 You are building a clear, plain-language interactive visualization or visual explanation for the researcher overseeing this project in Sloop.
 **You can read this folder, but NEVER create, modify, or delete any file.**
@@ -437,7 +437,7 @@ def inspect_reference(repo: Path, ref: dict) -> tuple:
 
 
 def starter_suggestions(repo: Path) -> list:
-    """2-3 grounded one-click starter prompts for an empty or blank DataViz composer."""
+    """2-3 grounded one-click starter prompts for an empty or blank Visualization composer."""
     out = []
     exps = experiments_view(repo)
     p = Paths(repo)
@@ -607,7 +607,7 @@ def _fmt_date(ts) -> str:
 
 
 def normalize_viz_scope(scope=None, ref: dict = None) -> dict:
-    """Normalize a DataViz data-scope object: {mode: 'strict'|'historical'|'selected', experiments: [...], files: [...]}."""
+    """Normalize a Visualization data-scope object: {mode: 'strict'|'historical'|'selected', experiments: [...], files: [...]}."""
     s = scope if isinstance(scope, dict) else {}
     mode = str(s.get("mode") or "strict").strip().lower()
     if mode not in VIZ_SCOPE_MODES:
@@ -850,7 +850,7 @@ def _viz_plain_context(repo: Path) -> str:
 
 
 def _viz_scope_prompt(repo: Path, scope: dict, catalog: dict) -> str:
-    """Format the Data Scope policy and curated experiment/file catalog for the DataViz prompt."""
+    """Format the Data Scope policy and curated experiment/file catalog for the Visualization prompt."""
     sc = normalize_viz_scope(scope)
     mode = sc["mode"]
     L = ["## Data Scope & Allowed Sources"]
@@ -950,7 +950,7 @@ def _hook(ev, args):
                 blocked.append(rel)
             allow_preview = ", ".join(sorted(allowed_set)[:12]) or "(none)"
             raise PermissionError(
-                f"DataViz source scope blocked reading '{rel}'. Allowed files: {allow_preview}"
+                f"Visualization source scope blocked reading '{rel}'. Allowed files: {allow_preview}"
             )
     finally:
         guard[0] = False
@@ -1336,7 +1336,7 @@ def _plotly_text_slots(spec_obj: dict) -> list:
 
 
 def lint_viz_text(repo: Path, meta: dict, spec_obj: dict = None) -> dict:
-    """Check DataViz titles, captions, explanations, and Plotly labels against Sloop's plain-language rules."""
+    """Check Visualization titles, captions, explanations, and Plotly labels against Sloop's plain-language rules."""
     from .plain import _repo_term_context, lint_plain_text
     from .slides_lint import find_ids
 
@@ -1385,9 +1385,9 @@ def lint_viz_text(repo: Path, meta: dict, spec_obj: dict = None) -> dict:
 VIZ_REVIEW_PASS = 4
 VIZ_REVIEW_REWRITES = 1
 
-VIZ_REVIEW_PROMPT = """# DataViz review (read-only)
+VIZ_REVIEW_PROMPT = """# Visualization review (read-only)
 
-You are an independent scientific and visualization reviewer checking a DataViz figure before it is shown to the researcher.
+You are an independent scientific and visualization reviewer checking a Visualization figure before it is shown to the researcher.
 **Read-only**: inspect project files (`research/`, `.herdr-loop/results.jsonl`, data files) to verify accuracy and comparability, but NEVER create, modify, or delete any file.
 
 Check four things rigorously:
@@ -1423,7 +1423,7 @@ def viz_reviewer_model(writer_kind: str = "") -> tuple:
 
 
 def viz_models() -> tuple:
-    """(builder, reviewer): resolved model dicts or None for DataViz creation & review."""
+    """(builder, reviewer): resolved model dicts or None for Visualization creation & review."""
     cfg.reload_if_changed()
     builder, _, _, _ = cfg.resolve_model_setting("DATAVIZ_MODEL")
     b_ok = builder if builder and builder.get("ok") else None
@@ -1444,7 +1444,7 @@ def _viz_review_passes(r: dict) -> bool:
 
 
 def format_viz_review_feedback(review: dict) -> str:
-    """Format a failed DataViz review into concise, actionable revision instructions for the builder."""
+    """Format a failed Visualization review into concise, actionable revision instructions for the builder."""
     if not isinstance(review, dict):
         return ""
     lines = ["## Reviewer feedback to address"]
@@ -1486,7 +1486,7 @@ def review_viz(
     is_stopped=None,
     session_box: dict = None,
 ) -> tuple:
-    """Review a generated DataViz figure with an independent read-only model.
+    """Review a generated Visualization figure with an independent read-only model.
     Returns (review_dict_or_None, error_str)."""
     if not reviewer or not reviewer.get("ok"):
         return None, ""
@@ -1498,7 +1498,7 @@ def review_viz(
     first_round = not rev_sid
 
     parts = [VIZ_REVIEW_PROMPT] if first_round else [
-        "# DataViz review (read-only) — revised figure check",
+        "# Visualization review (read-only) — revised figure check",
         "Check whether the revised figure below fixes all previously flagged issues without introducing new errors. "
         "Reply ONLY with the same fenced ```json block (`pass`, `accuracy`, `clarity`, `comparability`, `summary`, `issues`).",
     ]
@@ -1591,7 +1591,7 @@ def review_viz(
 
 def viz_progress(stage_key: str, *, repair: bool = False, has_reviewer: bool = False,
                  revised: bool = False, prev_pct: int = 0) -> dict:
-    """Monotonic progress snapshot for DataViz generation (compatible with web/core.js progressBarHtml)."""
+    """Monotonic progress snapshot for Visualization generation (compatible with web/core.js progressBarHtml)."""
     st = str(stage_key or "generate").strip().lower()
     base = [("generate", "Analyze & design"), ("extract", "Extract data"), ("audit", "Check provenance")]
     if repair or st in ("repair", "reextract"):
@@ -1646,7 +1646,7 @@ def create_viz_job(repo: Path, prompt: str, ref: dict = None, vid: str = "", mod
         return None, None, "Write a prompt describing what to visualize."
     chosen, _, eff_name, _ = cfg.resolve_model_setting("DATAVIZ_MODEL")
     if not chosen or not chosen.get("ok"):
-        return None, None, f"DataViz model '{eff_name}' isn't installed or available on PATH."
+        return None, None, f"Visualization model '{eff_name}' isn't installed or available on PATH."
     reviewer, _, _ = viz_reviewer_model(chosen["kind"])
     now = time.time()
     prog0 = viz_progress("inspect", has_reviewer=bool(reviewer))
@@ -1739,7 +1739,7 @@ def _build_prompt(repo: Path, prompt: str, ref: dict, is_refine: bool, prev_ver:
     if not is_refine:
         _, schema_ctx = inspect_reference(repo, ref or {})
         if ref and ref.get("label"):
-            parts.append(f"## Attached reference\nThe researcher invoked DataViz from {ref['label']}.\n\n{schema_ctx}")
+            parts.append(f"## Attached reference\nThe researcher invoked Visualization from {ref['label']}.\n\n{schema_ctx}")
         elif schema_ctx:
             parts.append(f"## Referenced context\n{schema_ctx}")
         parts.append("## Visualization request\n" + prompt)
@@ -2169,7 +2169,7 @@ def delete_viz(repo: Path, vid: str) -> dict:
 
 
 def viz_list_view(repo: Path, active_runs: set = None) -> dict:
-    """List view for the DataViz tab: saved visuals, staleness flags, model info, and starter prompts."""
+    """List view for the Visualization tab: saved visuals, staleness flags, model info, and starter prompts."""
     cfg.reload_if_changed()
     active_runs = active_runs or set()
     chosen, configured, eff_name, models = cfg.resolve_model_setting("DATAVIZ_MODEL")
@@ -2296,7 +2296,7 @@ def viz_item_view(repo: Path, vid: str, v: int = 0, active_runs: set = None) -> 
 
 
 def viz_search_hits(repo: Path, score_fn) -> list:
-    """Return Global Search hits for saved DataViz items."""
+    """Return Global Search hits for saved Visualization items."""
     idx = _load_index(repo)
     out = []
     for it in idx["items"]:
@@ -2494,7 +2494,7 @@ def _viz_frame_document(repo, vid, ver_num, it, ver_meta, spec, data_payload, ra
         "</script>"
     )
 
-    title_tag = _html.escape(ver_meta.get("title") or it.get("title") or "Sloop DataViz")
+    title_tag = _html.escape(ver_meta.get("title") or it.get("title") or "Sloop Visualization")
     doc = (
         "<!doctype html><html><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"

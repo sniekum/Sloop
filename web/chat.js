@@ -1,9 +1,14 @@
 // The Research Advisor (read-only chat drawer): ask a model about the project, red-team claims, walk through
 // decisions, toggle Plain vs Technical depth, and optionally draft messages for the Planner or Reporter.
 const chDrafts = new Map();   // repo -> {text, about}
-const savedChatOpen = (repo = SEL) => !SNAP && !!(repo ? store.get("chatOpen:" + repo, false) : false);
+// One right-hand drawer per project. Honor the old Advisor preference on upgrade.
+function savedDrawer(repo) {
+  if (SNAP || !repo) return "";
+  return store.get("drawer:" + repo, store.get("chatOpen:" + repo, false) ? "advisor" : "");
+}
+let drawer = "";
 const savedChatDepth = (repo = SEL) => (repo ? store.get("chatDepth:" + repo, "plain") : "plain") === "technical" ? "technical" : "plain";
-let CH = null, chRepo = null, chSig = "", chPoll = null, chOpen = savedChatOpen(SEL), chAbout = null;
+let CH = null, chRepo = null, chSig = "", chPoll = null, chOpen = false, chAbout = null;
 let chDepth = savedChatDepth(SEL);
 const chSending = new Set();
 
@@ -19,9 +24,9 @@ function chatLooking() {
   }
   if (VIEW === "viz" && typeof vzCurrent === "function" && vzCurrent()) {
     const v = vzCurrent();
-    return `the DataViz tab, visualization “${v.title}”`;
+    return `the Visualization tab, viewing “${v.title}”`;
   }
-  if (VIEW === "viz") return "the DataViz tab";
+  if (VIEW === "viz") return "the Visualization tab";
   if (VIEW === "memory") return "the Agent Skills tab (approved lessons and the planner's notebook)";
   if (VIEW === "code" && typeof cdCurrent === "function" && cdCurrent()) {
     const c = cdCurrent();
@@ -215,7 +220,7 @@ function renderDepth() {
 function askAbout(a) {
   if (!a) return;
   chAbout = {kind: a.kind || "other", id: a.id || "", label: a.label, detail: String(a.detail || "").slice(0, ABOUT_MAX)};
-  renderAbout(); setChatOpen(true);
+  renderAbout(); setDrawer("advisor");
 }
 function renderAbout() {
   const box = $("#chat-about"), ta = $("#chat-text");
@@ -239,7 +244,7 @@ function selectionToAsk() {
   const s = window.getSelection(), text = s && !s.isCollapsed ? s.toString().trim() : "";
   if (text.length < 3 || !s.rangeCount) return null;
   const n = s.getRangeAt(0).commonAncestorContainer, el = n.nodeType === 1 ? n : n.parentElement;
-  if (!el || !el.closest(".view, #dlg") || el.closest("input, textarea, select, .xterm, #chat")) return null;
+  if (!el || !el.closest(".view, #instr, #dlg") || el.closest("input, textarea, select, .xterm, #chat")) return null;
   return {text, rect: s.getRangeAt(0).getBoundingClientRect()};
 }
 document.addEventListener("mouseup", (e) => {
@@ -262,17 +267,42 @@ selAsk.onclick = () => {
   askAbout({kind: "other", label: `“${clip(t, 60)}”`, detail: `Text they selected in the app, on ${chatLooking()}:\n\n${t.split("\n").map(x => "> " + x).join("\n")}`});
 };
 
-function setChatOpen(on, {save = true, focus = true} = {}) {
-  chOpen = !!on && !SNAP;
-  if (save && SEL && !SNAP) store.set("chatOpen:" + SEL, chOpen);
-  $("#chat").hidden = !chOpen; $("#chat-toggle").setAttribute("aria-pressed", chOpen);
-  if (!chOpen && save && chAbout) {
-    chAbout = null; renderAbout();
-    if (SEL && chDrafts.has(SEL)) chDrafts.get(SEL).about = null;
+function syncPlannerDrawer() {
+  const enabled = !!ST?.running && !SNAP;
+  const open = enabled && drawer === "planner";
+  const toggle = $("#planner-toggle"), pane = $("#instr");
+  toggle.disabled = !enabled;
+  toggle.setAttribute("aria-pressed", open);
+  const opening = open && pane.hidden;
+  pane.hidden = !open;
+  if (opening) {
+    sizeComposer();
+    if (transcript.follow) latestChat();
+    else $("#convo").scrollTop = transcript.top || 0;
   }
-  renderDepth(); renderChips();
-  if (chOpen) { loadChat(); if (focus) $("#chat-text").focus(); } else clearTimeout(chPoll);
+  plannerReplyNotice();
 }
+
+function setDrawer(name, {save = true, focus = true} = {}) {
+  drawer = SNAP ? "" : name;
+  if (save && SEL && !SNAP) store.set("drawer:" + SEL, drawer);
+  // Switching to Planner keeps the attached item with the Advisor draft.
+  if (chOpen && !drawer && save && chAbout && !$("#chat-text").value.trim()) {
+    chAbout = null; renderAbout();
+  }
+  chOpen = drawer === "advisor";
+  $("#chat").hidden = !chOpen;
+  $("#chat-toggle").setAttribute("aria-pressed", chOpen);
+  syncPlannerDrawer();
+  if (chOpen) {
+    renderDepth(); renderChips(); loadChat();
+    if (focus) $("#chat-text").focus();
+  } else {
+    clearTimeout(chPoll);
+    if (focus && !$("#instr").hidden) $("#msg").focus();
+  }
+}
+
 function stashChatForProject(repo) {
   if (!repo) return;
   chDrafts.set(repo, {text: ($("#chat-text") && $("#chat-text").value) || "", about: chAbout});
@@ -283,7 +313,7 @@ function syncChatForProject(repo) {
   const ta = $("#chat-text"); if (ta) ta.value = (d && d.text) || "";
   chAbout = (d && d.about) || null;
   renderAbout();
-  setChatOpen(savedChatOpen(repo), {save: false, focus: false});
+  setDrawer(savedDrawer(repo), {save: false, focus: false});
 }
 function resetChat() { CH = null; chRepo = null; chSig = ""; chAbout = null; renderAbout(); chSending.clear(); clearTimeout(chPoll); $("#chat-msgs").innerHTML = ""; }
 
@@ -291,7 +321,7 @@ async function loadChat() {
   if (!SEL || !chOpen) return;
   const repo = SEL; clearTimeout(chPoll);
   let r; try { r = await get("/api/chat?repo=" + encodeURIComponent(repo)); } catch (e) { return; }
-  if (repo !== SEL) return;
+  if (repo !== SEL || !chOpen) return;
   chRepo = repo; CH = r; renderChat();
   if (r.thread && r.thread.msgs.some(m => m.busy)) chPoll = setTimeout(loadChat, 1500);
 }
@@ -326,9 +356,9 @@ function threadOpenRequest(th) {
 function draftHtml(d, i, j) {
   const slides = d.kind === "slides", viz = d.kind === "viz", ans = d.kind === "answer", key = `${i}:${j}`;
   if (viz) {
-    return `<div class="draft"><div class="dhead">Suggested visualization (for DataViz)</div>
+    return `<div class="draft"><div class="dhead">Suggested visualization</div>
       <div class="dtext">${esc(d.text)}</div>
-      <div class="row"><button type="button" class="primary" data-chviz="${key}">Open in DataViz</button></div></div>`;
+      <div class="row"><button type="button" class="primary" data-chviz="${key}">Open in Visualization</button></div></div>`;
   }
   const running = !!(ST && ST.running), recordOn = !!(ST && (ST.running ? ST.state?.record?.on : ST.setup?.record));
   const thReq = threadOpenRequest(CH && CH.thread);
@@ -365,7 +395,7 @@ function draftHtml(d, i, j) {
   const why = slides
     ? (!recordOn ? "Overview Slides need a project record." : "")
     : (!running ? "Start or resume the loop to send it." : "");
-  const foot = d.sent ? `<div class="hint">Sent at ${esc(clock(d.sent))}${slides ? "" : ". The planner's reply is under Direct the Planner, on Command Center."}</div>`
+  const foot = d.sent ? `<div class="hint">Sent at ${esc(clock(d.sent))}${slides ? "" : ". Open Planner to see the reply."}</div>`
     : chSending.has(key) ? `<div class="hint">${slides ? "Sending…" : "Sent. Waiting for the planner's reply…"}</div>`
     : `<div class="row"><button class="primary" data-chsend="${key}" ${why ? "disabled" : ""}>Send to the ${slides ? "reporter" : "planner"}</button>
        <button class="quiet" data-chedit="${key}" ${why ? "disabled" : ""}>Edit and send…</button>${why ? `<span class="hint">${esc(why)}</span>` : ""}</div>`;
@@ -425,8 +455,10 @@ async function sendDraft(i, j, text, {asAnswerQid = ""} = {}) {
   if (repo === SEL) { loadChat(); refreshProject(); }
 }
 
-$("#chat-toggle").onclick = () => setChatOpen(!chOpen);
-$("#chat-close").onclick = () => setChatOpen(false);
+$("#planner-toggle").onclick = () => setDrawer(drawer === "planner" ? "" : "planner");
+$("#chat-toggle").onclick = () => setDrawer(chOpen ? "" : "advisor");
+$("#planner-close").onclick = () => { setDrawer(""); $("#planner-toggle").focus(); };
+$("#chat-close").onclick = () => { setDrawer(""); $("#chat-toggle").focus(); };
 $("#chat-thread").onchange = async () => { await post("/api/chat", {repo: SEL, op: "open", thread: $("#chat-thread").value}); chSig = ""; loadChat(); $("#chat-text").focus(); };
 $("#chat-new").onclick = async () => { await post("/api/chat", {repo: SEL, op: "open", thread: ""}); chSig = ""; loadChat(); $("#chat-text").focus(); };
 $("#depth-plain")?.addEventListener("click", () => { chDepth = "plain"; if (SEL) store.set("chatDepth:" + SEL, chDepth); renderDepth(); });
@@ -451,7 +483,7 @@ $("#chat-msgs").addEventListener("click", async (e) => {
   if (b.dataset.chstop !== undefined) { b.disabled = true; await post("/api/chat", {repo: SEL, op: "stop", thread: CH.current}); return; }
   if (b.dataset.chviz) {
     const [i, j] = b.dataset.chviz.split(":").map(Number), d = CH.thread.msgs[i].drafts[j];
-    if (d && typeof openDataViz === "function") openDataViz({prompt: d.text});
+    if (d && typeof openVisualization === "function") openVisualization({prompt: d.text});
     return;
   }
   if (b.dataset.chans || b.dataset.cheditAns) {

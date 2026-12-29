@@ -78,8 +78,9 @@ h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
 .menu.off > summary{opacity:.5;cursor:default}
 .menu[open] div{position:absolute;right:0;top:calc(100% + 6px);display:flex;flex-direction:column;gap:6px;
  background:var(--sheet);border:1px solid var(--rule);border-radius:8px;padding:8px;min-width:230px;z-index:9}
-.tabs{display:flex;gap:4px;padding:0 22px;background:var(--sheet);border-bottom:1px solid var(--rule)}
-.tabs button{border:none;background:none;border-radius:0;padding:9px 8px 8px;margin:0 6px;color:var(--soft);border-bottom:2px solid transparent}
+.tabs{display:flex;align-items:center;gap:6px;padding:0 18px;background:var(--sheet);border-bottom:1px solid var(--rule)}
+.tab-list{display:flex;min-width:0;flex:1;align-self:stretch;overflow-x:auto;scrollbar-width:thin}
+.tab-list button{flex:none;border:none;background:none;border-radius:0;padding:9px 8px 8px;margin:0 6px;color:var(--soft);border-bottom:2px solid transparent}
 .tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--ink);font-weight:600}
 .view{flex:1;overflow:auto;min-height:0}
 .view[hidden]{display:none}
@@ -111,17 +112,12 @@ h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
 .lcol,.rcol{min-width:0}
 .col-kicker{font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--soft);margin:0 0 8px 2px}
 .steer-wrap{margin:14px 28px 0;max-width:1440px}
-.steer-wrap[hidden]{display:none}
-.steer-wrap > .triggers-bar{margin:0 0 10px}
-.steer-head h2{margin:0}
-#planner-toggle{display:flex;flex-wrap:wrap;width:100%;background:none;border:0;padding:0;text-align:left}
-#planner-toggle::before{content:"";border:5px solid transparent;border-right:0;border-left:7px solid currentColor}
-#planner-toggle[aria-expanded="true"]::before{transform:rotate(90deg)}
-#planner-toggle:hover::before{color:var(--work)}
-#planner-toggle[aria-expanded="true"] #planner-note,#planner-note:empty{display:none}
-#planner-note{font-weight:400}
-#planner-info{margin:3px 0 0}
-#planner-body{padding-top:8px}
+.steer-wrap:has(#handoff:empty):has(#triggers-bar[hidden]){display:none}
+#planner-body{display:flex;flex-direction:column;min-height:0;flex:1;overflow:auto}
+#planner-info{margin:8px 0 0;font-size:12px}
+#proj-inst-slot{max-height:38%;overflow:auto;flex:none}
+#planner-note{position:absolute;right:-3px;top:-3px;overflow:hidden;width:10px;height:10px;border-radius:50%;background:var(--work);box-shadow:0 0 0 2px var(--sheet);font-size:0}
+#planner-note:empty{display:none}
 section{background:var(--sheet);border:1px solid var(--rule);border-radius:8px;padding:16px 18px;margin-bottom:20px}
 h2{margin:0 0 12px;font-size:16px;font-weight:600}
 .sec-title{display:inline-flex;align-items:center;gap:7px}
@@ -132,9 +128,6 @@ h2{margin:0 0 12px;font-size:16px;font-weight:600}
 .rcol > .panel-quiet:first-of-type{margin-top:0}
 .panel-quiet summary .sec-ic{margin-right:6px}
 .panel-quiet .cp-item[open]{background:var(--sheet);box-shadow:0 1px 2px rgba(27,42,72,.05)}
-.panel-steer{background:color-mix(in srgb,var(--work) 5.5%,var(--sheet));border-color:color-mix(in srgb,var(--work) 24%,var(--rule));box-shadow:0 1px 3px rgba(47,99,214,.06);margin-bottom:4px}
-.panel-steer .sec-ic{color:var(--work)}
-.panel-steer #composer textarea{background:var(--sheet);border-color:color-mix(in srgb,var(--work) 24%,var(--rule))}
 .prose{font-family:var(--prose);font-size:16px;line-height:1.55;max-width:72ch}
 .prose :is(h1,h2,h3,h4,h5,h6){font-family:var(--ui);font-size:14px;margin:12px 0 4px;color:var(--soft);font-weight:600}
 .prose p{margin:4px 0}.prose :is(ul,ol){margin:4px 0;padding-left:20px}.prose li{margin:2px 0}
@@ -173,8 +166,8 @@ h2{margin:0 0 12px;font-size:16px;font-weight:600}
 .row{display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap}.row.end{justify-content:space-between}
 .hint,.busy{color:var(--soft);font-size:13px}
 .busy.err{color:var(--bad)}
-.convo{max-height:360px;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;margin:8px 0 10px;padding-right:6px}
-.convo:empty{display:none}
+.convo{flex:1;min-height:60px;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;margin:8px 0 10px;padding-right:6px}
+.convo:empty::before{content:"Send a direction or ask about the plan. Replies and actions will appear here.";display:block;padding:14px 12px;background:var(--paper);color:var(--soft);font-size:14px;border-radius:8px}
 .exch{padding:9px 0;overflow-wrap:anywhere;border-top:1px solid var(--rule)}
 .exch-who{font-size:12px;font-weight:600;color:var(--soft);margin-bottom:3px}
 .exch-q{white-space:pre-wrap;font-size:13.5px;line-height:1.5;border-left:3px solid var(--work);padding:5px 10px;background:var(--paper)}
@@ -342,8 +335,6 @@ button.link:hover{text-decoration:underline}
 .rcol{min-width:0}
 .sec-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px}
 .sec-head h2{margin:0}
-#instr > p.hint{margin:0 0 10px}
-#instr .hint.none{margin:6px 0}
 .receipt{margin:6px 0 0;padding:5px 10px 5px 24px;background:var(--sheet);border:1px solid color-mix(in srgb,var(--good) 35%,var(--rule));border-radius:6px;font-size:12.5px;color:var(--good)}
 .receipt li{margin:2px 0}.receipt.none{padding-left:9px;color:var(--soft);border-color:var(--rule)}
 
@@ -474,11 +465,12 @@ button.link:hover{text-decoration:underline}
 @media (max-width:1100px){.choices{grid-template-columns:1fr}.re{grid-template-columns:320px minmax(0,1fr)}}
 
 /* the chat, beside any tab */
-.pbody{flex:1;display:flex;min-height:0}
+.pbody{flex:1;display:flex;min-height:0;position:relative;container:views / inline-size}
 .pbody > .view{flex:1;min-width:0}
-.tabs .chat-toggle{margin-left:auto;border:1px solid var(--rule);border-radius:7px;padding:4px 12px;margin-top:5px;margin-bottom:5px;color:var(--ink)}
+.tabs .chat-toggle{position:relative;margin:0;border:1px solid var(--rule);border-radius:7px;padding:4px 12px;margin-top:5px;margin-bottom:5px;color:var(--ink)}
+.tabs .chat-toggle:hover:not(:disabled){border-color:var(--soft)}
 .tabs .chat-toggle[aria-pressed=true]{background:var(--ink);color:var(--sheet);border-color:var(--ink)}
-.chat{width:400px;flex:none;display:flex;flex-direction:column;gap:8px;min-height:0;border-left:1px solid var(--rule);background:var(--sheet);padding:12px 14px}
+.chat{width:min(400px,100%);border-right:none;flex:none;display:flex;flex-direction:column;gap:8px;min-height:0;border-left:1px solid var(--rule);background:var(--sheet);padding:12px 14px}
 .chat[hidden]{display:none}
 .chat-head{display:flex;align-items:center;gap:6px}.chat-head strong{flex:1}
 #chat-thread{width:100%;font-size:13px}
@@ -496,7 +488,9 @@ button.link:hover{text-decoration:underline}
 .draft .dhead{font-size:12px;color:var(--soft)}.draft .dtext{margin:4px 0}.draft .row{margin-top:4px}
 #chat-form textarea{width:100%;box-sizing:border-box;resize:vertical}
 #chat-form .row{margin-top:6px}#chat-form .busy{flex:1}
-@media (max-width:1100px){.chat{width:330px}}
+@media (max-width:1300px){.tabs{padding:0 10px}.tab-list button{margin:0;padding-inline:6px;font-size:14px}.tabs .chat-toggle{padding-inline:8px}}
+@container views (max-width:1000px){.chat{width:350px}.cols{grid-template-columns:1fr}}
+@container views (max-width:830px){.chat{position:absolute;inset:0 0 0 auto;z-index:6;width:min(400px,100%);box-shadow:-8px 0 16px rgba(27,42,72,.09)}}
 
 /* slides */
 #slides{height:100%}
@@ -586,7 +580,7 @@ dialog::backdrop{background:rgba(17,26,44,.35)}
 dialog h3{margin:0 0 8px;font-size:17px}
 dialog .body{margin:0 0 12px}
 dialog .row{justify-content:flex-end}
-@media (max-width:820px){.app{grid-template-columns:1fr}aside{display:none}.cols{grid-template-columns:1fr;padding:16px}
+@media (max-width:820px){.app,.app.side-off{grid-template-columns:minmax(0,1fr)}.app > aside{display:none}.cols{grid-template-columns:1fr;padding:16px}
  .agentsview{grid-template-columns:1fr}.alist{display:none}}
 
 /* asking about one item: Ask buttons, the button by selected text, and the item attached in the chat */
@@ -690,19 +684,19 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 /* Project Brief, Run Health warnings, Option cards, Review Outage, POE, Experiments, Glossary Popover, Search & Settings */
 .br-now,.briefing{margin:16px 28px 0;max-width:1440px;padding:12px 16px}
 .br-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.br-toggle{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;min-width:0;border:none;background:none;
+.br-toggle{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 300px;min-width:0;border:none;background:none;
  padding:0;text-align:left;color:inherit;cursor:pointer;font:inherit}
 .br-toggle:hover .br-title{text-decoration:underline}
 .br-caret{font-size:12px;color:var(--soft);width:12px;flex:none}
 .br-title{font-weight:700;font-size:15px}
 .br-meta{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--soft);font-size:12.5px}
 .br-sep{opacity:.5}
-.br-acts{margin-left:auto;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.br-acts{max-width:100%;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .br-acts .msel{max-width:185px}
 .br-body{margin-top:10px;padding-top:10px;border-top:1px solid var(--rule)}
 .br-body[hidden]{display:none}
 
-/* Inline Model + Thinking Effort pickers (Project Brief, Advisor, DataViz, Explorer) */
+/* Inline Model + Thinking Effort pickers (Project Brief, Advisor, Visualization, Explorer) */
 .mpick{display:inline-flex;align-items:center;max-width:100%;min-width:0}
 .msel{font:500 12.5px/1.3 var(--ui);padding:3px 7px;border:1px solid var(--rule);border-radius:6px;
  background:var(--sheet);color:var(--ink);max-width:175px;min-width:0;text-overflow:ellipsis}
@@ -1026,7 +1020,7 @@ dialog.wide{width:min(860px,95vw)}
 .switch:focus-visible{outline:2px solid var(--work);outline-offset:2px}
 .set-bool input{flex:none;margin-top:3px}
 
-/* DataViz tab */
+/* Visualization tab */
 #viz{height:100%}
 .vz-layout{grid-template-columns:260px minmax(0,1fr)}
 .vz-empty-rail{margin:12px 10px;font-size:13px}
@@ -1250,7 +1244,7 @@ dialog.wide{width:min(860px,95vw)}
 /* An exported snapshot (body.snap; see web/snapshot.js): read-only, so nothing that acts, asks the Advisor or reaches the agents */
 body.snap .app{grid-template-columns:minmax(0,1fr)}
 body.snap .app > aside,body.snap #controls,body.snap #controls-off,body.snap #tab-memory,body.snap #tab-code,body.snap #tab-agents,
-body.snap #chat-toggle,body.snap .askit,body.snap [data-ask],body.snap [data-ask-term],body.snap [data-reedit],
+body.snap #planner-toggle,body.snap #chat-toggle,body.snap .askit,body.snap [data-ask],body.snap [data-ask-term],body.snap [data-reedit],
 body.snap [data-resetup],body.snap [data-code],body.snap [data-viz],body.snap [data-brief-refresh],
 body.snap [data-brief-stop],body.snap [data-slupdate],body.snap [data-slregen],body.snap [data-slstop],body.snap [data-slask],body.snap [data-slexport],
 body.snap [data-slexport-quiz],body.snap [data-slstory-edit],

@@ -255,7 +255,7 @@ function showExplainPillForSelection() {
   const range = sel.getRangeAt(0), anc = range.commonAncestorContainer;
   const el = anc.nodeType === 3 ? anc.parentElement : anc;
   if (!el || el.closest("input, textarea, select, code, pre, #term-pop, #explain-pill, dialog, .side")) { hideExplainPill(); return; }
-  if (!el.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #chat-msgs")) { hideExplainPill(); return; }
+  if (!el.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) { hideExplainPill(); return; }
   const raw = sel.toString().trim();
   const termEl = el.closest(".term");
   if (termEl && raw.toLowerCase() === termEl.textContent.trim().toLowerCase()) { hideExplainPill(); return; }
@@ -336,7 +336,7 @@ document.addEventListener("click", e => {
   const t = e.target.closest(".term, [data-tip]");
   if (t && !t.matches("button, a")) { showTermPop(t); return; }
   if (e.altKey && !e.target.closest("a, button, input, textarea, select, code, pre, #term-pop, .side")
-      && e.target.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #chat-msgs")) {
+      && e.target.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) {
     const hit = wordAtPoint(e.clientX, e.clientY);
     if (hit) { e.preventDefault(); explainTermAt(hit.term, hit.context, hit.rect); return; }
   }
@@ -372,7 +372,7 @@ async function openPreview(kind, ref) {
       return tell(r.path, `<img class="prev-img" alt="" src="${esc(fileUrl(SEL, r.path))}">`, true);
     }
     const isDataFile = /\.(csv|tsv|json|jsonl|npz|npy|parquet|pkl|pt|h5)$/i.test(r.path || "");
-    const vizBtn = isDataFile ? `<div class="row" style="margin:0 0 8px"><button type="button" data-viz="file" data-vizid="${esc(r.path)}">Visualize in DataViz</button></div>` : "";
+    const vizBtn = isDataFile ? `<div class="row" style="margin:0 0 8px"><button type="button" data-viz="file" data-vizid="${esc(r.path)}">Open in Visualization</button></div>` : "";
     if (r.kind === "binary") {
       return tell(r.path, `${vizBtn}<p class="hint">Binary file (${r.size} bytes) — can't be previewed as text.</p>`);
     }

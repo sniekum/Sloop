@@ -518,7 +518,7 @@ def unit(code: Path) -> None:
           and "ADVISOR_MODEL" in cfg_before["values"] and "DATAVIZ_MODEL" in cfg_before["values"]
           and {"BRIEFING_MODEL", "ADVISOR_MODEL", "DATAVIZ_MODEL"} <= set((cfg_before.get("choices") or {}).keys())
           and bool(cfg_before.get("model_groups")),
-          "editable_config exposes safe settings including Project Brief, Advisor, and DataViz model choices")
+          "editable_config exposes safe settings including Project Brief, Advisor, and Visualization model choices")
     # concrete '<kind>:<model_id>@<effort>' resolution, validation, and agent model detection
     check(H._config._coerce_setting("ADVISOR_MODEL", "agy:gemini-4-neon@xhigh") == "agy:gemini-4-neon@xhigh"
           and H._config._coerce_setting("BRIEFING_MODEL", "claude:opus@high") == "claude:opus@high"
@@ -650,7 +650,7 @@ def unit(code: Path) -> None:
         bad_dm = True
     check(bad_am and bad_dm, "update_user_config rejects unknown ADVISOR_MODEL and DATAVIZ_MODEL values")
 
-    # DataViz unit checks: response parser, schema peek, sandboxed read-only extract.py, staleness tracking
+    # Visualization unit checks: response parser, schema peek, sandboxed read-only extract.py, staleness tracking
     parsed_v = H.parse_viz_response(
         "```viz-meta\n{\"title\":\"Acc\",\"caption\":\"Good\",\"kind\":\"data\",\"sources\":[\"a.csv\"]}\n```\n"
         "```viz-extract\nimport json\nprint(json.dumps({'mode':'plotly','data':[{'x':[1],'y':[2]}]}))\n```\n"
@@ -684,7 +684,7 @@ def unit(code: Path) -> None:
         (vtmp / "scores.csv").write_text("seed,acc\n1,0.91\n2,0.93\n3,0.95\n")
         check(H.sources_stale(vtmp, snap), "sources_stale detects updated source data")
 
-        # DataViz runtime file-access audit, hard allowlist blocking, comparability audit & plain-language lint
+        # Visualization runtime file-access audit, hard allowlist blocking, comparability audit & plain-language lint
         (vtmp / "older.csv").write_text("seed,acc\n1,0.42\n")
         pl_aud, opened_aud, blocked_aud, err_aud = H.run_extract_script_audited(
             vtmp,
@@ -701,7 +701,7 @@ def unit(code: Path) -> None:
             "print(json.dumps({'mode':'plotly','data':[{'x':[1],'y':[1]}]}))\n",
             allowed_files=["scores.csv"],
         )
-        check(pl_blk is None and bool(err_blk) and "older.csv" in blocked_blk and "DataViz source scope blocked" in err_blk,
+        check(pl_blk is None and bool(err_blk) and "older.csv" in blocked_blk and "Visualization source scope blocked" in err_blk,
               f"run_extract_script_audited hard-blocks unapproved data files via sys.addaudithook ({blocked_blk}, {err_blk})")
 
         # Code tab unit checks: file tree, secret/traversal blocking, commit hunk line ranges, claim/experiment context
@@ -764,7 +764,7 @@ def unit(code: Path) -> None:
         )
         check(len(vl_bad["failures"]) >= 3 and not vl_ok["failures"],
               f"lint_viz_text blocks snake_case/paths/IDs/missing how_to_read and passes plain chart text ({vl_bad['failures']}, {vl_ok})")
-        # DataViz second-model review: auto-picks another provider, supports 1 warm-session revision round, updates progress steps
+        # Visualization second-model review: auto-picks another provider, supports 1 warm-session revision round, updates progress steps
         vp_rev = H.viz_progress("review", has_reviewer=True)
         vp_rev2 = H.viz_progress("review2", has_reviewer=True, revised=True, prev_pct=vp_rev["pct"])
         check(any(s["key"] == "review" and s["state"] == "active" for s in vp_rev["steps"])
@@ -790,7 +790,7 @@ def unit(code: Path) -> None:
             check(b_mod and r_mod and b_mod["kind"] == "claude" and r_mod["kind"] != "claude",
                   f"viz_models auto-selects a reviewer from a different provider than the builder ({b_mod}, {r_mod})")
             it_rev, chosen_rev, err_rev = H.create_viz_job(vtmp, "Plot M1 accuracy (needs-viz-review)")
-            check(bool(it_rev) and not err_rev, f"create_viz_job creates a DataViz review test job ({err_rev})")
+            check(bool(it_rev) and not err_rev, f"create_viz_job creates a Visualization review test job ({err_rev})")
             run_res = H.run_viz_job(vtmp, it_rev["id"], "Plot M1 accuracy (needs-viz-review)", chosen_rev, env=dict(os.environ))
             item_after = H.viz_item_view(vtmp, it_rev["id"])
             vcalls = [json.loads(l) for l in (vfake / "fake" / "viz-calls.jsonl").read_text().splitlines() if l.strip()]
@@ -800,7 +800,7 @@ def unit(code: Path) -> None:
                   and bool(rcalls[1]["session"]) and (item_after.get("review") or {}).get("pass") is True
                   and (item_after.get("review") or {}).get("rounds") == 2
                   and "(revised)" in item_after.get("title", ""),
-                  f"DataViz reviewer runs on another provider, triggers 1 warm-session revision, and confirms pass ({vcalls}, {rcalls}, {item_after.get('review')})")
+                  f"Visualization reviewer runs on another provider, triggers 1 warm-session revision, and confirms pass ({vcalls}, {rcalls}, {item_after.get('review')})")
         finally:
             if _orig_vcfg is None:
                 _vcf.unlink(missing_ok=True)

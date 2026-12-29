@@ -1,4 +1,4 @@
-// The DataViz tab: on-demand interactive data visualizations (verified via read-only extract.py + Plotly)
+// The Visualization tab supports data-backed charts and interactive explainers.
 // and conceptual visual explainers (sandboxed HTML/SVG/Canvas). Always read-only against the project repo.
 let VZ = null, vzRepo = null, vzSig = "", vzSidebarSig = "", vzPoll = null;
 let vzMode = "view", vzSel = null, vzVer = 0, vzDetail = null, vzDetailSig = "";
@@ -54,7 +54,7 @@ function vzAboutDetail(id) {
   const d = (vzDetail && vzDetail.id === id) ? vzDetail : (VZ && (VZ.items || []).find(x => x.id === id));
   if (!d) return null;
   const L = [
-    `DataViz visualization “${d.title}” (${d.kind === "explainer" ? "conceptual explainer" : "data-backed chart"}, built by ${d.model || "DataViz model"}).`,
+    `Visualization “${d.title}” (${d.kind === "explainer" ? "conceptual explainer" : "data-backed chart"}, built by ${d.model || "Visualization model"}).`,
   ];
   if (d.caption) L.push(`Takeaway: ${d.caption}`);
   if (d.how_to_read) L.push(`How to read: ${d.how_to_read}`);
@@ -166,7 +166,7 @@ function vizSuggestionsFor(ref) {
   return (VZ && VZ.starters) || [];
 }
 
-function openDataViz({ref = null, prompt = "", autoRun = false, scope = null} = {}) {
+function openVisualization({ref = null, prompt = "", autoRun = false, scope = null} = {}) {
   if ($("#dlg") && $("#dlg").open) $("#dlg").close();
   vzRef = ref;
   vzDraftPrompt = String(prompt || "");
@@ -455,8 +455,8 @@ function vizComposerHtml() {
   </div>` : "";
   const chips = sugs.length ? `<div class="vz-chips">${sugs.map(s =>
     `<button type="button" class="qchip" data-vz-sug="${esc(s.prompt)}">${esc(s.label)}</button>`).join("")}</div>` : "";
-  const modelSel = !SNAP ? `<span class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "DataViz model"})}</span>` : "";
-  const revSel = !SNAP ? `<span class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("DATAVIZ_REVIEW_MODEL", VZ && VZ.review_configured, {ariaLabel: "DataViz reviewer model", autoLabel: "Auto (other provider)"})}</span>` : "";
+  const modelSel = !SNAP ? `<span class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "Visualization model"})}</span>` : "";
+  const revSel = !SNAP ? `<span class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("DATAVIZ_REVIEW_MODEL", VZ && VZ.review_configured, {ariaLabel: "Visualization reviewer model", autoLabel: "Auto (other provider)"})}</span>` : "";
   return `<div class="vz-create">
     <h2>Create a visualization or visual explainer</h2>
     <p class="hint">Plot real measurements from project files (verified at runtime with plain-language captions and strict comparability checks) or ask for an interactive diagram explaining a mechanism.</p>
@@ -528,7 +528,7 @@ function vizViewHtml(d) {
   const rev = d.review && typeof d.review === "object" ? d.review : null;
   if (!SNAP && !d.busy && rev && rev.pass === false) {
     const revTip = [rev.summary, ...(rev.issues || []).map(x => `${x.area || "Visual"}: ${x.problem || ""}`)].filter(Boolean).join(" · ");
-    metaBits.push(`<span class="pl-doubt" tabindex="0" data-tip="${esc(revTip || "The DataViz reviewer flagged remaining issues.")}" data-tip-title="DataViz reviewer note">Visual flagged</span>`);
+    metaBits.push(`<span class="pl-doubt" tabindex="0" data-tip="${esc(revTip || "The Visualization reviewer flagged remaining issues.")}" data-tip-title="Visualization reviewer note">Visual flagged</span>`);
   }
 
   const verSel = (d.versions || []).length > 1
@@ -568,8 +568,8 @@ function vizViewHtml(d) {
 
   const modelOk = !VZ || VZ.model_ok !== false;
   const modelLbl = (VZ && VZ.model_effective) || "configured model";
-  const viewModelSel = !SNAP ? `<span class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "DataViz model"})}</span>` : "";
-  const viewRevSel = !SNAP ? `<span class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("DATAVIZ_REVIEW_MODEL", VZ && VZ.review_configured, {ariaLabel: "DataViz reviewer model", autoLabel: "Auto (other provider)"})}</span>` : "";
+  const viewModelSel = !SNAP ? `<span class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "Visualization model"})}</span>` : "";
+  const viewRevSel = !SNAP ? `<span class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("DATAVIZ_REVIEW_MODEL", VZ && VZ.review_configured, {ariaLabel: "Visualization reviewer model", autoLabel: "Auto (other provider)"})}</span>` : "";
   const regenBar = !SNAP ? `<div class="vz-genbar">
     ${viewModelSel}${viewRevSel}
     <span class="vz-genbar-acts">
@@ -592,7 +592,7 @@ function vizViewHtml(d) {
     const prog = typeof progressBarHtml === "function"
       ? progressBarHtml({
           pct: d.pct || 18,
-          ariaLabel: "DataViz generation progress",
+          ariaLabel: "Visualization generation progress",
           steps: Array.isArray(d.steps) && d.steps.length ? d.steps : null,
           detail: "Inspecting project files read-only and verifying data comparability",
           startedAt: d.started_t || d.t || 0,
@@ -800,7 +800,7 @@ document.addEventListener("click", async (e) => {
   const trigger = e.target.closest("[data-viz]");
   if (trigger) {
     e.preventDefault(); e.stopPropagation();
-    openDataViz({ref: vizRefFrom(trigger.dataset.viz, trigger.dataset.vizid)});
+    openVisualization({ref: vizRefFrom(trigger.dataset.viz, trigger.dataset.vizid)});
     return;
   }
   if (!e.target.closest("#viz")) return;
@@ -840,7 +840,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (b.id === "vz-retry" && vzDetail) {
-    openDataViz({ref: vzDetail.ref && vzDetail.ref.id ? vzDetail.ref : null, prompt: vzDetail.prompt || "", scope: vzDetail.scope});
+    openVisualization({ref: vzDetail.ref && vzDetail.ref.id ? vzDetail.ref : null, prompt: vzDetail.prompt || "", scope: vzDetail.scope});
     return;
   }
   if (b.dataset.vzStop) {
@@ -866,7 +866,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (b.dataset.vzDel) {
-    if (!await ask({title: "Delete this visualization?", body: "<p>This removes the saved visualization and its version history from DataViz. Your project files aren't touched.</p>", ok: "Delete", danger: true})) return;
+    if (!await ask({title: "Delete this visualization?", body: "<p>This removes the saved visualization and its version history. Your project files aren't touched.</p>", ok: "Delete", danger: true})) return;
     const r = await post("/api/viz", {repo: SEL, op: "delete", id: b.dataset.vzDel});
     if (r.ok) {
       toast("Deleted");

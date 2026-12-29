@@ -487,7 +487,7 @@ if "# Explain term" in prompt:
     else:
         print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
     sys.exit(0)
-if "# DataViz review (read-only)" in prompt:
+if "# Visualization review (read-only)" in prompt:
     needs_rev = "needs-viz-review" in prompt.lower() and "(revised)" not in prompt.lower()
     rev = {
         "pass": not needs_rev,
@@ -515,7 +515,7 @@ if "# DataViz review (read-only)" in prompt:
         print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
     sys.exit(0)
 if (
-    "# Sloop DataViz" in prompt
+    "# Sloop Visualization" in prompt
     or "## Refinement requested by the researcher" in prompt
     or "Before showing this visualization to the researcher, fix these automatic check issues:" in prompt
     or ("## Reviewer feedback to address" in prompt and "viz-meta" in prompt)

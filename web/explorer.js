@@ -510,7 +510,7 @@ function experimentsHtml() {
         <td class="exp-td-acts">
           ${e.commit ? `<button class="src" data-preview-commit="${esc(e.commit)}" title="Commit ${esc(e.commit)}">${esc(String(e.commit).slice(0, 7))}</button>` : ""}
           <button type="button" class="quiet" data-code="experiment" data-codeid="${esc(e.id)}">Code</button>
-          <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.id)}">Viz</button>
+          <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.id)}">Visualize</button>
         </td>
       </tr>`;
     }).join("");
@@ -1029,7 +1029,7 @@ function sourceHtml(e, claimId = "", evIdx = -1) {
     const r = e.result;
     if (e.evidence_status && e.evidence_status !== "current")
       h += `<p class="note bad">Evidence is ${esc(e.evidence_status)}. Reassess this conclusion.</p>`;
-    h += row("Experiment", `<code>${esc(e.ref)}</code> <button type="button" class="quiet" data-xexp="${esc(e.ref)}">Open in Experiments</button> <button type="button" class="quiet" data-code="experiment" data-codeid="${esc(e.ref)}">Code</button> <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.ref)}">Visualize in DataViz</button>`) + (!r ? `<p class="hint">It's no longer in the experiment registry.</p>`
+    h += row("Experiment", `<code>${esc(e.ref)}</code> <button type="button" class="quiet" data-xexp="${esc(e.ref)}">Open in Experiments</button> <button type="button" class="quiet" data-code="experiment" data-codeid="${esc(e.ref)}">Code</button> <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.ref)}">Open in Visualization</button>`) + (!r ? `<p class="hint">It's no longer in the experiment registry.</p>`
       : row("Research mode", esc(r.mode || "unknown")) + row("Hypothesis", esc(r.hypothesis)) + row("Expected", esc(r.expected)) + row("Measured", r.metrics && `<code>${esc(r.metrics)}</code>`)
         + row("Notes", esc(r.notes)) + row("Command", r.command && `<code>${esc(r.command)}</code>`)
         + row("Commit", r.commit && `<button type="button" class="link" data-preview-commit="${esc(String(r.commit))}"><code>${esc(String(r.commit).slice(0, 10))}</code>${SNAP ? "" : " (open diff in File Explorer)"}</button>`));
@@ -1040,7 +1040,7 @@ function sourceHtml(e, claimId = "", evIdx = -1) {
     const vizAttr = claimId && evIdx >= 0 ? `data-viz="evidence" data-vizid="${esc(claimId + ":" + evIdx)}"` : `data-viz="file" data-vizid="${esc(e.ref)}"`;
     h += row("File", `<code>${esc(e.ref)}</code>${e.exists === false ? ` <span class="hint">(missing now)</span>` : ""}`)
       + (e.image && e.exists ? `<div><img class="thumb" alt="" src="${esc(fileUrl(SEL, e.ref))}"></div>`
-        : e.exists !== false ? `<div class="row" style="margin:8px 0"><button type="button" data-preview-file="${esc(e.ref)}">${SNAP ? "Open" : "Open in File Explorer"}</button><button type="button" class="quiet" ${vizAttr}>Visualize in DataViz</button></div>` : "");
+        : e.exists !== false ? `<div class="row" style="margin:8px 0"><button type="button" data-preview-file="${esc(e.ref)}">${SNAP ? "Open" : "Open in File Explorer"}</button><button type="button" class="quiet" ${vizAttr}>Open in Visualization</button></div>` : "");
   }
   return h + row("Linked by", esc(whoName(e.by)) + (by ? ` <span class="hint">(${by})</span>` : "") + `, ${esc(when(e.t))}`);
 }
@@ -1158,7 +1158,7 @@ document.addEventListener("click", async (e) => {
   if (d.topicAsk) {
     const k = (XP?.knowledge || []).find(x => x.id === d.topicAsk);
     const label = k ? `“${k.topic}” (\`${k.id}\`)` : `\`${d.topicAsk}\``;
-    if (typeof steerPlannerWith === "function") steerPlannerWith(`Regarding the topic synthesis ${label}: `);
+    fillPlannerComposer(`Regarding the topic synthesis ${label}: `);
     return;
   }
   if (d.topicOp && d.topicId) {

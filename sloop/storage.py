@@ -448,7 +448,7 @@ def prune_old_slide_versions(repo: Path, keep: int = None, archive_removed: bool
 
 
 def _viz_old_versions_info(repo: Path) -> tuple:
-    """Return (count, bytes) of non-latest DataViz versions for this repo."""
+    """Return (count, bytes) of non-latest Visualization versions for this repo."""
     vroot = state_dir() / "viz" / loop_key(repo)
     idx = load_json(vroot / "index.json", None)
     if not isinstance(idx, dict):
@@ -594,7 +594,7 @@ def _build_alerts(volume: dict, buckets: dict, retired: list, large_tracked: lis
             "code": "sloop_overhead",
             "level": "warn",
             "title": f"Sloop metadata: {fmt_bytes(sloop_total)}",
-            "detail": "Sloop's own archives, slide versions, or DataViz caches are using noticeable disk space.",
+            "detail": "Sloop's own archives, slide versions, or cached visualizations are using noticeable disk space.",
         })
     if large_tracked:
         top_f = large_tracked[0]
@@ -767,7 +767,7 @@ def storage_scan(repo: Path, force: bool = False, active_teams: set = None,
         },
         {
             "action": "old_viz_versions",
-            "label": "Old DataViz versions",
+            "label": "Older versions of visualizations",
             "detail": f"Earlier versions of each chart; its latest stays ({old_viz_n} older)",
             "bytes": old_viz_b,
             "count": old_viz_n,
@@ -979,7 +979,7 @@ def _clean_action(repo: Path, action: str, active_teams, main_branch, pending_in
     elif action == "old_viz_versions":
         res = _prune_old_viz_versions(repo)
         freed = res["freed_bytes"]
-        msg = f"Removed {res['removed']} older DataViz version(s) ({fmt_bytes(freed)} freed)."
+        msg = f"Removed {res['removed']} older visualization version(s) ({fmt_bytes(freed)} freed)."
     elif action == "old_logs":
         paths, _ = _old_logs_info(repo)
         removed = 0

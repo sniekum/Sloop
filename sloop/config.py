@@ -40,8 +40,8 @@ BRIEFING_AFTER_CHECKPOINT = True   # auto-refresh the independent Project Brief 
 BRIEFING_STATUS_MIN = 15           # refresh only Current status during a run (0 = manual only)
 BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
 ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)
-DATAVIZ_MODEL = "claude:opus@high"         # model for DataViz generation (empty = first installed)
-DATAVIZ_REVIEW_MODEL = "codex:gpt-6.3-astra@high"  # model that reviews DataViz figures (empty = auto other provider)
+DATAVIZ_MODEL = "claude:opus@high"         # model for Visualization generation (empty = first installed)
+DATAVIZ_REVIEW_MODEL = "codex:gpt-6.3-astra@high"  # model that reviews Visualization figures (empty = auto other provider)
 PLAIN_AFTER_CHECKPOINT = True      # rewrite the Explorer's changed parts in plain words after every checkpoint
 PLAIN_COLD_READ = True             # review Milestones plain words with a separate blind cold read before accuracy check
 PLAIN_MODEL = "claude:opus@high"           # model that writes Milestones plain words (empty = first installed)

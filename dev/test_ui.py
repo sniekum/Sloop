@@ -240,10 +240,9 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
           teamActivity({directive_kind,mode:i===2?"confirmation":"exploration"}))""")
         check(kinds == ["Scout · dev", "Build · dev", "Test · confirm"], "Teams show activity and evidence mode together")
         check("exploration" in pg.locator("#teams .tstep").first.inner_text(), "Command Center shows the team's research mode")
-        check(pg.locator("#tab-overview").inner_text() == "Command Center"
-              and pg.locator("#tab-slides").inner_text() == "Overview Slides"
-              and pg.locator("#tab-explorer").inner_text() == "Research Record",
-              "the top tabs are named Command Center, Overview Slides, and Research Record")
+        check(pg.locator('.tab-list [role="tab"]').all_inner_texts() == [
+            "Command Center", "Overview Slides", "Research Record", "Agent Skills", "Visualization", "File Explorer", "Agents"
+        ], "Agent Skills comes between Research Record and Visualization in the tab bar")
         check(pg.locator("#sub").inner_text().strip() == "", "header omits noisy Plan/checkpoint trivia during normal running")
         check(pg.locator("#teams [data-restart], #teams [data-respawn], #planner [data-restart]").count() == 0,
               "Command Center Teams card has no redundant Reset/Restart action buttons")
@@ -258,6 +257,10 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_selector("#run-toggle:has-text('Resume')", timeout=15000)
         check(pg.locator("#run-toggle").is_enabled() and pg.locator("#state").inner_text() == "Paused",
               f"Pause pauses the run and switches the button to Resume ({pg.locator('#state').inner_text()!r})")
+        pg.click("#planner-toggle")
+        check(pg.is_visible("#msg") and "paused" in pg.inner_text("#planner-availability").lower()
+              and pg.is_visible("#requests"), "Paused runs accept steering beside the outstanding request")
+        pg.click("#planner-close")
         pg.click("#run-toggle")
         pg.wait_for_selector("#run-toggle:has-text('Pause')", timeout=15000)
         check(pg.locator("#run-toggle").is_enabled(), "Resume carries the paused run on and switches back to Pause")
@@ -340,7 +343,8 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
           renderInstructions({convo:[]}); return ok;
         }"""), "The active answer is never clamped or dismissed and offers to start the pending task")
         check(pg.locator("#controls").is_visible() and pg.locator("#run-toggle").is_disabled()
-              and pg.locator("#stop").is_disabled() and pg.locator("#schedmenu.off").count() == 1,
+              and pg.locator("#stop").is_disabled() and pg.locator("#schedmenu.off").count() == 1
+              and pg.is_disabled("#planner-toggle") and pg.is_hidden("#instr"),
               "with no run, Pause, Schedule and Stop run stay in the header, greyed out")
         pg.click("#schedmenu > summary")
         check(pg.locator("#schedmenu[open]").count() == 0, "a greyed-out menu doesn't open")
@@ -817,7 +821,7 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.click("#snapshot-btn")
     pg.wait_for_selector("#dlg[open] #dlg-body:has-text('It includes')", timeout=60000)
     body = pg.locator("#dlg-body").inner_text()
-    check("Research Feed" in body and "milestones" in body and "DataViz chart" in body and "slides" in body
+    check("Research Feed" in body and "milestones" in body and "visualization" in body and "slides" in body
           and "It leaves out" in body and "can't take it back" in body,
           f"Export snapshot says what the file includes and leaves out ({body[:300]!r})")
     pg.screenshot(path=str(out / "snapshot-dialog.png"))
@@ -859,9 +863,10 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     sp.screenshot(path=str(out / "snapshot-overview.png"))
     check(sp.locator("#pname").inner_text() == "toy" and sp.locator("#state").inner_text() == "Read-only snapshot"
           and sp.locator("#sub").inner_text().startswith("taken "), "the snapshot opens on its own, saying what it is")
-    hidden = ["aside #projects", "#tab-memory", "#tab-agents", "#tab-code", "#chat-toggle", "#controls-off", "#steer-wrap", "#dash", "#start", "#snapshot-btn"]
+    hidden = ["aside #projects", "#tab-memory", "#tab-agents", "#tab-code", "#chat-toggle", "#planner-toggle", "#instr", "#controls-off", "#steer-wrap", "#dash", "#start", "#snapshot-btn"]
     check(not [h for h in hidden if sp.locator(h).first.is_visible()] and sp.locator("#tab-explorer").is_visible()
-          and sp.locator("#tab-slides").is_visible() and sp.locator("#tab-viz").is_visible(),
+          and sp.locator("#tab-slides").is_visible() and sp.locator("#tab-viz").is_visible()
+          and sp.inner_text("#tab-viz") == "Visualization",
           f"it shows the brief, the feed, the Explorer, the slides and the charts, and none of the app's controls "
           f"({[h for h in hidden if sp.locator(h).first.is_visible()]})")
     n_all = sp.locator("#feed .fe").count()
@@ -1678,9 +1683,22 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.fill("#dlg-input", "Please add a milestone for robustness checks.")
     pg.click("#dlg-ok")
     pg.wait_for_selector("#chat-msgs .draft .hint:has-text('Sent at') >> nth=1", timeout=60000)
-    pg.click("#tab-overview")
+    pg.wait_for_selector("#planner-note:has-text('New reply')", timeout=15000)
+    pg.fill("#chat-text", "Advisor draft")
+    pg.click("#planner-toggle")
     pg.wait_for_selector("#convo .m:has-text('milestone for robustness checks')", timeout=60000)
-    check(True, "a draft for the planner can be edited, and reaches the planner")
+    check(pg.is_hidden("#chat") and pg.is_visible("#v-slides") and not pg.text_content("#planner-note"),
+          "A Planner reply to an Advisor draft signals unread until opened alongside the current slide")
+    pg.fill("#msg", "Planner draft")
+    pg.click("#chat-toggle")
+    check(pg.is_hidden("#instr") and pg.input_value("#chat-text") == "Advisor draft",
+          "Switching to Advisor restores its own draft and hides Planner")
+    pg.click("#planner-toggle")
+    check(pg.input_value("#msg") == "Planner draft" and pg.evaluate('store.get("drawer:" + SEL) === "planner"'),
+          "The Planner drawer and draft survive switching to Advisor")
+    pg.fill("#msg", "")
+    pg.click("#chat-toggle")
+    pg.click("#tab-overview")
     # stopping a reply; a new conversation; going back to an earlier one
     pg.fill("#chat-text", "Answer slowly, please.")
     pg.press("#chat-text", "Enter")
@@ -1708,11 +1726,14 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("Depth: technical." in t_tech, "Technical depth is forwarded to the Research Advisor")
     # Independent per-project UI state: switching from toy (Advisor open, Technical, Slides tab) to fresh keeps fresh closed & on its own tab
     pg.click("#tab-slides")
+    pg.click("#planner-toggle")
+    pg.fill("#msg", "Unsent instruction for toy")
+    pg.click("#chat-toggle")
     pg.fill("#chat-text", "Unsent note for toy")
     pg.click(f'button.proj[data-proj="{fresh}"]')
     pg.wait_for_selector("#chat", state="hidden", timeout=5000)
     check(pg.locator("#tab-overview").get_attribute("aria-selected") == "true"
-          and pg.locator("#chat").is_hidden(),
+          and pg.locator("#chat").is_hidden() and not pg.input_value("#msg"),
           "switching projects preserves independent active tab and Research Advisor open/closed state")
     pg.click("#chat-toggle")
     pg.wait_for_selector("#chat:not([hidden])", timeout=5000)
@@ -1735,7 +1756,11 @@ def chat_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           "returning to the first project restores its own tab, open Advisor, depth, and unsent draft")
     pg.fill("#chat-text", "")
     pg.click("#depth-plain")
-    pg.click("#chat-close")
+    pg.click("#planner-toggle")
+    check(pg.input_value("#msg") == "Unsent instruction for toy",
+          "Returning to the project also restores its separate Planner draft")
+    pg.fill("#msg", "")
+    pg.click("#planner-close")
     pg.click("#tab-overview")
 
 
@@ -1745,7 +1770,7 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
         return len(p.read_text().splitlines()) if p.exists() else 0
 
     pg.click(f'button.proj[data-proj="{toy}"]')
-    # 1. Invoke DataViz directly from Explorer -> Experiments with reference attached
+    # 1. Invoke Visualization directly from Explorer -> Experiments with reference attached
     pg.click("#tab-explorer")
     pg.wait_for_selector('[data-xsel="experiments"]', timeout=10000)
     pg.click('[data-xsel="experiments"]')
@@ -1753,14 +1778,14 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.locator(".exp-card [data-viz='experiment']").first.click()
     pg.wait_for_selector("#v-viz:not([hidden]) .vz-refbar", timeout=10000)
     check("Referencing" in pg.locator(".vz-refbar").inner_text() and pg.locator(".vz-chips .qchip").count() >= 2,
-          "clicking Visualize on an Explorer experiment opens DataViz with reference attached and starter chips")
+          "clicking Visualize on an Explorer experiment opens Visualization with reference attached and starter chips")
 
     # 2. Create a verified data-backed Plotly chart via starter chip (runs extract.py read-only against results.jsonl)
     pg.locator(".vz-chips .qchip").first.click()
     pg.wait_for_selector("#vz-stage iframe.viz-frame", timeout=30000)
     sb = pg.locator("#vz-stage iframe.viz-frame").get_attribute("sandbox") or ""
     check("allow-scripts" in sb and "allow-same-origin" not in sb,
-          f"DataViz renders in an opaque-origin sandboxed iframe without allow-same-origin ({sb!r})")
+          f"Visualization renders in an opaque-origin sandboxed iframe without allow-same-origin ({sb!r})")
     fr = pg.frame_locator("#vz-stage iframe.viz-frame")
     fr.locator("#viz-plot .main-svg").first.wait_for(timeout=15000)
     check("Experiment accuracy comparison" in pg.locator(".vz-head h2").inner_text()
@@ -1793,7 +1818,7 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#tab-viz")
     pg.wait_for_selector(".vz-stale", timeout=10000)
     check("Source data changed" in pg.locator(".vz-stale").inner_text(),
-          "DataViz surfaces a staleness notice when source files change")
+          "Visualization surfaces a staleness notice when source files change")
     pg.locator(".vz-stale [data-vz-rerun]").click()
     pg.wait_for_selector(".vz-stale", state="detached", timeout=15000)
     pg.click(".vz-prov > summary")
@@ -1830,7 +1855,7 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
           "manual selected scope passes allowlist and surfaces honest omitted-data notice clearly")
     pg.screenshot(path=str(out / "dataviz-omitted.png"))
 
-    # 5. Switch DATAVIZ_MODEL inline in DataViz composer (including from claude:opus@xhigh, effort changes, and while a background poll is active)
+    # 5. Switch DATAVIZ_MODEL inline in Visualization composer (including from claude:opus@xhigh, effort changes, and while a background poll is active)
     app.post("/api/config", {"values": {"DATAVIZ_MODEL": "claude:opus@xhigh"}})
     pg.click("#vz-new")
     pg.evaluate("() => loadViz(true)")
@@ -1839,13 +1864,13 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(pg.evaluate("() => !document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]').closest('label')")
           and pg.locator(".vz-create select[data-model-key='DATAVIZ_REVIEW_MODEL']").count() == 1
           and pg.evaluate("() => !document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_REVIEW_MODEL\"]').closest('label')"),
-          "DataViz composer exposes Model + Reviewer pickers without <label> wrappers that hijack effort-select clicks")
+          "Visualization composer exposes Model + Reviewer pickers without <label> wrappers that hijack effort-select clicks")
     # Simulate an active busy poll while user has the composer open: .vz-main / <select> must NOT be torn down
     pg.evaluate("() => { document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]').__sameSel = 1; }")
     pg.evaluate("() => loadViz(false)")
     pg.wait_for_timeout(400)
     check(pg.evaluate("() => !!(document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]') || {}).__sameSel"),
-          "background DataViz poll preserves the composer <select> DOM node instead of slamming the menu shut")
+          "background Visualization poll preserves the composer <select> DOM node instead of slamming the menu shut")
     # Switch from claude:opus@xhigh -> agy:gemini-4-neon (retains @xhigh), then change effort -> high, and pick an explicit Reviewer
     pg.select_option(".vz-create select[data-model-key='DATAVIZ_MODEL']", "agy:gemini-4-neon")
     pg.wait_for_function("() => (document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]') || {}).value === 'agy:gemini-4-neon'", timeout=5000)
@@ -1863,7 +1888,7 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
           and pg.locator(".vz-create select[data-effort-key='DATAVIZ_REVIEW_MODEL']").input_value() == "high"
           and app.get("/api/config")["values"]["DATAVIZ_MODEL"] == "agy:gemini-4-neon@high"
           and app.get("/api/config")["values"]["DATAVIZ_REVIEW_MODEL"] == "agy:gemini-4-neon@high",
-          "changing DataViz model, reviewer & effort persists across local re-renders and config")
+          "changing Visualization model, reviewer & effort persists across local re-renders and config")
     pg.select_option("#vz-scope-mode", "strict")
     pg.select_option(".vz-create select[data-model-key='DATAVIZ_MODEL']", "Codex")
     pg.wait_for_function("() => (document.querySelector('.vz-create select[data-model-key=\"DATAVIZ_MODEL\"]') || {}).value === 'Codex'", timeout=5000)
@@ -1879,7 +1904,7 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
     rev_calls = [json.loads(l) for l in rev_log.read_text().splitlines()[rev_before:] if l.strip()] if rev_log.exists() else []
     check("about:srcdoc" in loc_txt and app.token not in loc_txt and "Codex" in pg.locator(".vz-meta").inner_text()
           and len(rev_calls) >= 1 and rev_calls[-1]["kind"] == "agy" and rev_calls[-1]["model"] == "gemini-4-neon-high",
-          f"switching DataViz model & reviewer inline runs Codex + Gemini reviewer and renders isolated explainer ({loc_txt!r}, {rev_calls})")
+          f"switching Visualization model & reviewer inline runs Codex + Gemini reviewer and renders isolated explainer ({loc_txt!r}, {rev_calls})")
     pg.screenshot(path=str(out / "dataviz-explainer.png"))
 
     # 5b. Inline Model + Reviewer + Regenerate bar inside each visualization view (and no duplicate pickers when Refine is open)
@@ -1890,28 +1915,30 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
           and pg.locator(".vz-genbar select[data-model-key='DATAVIZ_REVIEW_MODEL']").count() == 1
           and pg.locator("#viz select[data-model-key='DATAVIZ_MODEL']").count() == 1
           and pg.locator("#viz select[data-model-key='DATAVIZ_REVIEW_MODEL']").count() == 1,
-          "DataViz visualization view shows inline Model + Reviewer + Regenerate bar with no duplicate pickers in Refine")
+          "Visualization view shows inline Model + Reviewer + Regenerate bar with no duplicate pickers in Refine")
     pg.select_option(".vz-genbar select[data-model-key='DATAVIZ_MODEL']", "Claude Code")
     pg.wait_for_function("() => (document.querySelector('.vz-genbar select[data-model-key=\"DATAVIZ_MODEL\"]') || {}).value === 'Claude Code'", timeout=5000)
     pg.click(".vz-genbar [data-vz-regen]")
     pg.wait_for_selector("#vz-ver", timeout=30000)
     pg.wait_for_function("() => (document.querySelector('.vz-meta') || {}).innerText.includes('Claude Code')", timeout=15000)
     check(pg.locator("#vz-ver option").count() == 2 and "Claude Code" in pg.locator(".vz-meta").inner_text(),
-          "Regenerate inside a DataViz visualization rebuilds it as a new version with the newly selected model")
+          "Regenerate inside a visualization rebuilds it as a new version with the newly selected model")
 
-    # 6. Ask Advisor on a visualization + Global Search finds DataViz items
+    # 6. Ask Advisor on a visualization + Global Search finds Visualization items
     pg.click(".vz-acts [data-ask='viz']")
     pg.wait_for_selector("#chat:not([hidden]) #chat-about:has-text('visualization')", timeout=5000)
-    check(True, "Ask Advisor on a DataViz visual attaches it to the Research Advisor")
+    check(True, "Ask Advisor on a visualization attaches it to the Research Advisor")
     pg.click("#chat-about-x")
     pg.click("#chat-close")
     pg.click("#search-btn")
     pg.wait_for_selector("#search-dlg[open]", timeout=5000)
     pg.fill("#search-q", "Experiment accuracy comparison")
     pg.wait_for_selector("#search-res .s-hit[data-stab='viz']", timeout=10000)
+    check(pg.locator("#search-res .s-hit[data-stab='viz'] .s-kind").first.text_content() == "Visualization",
+          "Search labels the saved figure with its full tab name")
     pg.locator("#search-res .s-hit[data-stab='viz']").first.click()
     pg.wait_for_selector(".vz-head h2:has-text('Experiment accuracy comparison')", timeout=10000)
-    check(True, "Global Search indexes DataViz visuals and jumps directly to them")
+    check(True, "Global Search opens the matching visualization")
     app.post("/api/config", {"values": {"DATAVIZ_MODEL": "", "DATAVIZ_REVIEW_MODEL": ""}})
     pg.click("#tab-overview")
 
@@ -2449,16 +2476,27 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     req_box = pg.locator("#requests").bounding_box()
     status = pg.get_by_role("region", name="Current Status")
     status_box = status.bounding_box()
-    instr_box = pg.locator("#instr").bounding_box()
     teams_box = pg.locator("#teams-sec").bounding_box()
     brief_box = pg.locator("#briefing-slot > .briefing").bounding_box()
-    check(req_box and status_box and instr_box and brief_box and teams_box
+    check(req_box and status_box and brief_box and teams_box and pg.is_hidden("#instr")
           and req_box["y"] < status_box["y"]
-          and status_box["y"] + status_box["height"] <= instr_box["y"] + 2
-          and instr_box["y"] + instr_box["height"] <= brief_box["y"] + 2
-          and brief_box["y"] + brief_box["height"] <= teams_box["y"] + 40
-          and instr_box["width"] >= brief_box["width"] - 4,
-          f"Command Center flows Requests -> Current Status -> Direct the Planner -> Project Brief -> Teams ({status_box}, {instr_box}, {brief_box}, {teams_box})")
+          and pg.locator("#health-bar + #status-slot + #briefing-slot").count() == 1
+          and 0 <= brief_box["y"] - status_box["y"] - status_box["height"] <= 24
+          and brief_box["y"] + brief_box["height"] <= teams_box["y"] + 40,
+          f"Current Status sits directly above Project Brief below requests and run health ({status_box}, {brief_box})")
+    pg.click("#planner-toggle")
+    pane = pg.locator("#instr").bounding_box()
+    brief = pg.locator("#briefing-slot > .briefing").bounding_box()
+    check(pane and brief and pane["x"] >= brief["x"] + brief["width"] and pg.is_visible("#requests")
+          and pg.is_hidden("#chat") and pg.is_visible("#composer"),
+          "Planner opens beside Command Center and leaves the request and brief visible")
+    pg.set_viewport_size({"width": 940, "height": 720})
+    check(pg.evaluate("""() => {
+        const pane = $("#instr").getBoundingClientRect(), view = $("#v-overview").getBoundingClientRect();
+        return pane.right <= innerWidth && pane.left < view.right && $("#send").getBoundingClientRect().right <= innerWidth;
+    }"""), "At narrow widths the drawer overlays the view and keeps Send in reach")
+    pg.set_viewport_size({"width": 1440, "height": 900})
+    pg.click("#planner-close")
     links = pg.evaluate("""() => {
       const box = document.createElement("div");
       box.innerHTML = md("[Change](#hyp-H2:closed-test) [Run](#exp-exp-2) [Synthesis](#knowledge-baseline-topic)");
@@ -2844,7 +2882,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(pg.locator("#rules-sec").count() == 0 and pg.locator("#note-form").count() == 0,
           "Standing Rules panel is removed from Command Center")
 
-    # Direct the Planner: conversation sits above the blank reply box, shows single dismissible receipt; queued message appears inline
+    # Direct the Planner uses the same space as Advisor and keeps the composer below the transcript.
+    pg.click("#planner-toggle")
     check(pg.locator("#to").count() == 0, "Direct the Planner targets the planner directly without an agent dropdown")
     msg_box = pg.locator("#msg").bounding_box()
     send_box = pg.locator("#send").bounding_box()
@@ -2856,9 +2895,9 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.fill("#msg", draft)
     pg.click("#planner-toggle")
     pg.evaluate("renderInstructions(ST.state)")
-    check(pg.get_attribute("#planner-toggle", "aria-expanded") == "false"
+    check(pg.get_attribute("#planner-toggle", "aria-pressed") == "false"
           and pg.is_hidden("#composer") and pg.is_hidden("#proj-inst-slot") and pg.is_hidden("#planner-info")
-          and pg.evaluate('store.get("plannerOpen:" + SEL, true) === false'),
+          and pg.evaluate('store.get("drawer:" + SEL) === ""'),
           "Direct the Planner stays collapsed on refresh and remembers the choice for this project")
     pg.press("#planner-toggle", "Enter")
     check(pg.is_visible("#composer") and pg.input_value("#msg") == draft,
@@ -2876,8 +2915,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.press("#msg", "ArrowDown")
     check(not pg.input_value("#msg"), "ArrowDown returns to the empty draft")
     pg.click("#planner-toggle")
-    check(pg.is_hidden("#convo") and pg.inner_text("#planner-note") == "Reply available",
-          "Collapsed Direct the Planner signals a reply without showing the conversation")
+    check(pg.is_hidden("#convo") and not pg.text_content("#planner-note"),
+          "Closing Planner after reading a reply leaves the button clear")
     pg.click("#planner-toggle")
     convo_box = pg.locator("#convo").bounding_box()
     comp_box = pg.locator("#composer").bounding_box()
@@ -3107,6 +3146,10 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     claim.locator(".askit").click()
     check("About the claim" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
           "Ask on a claim opens the chat about it")
+    pg.click("#planner-toggle")
+    pg.click("#chat-toggle")
+    check("About the claim" in pg.inner_text("#chat-about"),
+          "Switching drawers preserves the selected claim for Advisor")
     # Closing the Advisor without chatting must clear the attached item bubble before reopening via top Advisor button
     pg.click("#chat-close")
     pg.wait_for_selector("#chat[hidden]", state="attached", timeout=5000)
@@ -3314,13 +3357,14 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator(".kb-card[data-topic='baseline-topic']").count() == 1,
           "Researcher can suspend and restore a topic synthesis without modifying research/")
     # Question this opens the collapsed composer before focusing it.
-    pg.evaluate("setPlannerOpen(false)")
+    pg.evaluate("setDrawer('')")
     pg.click(".kb-card[data-topic='baseline-topic'] [data-topic-ask]")
-    pg.wait_for_selector("#v-overview:not([hidden])", timeout=5000)
+    pg.wait_for_selector("#v-explorer:not([hidden])", timeout=5000)
     check(pg.is_visible("#msg") and pg.evaluate('document.activeElement === document.querySelector("#msg")')
           and "Baseline accuracy · M1" in pg.input_value("#msg") and "baseline-topic" in pg.input_value("#msg"),
           f"Question this jumps to Direct the Planner pre-filled ({pg.input_value('#msg')!r})")
     pg.fill("#msg", "")
+    pg.click("#planner-close")
     # Return to Topics, test All findings cross-milestone filter and Open -> jumps to M1 with provenance chips
     pg.click("#tab-explorer")
     pg.wait_for_selector('[data-xsel="topics"]', timeout=5000)

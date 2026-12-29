@@ -133,7 +133,7 @@ function cdAboutDetail() {
   };
 }
 
-// ── unified extensible entry point (Explorer, Feed, DataViz, Markdown links, Global Search) ──
+// ── unified extensible entry point (Explorer, Feed, Visualization, Markdown links, Global Search) ──
 async function openCode({file = "", lines = null, commit = "", contextKind = "", contextId = ""} = {}) {
   if ($("#dlg") && $("#dlg").open) $("#dlg").close();
   if (!SEL) return;
@@ -385,7 +385,7 @@ function fileViewHtml(f) {
   if (f.kind === "image") {
     body = `<div class="cd-img-wrap"><img class="prev-img" alt="${esc(f.path)}" src="${esc(fileUrl(SEL, f.path))}"></div>`;
   } else if (f.kind === "binary") {
-    body = `<div class="cd-empty"><p class="hint">Binary file (${esc(fmtSize(f.size))}) — not displayable as source text.${isData ? " Click <strong>Visualize</strong> above to inspect or plot it in DataViz." : ""}</p></div>`;
+    body = `<div class="cd-empty"><p class="hint">Binary file (${esc(fmtSize(f.size))}) — not displayable as source text.${isData ? " Click <strong>Visualize</strong> above to inspect or plot it in Visualization." : ""}</p></div>`;
   } else if (f.markdown && !cdMdRaw) {
     const base = f.path.includes("/") ? f.path.replace(/[^/]*$/, "") : "";
     body = `<div class="cd-md prose">${md(f.content, {repo: SEL, base})}</div>`;

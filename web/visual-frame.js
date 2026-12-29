@@ -8,7 +8,7 @@ async function checkScroll(el) {
   return el.scrollTop >= Math.min(30, max / 2) ? "held" : "reset";
 }
 
-// Run inside the sandboxed DataViz frame in Chrome's isolated world.
+// Run inside the sandboxed Visualization frame in Chrome's isolated world.
 function inspectFigure() {
   const root = document.getElementById("viz-root") || document.getElementById("viz-plot");
   const empty = !root || (!root.innerText.trim() &&

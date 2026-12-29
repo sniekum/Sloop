@@ -288,7 +288,7 @@ $("#run-toggle").onclick = async () => {
 $("#schedmenu").querySelector("summary").addEventListener("click", (e) => { if ($("#schedmenu").classList.contains("off")) e.preventDefault(); });
 $("#replan").onclick = async () => {
   $("#schedmenu").open = false;
-  const r = await runCmd("checkpoint", []); setBusy(r.msg, !r.ok); toast(r.ok ? "Checkpoint scheduled" : "Couldn't schedule checkpoint"); };
+  const r = await runCmd("checkpoint", []); toast(r.ok ? "Checkpoint scheduled" : r.msg || "Couldn't schedule checkpoint"); };
 $("#stop").onclick = async () => {
   if (ST?.running && ST.state?.stopping) {
     if (await ask({title: "Stop right now?", body: "<p>Sloop exits immediately without waiting for active turns. Agents stay alive in herdr, and resuming reconciles any finished reports.</p>", ok: "Stop now", danger: true})) {
@@ -307,7 +307,7 @@ $("#stop").onclick = async () => {
   if (nowBtn) nowBtn.onclick = () => { immediate = true; $("#dlg").close("now"); };
   const ok = await p;
   if (immediate) { try { await runCmd("stop", ["now"]); } catch (e) {} return; }
-  if (ok) { const r = await runCmd("stop"); setBusy(r.msg, !r.ok); }
+  if (ok) { const r = await runCmd("stop"); if (!r.ok) toast(r.msg || "Couldn’t stop the run"); }
 };
 $("#reveal").onclick = () => post("/api/reveal", {repo: SEL});
 $("#composer").onsubmit = async (ev) => {
@@ -328,6 +328,7 @@ $("#composer").onsubmit = async (ev) => {
     const restored = text + (draft ? "\n\n" + draft : "");
     if (repo === SEL) {
       box.value = restored; sizeComposer(); setBusy(err.message || "Couldn't reach the loop.");
+      if ($("#instr").hidden) toast("Message failed. Your draft is in Planner.");
     } else msgDrafts.set(repo,restored);
   } finally {
     sending.delete(repo);
@@ -636,15 +637,6 @@ function memoryGroups(data, allEntries) {
     : `${available.size} available`;
   return {html, count};
 }
-function steerPlannerWith(prefill = "") {
-  setView("overview");
-  if (typeof fillPlannerComposer === "function") return fillPlannerComposer(prefill);
-  const msg = $("#msg");
-  if (!msg) return;
-  if (prefill && !msg.value.trim()) msg.value = prefill;
-  msg.scrollIntoView({behavior: "smooth", block: "center"});
-  msg.focus();
-}
 function historyPanel(data) {
   clearTimeout(learnTimer);
   const serial = ++learnSerial, repo = memoryRepo;
@@ -850,7 +842,7 @@ $("#v-memory").onclick = async event => {
   const btn = event.target.closest("[data-skill],[data-steer-lesson]");
   if (!btn) return;
   if (btn.dataset.skill) return updateMemory({op: btn.dataset.op, id: btn.dataset.skill});
-  if (btn.dataset.steerLesson) return steerPlannerWith(`Please review or revise lesson ${btn.dataset.steerLesson} at the next checkpoint: `);
+  if (btn.dataset.steerLesson) return fillPlannerComposer(`Please review or revise lesson ${btn.dataset.steerLesson} at the next checkpoint: `);
 };
 
 function openSearch() {
@@ -874,7 +866,7 @@ async function runSearch(q) {
     '. <button type="button" class="link" id="search-import">Look in archives</button></p>' : "";
   res.innerHTML = notice + (currentSearch.length ? "" : `<div class="hint">No matches for “${esc(q)}”.</div>`) +
     currentSearch.map((h, i) => `<button type="button" class="s-hit" data-index="${i}" data-stab="${esc(h.tab)}" data-starget="${esc(h.target)}">
-    <span class="s-kind">${esc(h.kind)}</span>
+    <span class="s-kind">${esc(h.kind === "viz" ? "Visualization" : h.kind)}</span>
     <span class="s-main"><strong>${esc(h.title)}</strong>${h.time ? " · " + esc(fdWhen(h.time)) : ""}${h.status ? ` <span class="hint">(${esc(h.status)})</span>` : ""}<span class="s-snip">${esc(h.snippet || "")}</span></span>
   </button>`).join("");
 }
@@ -1126,7 +1118,7 @@ async function openSettings() {
   const roleSection = (researchRoleRows || reviewRoleRows)
     ? `<div class="set-group-head"><h4>Research models</h4><span class="hint">Planner and Coder models shared across teams. Leave on Default to use each CLI's own default model.</span>${pfNote}</div>${researchRoleRows}`
       + `<div class="set-group-head"><h4>Review models</h4><span class="hint">Independent Bug and Science reviewers checking every step and checkpoint.</span></div>${reviewRoleRows}`
-      + swarmSection + `<div class="set-group-head"><h4>Loop &amp; automation</h4><span class="hint">Per-surface summary, Slides, DataViz, Brief, and Advisor models are set inline on their own tabs.</span></div>`
+      + swarmSection + `<div class="set-group-head"><h4>Loop &amp; automation</h4><span class="hint">Per-surface summary, Slides, Visualization, Brief, and Advisor models are set inline on their own tabs.</span></div>`
     : swarmSection;
   const otherRows = Object.entries(r.values).filter(([k]) => !MODEL_SETTING_KEYS.has(k) && !ROLE_MODEL_SET.has(k) && !SWARM_SET.has(k) && !SWARM_MODEL_KEYS.includes(k)).map(renderRow).join("");
   PHONE = ph;
@@ -1265,7 +1257,7 @@ function renderStorageModal(d) {
     sbd.teams ? `teams ${fmtBytes(sbd.teams)}` : "",
     sbd.archive ? `archives ${fmtBytes(sbd.archive)}` : "",
     sbd.slides ? `slides ${fmtBytes(sbd.slides)}` : "",
-    sbd.viz ? `DataViz ${fmtBytes(sbd.viz)}` : "",
+    sbd.viz ? `Visualization ${fmtBytes(sbd.viz)}` : "",
     sbd.chat ? `Advisor ${fmtBytes(sbd.chat)}` : "",
     sbd.logs || sbd.runs_log ? `logs ${fmtBytes((sbd.logs || 0) + (sbd.runs_log || 0))}` : "",
   ].filter(Boolean).join(" · ");
@@ -1346,13 +1338,7 @@ document.addEventListener("click", async (e) => {
   if (b.dataset.stAskClean) {
     const pth = b.dataset.stAskClean, sz = b.dataset.stSz || "";
     $("#storage-dlg").close();
-    setView("overview");
-    const msg = $("#msg");
-    if (msg) {
-      msg.value = `Please review ${pth} (${sz}) and clean up unnecessary intermediate checkpoints, caches, or temporary files to save disk space, while keeping final results and metrics intact.`;
-      fillPlannerComposer();
-      toast("Drafted cleanup message for the Planner — press Send when ready");
-    }
+    fillPlannerComposer(`Please review ${pth} (${sz}) and clean up unnecessary intermediate checkpoints, caches, or temporary files to save disk space, while keeping final results and metrics intact.`);
     return;
   }
   if (b.id === "st-clean-go") {
@@ -1449,7 +1435,7 @@ async function exportSnapshot() {
     (r.brief || r.feed) && [r.brief && "The Project Brief", r.feed && `the Research Feed (${n(r.feed, "entry", "entries")})`].filter(Boolean).join(" and "),
     rec.length && `The scientific objective, ${rec.length > 1 ? rec.slice(0, -1).join(", ") + " and " + rec[rec.length - 1] : rec[0]}, with their evidence`,
     r.slides && `The slides (${n(r.slides, "slide", "slides")}${r.versions > 1 ? `, and all ${r.versions} versions` : ""})`,
-    r.charts && n(r.charts, "DataViz chart", "DataViz charts"),
+    r.charts && n(r.charts, "visualization", "visualizations"),
     (r.files || r.images) && [r.files && `Previews of ${n(r.files, "file", "files")} the record points to`, r.images && n(r.images, "image", "images")].filter(Boolean).join(", and "),
     r.commits && `The message and list of changed files of ${n(r.commits, "commit", "commits")}, not the code changes`,
   ].filter(Boolean);
@@ -1477,7 +1463,11 @@ async function closeProject(path) {   // off the list and onto Recently closed; 
       body: "<p>The agents finish what they're doing, then the run stops. They stay up in herdr, and nothing in the folder changes. The project moves to <strong>Recently closed</strong> at the bottom of the list, where one click opens it again, ready to resume.</p>"})) return;
   const r = await post("/api/projects/remove", {path});
   if (!r.ok) return tell("Couldn't close it", `<p>${esc(r.msg)}</p>`);
-  if (SEL === path) { SEL = null; inviteRepo = null; }
+  if (SEL === path) {
+    stashChatForProject(SEL);
+    msgDrafts.set(SEL, $("#msg").value);
+    SEL = null; inviteRepo = null;
+  }
   refreshAll();
 }
 async function addProject() {
@@ -1541,6 +1531,7 @@ function setView(v, {save = true} = {}) {
   VIEW = v;
   if (save && SEL) store.set("view:" + SEL, v);
   for (const x of ["overview", "explorer", "slides", "viz", "memory", "code", "agents"]) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
+  $("#tab-" + v).scrollIntoView({inline: "nearest", block: "nearest"});
   if (v !== "memory") { clearTimeout(learnTimer); learnSerial++; }
   if (!SEL) { showTerm(null); return; }
   if (v === "explorer") loadExplorer(true);
@@ -1597,6 +1588,7 @@ function renderProject() {
   $("#dash").hidden = !ST.running; $("#start").hidden = ST.running || !!SNAP;   // a snapshot shows the brief and the feed
   if (ST.running) { startSig = ""; renderDash(ST.state); } else { $("#requests").hidden = true; $("#reqs").innerHTML = ""; if (!SNAP) renderStart(ST.setup); }
   if (typeof renderProjectInstructions === "function") renderProjectInstructions(ST.project_instructions, !!ST.running);
+  syncPlannerDrawer();
   historyInvitation();
   if (VIEW === "agents") renderAgents();
   if (VIEW === "explorer" && xpRepo !== SEL) loadExplorer(true);
@@ -1639,6 +1631,10 @@ async function refreshAll() {
   renderSidebar();
   $("#empty").hidden = !!SEL; $("#project").hidden = !SEL; $("#project").style.display = SEL ? "flex" : "none";
   if (SEL && prev !== SEL) {
+    ST = null;
+    resetTranscript();
+    $("#convo").innerHTML = "";
+    $("#msg").value = msgDrafts.get(SEL) || "";
     if (typeof resetChat === "function") resetChat();
     if (typeof syncChatForProject === "function") syncChatForProject(SEL);
     setView(savedView(SEL), {save: false});
@@ -1654,11 +1650,11 @@ if (SNAP && typeof DecompressionStream === "undefined") {   // the snapshot's da
 } else if (SNAP) {
   document.body.classList.add("snap");
   for (const x of ["explorer", "slides", "viz"]) $("#tab-" + x).hidden = !SNAP.tabs.includes(x);
-  setView(VIEW, {save: false}); setChatOpen(false, {save: false, focus: false}); refreshAll();
+  setView(VIEW, {save: false}); setDrawer("", {save: false, focus: false}); refreshAll();
 } else if (PRINT.get("print") === "slides") printDeck(PRINT.get("repo") || "");
 else {
   ensureModels();
-  setView(VIEW, {save: false}); setChatOpen(chOpen, {save: false, focus: false}); refreshAll();
+  setView(VIEW, {save: false}); setDrawer(savedDrawer(SEL), {save: false, focus: false}); refreshAll();
   setInterval(() => { if (!window.SSE_OK) refreshAll(); }, 3000);
   setInterval(() => { if (!window.SSE_OK) refreshProject(); }, 2000);
   setInterval(() => { if (ST?.running && ST.state?.cleanup?.now) refreshProject(); }, 4000);   // keep active cleanup/refactor progress & completion live

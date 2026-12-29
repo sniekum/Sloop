@@ -76,7 +76,7 @@ drafting an answer to an open waiting question, so sending it clears the blockag
 - A change to the slides: `SLIDES: <the change, as a request to the reporter>`
 - A change to the scientific objective, milestones, or direction of work (not answering a specific open question): \
 `PLANNER: <a message to the planner, in the researcher's voice>`
-- A data visualization or visual explainer to build in the DataViz tab: \
+- A data visualization or visual explainer to build in the Visualization tab: \
 `VIZ: <what to plot or visually explain>`
 
 One line per draft. They see each draft and decide whether to open or send it."""
