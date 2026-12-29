@@ -3436,12 +3436,22 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
       const metric = document.querySelector(".exp-group .exp-value").innerText;
       document.querySelector('[data-expf="key"]').click();
       const found = !!document.querySelector('[data-exp="ui-31"]');
-      XP.experiments = prev;
       document.querySelector('[data-expf="all"]').click();
-      return [more,metric,found];
+      XP.experiments = [{...sample, id:"dev-blank", group_key:"exp:dev-blank", mode:"exploration",
+        hypothesis:"", expected:"", declared_hypotheses:[], metrics:{cosine:0.025, ok_flag:true, a:1, b:2, c:3}, notes:"raw_note"}];
+      renderExplorer();
+      const blankCard = document.querySelector('[data-exp="dev-blank"]');
+      const noEmptyDev = !!blankCard && blankCard.querySelector(".exp-poe")?.classList.contains("exp-poe-single")
+        && !/\\b(development|at launch|predicted)\\b/i.test(blankCard.querySelector(".exp-poe").innerText);
+      const cleanMetric = blankCard?.querySelector(".exp-value")?.innerText || "";
+      XP.experiments = prev;
+      renderExplorer();
+      return [more,metric,found,noEmptyDev,cleanMetric];
     }""")
     check(grouped[0] and "0.025" in grouped[1] and "%" not in grouped[1] and grouped[2],
           "Grouped runs expand on demand, show raw decimals and filter across older pages")
+    check(grouped[3] and "Cosine:" in grouped[4] and "0.025" in grouped[4],
+          "Exploration experiment without pre-run hypothesis omits empty Development column and renders labeled metric badges")
     # Priority 4: Durable Hypotheses panel & Ruled out/closed drawer
     (toy / "research" / "hypotheses.jsonl").write_text(
         json.dumps({

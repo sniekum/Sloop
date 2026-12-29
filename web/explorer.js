@@ -409,11 +409,26 @@ function expContext(e) {
   return esc([kind, mode].filter(Boolean).join(" · "));
 }
 
+function expMetricLabel(k) {
+  const s = String(k || "").replaceAll("_", " ").trim();
+  return s ? s[0].toUpperCase() + s.slice(1) : "";
+}
 function metricStrip(e) {
-  const pairs = Object.entries(e.metrics || {}).filter(([,v]) => typeof v === "number" || typeof v === "boolean");
-  pairs.sort(([a], [b]) => Number(b === e.primary_metric) - Number(a === e.primary_metric));
-  return pairs.slice(0, 5).map(([key, value]) =>
-    `<span class="exp-value">${esc(key.replaceAll("_", " "))} <strong>${esc(String(value))}</strong></span>`).join(" ");
+  const allEntries = Object.entries(e.metrics || {});
+  const pairs = allEntries.filter(([, v]) => (typeof v === "number" && Number.isFinite(v)) || typeof v === "boolean");
+  pairs.sort(([a, va], [b, vb]) => {
+    const pa = Number(a === e.primary_metric), pb = Number(b === e.primary_metric);
+    if (pa !== pb) return pb - pa;
+    const na = Number(typeof va === "number"), nb = Number(typeof vb === "number");
+    return nb - na;
+  });
+  const shown = pairs.slice(0, 4);
+  const pills = shown.map(([key, value]) => {
+    const fmt = typeof value === "boolean" ? (value ? "yes" : "no") : fmtExpNum(value);
+    return `<span class="exp-value"><span class="exp-vk">${esc(expMetricLabel(key))}:</span> <strong>${esc(fmt)}</strong></span>`;
+  }).join("");
+  const extra = allEntries.length - shown.length;
+  return pills + (extra > 0 ? `<span class="hint exp-more-m">+${extra} more in details</span>` : "");
 }
 
 function expChoice(id, name, values, current) {
@@ -523,12 +538,53 @@ function experimentsHtml() {
     const plainKey = complete.get(groupKey(e)) === 1 ? "expgrp:" + groupKey(e) : "exp:" + e.id;
     const plain = plainOf(plainKey);
     const checked = xpExpCompare.includes(e.id);
-    const linked = e.claims.map(c => `<div><button class="link" data-xclaim="${esc(c.id)}">${esc(plainOf("cl:" + c.id)?.gist || c.statement || c.id)}</button> · ${esc(c.status)} ${esc(c.shows || "")}</div>`).join("");
+    const declHyps = e.declared_hypotheses || [];
+    const linked = (e.claims || []).map(c => {
+      const gist = plainOf("cl:" + c.id)?.gist || c.statement || c.id;
+      return `<div class="exp-inf-row">${pill("cs-" + c.status, CL_STATUS[c.status] || c.status)} <button class="link" data-xclaim="${esc(c.id)}">${esc(gist)}</button>${c.shows ? `<div class="hint exp-inf-shows">${esc(c.shows)}</div>` : ""}</div>`;
+    }).join("");
+    const citations = (e.planner_citations || []).map(c => {
+      const h = hyps.get(c.id);
+      const stPill = h ? pill("hyp-" + h.status, HYP_STATUS[h.status] || h.status) : "";
+      const stmt = h?.statement ? ` <span class="exp-inf-stmt">${esc(h.statement)}</span>` : "";
+      return `<div class="exp-inf-row">${stPill} <button class="link" data-xhyp="${esc(c.id)}" data-revision="${esc(c.eid || "")}">${c.retrospective ? "Retrospective link to" : "Cited by"} ${esc(c.id)}${c.checkpoint != null ? " at c" + esc(c.checkpoint) : ""}</button>${stmt}</div>`;
+    }).join("");
     const imgs = (e.artifacts || []).filter(a => a.image && a.exists).slice(0, 3)
       .map(a => `<img class="thumb" alt="" src="${esc(fileUrl(SEL, a.path))}" data-preview-file="${esc(a.path)}">`).join("");
     const files = (e.artifacts || []).filter(a => !a.image)
       .map(a => `<button class="src" data-preview-file="${esc(a.path)}" title="${esc(a.path)}">${esc(a.path.split("/").pop())}</button>`).join("");
     const badges = expBadgesHtml(e);
+    const predItems = [
+      e.hypothesis ? `<div><strong>Hypothesis:</strong> ${esc(e.hypothesis)}</div>` : "",
+      e.expected ? `<div><strong>${e.mode === "exploration" ? "Expected (informal):" : "Expected:"}</strong> ${esc(e.expected)}</div>` : "",
+      ...declHyps.map(id => {
+        const h = hyps.get(id);
+        return `<div class="exp-hyp-row"><button class="src" data-xhyp="${esc(id)}">Tested ${esc(id)}</button>${h?.statement ? ` <span>${esc(h.statement)}</span>` : ""}</div>`;
+      }),
+      e.mode === "confirmation" && !e.preregistered ? `<div class="hint">Registration timing unverified</div>` : "",
+    ].filter(Boolean);
+    const predCol = predItems.length
+      ? `<div><span class="poe-lbl">${e.mode === "exploration" ? "At launch" : "Predicted"}</span>${predItems.join("")}</div>`
+      : "";
+    const mHtml = metricStrip(e);
+    const claimShows = !plain ? (e.claims || []).map(c => c.shows).find(Boolean) : "";
+    const showAgentNote = !plain && !claimShows && e.notes;
+    const obsFallback = !mHtml && !claimShows && !showAgentNote
+      ? (e.metrics_text ? `<div class="hint">Structured metrics recorded — see Technical details below.</div>`
+         : !plain ? `<div class="hint">No metrics recorded</div>` : "")
+      : "";
+    const obsCol = (mHtml || claimShows || showAgentNote || obsFallback)
+      ? `<div><span class="poe-lbl">Observed</span>
+          ${claimShows ? `<div class="exp-obs-prose">${esc(claimShows)}</div>` : ""}
+          ${mHtml ? `<div class="exp-values">${mHtml}</div>` : ""}
+          ${showAgentNote ? `<div class="exp-agent-note"><span class="exp-note-lbl">Agent note:</span> ${esc(e.notes)}</div>` : ""}
+          ${obsFallback}
+        </div>`
+      : "";
+    const poeHtml = (predCol || obsCol)
+      ? `<div class="poe-cols exp-poe${predCol && obsCol ? "" : " exp-poe-single"}">${predCol}${obsCol}</div>`
+      : "";
+    const techObj = {metrics: e.metrics ?? e.raw_metrics ?? null, notes: e.notes || undefined, command: e.command, seed: e.seed, config: e.config, commit: e.commit, run: e.run, comparison_group: e.comparison_group, dataset: e.dataset, split: e.split, target: e.target, budget: e.budget, constraints: e.constraints, artifacts: e.artifacts};
     return `<article class="exp-card${e.superseded_by ? " exp-card-sup" : ""}${checked ? " exp-card-sel" : ""}" data-exp="${esc(e.id)}">
       <div class="exp-h">
         <label class="exp-chk-lbl" title="Select 2 runs to compare"><input type="checkbox" aria-label="Compare ${esc(e.id)}" data-exp-cmp="${esc(e.id)}"${checked ? " checked" : ""}></label>
@@ -540,25 +596,11 @@ function experimentsHtml() {
         <button type="button" class="quiet" data-code="experiment" data-codeid="${esc(e.id)}" style="margin-left:auto">Code</button>
         <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.id)}">Visualize</button>
       </div>
-      ${plain ? `<strong>${esc(plain.question)}</strong><p>${esc(plain.takeaway)}</p>${doubtChip(plainKey)}` : ""}
-      <div class="poe-cols exp-poe">
-        <div><span class="poe-lbl">${e.mode === "exploration" ? "Development" : "Predicted"}</span>
-          ${e.hypothesis ? `<div><strong>Hypothesis:</strong> ${esc(e.hypothesis)}</div>` : ""}
-          ${e.expected ? `<div><strong>${e.mode === "exploration" ? "Expected (informal)" : "Expected"}</strong> ${esc(e.expected)}</div>` : ""}
-          ${e.mode !== "exploration" && !e.preregistered ? `<div class="hint">Registration timing unverified</div>` : ""}
-        </div>
-        <div><span class="poe-lbl">Observed</span>
-          <div class="exp-values">${metricStrip(e)}</div>
-          ${e.notes ? `<div class="hint">${esc(e.notes)}</div>` : ""}
-          ${!e.metrics_text && !e.notes ? `<div class="hint">No metrics recorded</div>` : ""}
-        </div>
-      </div>
-      ${(e.declared_hypotheses || e.hypothesis_ids || []).map(id => `<button class="src" data-xhyp="${esc(id)}">Tested ${esc(id)}</button> ${esc(hypText(id))}`).join(" ")}
-      ${linked || e.planner_citations?.length ? '<div class="poe-lbl">Later informed</div>' : ""}
-      ${(e.planner_citations || []).map(c => `<button class="link" data-xhyp="${esc(c.id)}" data-revision="${esc(c.eid || "")}">${c.retrospective ? "Retrospective link to" : "Cited by"} ${esc(c.id)}${c.checkpoint != null ? " at c" + esc(c.checkpoint) : ""}</button> ${esc(hypText(c.id))}`).join(" ")}
-      ${linked ? `<div class="exp-meta"><span class="lbl">Claims:</span> ${linked}</div>` : ""}
+      ${plain ? `<div class="exp-plain-q">${esc(plain.question)}</div><p class="exp-plain-t">${esc(plain.takeaway)}</p>${doubtChip(plainKey)}` : ""}
+      ${poeHtml}
+      ${linked || citations ? `<div class="exp-informed"><div class="poe-lbl">Later informed</div>${citations}${linked}</div>` : ""}
       <details class="exp-details"><summary>Technical details &amp; raw metrics</summary>
-      <pre>${esc(JSON.stringify({metrics:e.metrics ?? e.raw_metrics ?? null, command:e.command, seed:e.seed, config:e.config, commit:e.commit, run:e.run, comparison_group:e.comparison_group, dataset:e.dataset, split:e.split, target:e.target, budget:e.budget, constraints:e.constraints, artifacts:e.artifacts}, null, 2))}</pre>
+      <pre>${esc(JSON.stringify(techObj, null, 2))}</pre>
       ${files ? `<div class="exp-meta"><span class="lbl">Artifacts:</span> ${files}</div>` : ""}
       ${imgs ? `<div class="exp-imgs">${imgs}</div>` : ""}
       </details>
@@ -584,16 +626,24 @@ function experimentsHtml() {
     const plain = rows.length === total && plainOf("expgrp:" + key);
     const kinds = [...new Set(rows.map(expContext))].filter(Boolean);
     const title = comparison ? e.comparison_group : `${teamName(e.team)} · Step ${e.step}`;
-    const counts = [`${rows.length === total ? total : rows.length + " of " + total} runs`,
-      `${rows.filter(r => r.is_baseline).length} baselines`, `${new Set(rows.flatMap(r => r.claims.map(c => c.id))).size} linked claims`];
+    const nBase = rows.filter(r => r.is_baseline).length;
+    const nClaims = new Set(rows.flatMap(r => r.claims.map(c => c.id))).size;
+    const counts = [`${rows.length === total ? total : rows.length + " of " + total} runs`];
+    if (nBase) counts.push(`${nBase} baseline${nBase === 1 ? "" : "s"}`);
+    if (nClaims) counts.push(`${nClaims} linked claim${nClaims === 1 ? "" : "s"}`);
     const remaining = open && rows.length === total && !SNAP && XP.plain?.model_ok && !XP.plain?.busy ? rows.filter(r => !plainOf("exp:" + r.id)).length : 0;
     const changed = rows.filter(r => r.evidence_status && r.evidence_status !== "current").length;
     if (changed) counts.push(`${changed} corrected or unavailable`);
+    const fallbackTakeaway = !plain
+      ? (rows.flatMap(r => r.claims || []).map(c => c.shows).find(Boolean)
+         || rows.flatMap(r => r.hypothesis_ids || []).map(id => hyps.get(id)?.statement).find(Boolean)
+         || "")
+      : "";
     return `<article class="exp-card exp-group">
       <div class="exp-h"><strong>${esc(plain?.question || title)}</strong>
-       <span class="hint">${comparison ? "Comparison" : "Step batch"} · ${kinds.join(" / ")}</span>
+       <span class="hint">${comparison ? "Comparison" : "Step batch"}${kinds.length ? ` · ${kinds.join(" / ")}` : ""}</span>
        ${e.milestone ? `<button class="link" data-xsel="${esc(e.milestone)}">${esc([e.milestone,e.milestone_title].filter(Boolean).join(" · "))}</button>` : ""}</div>
-      ${plain ? `<p>${esc(plain.takeaway)}</p>${doubtChip("expgrp:" + key)}` : ""}
+      ${plain ? `<p class="exp-plain-t">${esc(plain.takeaway)}</p>${doubtChip("expgrp:" + key)}` : (fallbackTakeaway ? `<p class="exp-plain-t hint">${esc(fallbackTakeaway)}</p>` : "")}
       <div class="hint">${counts.join(" · ")}</div>
       <button type="button" class="link" data-exp-group="${esc(key)}" aria-expanded="${open}">${open ? "Hide" : "View"} experiments (${rows.length})</button>
       ${remaining ? `<button class="quiet" data-plain="refresh" data-plain-ms="runs:${esc(key)}">Summarize individual runs (${Math.min(remaining,20)})</button>` : ""}
