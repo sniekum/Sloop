@@ -152,6 +152,11 @@ function renderExplorer() {
   const P = XP.plain, showUnlinked = ids.length && nUn > 0;
   if (ids.length && xpSel === "unlinked" && !showUnlinked) xpSel = "goals";
   const showPlainBar = (P && P.busy) || ids.includes(xpSel) || xpSel === "unlinked";
+  const prevMs = box.querySelector("#xp-ms-group");
+  const msOpen = prevMs && prevMs.dataset.repo === SEL ? prevMs.open : store.get("xpMsOpen:" + SEL, true);
+  if (prevMs && prevMs.dataset.repo === SEL) store.set("xpMsOpen:" + SEL, msOpen);
+  const msDone = XP.milestones.filter(m => m.status === "done").length;
+  const msMeta = msDone ? `${XP.milestones.length} · ${msDone} done` : String(XP.milestones.length);
   const footBtns = SNAP ? "" : `<div class="xlist-foot">
       <button type="button" class="tool" data-reedit>Edit record</button>
     </div>`;
@@ -159,7 +164,7 @@ function renderExplorer() {
       <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
       ${showCapsNav ? `<button class="xi${xpSel === "capabilities" ? " sel" : ""}" data-xsel="capabilities"><span class="xt">Technical capabilities</span><span class="xs">${liveCaps.length ? `${liveCaps.length} ${liveCaps.length === 1 ? "piece" : "pieces"} · ${capsDone} validated` : "Optional · not outlined yet"}</span></button>` : ""}
       ${!ids.length && !SNAP ? `<button class="xi${xpSel === "milestones" ? " sel" : ""}" data-xsel="milestones"><span class="xt">Milestones</span><span class="xs">Optional · none yet</span></button>` : ""}
-      ${!ids.length ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Findings &amp; claims</span></button>` : `<h3>Milestones</h3>${XP.milestones.map(msItem).join("")}<h3>Also</h3>`}
+      ${!ids.length ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Findings &amp; claims</span></button>` : `<details class="xlist-ms${ids.includes(xpSel) ? " has-sel" : ""}" id="xp-ms-group" data-repo="${esc(SEL)}"${msOpen ? " open" : ""}><summary><span class="xt">Milestones</span><span class="xs">${esc(msMeta)}</span></summary><div class="xlist-ms-items">${XP.milestones.map(msItem).join("")}</div></details>`}
       <button class="xi${xpSel === "topics" ? " sel" : ""}" data-xsel="topics"><span class="xt">Knowledge</span><span class="xs">${esc(topicMeta)}</span></button>
       <button class="xi${xpSel === "hypotheses" ? " sel" : ""}" data-xsel="hypotheses"><span class="xt">Hypotheses</span><span class="xs">${esc(hypMeta)}</span></button>
       <button class="xi${xpSel === "experiments" ? " sel" : ""}" data-xsel="experiments"><span class="xt">Experiments</span><span class="xs">${nExp ? nExp + " run" + (nExp === 1 ? "" : "s") : "none yet"}</span></button>
@@ -169,6 +174,8 @@ function renderExplorer() {
   if (xpSel !== "goals") markTerms(box.querySelector(".xdetail"));
   box.querySelector(".xdetail").scrollTop = scroll;
   box.querySelector(".xlist-nav").scrollTop = navScroll;
+  const msDet = box.querySelector("#xp-ms-group");
+  if (msDet) msDet.ontoggle = () => store.set("xpMsOpen:" + SEL, msDet.open);
   for (const d of box.querySelectorAll("details[data-open]")) {
     if (d.open) d.dataset.termsMarked = "1";
     d.ontoggle = () => {

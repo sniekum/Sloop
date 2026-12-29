@@ -414,6 +414,16 @@ button.link:hover{text-decoration:underline}
 .xlist-nav{flex:1;overflow-y:auto;padding:12px 10px}
 .xlist-foot{flex:none;border-top:1px solid var(--rule);padding:8px 10px;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
 .xlist h3{font-size:13px;color:var(--soft);font-weight:600;margin:16px 8px 4px}
+.xlist-ms{margin:2px 0}
+.xlist-ms > summary{display:flex;align-items:baseline;justify-content:space-between;gap:8px;list-style:none;cursor:pointer;border-radius:7px;padding:8px 10px;user-select:none}
+.xlist-ms > summary::-webkit-details-marker{display:none}
+.xlist-ms > summary:hover{background:var(--paper)}
+.xlist-ms.has-sel:not([open]) > summary{background:var(--paper);box-shadow:inset 3px 0 0 var(--ink)}
+.xlist-ms > summary .xt{font-weight:600;display:inline-flex;align-items:center;gap:6px}
+.xlist-ms > summary .xt::before{content:"▸";font-size:11px;color:var(--soft);transition:transform .12s ease}
+.xlist-ms[open] > summary .xt::before{transform:rotate(90deg)}
+.xlist-ms > summary .xs{font-size:12.5px;color:var(--soft)}
+.xlist-ms-items{margin:2px 0 4px 10px;padding-left:6px;border-left:1px solid var(--rule)}
 .xi{display:flex;flex-direction:column;gap:3px;width:100%;text-align:left;border:none;background:none;border-radius:7px;padding:8px 10px}
 .xi:hover{background:var(--paper)}.xi.sel{background:var(--paper);box-shadow:inset 3px 0 0 var(--ink)}
 .xi .xt{font-weight:600}.xi .xs{font-size:12.5px;color:var(--soft);display:flex;align-items:center;gap:6px;flex-wrap:wrap}

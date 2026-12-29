@@ -3383,6 +3383,17 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click('[data-xsel="goals"]')
     check(pg.locator(".xdetail > .prose .katex").count() == 1 and "Scientific objective" in pg.locator(".xdetail h2.xh").inner_text(),
           "the scientific objective renders, with math")
+    check(pg.locator("#explorer .xlist h3").count() == 0 and pg.locator("#xp-ms-group[open]").count() == 1,
+          "Research Record sidebar removes the 'Also' heading and renders Milestones as a collapsible group")
+    pg.click("#xp-ms-group > summary")
+    check(pg.locator("#xp-ms-group[open]").count() == 0 and pg.locator('[data-xsel="M2"]').is_hidden(),
+          "clicking Milestones collapses the milestone list")
+    pg.evaluate("renderExplorer()")
+    check(pg.locator("#xp-ms-group[open]").count() == 0,
+          "collapsed Milestones state persists across re-renders")
+    pg.click("#xp-ms-group > summary")
+    check(pg.locator("#xp-ms-group[open]").count() == 1 and pg.locator('[data-xsel="M2"]').is_visible(),
+          "clicking Milestones again expands the milestone list")
     pg.click('[data-xsel="decisions"]')
     check(pg.locator(".decisions li").count() >= 2, "your decisions are listed")
     pg.click('[data-xsel="experiments"]')
