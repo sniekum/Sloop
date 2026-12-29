@@ -557,7 +557,7 @@ function renderDash(s) {
     synth_review: "Reviewing synthesis",
   };
   const box = $("#teams");
-  const open = new Set([...box.querySelectorAll(".team-tools[open]")].map(el => el.closest(".team").dataset.team));
+  const open = new Set([...box.querySelectorAll(".team-job[open]")].map(el => el.closest(".team").dataset.team));
   const html = externalJobNotes(s.detached_jobs) + s.teams.map(t => {
     const sw = t.swarm;
     const agents = Object.entries(t.agents).filter(([r]) => !(sw && r === "coder")).map(([r, [act, min]]) => {
@@ -565,9 +565,9 @@ function renderDash(s) {
       const cls = activity === "idle" ? "" : /failed/.test(activity) ? "bad" : /held|waiting|blocked/.test(activity) ? "waiting" : "working";
       const label = `${t.id}-${r}`;
       return `<li><button type="button" class="ag-row" data-term="${label}" title="Open in Agents"><span class="dot ${cls}"></span><span class="role">${activeRole(r)}</span>
-        <span class="act">${activity !== act || act === "idle" ? esc(activity) : esc(act) + ", " + min + " min"}</span></button></li>`;
+        <span class="act">${activity !== act || act === "idle" || !min ? esc(activity) : esc(act) + ", " + min + " min"}</span></button></li>`;
     }).join("");
-    let swarmBlock = "", swarmAgents = "";
+    let swarmBlock = "";
     if (sw) {
       const stgTxt = swarmStageLabel[sw.stage] || sw.stage || "";
       const expRows = (sw.explorers || []).map(e => {
@@ -595,8 +595,8 @@ function renderDash(s) {
         synthRow = `<li><button type="button" class="ag-row swarm-row" data-term="${esc(sy.label)}" title="Open Synthesizer in Agents"><span class="dot ${cls}"></span><span class="role">Synthesizer</span><span class="sw-app">${esc(fromTxt)}</span>
           <span class="act">${esc(actBits.join(" · "))}</span></button></li>`;
       }
-      swarmAgents = expRows + synthRow;
-      swarmBlock = `<div class="swarm-box"><div class="swarm-head"><strong>Swarm · Round ${esc(sw.round)} of ${esc(sw.max_rounds)}</strong><span class="hint">${esc(stgTxt)}</span></div></div>`;
+      swarmBlock = `<div class="swarm-box"><div class="swarm-head"><strong>Swarm · Round ${esc(sw.round)} of ${esc(sw.max_rounds)}</strong><span class="hint">${esc(stgTxt)}</span></div>
+        <ul class="agents">${expRows}${synthRow}</ul></div>`;
     } else if (t.pending_swarm || s.swarm_auth?.team === t.id) {
       const grant = t.pending_swarm || s.swarm_auth;
       swarmBlock = `<div class="note">Swarm ${t.pending_swarm ? "queued" : "approved"} · ${esc(grant.goal)}
@@ -620,10 +620,11 @@ function renderDash(s) {
       ${purpose && purpose !== title ? `<div class="team-purpose">${esc(teamText(purpose))}</div>` : ""}
       ${swarmBlock}${(t.assessments || []).map(x => `<div class="note">${esc(teamText(x))}</div>`).join("")}
       <div class="team-meta"><span class="tstep">${esc(meta)}</span>${wake}</div>
-      <details class="team-tools"${open.has(t.id) ? " open" : ""}><summary>Agents${log || target ? " and job details" : ""}</summary>
-        ${job?.paths ? `<div class="job-details"><code>${esc(job.paths.join(", "))}</code></div>` : ""}
-        <ul class="agents">${agents}${swarmAgents}</ul>${target}${log}
-      </details></div>`;
+      ${log || target || job?.paths?.length ? `<details class="team-job"${open.has(t.id) ? " open" : ""}><summary>Job details</summary>
+        ${job?.paths?.length ? `<div class="job-details"><code>${esc(job.paths.join(", "))}</code></div>` : ""}
+        ${target}${log}
+      </details>` : ""}
+      <ul class="agents">${agents}</ul></div>`;
   }).join("") || `<div class="team">The planner assigns teams at the first checkpoint.</div>`;
   setHtml(box, html);
   renderInstructions(s);

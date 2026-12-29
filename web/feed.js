@@ -76,9 +76,7 @@ function renderFeed() {
   fillSelect($("#f-team"), "All teams", FD.teams.map(t => [t, teamName(t)]));
   const openEnded = !!(ST && (ST.running ? ST.state?.record?.open_ended : ST.setup?.open_ended));
   fillSelect($("#f-ms"), "All milestones", openEnded ? [] : Object.entries(FD.milestones).map(([id, t]) => [id, `${id} ${t}`]));
-  const nNew = FD.entries.filter(e => e.t > fdSeen).length;
-  $("#feed-new").textContent = nNew ? `${nNew} new` : "";
-  $("#feed-read").hidden = !nNew;
+  $("#feed-read").hidden = !FD.entries.some(e => e.t > fdSeen);
   const scroller = $("#v-overview"), top = scroller.scrollTop;
   const checkpoints = $("#f-kind").value === "checkpoints";
   $("#feed-checkpoints").setAttribute("aria-pressed", String(checkpoints));

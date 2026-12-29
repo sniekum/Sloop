@@ -28,7 +28,7 @@ Default UI should be **calm, typographic, and borderless**. Pills, colored borde
   - Hide `Requests` when nothing needs the user (never show an empty card saying *"Nothing needs you right now"*).
   - Hide `Run Health` unless there is an actual problem (`single-reviewed` steps, a team holding up a checkpoint, or a long-running turn ≥ 60m). Do not display routine healthy stats like `Dual-reviewed: 100%` or `First-pass OK: 37%`.
   - Explain a blocker and its action once in Requests. Mark a request that delays a checkpoint there. Keep independent warnings visible.
-  - Show team assignments and current work first. Collapse individual agent activity, logs, and run statistics.
+  - Show team assignments and current work first. Show each team’s agents inline. Keep job details and run statistics collapsed.
   - Hide the `Scheduled` triggers bar unless at least one trigger is active.
 - **Suppress routine "all good" labels in the Research Feed.**
   - Do not put `Step done` pills on ordinary steps.

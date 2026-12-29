@@ -2687,18 +2687,20 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#chat-about-x")
     pg.click("#chat-close")
     check("So the baseline result can be trusted" in pg.inner_text("#teams")
-          and pg.locator("#teams .team-tools[open]").count() == 0
-          and pg.is_hidden("#teams .team-tools [data-term] >> nth=0") and not pg.is_visible("#telemetry-strip"),
-          "Teams surfaces the assignment's purpose and hides agent activity and routine timings")
+          and not pg.locator("#teams details [data-term]").count()
+          and pg.locator("#teams .team > .agents [data-term]:visible").count() == 6
+          and pg.locator("#teams .agents .act").evaluate_all(
+              "items => items.every(item => item.scrollWidth <= item.clientWidth + 1)")
+          and not pg.is_visible("#telemetry-strip"),
+          "Both teams show their purpose and all three agents without expanding routine timings")
     pg.locator("#teams-sec").evaluate("el => el.scrollIntoView({block:'start'})")
     pg.screenshot(path=str(out / "teams-and-feed.png"))
     pg.click('#state button[title="Go to Requests"]')
     check(pg.locator("#requests").bounding_box()["y"] < 160,
           "The run status links to the actionable request instead of repeating it")
-    pg.locator("#teams .team-tools > summary").first.click()
     pg.evaluate("() => refreshProject()")
-    check(pg.locator("#teams .team-tools [data-term]").first.is_visible(), "Agent details remain open on refresh")
-    pg.locator("#teams .team-tools > summary").first.click()
+    check(pg.locator('#teams [data-term="t1-coder"]').is_visible()
+          and not pg.locator("#teams .team-job").count(), "Agents stay visible without empty job menus on refresh")
     check(pg.evaluate("""() => {
       const s = {...ST.state, health:{checkpoint_waiters:[
           {team:"t1",kind:"question",min:3},{team:"t2",kind:"turn",phase:"review",min:5}],
@@ -3130,11 +3132,13 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(pg.locator(".fe.step").count() == 0 and pg.locator(".fe.ask").count() >= 1, "filtering by kind")
     pg.select_option("#f-kind", "")
     pg.evaluate("localStorage.setItem('feedSeen:' + SEL, '0'); fdSeen = 0; loadFeed(true)")
-    pg.wait_for_function("() => /\\d+ new/.test(document.querySelector('#feed-new').textContent)", timeout=10000)
+    pg.wait_for_selector("#feed .fe.new", timeout=10000)
+    check(pg.inner_text("#feedsec h2") == "Research Feed" and pg.is_visible("#feed-read"),
+          "New entries keep their dots and read action without a count in the feed heading")
     pg.locator("#feedsec").scroll_into_view_if_needed()
     pg.screenshot(path=str(out / "feed.png"))
     pg.click("#feed-read")
-    pg.wait_for_function("() => !document.querySelector('#feed-new').textContent", timeout=10000)
+    pg.wait_for_selector("#feed-read", state="hidden", timeout=10000)
     check(pg.locator(".fe.new").count() == 0, "marking the feed as read clears what's new")
 
     # Answers stay with the original question even when it has moved off the preview.

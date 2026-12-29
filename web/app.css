@@ -215,21 +215,25 @@ h2{margin:0 0 12px;font-size:16px;font-weight:600}
 .team-state{margin-left:auto}
 .team .team-meta{grid-column:1;flex-wrap:wrap;align-self:center}
 .team-purpose{font-size:14px;line-height:1.5;max-width:84ch;overflow-wrap:anywhere}
-.team-tools,.team-tools summary,#run-stats summary{font-size:13px}
-.team .team-tools:not([open]){grid-column:2}
-.team-tools summary,#run-stats summary{color:var(--work);width:fit-content;padding:3px 0}
-.team-tools[open]{border-top:1px solid var(--rule);padding-top:6px}
+.team-job,.team-job summary,#run-stats summary{font-size:13px}
+.team .team-job:not([open]){grid-column:2}
+.team-job summary,#run-stats summary{color:var(--work);width:fit-content;padding:3px 0}
+.team-job[open]{border-top:1px solid var(--rule);padding-top:6px}
 #run-stats{border-top:1px solid var(--rule);padding-top:8px;margin-top:10px}
 #run-stats .hint{margin-top:6px;line-height:1.5}
 .rq-hold:empty{display:none}
-@media(max-width:650px){.team-state{margin-left:0}.team .team-tools:not([open]){grid-column:1/-1}}
+@media(max-width:650px){.team-state{margin-left:0}.team .team-job:not([open]){grid-column:1/-1}}
 .thead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .thead > strong{font-size:13px;color:var(--soft);padding-right:10px;border-right:1px solid var(--rule)}
 .tstep::first-letter{text-transform:uppercase}
 .tstep{display:inline-block}
 .thead .ws{font-weight:600;overflow-wrap:anywhere;flex:1 1 260px}
-.agents{list-style:none;margin:6px 0 0;padding:0}
-.agents li{padding:0}
+.agents{list-style:none;margin:0;padding:0}
+.team > .agents{display:flex;flex-wrap:wrap;gap:2px 28px}
+.agents li{min-width:0}
+.team > .agents .ag-row{grid-template-columns:auto auto minmax(0,1fr);margin:0;padding:4px 0;gap:6px}
+.team > .agents .act{white-space:normal;overflow-wrap:anywhere;overflow:visible}
+.team > .agents .role{font-size:13px;font-weight:600}
 .role{font-size:14px}.act{color:var(--soft);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .note{margin-top:8px;font-size:13px;color:var(--wait)}.note.bad{color:var(--bad)}
 ul.plain{list-style:none;margin:0;padding:0}ul.plain li{padding:6px 0;border-top:1px solid var(--rule);display:flex;gap:10px;align-items:baseline}
@@ -380,8 +384,6 @@ button.link:hover{text-decoration:underline}
 .feed-controls:has(> #feed-more[hidden] + #feed-less[hidden]){display:none}
 .feedhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:6px}
 .feedhead h2{margin:0}.feedhead .filters{margin:0}.feedhead select[hidden]{display:none}
-.newcount{font-size:12px;background:var(--hl);color:var(--hlink);border-radius:9px;padding:0 7px;margin-left:6px;vertical-align:2px}
-.newcount:empty{display:none}
 .fe{padding:12px 0 12px 14px;border-top:1px solid var(--rule);position:relative}
 .fe.new::before{content:"";position:absolute;left:0;top:19px;width:7px;height:7px;border-radius:50%;background:var(--wait)}
 .fhead{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
@@ -1246,6 +1248,7 @@ dialog.wide{width:min(860px,95vw)}
 /* Swarm exploration (Command Center live explorers + Research Feed comparison table) */
 .swarm-box{margin:6px 0 4px;padding:8px 10px;border:1px solid var(--rule);border-radius:8px;background:var(--sheet)}
 .swarm-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:4px;font-size:12.5px}
+.ag-row.swarm-row{grid-template-columns:auto auto minmax(0,1fr) minmax(0,40%)}
 .swarm-row .sw-app{color:var(--soft);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 auto;min-width:0}
 .swarm-tbl{width:100%;border-collapse:collapse;margin-top:8px;font-size:12.5px}
 .swarm-tbl th,.swarm-tbl td{padding:6px 8px;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}

@@ -143,7 +143,7 @@ Start here after a long run. Check **Requests**, read **Current Status**, then u
 | **Requests** | Questions, terminal prompts, review outages, milestone proposals, fired triggers, team errors, and cleanup suggestions. |
 | **Current Status** | A short update above the brief. It refreshes every 15 minutes while the loop runs. Click **↻** beside the timestamp to refresh only this text. Change **Current status refresh interval (minutes)** in Settings or set it to 0 for manual updates. |
 | **Project Brief** | The goal, recent progress, sticking points, and likely next steps. Follow links to experiments, claims, hypotheses, and Knowledge. A separate count links to changes since your previous visit in this browser. |
-| **Teams** | See each team’s assignment, what it aims to learn, and what it’s doing now. Expand **Agents** on a team to open a terminal or inspect a monitored job. **Run statistics** shows timing and review counts. |
+| **Teams** | See each team’s assignment, what it aims to learn, and what it’s doing now. Click an agent to open its terminal. Expand **Job details** to inspect a monitored job. **Run statistics** shows timing and review counts. |
 | **Research Feed** | Read the latest three events. Select **Checkpoints** to inspect reviews, plans, and rollback options. |
 | **Run health** | Look for review gaps, long turns, stalled checkpoints, repeated preparation, and storage warnings. If a request is holding up a checkpoint, the request itself says so. Click **Waiting for you** in the header to jump to Requests. |
 
