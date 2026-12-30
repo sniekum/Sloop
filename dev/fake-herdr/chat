@@ -457,8 +457,16 @@ if "# Plain words" in prompt:   # the Explorer's plain words (sloop/plain.py): a
             continue
         words = " ".join(re.sub(r"[^\w\s%-]", " ", rec.get("title") or rec.get("statement") or k).split()[:8])
         it = {"gist": f"In plain words: {words}{' (clearer)' if x.get('notes') else ''}.", "why": f"Why it matters, simply ({kind})."}
+        if x["kind"] == "research":
+            it = {"title": "Can the model handle new examples?" if k == "research" else rec["question"],
+                  "short_answer": "The baseline got nine in ten right, but both checks used the same examples.",
+                  "what_we_know": "Both trials gave the same score. A second run shows the result is repeatable on those examples.",
+                  "why_uncertain": "We still need to check whether the test examples appeared in training.",
+                  "whats_next": ""}
         if x["kind"] == "experiment":
-            it = {"question": "What did the team test?", "takeaway": "The baseline was measured on development data."}
+            it = {"question": "How often did the baseline get the answer right?",
+                  "takeaway": "It answered nine out of ten examples correctly.",
+                  "why": "We still need to check whether these examples appeared in training."}
         if x["kind"] == "milestone":
             it["stands"] = "Plainly, where it stands now." if rec.get("where_it_stands") else ""
             it["checks"] = [{"what": f"Plain check {i + 1}", "how": "Going fine." if c.get("note") else ""}

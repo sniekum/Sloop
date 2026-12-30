@@ -66,7 +66,7 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
    disagreements** you find in recent reviews, and multi-round engineering/audit churn.
 5. `### Next steps & decisions` — in 1–2 sentences say which test comes next, why, and what would change course.
    Only for a genuine decision between competing possibilities, optionally add a short Markdown table with
-   columns Possibility | Evidence for | Evidence against. Keep questions needing a reply in Requests.
+   columns Possibility | Evidence for | Evidence against. Sloop displays live requests separately. Never ask for approval or describe a pending decision as current.
    No invented alternatives or equal weight for a refuted explanation.
 6. Optionally, if the brief or recent project work uses domain-specific technical terms or jargon that aren't everyday
    English (skip ordinary words), append a compact fenced ```` ```glossary ```` JSON array at the very end (stripped
@@ -78,7 +78,8 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
 Select zero to three material points per section. Omit empty sections. Use the checkpoint window, never
 "since your last visit". Pair conclusions with any material contrary evidence, including older negative controls.
 Link short descriptive phrases using the exact ref anchors in Evidence candidates. Cite specific experiments,
-hypothesis revisions and Knowledge when relevant. A step batch may contain unrelated probes. Use only current
+hypothesis revisions and research questions when relevant. Link changes and next steps to supplied #q- anchors
+where helpful. Never infer confidence from a question title. A step batch may contain unrelated probes. Use only current
 evidence for support. Treat corrections and withdrawals as changes, never support. Avoid links in the lead.
 
 Write in plain, conceptual language: avoid jargon whenever an everyday phrase is just as accurate, and skip raw file
@@ -312,9 +313,16 @@ STATUS_PROMPT = """# Current status (read-only)
 Write only the current takeaway for the researcher. Read .herdr-loop/STATUS.md, the latest entries of
 .herdr-loop/feed.jsonl and the latest team reports or reviews as needed. Use the current milestone or current assignment in .herdr-loop/NOTEBOOK.md and
 plan for context. Distinguish work in progress from verified results. Name the main obstacle or decision
-if there is one. Never change files, run experiments or take actions.
+if there is one. Describe the latest evidence independently of live activity. The app shows running state. Never change files, run experiments or take actions.
 Return one short paragraph of one or two plain sentences, at most 50 words. No heading, bullets, preamble,
 glossary or other sections. Use plain language that makes sense on its own. If naming a team, write Team 1 for t1, Team 2 for t2, and so on."""
+
+
+def _controller_pid(repo):
+    from .util import loop_key, state_dir
+    info = load_json(state_dir() / f"{loop_key(repo)}.json", {})
+    pid = info.get("pid") if isinstance(info, dict) else None
+    return pid if isinstance(pid, int) and _pid_alive(pid) else None
 
 
 def _revision(repo, *, full=False):
@@ -329,10 +337,23 @@ def _revision(repo, *, full=False):
     linked.update(e.get("ref") for c in jsonl_dicts(p.claims) for e in c.get("evidence", []) if e.get("kind") == "result")
     material = [r for r in rows if r.get("id") in linked or r.get("id") in lineage["corrects"]
                 or lineage["status"](r.get("id")) != "current"]
-    rollback = [e.get("t") for e in jsonl_dicts(p.feed) if e.get("kind") == "rollback"]
+    feed = jsonl_dicts(p.feed)
+    rollback = [e.get("t") for e in feed if e.get("kind") == "rollback"]
     parts = [state.get("run_id"), (state.get("checkpoints") or [{}])[-1].get("id"),
              rollback, read_text(p.hypotheses), read_text(p.claims), material]
+    parts.extend([read_text(p.objective),
+                  [(x.get("claim"), x.get("status")) for x in load_json(p.pending, {}).get("events", [])
+                   if x.get("status") in ("contested", "retracted", "refuted")]])
+    if not full:
+        parts.append(_controller_pid(repo))
+        latest = next((e for e in reversed(feed) if e.get("kind") in ("step", "checkpoint", "proposal_decided")), {})
+        parts.extend([state.get("phase"), state.get("paused"), state.get("waiting_checkin"),
+                      [(x.get("id"), x.get("status"), x.get("decided")) for x in state.get("proposals", [])],
+                      latest, read_text(p.decisions)])
     if full:
+        question_results = {rid for q in jsonl_dicts(p.knowledge) for rid in q.get("experiments", [])}
+        if question_results:
+            parts.append([r for r in rows if r.get("id") in question_results])
         parts.extend(read_text(path) for path in (p.knowledge, p.knowledge_state, p.findings, p.capabilities, p.milestones))
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
@@ -465,22 +486,27 @@ def _reviewed_fallback(repo):
         if (event.get("summary") and event.get("results") and all(status(r) == "current" for r in event["results"])
                 and all(event.get("verdicts", {}).get(role) == "OK" for role in cfg.REVIEW_ROLES)):
             return "Last reviewed step · " + clip_words(event["summary"], 280)
-        break
-    return "The evidence changed. The next refresh will reassess the latest result."
+    return "No current reviewed result is available."
 
 
-def _current_status(repo: Path, brief: dict) -> dict:
+def _current_status(repo: Path, brief: dict, fallback=None) -> dict:
     """A full brief supersedes older status text, including an earlier refresh that finished late."""
     status = load_json(Paths(repo).root / "briefing-status.json", {})
-    if status.get("revision") and status["revision"] != _revision(repo):
+    rev = _revision(repo)
+    if status.get("revision") and status["revision"] != rev:
         status = {"stale": True}
     published = brief.get("t", 0) if brief and brief.get("text") else 0
     current = {}
     if status.get("text") and status.get("started", 0) > published:
         current = {k: status.get(k) for k in ("text", "model", "t")}
+        if status.get("revision"):
+            state = load_json(Paths(repo).state, {})
+            current["controller"] = ("stopped" if not _controller_pid(repo) else
+                                     "paused" if state.get("paused") or state.get("waiting_checkin") else "running")
         current["headline"] = _extract_headline(current["text"])
-    if status.get("stale") and not published:
-        current["text"] = _reviewed_fallback(repo)
+    if not current and (((brief or {}).get("status_revision") or rev) != rev
+                        or (status.get("stale") and not published)):
+        current["text"] = fallback or _reviewed_fallback(repo)
     if status.get("error_t", 0) > published:
         current["error"] = status.get("error")
     return current
@@ -506,6 +532,7 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
 
     rules = load_rules()
     revision = _revision(repo, full=True)
+    status_revision = _revision(repo)
     context, sources = _grounding(repo)
     from .brief_evidence import checked_text, shortlist
     candidates, anchors, allow_table = shortlist(repo)
@@ -541,7 +568,7 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
         data = {
             "text": text,
             "headline": _extract_headline(text),
-            "revision": revision, "evidence_version": 1,
+            "revision": revision, "evidence_version": 1, "status_revision": status_revision,
             "model": chosen["name"],
             "kind": chosen["kind"],
             "t": time.time(),
@@ -626,6 +653,16 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
     chosen, _, eff_name, models = resolve_briefing_model()
     brief = load_json(briefing_file(repo), None)
     stale = isinstance(brief, dict) and brief.get("revision") and brief["revision"] != _revision(repo, full=bool(brief.get("evidence_version")))
+    # A legacy brief may embed a request which has already been resolved.
+    if isinstance(brief, dict) and brief.get("text"):
+        newer = {e.get("kind") for e in feed if (e.get("t") or 0) >= brief.get("t", 0)}
+        stale = stale or "rollback" in newer
+        if "proposal_decided" in newer:
+            # The earlier goals and results still stand. Remove obsolete requests and decision prose.
+            text = re.split(r"(?im)^#{1,4} +(?:next steps|coming next|requests|decisions)\b", brief["text"])[0]
+            text = "\n".join(line for line in text.splitlines()
+                             if not re.search(r"\b(?:approval|approve|awaiting your|pending proposal)\b", line, re.I))
+            brief = dict(brief, text=text, headline=_extract_headline(text), status_revision="decision")
     if not isinstance(brief, dict) or stale:
         brief = None
     elif brief.get("text"):  # a brief saved before notes ahead of its lead were dropped
@@ -642,9 +679,13 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
         cps_since = sum(1 for e in cps if (e.get("t") or 0) > bt)
 
     out = dict(delta)
+    if brief and not brief.get("status_revision") and steps and (steps[-1].get("t") or 0) > brief.get("t", 0):
+        brief = dict(brief, status_revision="legacy")
+    fallback = _reviewed_fallback(repo) if steps or stale else ""
     out.update({
         "brief": brief,
-        "status": _current_status(repo, brief) or ({"text": _reviewed_fallback(repo)} if stale else {}),
+        "reviewed_update": fallback,
+        "status": _current_status(repo, brief, fallback) or ({"text": fallback} if stale else {}),
         "status_busy": status_busy(repo),
         "busy": bool(busy),
         "busy_model": busy.get("model", "") if busy else "",

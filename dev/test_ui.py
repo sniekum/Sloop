@@ -763,6 +763,7 @@ def initialize_checks(pg, app, repo, out):
           "Reopening lands on Command Center with no run, a single Start control and the selected branch")
     pg.screenshot(path=str(out / "objective-ready.png"))
     pg.click("#tab-explorer")
+    pg.click('[data-xsel="plan"]')
     pg.click('#explorer [data-xsel="milestones"]')
     pg.wait_for_selector('#explorer [data-reedit="milestone"]')
     pg.screenshot(path=str(out / "empty-milestones.png"))
@@ -787,6 +788,7 @@ def task_record_checks(pg, app, repo):
     pg.click(f'button.proj[data-proj="{repo}"]')
     pg.click("#tab-explorer")
     pg.wait_for_selector("#explorer [data-reedit]")
+    pg.click('[data-xsel="plan"]')
     path = repo / "research" / "MILESTONES.md"
     old = path.read_text()
     check(pg.locator("#explorer [data-xsel=M1]").is_visible() and "- Kind: open-ended" in old,
@@ -875,10 +877,18 @@ def close_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator("#resume-btn").is_enabled(), "reopened, the stopped run is ready to resume")
 
 
+QUESTION_FIXTURE = "".join(json.dumps(q) + "\n" for q in [
+    dict(id="generalize", question="Does the method work on new examples?", parent="", order=1),
+    dict(id="accuracy", question="How often is the baseline right?", parent="generalize", order=2,
+         claims=["base-acc"], experiments=["exp-1"], milestones=["M1"])])
+
+
 def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     """Export a snapshot from the app, then open the file on its own, as whoever gets it would."""
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-overview")
+    fixture = toy / "research" / "knowledge.jsonl"
+    fixture.write_text(QUESTION_FIXTURE)
     pg.click("#snapshot-btn")
     pg.wait_for_selector("#dlg[open] #dlg-body:has-text('It includes')", timeout=60000)
     body = pg.locator("#dlg-body").inner_text()
@@ -897,6 +907,7 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     check(again.get("ok") and again.get("name", "").endswith("-2.html")
           and len(list((app.tmp / "home" / "Downloads").glob("toy-snapshot-*.html"))) == 2,
           f"saving again never overwrites the first file ({again})")
+    fixture.unlink()
     doc = saved[0].read_text()
     packed = re.search(r'<script type="text/plain" id="snap-data">([^<]+)</script>', doc)
     text = doc + (gzip.decompress(base64.b64decode(packed.group(1))).decode() if packed else "")
@@ -958,6 +969,11 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     sp.keyboard.press("Escape")
 
     sp.click("#tab-explorer")
+    sp.click('[data-xsel="research"]')
+    sp.click('.q-row[data-xquestion="generalize"]')
+    check(sp.locator('.q-row[data-xquestion="accuracy"]').count() == 1
+          and not sp.locator("[data-organize], [data-plain]").count(), "The snapshot keeps the read-only research outline")
+    sp.click('[data-xsel="plan"]')
     sp.click('[data-open="claims:M1"] > summary')
     claim = sp.locator('.claim[data-claim="base-acc"]')
     claim.locator("summary").click()
@@ -1334,6 +1350,12 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.wait_for_function("() => document.querySelector('#sl-ver').value === '1' && document.querySelector('.dpage')", timeout=10000)
     pg.click(".sli:has-text('Where things stand')")
     check("Update 1." in pg.locator(".dpage").inner_text(), "an earlier version of the deck can be shown")
+    position = pg.evaluate("() => slIdx")
+    pg.click("[data-slresearch]")
+    pg.click("#v-explorer:not([hidden]) [data-xback]")
+    pg.wait_for_function("() => VIEW === 'slides' && !slLoading && !slDestination")
+    check(pg.evaluate("() => [SL.v, slIdx]") == [1, position] and "Update 1." in pg.inner_text(".dpage"),
+          "Research returns to the originating slide in an older deck")
     pg.select_option("#sl-ver", "0")
     pg.wait_for_function("() => document.querySelector('#sl-ver').value === '0'", timeout=10000)
     pg.click(".sli:has-text('Where things stand')")
@@ -1364,6 +1386,7 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.wait_for_selector(".sl .dpage", timeout=10000)
     n0 = pg.locator("#sl-ver option").count()
     # Slides tab exposes inline Writer (REPORTER_MODEL) + Reviewer (SLIDES_REVIEW_MODEL) dropdowns and Regenerate button
+    pg.click("#slides .slgen .writing-options > summary")
     pg.wait_for_selector("#slides .slgen select[data-model-key='REPORTER_MODEL']", timeout=10000)
     check(pg.locator("#slides .slgen select[data-model-key='SLIDES_REVIEW_MODEL']").count() == 1
           and pg.locator("#slides [data-slregen]").is_visible(),
@@ -2034,6 +2057,7 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
           and pg.locator("#viz select[data-model-key='DATAVIZ_MODEL']").count() == 1
           and pg.locator("#viz select[data-model-key='DATAVIZ_REVIEW_MODEL']").count() == 1,
           "Visualization view shows inline Model + Reviewer + Regenerate bar with no duplicate pickers in Refine")
+    pg.click(".vz-genbar .writing-options > summary")
     pg.select_option(".vz-genbar select[data-model-key='DATAVIZ_MODEL']", "Claude Code")
     pg.wait_for_function("() => (document.querySelector('.vz-genbar select[data-model-key=\"DATAVIZ_MODEL\"]') || {}).value === 'Claude Code'", timeout=5000)
     pg.click(".vz-genbar [data-vz-regen]")
@@ -2088,6 +2112,7 @@ def code_checks(pg, app: App, toy: Path, out: Path) -> None:
 
     # 2. Jump from Explorer -> Claim ("View code") highlights linked files, commits, and reverse backlinks
     pg.click("#tab-explorer")
+    pg.click('[data-xsel="plan"]')
     pg.wait_for_selector("[data-xsel='M1']", timeout=10000)
     pg.click("[data-xsel='M1']")
     if pg.locator('[data-open="claims:M1"]').get_attribute("open") is None:
@@ -2353,6 +2378,7 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector("#health-bar", state="hidden", timeout=10000)
     # Switch to Explorer to verify Capabilities, M4, and pending changes
     pg.click("#tab-explorer")
+    pg.click('[data-xsel="plan"]')
     pg.wait_for_selector("#explorer:not([hidden]) .xi[data-xsel='M4']", timeout=10000)
     pg.click("#explorer .xi[data-xsel='capabilities']")
     pg.wait_for_selector("#explorer .cap-card[data-cap='C1']", timeout=5000)
@@ -2415,6 +2441,8 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     # Standalone Overview Slides generation when NO loop is running (fresh has a saved record and no run)
     pg.click("#tab-slides")
     pg.wait_for_selector("#slides .slgen [data-slregen]", timeout=10000)
+    if not pg.is_visible("#slides select[data-model-key='REPORTER_MODEL']"):
+        pg.click("#slides .slgen .writing-options > summary")
     pg.select_option("#slides select[data-model-key='REPORTER_MODEL']", "codex:gpt-6.3-astra")
     pg.wait_for_selector("#slides select[data-effort-key='REPORTER_MODEL']", timeout=5000)
     pg.select_option("#slides select[data-effort-key='REPORTER_MODEL']", "high")
@@ -2592,8 +2620,15 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#tab-overview")
     card = pg.locator("#reqs .rq").first
     card.wait_for(timeout=20000)
-    # Project Brief (auto-refreshed after checkpoints, clear model badge, Settings model switch, manual Refresh, Ask Advisor)
+    # Explorer already challenged a claim in this project. Keep the checkpoint brief on disk for audit,
+    # but do not show it as current. Refresh with the stand-in writer before checking the reading layout.
     pg.wait_for_selector("#briefing-slot .briefing", timeout=10000)
+    cached = json.loads((toy / ".herdr-loop" / "briefing.json").read_text())
+    check("Recent progress" in cached.get("text", "") and cached.get("checkpoint"),
+          "A checkpoint generated the Project Brief before the challenge")
+    pg.wait_for_function("() => brRepo === SEL && BR && !brLoading")
+    check(not pg.evaluate("() => !!BR.brief?.text"), "A newly challenged claim retires the old briefing")
+    pg.click("#briefing-slot [data-brief-refresh]")
     pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).textContent?.includes('Recent progress')", timeout=30000)
     req_box = pg.locator("#requests").bounding_box()
     status = pg.get_by_role("region", name="Current Status")
@@ -2644,7 +2679,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     br_txt = pg.locator("#briefing-slot .briefing").text_content() or ""
     check("Project Brief" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
           and "Coming next" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
-          f"Project Brief auto-refreshes after checkpoints with structured sections, clear model badge, and stripped glossary fence ({br_txt[:140]!r})")
+          f"Refreshed Project Brief has structured sections, clear model badge, and stripped glossary fence ({br_txt[:140]!r})")
     check("Team 2 started ablations" in br_txt and "Team 1 is waiting" in br_txt,
           "Previously generated briefs use readable team names throughout")
     labels = pg.evaluate(r"""() => {
@@ -2722,6 +2757,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     # Briefs saved before the Big picture was cut down still list each team's work there
     legacy = pg.evaluate("""() => {
       const saved = BR.brief.text;
+      BR.research = {short_answer: "A separately reviewed research answer."};
       BR.brief.text = 'Lead.\\n\\n### Big picture\\n**Current milestone:** [M1](#M1) sets a bar.\\n\\n**Current subgoal (Team 1):** Check leakage.\\n\\n**Subgoal progress (Team 1):** Ran seed 1.\\n\\n**Current work:** Ran seed 2.\\n\\n### Recent progress\\n- Done.';
       renderBriefing();
       const big = document.querySelector('#briefing-slot .br-big').innerText;
@@ -2729,6 +2765,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
       BR.brief.text = 'Lead.\\n\\n### Recent progress\\n- Done.';   // older still: no Big picture at all
       renderBriefing();
       const fb = document.querySelector('#briefing-slot .br-big').innerText;
+      delete BR.research;
       BR.brief.text = saved;
       renderBriefing();
       return {big, heads, fb};
@@ -3039,6 +3076,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
 
     # Verify milestone "When done" trigger button was removed from Explorer
     pg.click("#tab-explorer")
+    pg.click('[data-xsel="plan"]')
     pg.click('[data-xsel="M2"]')
     pg.wait_for_selector(".xh .mid:text('M2')", timeout=5000)
     check(pg.locator(".ms-trig, [data-mstrig]").count() == 0,
@@ -3286,8 +3324,12 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
 def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-explorer")
+    pg.wait_for_selector(".xdetail .research", timeout=20000)
+    check(pg.locator(".xprimary .xt").all_inner_texts() == ["Research","Plan","Experiments"]
+          and pg.locator(".browse-records:not([open])").count() == 1, "Research opens with three destinations and a secondary records index")
+    pg.click('[data-xsel="plan"]')
     pg.wait_for_selector('[data-open="claims:M1"] > summary', timeout=20000)
-    check(pg.locator(".xi.sel").inner_text().startswith("M1"), "the Explorer opens on the active milestone")
+    check(pg.locator(".xi.sel").inner_text().startswith("M1"), "Plan opens on the active milestone")
     check("2 claims" in pg.locator(".xi.sel").inner_text() and "a team on it now" in pg.locator(".xi.sel").inner_text(),
           "The list counts M1's claims and current team")
     check(pg.locator('[data-open="earlier:M1"]:not([open])').count() == 1
@@ -3454,11 +3496,30 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     if pg.locator('[data-plain-ms="comparisons:recent"]').count():
         pg.click('[data-plain-ms="comparisons:recent"]')
     pg.wait_for_function("() => XP.plain?.comparisons?.ready > 0 && !XP.plain.busy", timeout=30000)
-    check("What did the team test?" in pg.locator("#explorer .xdetail").inner_text(),
-          "Experiment summaries use the existing writer and reviewer and remain visible on refresh")
-    exp_txt = pg.locator(".exp-card").first.inner_text().lower()
-    check(pg.locator(".exp-card").count() >= 2 and "predicted" in exp_txt and "observed" in exp_txt,
-          "Explorer Experiments tab lists Predict -> Observe experiment cards")
+    first = pg.locator(".exp-card").first
+    check("How often did the baseline" in first.inner_text() and "What this means" in first.inner_text()
+          and "training" in first.inner_text(), "Experiments lead with a reviewed question, answer and interpretation")
+    check(pg.locator(".exp-card").count() >= 2 and not first.locator(".exp-poe").is_visible()
+          and "exp-1" not in first.inner_text() and "exp-2" not in first.inner_text(),
+          "Raw predictions, metric names and experiment IDs stay behind the details control")
+    pg.screenshot(path=str(out / "experiment-writeups.png"))
+    pg.evaluate("""() => {
+      window.beforeFilter = XP;
+      XP = {...XP, experiments:XP.experiments.slice(0,2).map((e,i) => ({...e,group_key:"cg:example",
+        arm:i?"control":"branch-a", metrics:{accuracy:i?0.5:0.8}}))}; renderExplorer()
+    }""")
+    pg.fill("#exp-q", "branch-a")
+    check("1 of 2 runs match" in pg.inner_text(".exp-subset") and "0.8" in pg.inner_text(".exp-subset"),
+          "Partial search results show the matched measurement and scope")
+    pg.click("[data-full-group]")
+    check(pg.locator(".exp-group [data-exp]").count() == 2, "Full comparison opens both runs")
+    pg.click("[data-xback]")
+    check(pg.input_value("#exp-q") == "branch-a", "Back restores the filtered comparison")
+    pg.evaluate("() => { XP=window.beforeFilter; delete window.beforeFilter; xpExpQuery=''; renderExplorer() }")
+    first.locator(".exp-details > summary").click()
+    exp_txt = first.inner_text().lower()
+    check("predicted" in exp_txt and "observed" in exp_txt,
+          "Opening a run preserves the original prediction and observed metrics")
     pg.click('[data-expf="prereg"]')
     check(pg.locator(".exp-card").count() >= 2, "Pre-registered filter shows pre-registered experiments")
     if pg.locator(".exp-card [data-preview-commit]").count():
@@ -3497,6 +3558,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
       renderExplorer();
       const more = !!document.querySelector("[data-exp-more]");
       document.querySelector("[data-exp-group]").click();
+      document.querySelector(".exp-group .exp-details > summary").click();
       const metric = document.querySelector(".exp-group .exp-value").innerText;
       document.querySelector('[data-expf="key"]').click();
       const found = !!document.querySelector('[data-exp="ui-31"]');
@@ -3505,7 +3567,10 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         hypothesis:"", expected:"", declared_hypotheses:[], metrics:{cosine:0.025, ok_flag:true, a:1, b:2, c:3}, notes:"raw_note"}];
       renderExplorer();
       const blankCard = document.querySelector('[data-exp="dev-blank"]');
-      const noEmptyDev = !!blankCard && blankCard.querySelector(".exp-poe")?.classList.contains("exp-poe-single")
+      const rawHidden = !blankCard.innerText.includes("raw_note") && !blankCard.innerText.includes("ok_flag")
+        && !!blankCard.querySelector('[data-plain-ms="comparison:exp:dev-blank"]');
+      blankCard.querySelector(".exp-details > summary").click();
+      const noEmptyDev = rawHidden && blankCard.querySelector(".exp-poe")?.classList.contains("exp-poe-single")
         && !/\\b(development|at launch|predicted)\\b/i.test(blankCard.querySelector(".exp-poe").innerText);
       const cleanMetric = blankCard?.querySelector(".exp-value")?.innerText || "";
       XP.experiments = prev;
@@ -3543,6 +3608,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
                              "interpretation": "Reconstructed", "evidence_ids": ["exp-1"]}],
         }) + "\n")
     pg.evaluate("() => loadExplorer(true)")
+    pg.click(".browse-records > summary")
     pg.wait_for_selector('[data-xsel="hypotheses"]', timeout=5000)
     pg.click('[data-xsel="hypotheses"]')
     pg.wait_for_selector(".hyp-card[data-hyp='H1']", timeout=5000)
@@ -3594,26 +3660,29 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     }
     (toy / "research" / "knowledge.jsonl").write_text(json.dumps(_cur_entry) + "\n" + json.dumps(_stale_entry) + "\n")
     pg.evaluate("() => loadExplorer(true)")
-    pg.wait_for_selector('[data-xsel="topics"]', timeout=5000)
-    top_nav_txt = pg.locator('[data-xsel="topics"]').inner_text()
-    check("1 needs review" in top_nav_txt,
-          f"Topics nav item surfaces needs-review count ({top_nav_txt!r})")
-    pg.click('[data-xsel="topics"]')
-    pg.wait_for_selector(".kb-card[data-topic='baseline-topic']", timeout=5000)
+    check(not pg.locator('[data-xsel="topics"]').count(), "Research holds cross-study summaries without a second menu")
+    pg.evaluate("() => openTopic('stale-topic')")
+    pg.wait_for_selector(".kb-card[data-topic='stale-topic']", timeout=5000)
     stale_txt = pg.locator(".kb-card[data-topic='stale-topic']").inner_text()
-    cur_txt = pg.locator(".kb-card[data-topic='baseline-topic']").inner_text()
     check("Needs review (withheld from planner)" in stale_txt and "Old summary whose source changed." in stale_txt,
           f"Stale topic renders under Needs review with reason and preserved wording ({stale_txt[:140]!r})")
+    pg.evaluate("() => openTopic('baseline-topic')")
+    pg.wait_for_selector(".kb-card[data-topic='baseline-topic']", timeout=5000)
+    pg.click(".kb-card[data-topic='baseline-topic'] details[data-open^='kb-src:'] summary")
+    cur_txt = pg.locator(".kb-card[data-topic='baseline-topic']").inner_text()
     check("Baseline accuracy meets threshold" in cur_txt and "Limits" in cur_txt
           and "Contrasts with" in cur_txt and "split-clean" in cur_txt,
           f"Current topic renders takeaway, limits, contrasts, and evidence links ({cur_txt[:160]!r})")
     pg.screenshot(path=str(out / "topics.png"))
     # Suspend -> moves to Suspended drawer -> Restore returns it to active
     pg.click(".kb-card[data-topic='baseline-topic'] [data-topic-op='suspend']")
+    pg.click('[data-xsel="research"]')
     pg.wait_for_selector("details[data-open='topics-suspended']", timeout=5000)
     pg.click("details[data-open='topics-suspended'] > summary")
     pg.click("details[data-open='topics-suspended'] [data-topic-op='restore']")
     pg.wait_for_function("() => !document.querySelector('details[data-open=\"topics-suspended\"]')", timeout=5000)
+    pg.evaluate("() => openTopic('baseline-topic')")
+    pg.wait_for_selector(".kb-card[data-topic='baseline-topic']", timeout=5000)
     check(pg.locator(".kb-card[data-topic='baseline-topic']").count() == 1,
           "Researcher can suspend and restore a topic synthesis without modifying research/")
     # Question this opens the collapsed composer before focusing it.
@@ -3630,6 +3699,71 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector(".finding[data-finding='base-works'] .fprov .prov-chip", timeout=5000)
     check(pg.locator(".finding[data-finding='base-works'] .fprov .prov-chip").count() >= 1,
           "Finding cards render mechanical provenance chips and jump cleanly from Topics")
+    pg.click('[data-xsel="research"]')
+    pg.wait_for_selector('.q-row[data-xquestion="baseline-topic"]')
+    check("A challenge is awaiting review" in pg.inner_text(".research") and "meets threshold" not in pg.inner_text(".research")
+          and pg.locator("[data-organize]").count() == 1,
+          "Research surfaces a pending challenge instead of repeating the disputed Knowledge takeaway")
+    pg.click('[data-organize]')
+    pg.wait_for_selector("#dlg[open] #dlg-title:has-text('Organize existing research')")
+    pg.click("#dlg-cancel")
+    check(len((toy / "research" / "knowledge.jsonl").read_text().splitlines()) == 2,
+          "Opening the organizer and cancelling leaves the existing record alone")
+    with (toy / "research" / "knowledge.jsonl").open("a") as fh:
+        fh.write(QUESTION_FIXTURE)
+    pg.evaluate("() => loadExplorer(true)")
+    pg.wait_for_selector('.q-row[data-xquestion="generalize"]')
+    check(pg.locator(".q-row:visible").count() == 1 and pg.locator("[data-organize]").inner_text() == "Review suggested links",
+          "Only major questions appear on the first page")
+    pg.click('.research > [data-plain-ms="research"]')
+    pg.wait_for_function("() => !XP.plain.busy && !!document.querySelector('.q-row .q-short')", timeout=20000)
+    check("nine in ten" in pg.inner_text(".q-short"), "The reviewed short answer appears in the research outline")
+    notice = pg.evaluate("""() => {
+      const saved = XP;
+      try {
+        XP = {...XP, claims: {check: {id:"check", statement:"The change helped.", status:"supported",
+            corrections:{old:"latest", intermediate:"latest"}}},
+          plain:{...XP.plain, outdated:["research","q:generalize"]},
+          questions:XP.questions.map(q => ({...q, claims:["check"], alerts:[],
+            issues:["Evidence has changed."]}))};
+        const el = document.createElement("div");
+        el.innerHTML = researchHtml(null);
+        XP.experiments = [{id:"original", lineage_head:"latest"}, {id:"latest", evidence_status:"current"}];
+        const source = sourceHtml({ref:"original", kind:"result", evidence_status:"corrected", result:{}});
+        return [source.includes("Open corrected result") && !source.includes("note bad"),
+          el.querySelectorAll(".q-warning").length, el.querySelectorAll("[data-open='corrections:research']").length,
+          el.querySelectorAll("[data-xexp='latest']").length, el.querySelectorAll("[data-xclaim='check']").length,
+          el.textContent.includes("Overview pending review")];
+      } finally { XP = saved; }
+    }""")
+    check(notice == [True, 0, 1, 1, 1, True], "One quiet correction notice links the current result and claim across questions")
+    pg.screenshot(path=str(out / "research.png"))
+    pg.click('.q-row[data-xquestion="generalize"]')
+    pg.click('.q-row[data-xquestion="accuracy"]')
+    check("Why we’re uncertain" in pg.inner_text(".research") and "both checks" not in pg.inner_text(".research")
+          and "A challenge" in pg.inner_text(".research") and "Challenge awaiting review" in pg.inner_text(".research"),
+          "A detailed answer keeps pending challenges visible")
+    pg.click('[data-open="results:accuracy"] > summary')
+    pg.screenshot(path=str(out / "research-question.png"))
+    pg.click('.q-comparison [data-xexp="exp-1"]')
+    pg.wait_for_selector('.q-back')
+    pg.click('.q-back')
+    check("baseline" in pg.inner_text(".research h2").lower() and pg.locator(".q-path button").count() == 2,
+          "Question opens its experiment with a return path to the exact subquestion")
+    pg.evaluate("""() => {
+      window.originalRecord = XP;
+      XP = {...XP, capabilities:[{id:"C1",name:"Compare models",status:"partial",idea:"Check both methods.",
+        questions:["accuracy"]}], questions:XP.questions.map(q=>({...q,capabilities:q.id==="accuracy"?["C1"]:[]}))};
+      xpSel = "research"; renderExplorer();
+    }""")
+    pg.click('.q-row[data-xpart="C1"]')
+    pg.click('.q-row[data-xquestion="accuracy"]')
+    pg.click('[data-xback]')
+    check("Compare models" in pg.inner_text(".research h2") and pg.evaluate(
+          """() => document.activeElement.dataset.xquestion === "accuracy" """),
+          "Back from a linked question restores the system part and the reader's focus")
+    pg.evaluate("() => {XP = window.originalRecord; delete window.originalRecord; xpSel='research'; renderExplorer()}")
+    pg.click('[data-xsel="plan"]')
     (toy / "research" / "knowledge.jsonl").unlink(missing_ok=True)
     (toy / ".herdr-loop" / "knowledge-state.json").unlink(missing_ok=True)
     pg.evaluate("() => loadExplorer(true)")

@@ -217,7 +217,7 @@ class SlidesMixin:
             res = generate_plain(self.repo, trigger=trigger,
                                  is_stopped=lambda: self.exiting.is_set() or self.plain_cancel.is_set())
             if res.get("written") or res.get("error"):
-                self.ev(f"Plain words for Milestones: {res.get('written', 0)} rewritten"
+                self.ev(f"Research Record summaries: {res.get('written', 0)} rewritten"
                         + (f", {res['sent_back']} sent back by the reviewer" if res.get("sent_back") else "")
                         + (f" ({res['error'][:120]})" if res.get("error") else ""))
         except Exception as e:

@@ -854,6 +854,17 @@ def unsettled_results(claim, sup):
     return issues
 
 
+def pending_corrections(issues, sup):
+    """Map unresolved original IDs to usable replacements. A broken chain still warrants an alert."""
+    pairs = {}
+    for rid, state in issues.items():
+        if state == "corrected":
+            head = result_lineage_head(rid, sup)
+            if sup["status"](head) == "current":
+                pairs[rid] = head
+    return pairs
+
+
 def claims_provenance(live_claims: list, results: dict, sup: dict = None, dup_ids: set = None) -> dict:
     """Mechanical provenance audit across a set of live (non-retracted) claims:
     mode provenance (confirmation / exploration / mixed / unknown), shared result rows across
@@ -1295,6 +1306,45 @@ def experiment_groups(experiments):
     return grouped
 
 
+def experiment_reports(p, experiments, feed):
+    """Use a published step as context only for its complete, still-current set of results."""
+    from .history import published
+    events = {(e.get("run"), e.get("team"), e.get("step")): e for e in published(p, feed)
+              if e["kind"] == "step" and e.get("run") and e.get("summary") and e.get("results")}
+    reports = {}
+    for r in experiments:
+        step = events.get((r.get("run"), r.get("team"), r.get("step")))
+        if step and not r.get("t") and r["id"] in step["results"]:
+            r["t"] = step.get("t")
+    for key, rows in experiment_groups(experiments).items():
+        slots = {(r.get("run"), r.get("team"), r.get("step")) for r in rows}
+        if len(slots) != 1 or any(r.get("evidence_status") != "current" for r in rows):
+            continue
+        event = events.get(next(iter(slots)))
+        if not event or {r["id"] for r in rows} != {str(i) for i in event["results"]}:
+            continue
+        headline = step_gist(event["summary"])
+        if headline:
+            reports[key] = dict(headline=headline, summary=event["summary"], verdicts=event.get("verdicts", {}))
+    return reports
+
+
+def registration_state(r, repo, verified, tampered):
+    if verified:
+        return "verified"
+    reg = str(r.get("registration") or "").strip()
+    if not reg:
+        return "none"
+    if not is_registration_path(reg):
+        return "unverified"
+    norm, digest = registration_file_hash(repo, reg)
+    if not digest:
+        return "missing"
+    if norm in tampered or (r.get("registration_sha256") and digest != r["registration_sha256"]):
+        return "changed"
+    return "unverified"
+
+
 def experiments_view(repo: Path, claims: dict = None) -> list:
     """Structured list of experiments from results.jsonl, newest first, with pre-registration & claim links."""
     p = Paths(repo)
@@ -1359,6 +1409,10 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "directive_kind": step_directive_kind({"directive_kind": r.get("directive_kind")}),
             "run": r.get("run"),
             "registration": str(r.get("registration") or ""),
+            "registration_state": registration_state(r, repo, prereg, tampered),
+            **{k: r[k] for k in ("agent", "model", "arm", "method", "variant", "unit", "denominator",
+                                   "outcome", "label", "units") if k in r},
+            "t": r.get("t") if isinstance(r.get("t"), (int, float)) else None,
             "registration_verified": str(r.get("registration_verified") or ""),
             "_comparison": bool(str(r.get("comparison_group") or "").strip()),
             "comparison_group": str(r.get("comparison_group") or r.get("protocol") or ""),
@@ -1378,6 +1432,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "declared_claims": r.get("claims") or [],
             "corrects_id": cid,
             "superseded_by": sup["superseded_by"].get(rid, ""),
+            "lineage_head": result_lineage_head(rid, sup),
             "evidence_status": sup["status"](rid),
             **{k: r.get(k) for k in ("dataset", "split", "target", "budget")},
             "is_correction": bool(cid or CORRECTION_RE.search(rid)),
@@ -1588,7 +1643,7 @@ def record_view(repo: Path) -> dict:
     except (OSError, json.JSONDecodeError):
         st = {}
     feed = jsonl_dicts(p.feed)
-    decisions = jsonl_dicts(p.decisions, 300)
+    decisions = jsonl_dicts(p.decisions)
 
     # sub-goals: each team's directive from the planner, tied to the milestone its workstream advances
     subs, order = {}, []
@@ -1624,6 +1679,7 @@ def record_view(repo: Path) -> dict:
             s["status"] = ("active" if key in current and st.get("phase") != "done" else
                            "replaced" if latest[s["team"]] != key else "ended")
         body = read_text(p.directives / f"{key}.md")
+        s["question"] = first_line_of(body, r"Question\s*$")
         s["objective"] = first_line_of(body, "Objective")
         s["done_when"] = heading_body(body, "Done when")
         s.update(directive_plain(p.root, s["directive"], s["team"]))  # the planner's words for the human
@@ -1680,7 +1736,10 @@ def record_view(repo: Path) -> dict:
         return [dict(w, steps=sorted(w["steps"])) for w in works.values()]
 
     for c in claims.values():
-        c["needs_review"] = bool(unsettled_results(c, res_sup))
+        unresolved = unsettled_results(c, res_sup)
+        c["needs_review"] = bool(unresolved)
+        c["corrections"] = pending_corrections(unresolved, res_sup)
+        c["evidence_problems"] = [r for r in unresolved if r not in c["corrections"]]
         c["badges"] = claim_badges(c, results, repo=repo, lineage=res_sup)
         for e in c.get("evidence", []):
             source(e)
@@ -1721,6 +1780,24 @@ def record_view(repo: Path) -> dict:
                    and not (subs.get(f"{f.get('directive')}-{f.get('team')}") or {}).get("milestone")]
     loose_results = [r for r in results.values() if not r.get("milestone") and str(r["id"]) not in linked
                      and CORRECTION_RE.sub("", str(r["id"])) not in linked]
+    # Preserve the original proposal even if an earlier decision saved only a short excerpt.
+    applied = {d["proposal"]: d for d in decisions if d.get("proposal")}
+    for prop in st.get("proposals", []):
+        pid = prop.get("id")
+        if not pid:
+            continue
+        d = applied.get(pid)
+        if not d:
+            status = prop.get("status")
+            if status == "approved":
+                status = "awaiting checkpoint" if any(c.get("proposal") == pid for c in pend) else "not applied"
+            d = dict(kind="proposal", proposal=pid, t=prop.get("decided") or prop.get("t"),
+                     status=status, why=prop.get("decision_why"))
+            decisions.append(d)
+        d["proposal_reason"] = prop.get("why", "")
+        if d.get("why") and d["proposal_reason"].startswith(d["why"]):
+            d["why"] = d["proposal_reason"]
+    decisions.sort(key=lambda d: d.get("t") or 0)
     proposals = [dict(x, diff=milestones_diff(x.get("base", ""), x.get("text", "")))
                  for x in st.get("proposals", []) if x.get("status") == "pending"]
     goals_text = read_text(p.objective) or read_text(p.record / cfg.OLD_OBJECTIVE_FILE)
@@ -1729,13 +1806,13 @@ def record_view(repo: Path) -> dict:
     from .knowledge import knowledge_view
     topics = knowledge_view(repo, claims=claims, findings=findings, results=results, sup=res_sup, dup_ids=dup_result_ids)
     milestone_sources(ms, claims, res_sup, hyps, topics)
-    return {
+    rv = {
         "on": True, "goals": goals_text, "terms": parse_terms(goals_text),
         "capabilities_text": caps_text, "capabilities": caps,
         "milestones_text": read_text(p.milestones), "milestones": ms,
         "claims": claims, "findings": findings, "subgoals": subs, "experiments": exps, "hypotheses": hyps,
         "knowledge": topics,
-        "pending": [brief(x) for x in pend], "decisions": decisions[-50:], "proposals": proposals,
+        "pending": [brief(x) for x in pend], "decisions": decisions, "proposals": proposals,
         "project": {
             "claims": [c["id"] for c in claims.values() if c["milestone"] not in ids],
             "findings": [f["id"] for f in findings.values() if f["milestone"] not in ids],
@@ -1757,6 +1834,48 @@ def record_view(repo: Path) -> dict:
         },
         "run": {"id": st.get("run_id"), "phase": st.get("phase")} if st else None,
     }
+    rv["experiment_reports"] = experiment_reports(p, exps, feed)
+    from .questions import attach
+    attach(p, rv)
+    rv["focus"] = dict(paused=bool(st.get("paused")), waiting_checkin=bool(st.get("waiting_checkin")),
+                       phase=st.get("phase"))
+    rv["timeline"] = research_timeline(rv)
+    return rv
+
+
+def research_timeline(rv):
+    """Show consequential changes with their recorded reasons. Keep speculative links out."""
+    events, seen = [], set()
+    labels = {r["id"]: r.get("name") or r.get("title") for r in rv["capabilities"] + rv["milestones"]}
+    for n, d in enumerate(rv["decisions"]):
+        kind = d.get("kind")
+        identity = d.get("eid") or d.get("proposal")
+        if identity and identity in seen:
+            continue
+        label = {"milestones_changed": "Milestones revised", "goals_changed": "Objective revised",
+                 "capabilities_changed": "System design revised", "capability_status": "Capability updated",
+                 "capability_approach": "Method changed", "milestone_status": "Milestone updated"}.get(kind)
+        if label:
+            seen.add(identity)
+            subject = labels.get(d.get("capability") or d.get("milestone"))
+            if subject:
+                label = subject + (" · " + d["status"] if d.get("status") else "")
+            events.append(dict(t=d.get("t"), checkpoint=d.get("checkpoint"), milestone=d.get("milestone"),
+                               part=d.get("capability"), label=label, reason=d.get("why") or d.get("text"),
+                               decision=n))
+    for h in rv["hypotheses"]:
+        for tr in h.get("transitions", []):
+            why = tr.get("interpretation") or tr.get("observation")
+            if not why or not tr.get("evidence_ids") or tr.get("retrospective"):
+                continue
+            if tr.get("eid") and tr["eid"] in seen:
+                continue
+            seen.add(tr.get("eid"))
+            if tr.get("previous_status") == tr.get("status") and not tr.get("interpretation"):
+                continue
+            events.append(dict(t=tr.get("t"), checkpoint=tr.get("checkpoint"), label=h["statement"],
+                               hypothesis=h["id"], eid=tr.get("eid"), reason=why))
+    return sorted(events, key=lambda e: e.get("t") or 0, reverse=True)
 
 
 def search_project(repo: Path, query: str, limit: int = 40, *, include_private: bool = False) -> dict:
@@ -1838,7 +1957,20 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
                          "snippet": clip_words(h.get("statement") or tr_txt, 180),
                          "tab": "explorer", "target": f"hyp:{hid}", "score": sc + 2})
     try:
-        from .knowledge import knowledge_view
+        from .knowledge import knowledge_view, load_entries
+        from .questions import outline
+        if include_private:
+            from .questions import reviewed
+            from .knowledge import suspended_ids
+            hidden = suspended_ids(p)
+            questions = {k: v for k, v in outline(load_entries(p)).items() if k not in hidden}
+            answers = reviewed(repo, record_view(repo)) if questions and (p.root / "plain.json").exists() else {}
+            for qrow in questions.values():
+                display = answers.get("q:" + qrow["id"], {}).get("title") or qrow["question"]
+                sc = score(qrow["id"] + " " + qrow["question"], display)
+                if sc:
+                    hits.append(dict(kind="question", id=qrow["id"], title=display, tab="explorer",
+                                     target="question:" + qrow["id"], score=sc + 3, snippet="Research"))
         for kitem in knowledge_view(repo):
             if not include_private and kitem["state"] != "current":
                 continue
@@ -2035,8 +2167,12 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
                     "tab": "overview", "target": "steering", "score": sc + 1,
                 })
 
-    hits.sort(key=lambda h: (str(h.get("id")).lower() != q and h["title"].lower().split(" (")[0] != q,
-                             -h["score"], h["kind"], h["title"]))
+    curated = {"question", "hypothesis", "topic", "claim", "capability", "milestone"}
+    def rank(h):
+        exact = str(h.get("id")).lower() == q or h["title"].lower().split(" (")[0] == q
+        group = 0 if h["kind"] in curated else 2 if h["kind"] == "code" else 1
+        return not exact, group, -h["score"], h["kind"], h["title"]
+    hits.sort(key=rank)
     for h in hits:
         h.pop("score", None)
     return {"query": query, "hits": hits[:max(1, min(int(limit or 40), 100))], "missing_reviews": missing}

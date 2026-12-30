@@ -93,7 +93,7 @@ Choose **Create project** to save the objective. In a Git project, Sloop commits
 
 When you're ready, choose **Run behavior**, check **More options**, and press **Start** in the header. More options includes the branch, reference documents, checkpoint interval, agent name prefix, and learning from completed reviews when available. Keep secrets out of the request.
 
-**Add structure when useful.** Choose **Or set up with milestones and capabilities** to draft, import, or write the [project record](#setting-up-the-record). Both are optional. To add your first milestone later, choose **Research Record → Milestones → Add a milestone**. For an existing project, use the optional starting note to focus this run.
+**Add structure when useful.** Choose **Or set up with milestones and capabilities** to draft, import, or write the [project record](#setting-up-the-record). Both are optional. To add your first milestone later, choose **Research Record → Plan → Milestones → Add a milestone**. For an existing project, use the optional starting note to focus this run.
 
 **Continue an existing run.** Choose **Resume run** to pick up saved progress. **Start a new run instead** archives the previous run and starts a new planner and teams. Reopening the app reconnects to a controller that is still running.
 
@@ -144,7 +144,7 @@ Start here after a long run. Check **Requests**, read **Current Status**, then u
 |---|---|
 | **Requests** | Questions, terminal prompts, review outages, milestone proposals, fired triggers, team errors, and cleanup suggestions. |
 | **Current Status** | A short update above the brief. It refreshes every 15 minutes while the loop runs. Click **↻** beside the timestamp to refresh only this text. Change **Current status refresh interval (minutes)** in Settings or set it to 0 for manual updates. |
-| **Project Brief** | The goal, recent progress, sticking points, and likely next steps. Follow links to experiments, claims, hypotheses, and Knowledge. A separate count links to changes since your previous visit in this browser. |
+| **Project Brief** | The goal, recent progress, sticking points, and likely next steps. Follow links to research questions and their evidence. A separate count links to changes since your previous visit in this browser. |
 | **Teams** | See each team’s assignment, what it aims to learn, and what it’s doing now. Click an agent to open its terminal. Expand **Job details** to inspect a monitored job. **Run statistics** shows timing and review counts. |
 | **Research Feed** | Read the latest three events. Select **Checkpoints** to inspect reviews, plans, and rollback options. |
 | **Run health** | Look for review gaps, long turns, stalled checkpoints, repeated preparation, and storage warnings. If a request is holding up a checkpoint, the request itself says so. Click **Waiting for you** in the header to jump to Requests. |
@@ -156,7 +156,7 @@ The Project Brief is a read-only synthesis. Sloop gives the writer a shortlist o
 - For an agent question, select an option to fill in your reply, edit it, and press **Send answer**. **Ask a follow-up** keeps the question open. You can inspect the original wording when Sloop has simplified a question. Your answer becomes a recorded decision.
 - For a terminal prompt, use the displayed menu options or open the terminal. Sloop rechecks the menu before sending a selection.
 - For a failed step or checkpoint review, inspect the report or terminal, then retry or restart the reviewer. **Proceed single-reviewed once** explicitly accepts a gap for that review. Sloop flags it in run health and the feed. The advisory [Plan Critic](#independent-plan-review) has a different failure policy.
-- For a milestone change, inspect the proposal in **Research Record** and approve or reject it. For an error or storage warning, inspect the affected team or files before resuming.
+- For a milestone change, inspect the proposal in **Research Record → Plan** and approve or reject it. For an error or storage warning, inspect the affected team or files before resuming.
 
 Use **Schedule → Custom watchpoint…** for an action tied to a condition, such as “pause when a candidate meets both speed and accuracy targets.” An agent must report the condition met with evidence. Watchpoints depend on those reports. Use the active triggers above Current Status to cancel one. On macOS, the optional [phone remote](#from-your-phone) lets you respond to requests away from your desk.
 
@@ -208,17 +208,37 @@ The deck introduces the scientific objective and any outlined capabilities, expl
 
 After checkpoints, automatic updates normally wait up to 15 minutes for refreshed Research Record summaries. The reporter prepares a story and headlines, then builds the deck. Sloop checks structure, numbers, citations, and wording. A separate reviewer can read the deck without project context, check it against the record, and inspect rendered slides when a browser is available. Incremental updates focus visual review on changed pages. Inspect any remaining warnings in the deck.
 
-Pick the writer and reviewer in the toolbar. **Export HTML** saves a standalone deck. Storyline also offers an export with a **Check yourself** quiz. Use **Print / PDF** to print through your browser. The live deck and versions are under `.herdr-loop/slides/`. The copy in `research/slides/` reflects the most recent checkpoint that saved it.
+Use **Explore in Research** to go from a saved slide to the related system part, question or evidence. **Back to slides** returns to that version and position. When a slide has no reliable match, the link opens Research.
+
+Open **Models** in the toolbar to pick the writer and reviewer. **Export HTML** saves a standalone deck. Storyline also offers an export with a **Check yourself** quiz. Use **Print / PDF** to print through your browser. The live deck and versions are under `.herdr-loop/slides/`. The copy in `research/slides/` reflects the most recent checkpoint that saved it.
 
 ### Research Record
 
 Use the record to answer *What do we know, how do we know it, and what is still disputed?* It organizes the work by question and evidence. The [Research Feed](#research-feed) is better for reconstructing the order of events.
 
+Start with one of three views.
+
+- **Research** shows the project question, current focus and recent changes of direction. When the project defines technical capabilities, **How the system works** lists them in Plan order. Open a part to read its purpose, limits and related questions. **All questions** keeps the full outline accessible, including questions that span parts. Open one to see what the team learned, why it’s uncertain and what it’s testing next. Related questions go one level deeper. Expand the evidence to check comparisons, reviewer concerns and changes in the team’s thinking. Warnings flag disputes, withdrawals and missing or ambiguous measurements. Expand **Corrected results awaiting review** to see which claims need checking and open their latest measurements. An answer that no longer matches its sources stays hidden until reviewed again.
+- **Plan** shows the objective, milestones, technical capabilities and decisions. Engineering work can stay here even if it has no research question.
+- **Experiments** keeps all the runs, including early tests. Use **Scouting or no question** to find scouting runs and work outside the outline.
+
+**Browse all records** opens the full lists of claims and hypotheses. The outline is selective. A result can inform multiple questions, and a question can span milestones. Filing a result never changes its review status.
+
+#### Organize an existing project
+
+Existing Knowledge remains readable. In **Research**, choose **Organize existing research** to have the configured writer propose questions and links from the record. The preview uses one model call. Discard it freely. To save it, pause or stop the run, let active turns finish and ensure the research record has no uncommitted changes. Saving makes a local commit to `research/knowledge.jsonl` and keeps the original evidence intact.
+
+Already have questions? Choose **Review suggested links** in Research. The writer uses one call to suggest system parts and up to three key comparisons per question. Review the additions and removals, then discard the preview or choose **Save links** under the same conditions as saving an outline. This preserves titles, evidence and revision history. You can skip this step and browse the existing outline immediately. Opening Research does not start a model call.
+
+Choose **Update answers** to write and independently review missing or outdated answers and system descriptions. **Research summaries** lets you select the writer and reviewer. With automatic summaries on, Sloop refreshes changed answers after checkpoints. The planner maintains question titles and links. A separate writer explains the results. The Project Brief and Overview Slides can reuse these reviewed answers.
+
+At each regular checkpoint, science reviewers revisit up to two earlier claims with corrections. Each reviewer checks claims proposed by someone else. A corrected measurement counts toward a supported claim only after it is linked to the claim and independently reviewed. Updating the written summary cannot clear this check.
+
 #### Follow a claim to its evidence
 
-Open a milestone and read **Where it stands** for the current answer, strongest caveat and next test. The planner updates it at checkpoints. Each **Done when** criterion shows what the evidence settles or leaves open. Follow the links below the text to inspect claims, experiments, hypotheses or Knowledge. Sloop flags citations that have changed or become unavailable.
+In **Plan**, open a milestone and read **Where it stands** for the current answer, strongest caveat and next test. The planner updates it at checkpoints. Each **Done when** criterion shows what the evidence settles or leaves open. Follow the links below the text to inspect claims, experiments, hypotheses or Knowledge. Sloop flags citations that have changed or become unavailable.
 
-**All claims** lists every current claim once, including claims outside the short summary. Filter by text or review status. Disputes and pending proposals are visible above the list. Withdrawn claims remain accessible in their own history. For projects without milestones, open **Claims**. **Not tied to a milestone** keeps project-wide claims and earlier evidence when a milestone is removed.
+**All claims** lists every current claim once, including claims outside the short summary. Sort by date or filter by milestone, text or review status. Disputes and pending proposals are visible above the list. Withdrawn claims remain accessible in their own history. For projects without milestones, open **Plan → Claims**. **Not tied to a milestone** keeps project-wide claims and earlier evidence when a milestone is removed.
 
 Open a claim’s **Evidence & history** to inspect the experiments, files, commits and review decisions behind it. **Challenge this claim** lets you contest it and tell the planner why. **View code** and **Visualize evidence** open the relevant tools.
 
@@ -232,8 +252,8 @@ Only the science reviewer can mark a claim supported or refuted, and it cannot c
 
 #### Compare experiments
 
-1. Open **Research Record → Experiments**. Use **Key evidence** for cited or designated results, or filter by milestone, hypothesis, team, mode, kind, or search text.
-2. Expand a comparison to see metrics, baselines, hypotheses, linked claims, and the underlying runs. A group from a single step can contain different tests. Check the data split, units, and workload before comparing values.
+1. Open **Research Record → Experiments**. Use **Key evidence** for cited or designated results, or filter by milestone, hypothesis, team, mode, kind, registration or search text. When only some runs match, choose **Show full comparison** to inspect the others. **Back** restores your filters.
+2. A reviewed writeup explains the question, the outcome and what it means. While a summary is missing, Sloop can show the original step headline when the published step covers exactly those runs and all remain current. Choose **Explain in plain language** for just that experiment or group. Expand **Run details and original evidence** for the predictions, measurements, linked claims, commit and files. A group from a single step can contain different tests. Check the data split, units, and workload before comparing values.
 3. Switch to **Table**, sort by a metric, and select two runs to see the differences, including **B − A** for shared numeric metrics. The comparison uses recorded data and requires no model call.
 4. Follow the evidence back to the code, or ask the Advisor about an unexpected difference.
 
@@ -241,15 +261,19 @@ Only the science reviewer can mark a claim supported or refuted, and it cannot c
 
 #### Hypotheses and Knowledge
 
+Open **Hypotheses** under **Browse all records**.
+
 **Hypotheses** tracks explanations the teams are testing. Open an entry to see what strengthened or weakened it, which measurements mattered, and what test might settle it. Closed explanations and dead ends remain available. Retrospective entries are labeled separately from predictions made during a live assignment.
 
-**Knowledge** collects what the project has learned across studies. Each synthesis gives a takeaway, its limits, and links to supporting or contrasting evidence. **Needs review** identifies entries whose sources require another look. Sloop withholds them from the planner’s current guidance. Use **Question this** to raise a concern, **Suspend** to set an entry aside, or **Restore** to make it eligible again. The planner draws on independently supported claims. Earlier projects keep their planner interpretations under **Earlier findings** in the original milestone or project scope. Their labels describe the status of the underlying claims. Existing links still work without rerunning historical analysis.
+Research keeps the original **Knowledge** summaries with their evidence. Open a question and expand **Original evidence and review history**. Unlinked and suspended summaries are accessible from the Research landing page. Old links still open the source. Each synthesis gives a takeaway, its limits, and links to supporting or contrasting evidence. **Needs review** identifies entries whose sources require another look. Sloop withholds them from the planner’s current guidance. Use **Question this** to raise a concern, **Suspend** to set an entry aside, or **Restore** to make it eligible again. Even with the Skill Bank off, the planner receives supported conclusions with their scope, measurement references and caveats. A pending challenge or a correction can withhold a conclusion until it is reviewed. Earlier projects keep their planner interpretations under **Earlier findings** in the original milestone or project scope. Their labels describe the status of the underlying claims. Existing links still work without rerunning historical analysis.
 
-For example, “the speedup appears only for short sequences” belongs in Knowledge once the evidence supports it. “Always check sequence length before comparing throughput” is a reusable method for the [Skill Bank](#agent-skills). “The speedup comes from reduced padding” is a hypothesis until a test separates it from other explanations.
+For example, “the speedup appears only for short sequences” belongs in Research once the evidence supports it. “Always check sequence length before comparing throughput” is a reusable method for the [Skill Bank](#agent-skills). “The speedup comes from reduced padding” is a hypothesis until a test separates it from other explanations.
 
 ### Agent Skills
 
 The **Skill Bank** holds reusable advice from reviewed work. Amber cards show a **Mistake to avoid**. Green cards show a **Method to reuse**. Each explains when the advice applies, what to do, why, and when to skip it. Open **Sources and scope** for supporting evidence, dependencies, and any linked helper. Sloop checks a helper against the committed file before offering a usage hint. It does not run the helper automatically.
+
+A method may also cite a specific project claim. **Scientific basis** opens that claim. When the claim or its evidence changes, Sloop pauses the affected advice for review. Methods that depend on project claims stay local.
 
 **Share lessons with** controls this project. Select a mode and click **Apply**.
 
@@ -501,7 +525,7 @@ The durable scientific record lives in `research/` inside the project. An object
 | `findings.jsonl` | Earlier planner interpretations and their sources, when present |
 | `CLAIMS.md` | A human-readable list of claims grouped by milestone or project |
 | `hypotheses.jsonl` | Competing explanations, their revisions, and dead ends |
-| `knowledge.jsonl` | Cross-study syntheses and their source references |
+| `knowledge.jsonl` | Research questions, their order and evidence links, and existing cross-study syntheses |
 | `decisions.jsonl` | Human answers and decisions, including milestone changes |
 | `slides/` | The deck and story saved with the record |
 
@@ -531,7 +555,9 @@ Milestone statuses are `planned`, `active`, `done`, `blocked`, and `dropped`. An
 
 When milestones exist, each research workstream identifies the one it advances. Agents use `project` for claims that apply across milestones or have no milestone. The planner links evidence directly to the milestone answer and criteria. Routine measurements stay in Experiments. Repeated tests can strengthen or challenge an existing claim. It can update status and propose a change of scope. You decide whether to accept changed milestones.
 
-When a loop is running, record edits from the app wait for the next checkpoint. With no loop running, saving in the editor writes the record and commits it when possible. Older projects using `research/GOALS.md` are migrated to `research/OBJECTIVE.md` on startup.
+The planner can link a workstream to a research question by putting its ID under `### Question` in the workstream. That lets Sloop show what’s actually being tried next. The writer and reviewer store answers separately in `.herdr-loop/plain.json`.
+
+While the loop is running, changes made in the record editor wait for the next checkpoint. With no loop running, saving in the editor writes the record and commits it when possible. Older projects using `research/GOALS.md` are migrated to `research/OBJECTIVE.md` on startup.
 
 ### Customizing the agents
 

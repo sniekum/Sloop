@@ -3757,8 +3757,8 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
         check(rs.get("on") and [m["id"] for m in rs.get("milestones", [])] == ["M1", "M2", "M9", "M10"]
               and rs.get("claims", {}).get("contested", 0) >= 2 and rs.get("proposals") == [],
               "the dashboard state has the record summary")
-        check(r.wait(r"Plain words for Milestones: [1-9]\d* rewritten", 120),
-              "after a checkpoint, the loop has Milestones' changed parts rewritten in plain words")
+        check(r.wait(r"Research Record summaries: [1-9]\d* rewritten", 120),
+              "after a checkpoint, the loop rewrites changed Research Record summaries in plain words")
     finally:
         r.stop()
     p, rd = r.proj, r.proj / "research"

@@ -71,7 +71,7 @@ function fixLinks(root, repo, base) {
     const href = a.getAttribute("href");
     if (/^(https?|mailto):/i.test(href)) { a.setAttribute("target", "_blank"); a.setAttribute("rel", "noopener noreferrer"); continue; }
     a.removeAttribute("href");   // a file in the project (shown as its path) or an anchor: not a navigation away from the app
-    const x = /^#(?:(M\d+)|claim-([\w.-]+)|hyp-([\w.-]+)(?::([\w.:-]+))?|exp-([\w.:-]+)|knowledge-([\w.-]+))$/.exec(href);
+    const x = /^#(?:(M\d+)|claim-([\w.-]+)|hyp-([\w.-]+)(?::([\w.:-]+))?|exp-([\w.:-]+)|knowledge-([\w.-]+)|q-([\w.-]+))$/.exec(href);
     if (x) {
       if (x[1]) a.dataset.xms = x[1];
       if (x[2]) a.dataset.xclaim = x[2];
@@ -79,6 +79,7 @@ function fixLinks(root, repo, base) {
       if (x[4]) a.dataset.revision = x[4];
       if (x[5]) a.dataset.xexp = x[5];
       if (x[6]) a.dataset.xknowledge = x[6];
+      if (x[7]) a.dataset.xquestion = x[7];
       a.className = "xlink"; a.title = "Open in Research Record";
       a.setAttribute("role", "link"); a.tabIndex = 0;
       continue;

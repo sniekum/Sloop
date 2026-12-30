@@ -294,7 +294,7 @@ function entryHtml(e) {
         ${Object.entries(e.objections || {}).filter(([, items]) => items.length).map(([role, items]) =>
             det(key + role, (nice[role] || role) + " review", '<ul class="flist">' + items.map(s => '<li>' + esc(s) + '</li>').join("") + '</ul>')).join("")}
         ${assignmentHtml(e.assignment)}
-        ${e.poe?.length ? '<span class="hint">Reported with the result</span>' : ""}${poeMiniHtml(e.poe)}
+        ${e.poe?.length ? det(key + "poe", "Original predictions and measurements", poeMiniHtml(e.poe)) : ""}
         ${bits.length ? det(key + "d", bits.join(" · "), `
           ${com.length ? `<ul class="flist">${com.map(c => { const sha = c.slice(0, 7); return `<li><button class="link" data-preview-commit="${esc(sha)}"><code>${esc(sha)}</code></button> ${esc(c.slice(8))}</li>`; }).join("")}</ul>` : ""}
           ${res.length ? `<ul class="flist">${res.map(r => { const id = typeof r === "string" ? r : r.id; return `<li>Experiment <button class="link" data-xexp="${esc(id)}"><code>${esc(id)}</code></button>${r && r.hypothesis ? ` <span class="hint">hypothesis:</span> ${esc(r.hypothesis)}` : ""}${r && r.metrics ? ` <span class="hint">measured:</span> <code>${esc(typeof r.metrics === "string" ? r.metrics : JSON.stringify(r.metrics))}</code>` : ""}</li>`; }).join("")}</ul>` : ""}

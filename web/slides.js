@@ -28,6 +28,35 @@ function splitSlides(text) {   // the same rule as split_slides() in herdr_loop.
   });
 }
 
+let slDestination = null;
+function slideJump(key) {
+  if (SNAP && !SNAP.tabs.includes("slides")) return "";
+  const source = xpTrail.find(page => page.slide)?.slide;
+  const nav = source && SL?.v === source.v ? SL : XP?.slide_nav;
+  if (!nav?.links) return "";
+  const id = Object.keys(nav.links).find(id => key === "system" ? nav.links[id].some(s => s.startsWith("part:")) : nav.links[id].includes(key));
+  if (!id) return "";
+  return `<button type="button" class="link slide-jump" data-xslide="${esc(JSON.stringify({id,v:nav.v}))}">View slide ↗</button>`;
+}
+function openResearchSlide(slide) {
+  slDestination = {...slide, repo:SEL};
+  slViewMode = "slides";
+  slCompare = false;
+  setView("slides");
+}
+function exploreSlide(target) {
+  const slide = slList(SL)[slIdx];
+  xpTrail = [{slide:{id:slide?.id, v:SL.v, index:slIdx}}];
+  const sep = target.indexOf(":"), id = target.slice(sep + 1);
+  switch (target.slice(0,sep)) {
+    case "part": return readPart(id);
+    case "q": return openQuestion(id);
+    case "milestone": return openMilestone(id);
+    case "claim": return openClaim(id);
+    case "result": return openExperiment(id);
+    default: return openQuestion();
+  }
+}
 async function loadSlides(force = false) {
   if (!SEL) return;
   if (slLoading) { if (force) slPendingForce = true; return; }
@@ -36,8 +65,16 @@ async function loadSlides(force = false) {
   try {
     const want = SEL, seq0 = typeof modelSaveSeq !== "undefined" ? modelSaveSeq : 0;
     if (slRepo !== SEL) { slRepo = SEL; slVer = 0; slCompare = false; slViewMode = "slides"; slIdx = store.get("slide:" + SEL, 0); force = true; }
+    const target = slDestination?.repo === SEL ? slDestination : null;
+    if (target) slVer = target.v;
     const r = await get(`/api/slides?repo=${encodeURIComponent(SEL)}&v=${slVer}`);
     if (want !== SEL || !r || r.ok === false) return;
+    if (target && target === slDestination) {
+      const index = target.id ? slList(r).findIndex(x => x.id === target.id) : target.index;
+      slIdx = index >= 0 ? index : 0;
+      slDestination = null;
+      if (index < 0) toast("That slide is unavailable in this version.");
+    }
     if (typeof modelSaveSeq !== "undefined" && modelSaveSeq !== seq0 && MODEL_CAT && MODEL_CAT.values) {
       if ("REPORTER_MODEL" in MODEL_CAT.values) r.model_configured = MODEL_CAT.values.REPORTER_MODEL;
       if ("SLIDES_REVIEW_MODEL" in MODEL_CAT.values) r.review_configured = MODEL_CAT.values.SLIDES_REVIEW_MODEL;
@@ -52,7 +89,7 @@ async function loadSlides(force = false) {
     if (slPendingForce && SEL && VIEW === "slides") { slPendingForce = false; loadSlides(true); }
   }
 }
-function resetSlides() { SL = null; slSig = ""; slRepo = null; slCompare = false; slViewMode = "slides"; $("#slides").innerHTML = ""; }
+function resetSlides() { slDestination = null; SL = null; slSig = ""; slRepo = null; slCompare = false; slViewMode = "slides"; $("#slides").innerHTML = ""; }
 
 function slidePlainLines(s) {
   const txt = s && s.sec ? s.sec.textContent : (s && s.text) || "";
@@ -218,7 +255,7 @@ function renderSlides() {
       <button type="button" data-slview="storyline" aria-pressed="${slViewMode === "storyline" ? "true" : "false"}">Storyline</button>
     </div>` : "";
   const tools = `<div class="sltool">
-      <select id="sl-ver" aria-label="Version"><option value="0">Latest</option>${SL.versions.map(x => `<option value="${x.v}"${x.v === slVer ? " selected" : ""}>Version ${x.v}, ${esc(slWhen(x.t))}</option>`).join("")}</select>
+      <select id="sl-ver" aria-label="Version"><option value="0">Newest saved</option>${SL.versions.map(x => `<option value="${x.v}"${x.v === slVer ? " selected" : ""}>Version ${x.v}, ${esc(slWhen(x.t))}</option>`).join("")}</select>
       ${viewToggle}
       <span class="hint grow">${esc(status)}</span>
       ${slViewMode === "slides" && canCompare ? `<button data-slcmp class="tool${slCompare ? " primary" : ""}">${slCompare ? "Hide diff" : `Compare with v${SL.v - 1}`}</button>` : ""}
@@ -263,7 +300,7 @@ function renderSlides() {
     startedAt: busyObj.started_at || 0,
   }) : "";
   const genBar = SNAP ? "" : `<div class="slgen${anyBusy ? " slgen-busy" : ""}">
-      ${writerSel}${revSel}
+      <details class="writing-options"${box.querySelector(".writing-options")?.open ? " open" : ""}><summary>Models</summary>${writerSel}${revSel}</details>
       <span class="slgen-acts">${genActs}</span>
       ${slProg}
       ${SL.last_error && !anyBusy ? `<div class="plbar-err">${esc(SL.last_error)}</div>` : ""}
@@ -356,11 +393,14 @@ function renderSlides() {
   }
   const navSec = s && s.section ? `<span class="slnav-sec slsec-${esc(s.section.color)}">${esc(s.section.label)}</span>` : "";
 
+  const target = SL.links?.[s?.id]?.[0] || "research";
+  const action = SNAP && !SNAP.tabs.includes("explorer") ? "" : `<button type="button" class="link" data-slresearch="${esc(target)}">Explore in Research ↗</button>`;
+  const dated = cur?.t ? `<span class="hint">Saved ${esc(slWhen(cur.t))}${SL.research_changed ? " · Research has changed since this version" : ""}</span>` : "";
   const navBar = slViewMode === "slides"
-    ? `<div class="row slnav"><button data-slgo="-1"${slIdx ? "" : " disabled"}>← Previous</button>${navSec}<span class="hint">${slIdx + 1} of ${n}</span><button data-slgo="1"${slIdx < n - 1 ? "" : " disabled"}>Next →</button></div>`
+    ? `<div class="row slnav"><button data-slgo="-1"${slIdx ? "" : " disabled"}>← Previous</button>${navSec}<span class="hint">${slIdx + 1} of ${n}</span><button data-slgo="1"${slIdx < n - 1 ? "" : " disabled"}>Next →</button>${action}</div>`
     : "";
   box.innerHTML = `<div class="sl"><nav class="sllist">${listHtml}</nav>
-      <div class="slmain">${tools}${genBar}${chg}
+      <div class="slmain">${tools}${genBar}${dated}${chg}
         ${view}
         ${navBar}
       </div></div>`;
@@ -430,8 +470,9 @@ $("#story-form")?.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-sl],[data-slgo],[data-slcmp],[data-slview],[data-slstory-edit],[data-slregen],[data-slstop],[data-slupdate],[data-slask],[data-slprint],[data-slexport],[data-slexport-quiz]"); if (!b) return;
+  const b = e.target.closest("[data-slresearch],[data-sl],[data-slgo],[data-slcmp],[data-slview],[data-slstory-edit],[data-slregen],[data-slstop],[data-slupdate],[data-slask],[data-slprint],[data-slexport],[data-slexport-quiz]"); if (!b) return;
   const d = b.dataset;
+  if (d.slresearch) return exploreSlide(d.slresearch);
   if (d.sl !== undefined) return goSlide(+d.sl);
   if (d.slgo) return goSlide(slIdx + +d.slgo);
   if (d.slview !== undefined) { slViewMode = d.slview === "storyline" ? "storyline" : "slides"; renderSlides(); return; }

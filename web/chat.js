@@ -19,6 +19,8 @@ function chatLooking() {
     return x ? `the Overview Slides tab, slide ${slIdx + 1} of ${s.length} (“${x.title}”)${old}` : "the Overview Slides tab";
   }
   if (VIEW === "explorer" && XP && XP.on) {
+    const q = XP.questions?.find(q => "q:" + q.id === xpSel);
+    if (q) return `the Research Record question “${q.question}”`;
     const m = (XP.milestones || []).find(m => m.id === xpSel);
     return m ? `the Research Record tab, milestone ${m.id} (“${m.title}”)` : `the Research Record tab (${xpSel || "scientific objective"})`;
   }
@@ -45,6 +47,15 @@ const ABOUT_MAX = 8000;
 const clip = (t, n) => (t = String(t || "").replace(/\s+/g, " ").trim()).length > n ? t.slice(0, n - 1) + "…" : t;
 function aboutItem(kind, id) {
   const L = [];
+  if (kind === "research" && XP) {
+    const q = XP.questions?.find(x => x.id === id);
+    if (!q) return null;
+    const a = answerFor(q);
+    L.push(q.question, ...q.issues, a.what_we_know, a.why_uncertain, a.whats_next,
+      "Check these underlying records before relying on the summary.",
+      ...["claims", "hypotheses", "experiments", "milestones"].map(k => k + " " + q[k].join(", ")));
+    return {kind, label:q.question, detail:L.filter(Boolean).join("\n")};
+  }
   if (kind === "claim" && XP && XP.claims[id]) {
     const c = XP.claims[id], m = XP.milestones.find(x => x.id === c.milestone);
     L.push(`Claim \`${c.id}\`${m ? ` under milestone ${m.id} (“${m.title}”)` : " in the project record"}. Status: ${c.status}.`, `Statement: ${c.statement}`);

@@ -562,7 +562,11 @@ class RecordMixin:
                                           status=c["status"], why=c.get("why", "")))
                     continue
                 if c.get("do") == "capability_approach":
-                    caps_text = set_capability_field(caps_text, c["capability"], "Approach", c["text"])
+                    updated = set_capability_field(caps_text, c["capability"], "Approach", c["text"])
+                    if updated != caps_text:
+                        decisions.append(dict(kind="capability_approach", capability=c["capability"], text=c["text"],
+                                              t=c.get("t", time.time()), checkpoint=k, by=c.get("by", "planner")))
+                    caps_text = updated
                     continue
                 c.setdefault("checkpoint", k)
                 ms_text = self.apply_change(c, claims, ms_text, decisions, progress, findings, hypotheses)
@@ -666,7 +670,7 @@ class RecordMixin:
         if not publish:
             return True
         why = strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "Milestone proposal"))
-        why_txt = why[:3000] or "(no reasons given)"
+        why_txt = why or "(no reasons given)"
         with self.lock:
             if self.p.no_ask:
                 return False
@@ -702,7 +706,7 @@ class RecordMixin:
             self.save()
         change = {"by": "human", "t": time.time(), "eid": secrets.token_hex(6), "proposal": p["id"]}
         if approve:
-            change.update(do="milestones_replace", text=p["text"], base=p.get("base", ""), why=why or p["why"][:500])
+            change.update(do="milestones_replace", text=p["text"], base=p.get("base", ""), why=why or p["why"])
         else:
             change.update(do="decision", kind="proposal_rejected", why=why)
         self.hold_record("", [change])

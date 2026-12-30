@@ -139,6 +139,20 @@ def _normalize_swarm_event(e: dict, sw_results: dict) -> dict:
     )
 
 
+class _Evidence(dict):
+    """Resolve optional scientific dependencies once per read of the bank."""
+    def __init__(self, p):
+        super().__init__()
+        self.p = p
+        self.pins = None
+
+    def claim_pin(self, cid):
+        if self.pins is None:
+            from .knowledge import supported_sources
+            self.pins = {k: v[2] for k, v in supported_sources(self.p).items()}
+        return self.pins.get(cid)
+
+
 def evidence(p):
     rows, _ = reviewed_history(p)
     sw_results = {}
@@ -150,7 +164,7 @@ def evidence(p):
         if r.get("id") and r.get("swarm"):
             key = tuple(r.get(k) for k in ("run", "team", "swarm", "swarm_round", "swarm_slot"))
             sw_results.setdefault(key, []).append(str(r["id"]))
-    out = {}
+    out = _Evidence(p)
     for e in rows:
         if not e.get("run"):
             continue
@@ -191,6 +205,9 @@ def _matches(entry, t):
 
 
 def _valid(entry, rows):
+    if entry.get("claim_id") and (not isinstance(rows, _Evidence) or
+            not entry.get("claim_pin") or rows.claim_pin(entry["claim_id"]) != entry["claim_pin"]):
+        return False
     sources = entry.get("sources")
     if not isinstance(sources, list) or not 1 <= len(sources) <= 6 or not valid_routing(entry):
         return False
@@ -679,7 +696,8 @@ def planner_lines(loop, proposal, local=False, context=None, tid=None):
         LESSON_WRITING,
         f"Keep up to {_MAX_ENTRIES} lessons ({_MAX_PROJECT} project-wide), up to {_MAX_EDITS} edits per proposal. "
         "Include strategies from successful tests and warnings from "
-        "verified flaws. Check sources and later corrections. Count distinct recurrences in your reason, "
+        "verified flaws. When a method depends on a particular supported scientific claim, include claim_id "
+        "in addition to sources. Sloop pauses that advice when the evidence changes. Check sources and later corrections. Count distinct recurrences in your reason, "
         "grouping a repeated repair as one case. Name the assumption that limits transfer. "
         "Consider validity, what the trial distinguished, execution, cost and transfer. An informative negative "
         "can be valuable. Pending launches give no outcome. No scores or rubric are needed.",
@@ -794,6 +812,17 @@ def _revise(bank, changes, rows, *, repo=None, spec=None):
         if not isinstance(key, str) or not _ID.fullmatch(key):
             skipped[f"#{i}"] = "invalid or missing lesson ID"
             continue
+        # Never accept a client-supplied evidence version. Ordinary edits preserve the dependency.
+        edit = {k: v for k, v in edit.items() if k != "claim_pin"}
+        previous = entries.get(key, {})
+        if not edit.get("retire") and "claim_id" not in edit and previous.get("claim_id"):
+            edit.update(claim_id=previous["claim_id"], claim_pin=previous["claim_pin"])
+        elif "claim_id" in edit:
+            cid = edit["claim_id"]
+            if not isinstance(cid, str) or not isinstance(rows, _Evidence) or not rows.claim_pin(cid):
+                skipped[key] = "claim_id requires a current, supported project claim"
+                continue
+            edit = dict(edit, claim_pin=rows.claim_pin(cid))
         problem = "repeated lesson ID" if counts[key] > 1 else _edit_problem(edit, rows, entries, blobs)
         if problem:
             skipped[key] = problem
@@ -802,7 +831,7 @@ def _revise(bank, changes, rows, *, repo=None, spec=None):
         if edit.get("retire") is True:
             entries.pop(key)
         else:
-            fields = (*_FIELDS, *ROUTING, "sources", "comparison", "builds_on", "tool")
+            fields = (*_FIELDS, *ROUTING, "claim_id", "claim_pin", "sources", "comparison", "builds_on", "tool")
             entry = entries[key] = {f: edit[f] for f in fields if f in edit}
             if entry["scope"] == "project":
                 entry["scope_kind"] = tier(entry)
@@ -1103,6 +1132,13 @@ def _eligible_project_entry(repo, skill_id: str) -> dict:
     entry = eligible.get(skill_id)
     if not entry:
         raise ValueError(f"Skill {skill_id} is not currently eligible in this project's Skill Bank.")
+    queue, seen = [entry], set()
+    while queue:
+        current = queue.pop()
+        if current.get("claim_id"):
+            raise ValueError("This method depends on local research and cannot be shared globally.")
+        seen.add(current["id"])
+        queue.extend(eligible[k] for k in current.get("builds_on", []) if k in eligible and k not in seen)
     if tier(entry) != "project":
         raise ValueError(f"Skill {skill_id} is scoped to '{entry.get('scope')}'; only project-wide skills can be promoted globally.")
     return entry

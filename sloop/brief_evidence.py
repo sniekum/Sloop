@@ -90,7 +90,7 @@ def _comparisons(repo, rv, reviewed, anchors):
                                       notes=_short(r["notes"], 110)))
         cached = cache.get("expgrp:" + key) or {}
         if (len(live) == len(rows) and (cached.get("review") or {}).get("pass")
-                and cached.get("src") == stable_hash(_experiment_source("expgrp:" + key, rows)[2])):
+                and cached.get("src") == stable_hash(_experiment_source("expgrp:" + key, rows, rv.get("experiment_reports", {}).get(key))[2])):
             entry["summary"] = _short((cached.get("plain") or {}).get("takeaway"), 220)
         out.append(entry)
         if len(out) == 4:
@@ -119,7 +119,18 @@ def shortlist(repo):
                if r["evidence_status"] in ("corrected", "withdrawn")]
     hypotheses = _beliefs(rv, sup, anchors)
     forks = [x for x in delta.get("horizon", []) if x.get("text")][:3]
-    payload = dict(hypotheses=hypotheses, claims=_claims(rv, sup, anchors),
+    from .questions import reviewed as reviewed_answers
+    answers = reviewed_answers(repo, rv) if rv.get("questions") else {}
+    questions = []
+    for q in rv.get("questions", []):
+        if q.get("earlier") or q.get("suspended"):
+            continue
+        ref = "#q-" + q["id"]
+        anchors.add(ref)
+        a = answers.get("q:" + q["id"], {})
+        questions.append(dict(ref=ref, title=q["question"], concerns=q["issues"],
+                              answer=a.get("short_answer"), caveat=a.get("why_uncertain")))
+    payload = dict(questions=questions[:16], hypotheses=hypotheses, claims=_claims(rv, sup, anchors),
                    experiments=_comparisons(repo, rv, reviewed, anchors), knowledge=knowledge, invalidations=changes[:3],
                    verified_capabilities=capabilities[:3], objections=objections[:3],
                    disagreements=delta.get("tensions", [])[:3], upcoming=forks)

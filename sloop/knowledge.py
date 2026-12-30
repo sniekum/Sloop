@@ -168,6 +168,7 @@ def evaluate_entry(entry: dict, claims: dict, findings: dict, results: dict, sup
     pin_results = pins.get("results") if isinstance(pins.get("results"), dict) else {}
 
     reasons = []
+    additions = []
     wording_changed = []
 
     for fid in entry.get("findings") or []:
@@ -204,7 +205,12 @@ def evaluate_entry(entry: dict, claims: dict, findings: dict, results: dict, sup
             if live_st != pc.get("status"):
                 reasons.append(f"Claim `{cid}` status changed ({pc.get('status')} → {live_st}).")
             elif _evidence_refs(c) != list(pc.get("evidence") or []):
-                reasons.append(f"Claim `{cid}` evidence links changed.")
+                before, after = set(pc.get("evidence") or []), set(_evidence_refs(c))
+                if (before < after and (not pc.get("statement_sha") or pc["statement_sha"] == _sha(c.get("statement") or ""))
+                        and all(sup["status"](ref[7:]) == "current" for ref in after - before if ref.startswith("result:"))):
+                    additions.append(f"Claim `{cid}` has additional evidence.")
+                else:
+                    reasons.append(f"Claim `{cid}` evidence links changed.")
             elif pc.get("statement_sha") and _sha(c.get("statement") or "") != pc["statement_sha"]:
                 wording_changed.append(cid)
 
@@ -231,6 +237,9 @@ def evaluate_entry(entry: dict, claims: dict, findings: dict, results: dict, sup
     if not live_claims and not reasons:
         reasons.append("No live backing claims remain.")
 
+    # Added links still need synthesis. Do not imply they strengthen or contradict the claim.
+    refresh_only = bool(additions) and not reasons
+    reasons.extend(additions)
     is_retired = bool(entry.get("retired"))
     is_susp = entry["id"] in suspended
     state = "retired" if is_retired else "suspended" if is_susp else "needs_review" if reasons else "current"
@@ -274,9 +283,11 @@ def evaluate_entry(entry: dict, claims: dict, findings: dict, results: dict, sup
         "state": state,
         "suspended": is_susp,
         "needs_review_reasons": reasons,
+        "refresh_only": refresh_only,
         "wording_changed": wording_changed,
         "provenance": prov,
         "sources_meta": sources_meta,
+        "pins_checked": [c["id"] for c in live_claims],
         "eligible_for_planner": state == "current",
     }
 
@@ -298,7 +309,7 @@ def knowledge_view(repo: Path, *, claims: dict = None, findings: dict = None,
     out = [
         evaluate_entry(e, claims, findings, results, sup, dup_ids, susp)
         for e in entries.values()
-        if not e.get("retired")
+        if not e.get("retired") and not e.get("question")
     ]
     order = {"needs_review": 0, "current": 1, "suspended": 2}
     out.sort(key=lambda x: (order.get(x["state"], 9), x["topic"].lower(), x["id"]))
@@ -311,6 +322,8 @@ def _edit_problem(edit: dict, existing: dict, claims: dict, findings: dict) -> s
     eid = edit.get("id")
     if not isinstance(eid, str) or not _ID_RE.fullmatch(eid):
         return "invalid topic id (use lowercase slug)"
+    if existing.get(eid, {}).get("question"):
+        return "question IDs are reserved for the research outline"
     reason = edit.get("reason")
     if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 400:
         return "missing or oversized revision reason"
@@ -374,10 +387,11 @@ def apply_proposal(loop, path: Path, k: int) -> dict:
         if path.stat().st_size > _PROPOSAL_BYTES:
             raise ValueError("oversized knowledge proposal")
         proposal = load_json(path, {})
-        edits = proposal.get("changes")
+        edits = proposal.get("changes", [])
+        outline = proposal.get("questions", [])
         if not isinstance(edits, list) or len(edits) > _MAX_EDITS:
             raise ValueError("invalid changes list")
-        if not edits:
+        if not edits and not outline:
             return {}
 
         claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id")}
@@ -443,13 +457,20 @@ def apply_proposal(loop, path: Path, k: int) -> dict:
                 "history": hist[-10:],
             }
             item["pins"] = compute_pins(item, claims, findings, results, sup, dup_ids)
-            active_if_added = sum(1 for k2, v2 in entries.items() if not v2.get("retired") and k2 != key) + 1
+            active_if_added = sum(1 for k2, v2 in entries.items() if not v2.get("retired") and not v2.get("question") and k2 != key) + 1
             if active_if_added > _MAX_ACTIVE:
                 skipped[key] = f"topic synthesis cap ({_MAX_ACTIVE}) reached; retire or merge an older topic first"
                 continue
             entries[key] = item
             applied[key] = reason
 
+        if outline:
+            from .questions import revise
+            try:
+                entries, changes = revise(p, entries, outline, k)
+                applied.update(changes)
+            except ValueError as exc:
+                skipped["questions"] = str(exc)
         if applied:
             save_entries(p, entries)
         if applied or skipped:
@@ -463,7 +484,76 @@ def apply_proposal(loop, path: Path, k: int) -> dict:
         return {"error": str(exc)}
 
 
-def planner_lines(loop, proposal: Path = None, *, local: bool = False) -> list:
+def supported_sources(p):
+    """Applied claims and a content stamp for local methods that depend on them."""
+    from .record import unsettled_results
+    from .summary_util import stable_hash
+    results, lineage, dup = _load_results_index(p)
+    challenged = {x.get("claim") for x in load_json(p.pending, {}).get("events", [])
+                  if x.get("status") in ("contested", "retracted", "refuted")}
+    out = {}
+    claims = jsonl_dicts(p.claims)
+    counts = Counter(c.get("id") for c in claims)
+    for c in claims:
+        cid = c.get("id")
+        if not cid or counts[cid] != 1 or cid in challenged or c.get("status") != "supported" or unsettled_results(c, lineage):
+            continue
+        refs = [x.get("ref") for x in c.get("evidence", []) if x.get("kind") == "result"]
+        if any(i in dup or i not in results for i in refs) or not c.get("evidence"):
+            continue
+        data = [results[i] for i in refs if lineage["status"](i) == "current"]
+        out[cid] = (c, data, stable_hash([c, data]))
+    return out
+
+
+def _question_evidence(loop, tid, supported):
+    """Only explicit links. Keep each comparison's limits and counterevidence together."""
+    from .questions import outline
+    from .util import first_line_of
+    p = loop.p
+    assigned = set()
+    for team, t in loop.st.get("teams", {}).items():
+        if t.get("directive") and (tid == team or (not tid and t.get("active"))):
+            body = read_text(p.directives / f"{t['directive']}-{team}.md")
+            assigned.add(first_line_of(body, r"Question\s*$"))
+    excluded = suspended_ids(p)
+    qs = [q for q in outline(load_entries(p)).values() if q["id"] not in excluded]
+    claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id")}
+    hypotheses = {h["id"]: h for h in jsonl_dicts(p.hypotheses) if h.get("id")}
+
+    def priority(q):
+        times = [h.get("t") or 0 for cid in q.get("claims", [])
+                 for h in claims.get(cid, {}).get("history", []) if isinstance(h.get("t"), (float, int))]
+        return q["id"] not in assigned, -max(times, default=0)
+    used, rows, seen = 0, [], set()
+    for q in sorted(qs, key=priority):
+        ids = q.get("claims", [])
+        caveats = [dict(id=i, status="needs review" if claims.get(i, {}).get("status") == "supported"
+                        else claims.get(i, {}).get("status", "missing")) for i in ids if i not in supported]
+        for other in caveats:
+            c = claims.get(other["id"], {})
+            if other["status"] in ("refuted", "contested"):
+                other.update(claim_under_challenge=c.get("statement"), reason=(c.get("history") or [{}])[-1].get("why"))
+        alternatives = [{k: hypotheses[h].get(k) for k in ("id", "status", "statement")}
+                        for h in q.get("hypotheses", []) if h in hypotheses]
+        for i in ids:
+            if i in seen or i not in supported:
+                continue
+            c, data, _ = supported[i]
+            row = dict(question=q["id"], claim=i, conclusion=c.get("statement"), scope=c.get("scope"),
+                       review=(c.get("history") or [{}])[-1].get("why"),
+                       results={r["id"]: r.get("mode") or "unknown" for r in data},
+                       limits=[e["shows"] for e in c["evidence"] if e.get("shows")],
+                       other_records_not_support=caveats, hypotheses_not_evidence=alternatives)
+            enc = json.dumps(row, ensure_ascii=False)
+            if used + len(enc.encode()) <= _INDEX_BYTES:
+                used += len(enc.encode())
+                rows.append(enc)
+                seen.add(i)
+    return rows, used
+
+
+def planner_lines(loop, proposal: Path = None, *, local: bool = False, tid=None) -> list:
     """Compact read-only topic synthesis index for the planner (and optional curation at full checkpoints).
 
     Never injected into coder or reviewer prompts. Works independently of Skill Bank mode.
@@ -471,27 +561,29 @@ def planner_lines(loop, proposal: Path = None, *, local: bool = False) -> list:
     if not loop.record_on():
         return []
     p = loop.p
+    from .questions import planner_notes
+    nav = planner_notes(p, proposal, local)
     items = knowledge_view(loop.repo)
-    live_claims = [c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("status") == "supported"]
-    current = [x for x in items if x["state"] == "current"]
+    supported = supported_sources(p)
+    rows, used = _question_evidence(loop, tid, supported)
+    current = [x for x in items if x["state"] == "current" and not x["wording_changed"]
+               and all(cid in supported for cid in x["pins_checked"])]
     review = [x for x in items if x["state"] == "needs_review"]
+    if not rows and ((local and not current) or (not items and len(supported) < 2)):
+        return nav
 
-    if local:
-        if not current:
-            return []
-    elif not items and len(live_claims) < 2:
-        return []
-
-    lines = ["", "## Project topic syntheses (`research/knowledge.jsonl`)"]
+    lines = nav + ["", "## Project topic syntheses (`research/knowledge.jsonl`)"]
     lines.append(
         "Planner-curated cross-study syntheses with inspectable sources. They earn no verification badge "
         "and cannot satisfy confirmation gates. When a distinction matters for a team's assignment, cite the "
         "underlying claim IDs openly in `DIRECTIVE.md` (coders and reviewers do not receive hidden notes)."
     )
 
+    if rows:
+        lines += ["Evidence for research questions. Respect scope and objections. Treat hypotheses as open. "
+                  "Cite the claim and its limits with the assignment.", *rows]
     if current or (review and not local):
         rows = []
-        used = 0
         for x in current:
             row = {
                 "id": x["id"], "topic": x["topic"], "takeaway": x["takeaway"], "limits": x["limits"],
@@ -523,7 +615,7 @@ def planner_lines(loop, proposal: Path = None, *, local: bool = False) -> list:
         return lines + [""]
 
     lines += [
-        f"Optional: if evidence across studies changed in a way that affects future decisions, write one JSON file at "
+        f"For existing syntheses only, update stale sources in the same optional JSON file at "
         f"`{loop.R(loop.agents['planner'], proposal)}` (omit to leave unchanged; doing nothing is normal):",
         json.dumps({"changes": [{
             "id": "topic-slug", "topic": "Short topic heading", "takeaway": "One-sentence takeaway.",
@@ -533,8 +625,7 @@ def planner_lines(loop, proposal: Path = None, *, local: bool = False) -> list:
             "reason": "Why added or revised.",
         }]}, ensure_ascii=False),
         "Or retire an obsolete topic with `{\"id\": \"topic-slug\", \"retire\": true, \"reason\": \"...\"}`. "
-        "Cite only independently supported claims. Explain limits and contrary evidence. Count shared results once. Use hypotheses for open explanations. Cite applied claim IDs (validated after `## Record` applies). Prefer updating an existing "
-        "topic over adding near-duplicates. Aim under ~120 words of plain everyday language (max 180 words).",
+        "Cite only independently supported claims. Explain limits and contrary evidence. Count shared results once. Use hypotheses for open explanations. Cite applied claim IDs (validated after `## Record` applies). Keep new question titles and links in questions. Leave the prose to the independent writer. Aim under ~120 words of plain everyday language (max 180 words).",
         "",
     ]
     return lines

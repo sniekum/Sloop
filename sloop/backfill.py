@@ -55,7 +55,7 @@ def _context(p):
     fingerprint = _digest([load_json(p.state, {}).get("run_id"), existing, topics,
                            {k: claims[k] for k in sources}, {k: index[0].get(k) for k in source_ids}])
     context = dict(notebook=notebook, ledger=ledger, fingerprint=fingerprint,
-                   topics={k: x["topic"] for k, x in topics.items()}, claims=sources)
+                   topics={k: x["topic"] for k, x in topics.items() if not x.get("question")}, claims=sources)
     return context, existing, topics, claims, findings, index
 
 
@@ -150,7 +150,7 @@ def _hypothesis(row, ledger, sources, stamp):
 
 def _topic(row, topics, sources, claims, findings, index, stamp):
     key = row.get("id")
-    if key in topics or sum(not t.get("retired") for t in topics.values()) >= knowledge._MAX_ACTIVE:
+    if key in topics or sum(not t.get("retired") and not t.get("question") for t in topics.values()) >= knowledge._MAX_ACTIVE:
         raise ValueError(f"Cannot add topic {key} to current record")
     item = {field: row.get(field) for field in ("id", "topic", "takeaway", "explanation", "limits")}
     refs = _names(row, "claims", sources, 2, 5)
@@ -229,9 +229,14 @@ def apply(p, data):
     """Human-approved local import. Preserve current entries and scope the commit to these files."""
     _check_paths(p)
     _quiet(p)
-    before = {path: path.read_bytes() if path.exists() else None for path in (p.hypotheses, p.knowledge)}
+    _commit_review(p, dict(zip((p.hypotheses, p.knowledge), prepare(p, data))),
+                   "Record retrospective hypotheses and Topics from reviewed evidence")
+
+
+def _commit_review(p, updates, message):
+    before = {path: path.read_bytes() if path.exists() else None for path in updates}
     pending = {}
-    for path, rows in zip(before, prepare(p, data)):
+    for path, rows in updates.items():
         old = [json.loads(line) for line in (before[path] or b"").splitlines() if line.strip()]
         prior = {x["id"]: x for x in old}
         if len(prior) != len(old) or not prior.keys() <= rows.keys():
@@ -245,7 +250,7 @@ def apply(p, data):
     try:
         for path, content in pending.items():
             _replace(path, content)
-        commit_paths(p.repo, paths, "Record retrospective hypotheses and Topics from reviewed evidence")
+        commit_paths(p.repo, paths, message)
     except Exception:
         for path, content in pending.items():
             if path.exists() and path.read_bytes() == content:

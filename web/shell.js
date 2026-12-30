@@ -573,7 +573,7 @@ function memoryCardHtml(item, opts = {}) {
   const kind = item.type === "warning" ? "Mistake to avoid" : "Method to reuse";
   const state = opts.suspended ? "Paused until you restore this lesson."
     : opts.broken?.length ? "Paused because a supporting lesson changed or is unavailable."
-    : opts.missingEvidence ? "Paused because the supporting evidence is missing." : "";
+    : opts.missingEvidence ? "Paused because supporting evidence changed or is missing." : "";
   const defaultAudience = projectLesson(item) ? "both" : "coder";
   const audience = item.audience || defaultAudience;
   const who = audience === "planner" ? "Planner guidance only" : audience === "both" ? "Planner and coders" : "Coders only";
@@ -586,8 +586,9 @@ function memoryCardHtml(item, opts = {}) {
   };
   const scope = projectLesson(item) ? "Entire project"
     : /^M\d+$/.test(item.scope) ? "Milestone " + item.scope : "Workstream “" + item.scope + "”";
-  const canPromoteGlobal = projectLesson(item) && !opts.suspended && !opts.missingEvidence && !(opts.broken && opts.broken.length);
+  const canPromoteGlobal = !item.claim_id && projectLesson(item) && !opts.suspended && !opts.missingEvidence && !(opts.broken && opts.broken.length);
   const acts = `<button class="quiet" type="button" data-skill="${esc(item.id)}" data-op="${opts.suspended ? "restore" : "suspend"}">${opts.suspended ? "Restore" : "Suspend"}</button>`
+    + (item.claim_id ? `<button type="button" class="link" data-xclaim="${esc(item.claim_id)}">Scientific basis · ${esc(item.claim_id)}</button>` : "")
     + (canPromoteGlobal ? `<button class="quiet" type="button" data-global-promote="${esc(item.id)}" title="Preview sanitized fields and save to your cross-project Global Skill Library">Promote to global…</button>` : "")
     + `<button class="quiet" type="button" data-steer-lesson="${esc(item.id)}">Ask planner…</button>`;
   const st = opts.stats || null;
@@ -876,7 +877,7 @@ function openSearch() {
   if (!SEL || SNAP) return;
   const dlg = $("#search-dlg"), inp = $("#search-q"), res = $("#search-res");
   inp.value = "";
-  res.innerHTML = `<div class="hint">Type to search milestones, knowledge, findings, claims, experiments, decisions, notebook, skill bank, steering, feed, and slides.</div>`;
+  res.innerHTML = `<div class="hint">Type to search research questions, milestones, earlier summaries, findings, claims, experiments, decisions, notebook, skill bank, steering, feed, and slides.</div>`;
   dlg.showModal();
   inp.focus();
 }
@@ -945,6 +946,7 @@ $("#search-res")?.addEventListener("click", async (e) => {
   if (tab === "explorer") {
     if (target.startsWith("claim:")) return openClaim(target.slice(6));
     if (target.startsWith("finding:")) return openFinding(target.slice(8));
+    if (target.startsWith("question:")) return openQuestion(target.slice(9));
     if (target.startsWith("topic:")) return openTopic(target.slice(6));
     if (target.startsWith("exp:")) return openExperiment(target.slice(4));
     if (target.startsWith("hyp:")) return openHypothesis(target.slice(4));
@@ -1605,9 +1607,16 @@ function selectProject(p) {
   renderSidebar(); refreshProject();
 }
 let lastCleanupActive = false, lastCleanupEnded = 0;
+let lastActivityKey = "";
 function renderProject() {
   if (!ST) return;
   renderHeader();
+  const activity = JSON.stringify([SEL, ST.running, ST.state?.paused, !!ST.state?.waiting_checkin, ST.state?.phase]);
+  if (lastActivityKey !== activity) {
+    lastActivityKey = activity;
+    if (VIEW === "overview" && BR) { updateStatusPanel(); loadBriefing(true); }
+    if (VIEW === "explorer" && XP) loadExplorer(true);
+  }
   if (chOpen && CH) renderChat();
   const clNow = ST.running ? ST.state.cleanup?.now : null;
   const clEnded = ST.running ? Number(ST.state.cleanup?.last?.ended || 0) : 0;

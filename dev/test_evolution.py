@@ -59,6 +59,79 @@ class Evolution(unittest.TestCase):
         self.p.results.write_text("".join(json.dumps(r)+"\n" for r in rows))
         self.assertEqual([r["id"] for r in experiments_view(self.p.repo) if r["best_feasible"]], ["1"])
 
+    def test_experiment_writeups_use_the_installed_rules(self):
+        from sloop import plain
+        rules = plain._plain_rules()
+        self.assertIn("Explain the experiment to a reader", rules["writer"])
+        self.assertIn("What changed and what was measured?", rules["cold_read"])
+        self.assertIn("rearranges metric names", rules["review"])
+        self.assertNotIn("## Accuracy check", rules["cold_read"])
+        self.assertIsNone(plain._clean("experiment", {}, {"question":"What?", "takeaway":"A result."}))
+
+    def test_experiment_report_requires_a_complete_published_step(self):
+        from sloop import record
+        rows = [dict(id=x, team="t1", run="r", step=4, group_key="step:g", evidence_status="current")
+                for x in ("one", "two")]
+        event = memory.event(4, results=["one", "two"], summary="**First check failed.**\n- Try a control.",
+                             finalized=True)
+        def reports(rs, events):
+            return record.experiment_reports(self.p, rs, events)
+        published = reports(rows, [event])["step:g"]
+        self.assertEqual(published["headline"], "First check failed.")
+        self.assertEqual(published["verdicts"]["science"], "CHANGES")
+        self.assertFalse(reports(rows[:1], [event]))
+        self.assertFalse(reports(rows, [dict(event, finalized=False)]))
+        self.assertFalse(reports(rows, [dict(event, team="t2")]))
+        self.assertFalse(reports(rows, [dict(event, run="different")]))
+        self.assertFalse(reports(rows, [event, {"kind":"rollback", "run":"r", "to":0}]))
+        self.assertFalse(reports([dict(rows[0], evidence_status="corrected"), rows[1]], [event]))
+
+    def test_experiment_summary_retries_and_preserves_the_last_reviewed_version(self):
+        from sloop import plain, record
+        p = self.p
+        p.record.mkdir(exist_ok=True)
+        p.milestones.write_text("## M1: Search\n- Status: active\n")
+        p.results.write_text("".join(json.dumps(dict(id=f"r{i}", run="r", team="t1", step=i,
+                                                     metrics={"delay": i}))+"\n" for i in (1,2)))
+        event = memory.event(1, results=["r1"], summary="The search got faster.", verdict="OK", finalized=True)
+        p.feed.write_text(json.dumps(event)+"\n")
+        key = "expgrp:" + record.record_view(p.repo)["experiments"][-1]["group_key"]
+        scope = "comparison:" + key.split(":", 1)[1]
+        calls = []
+        valid = dict(question="Can we speed up search?", takeaway="The new index cut the wait in half.",
+                     why="We measured only a small set of queries.")
+        def fake(model, prompt, repo, env, proc, stopped, what):
+            pieces = json.loads(prompt.rsplit("## Pieces\n```json\n", 1)[-1].split("```")[0])
+            self.assertEqual([p["key"] for p in pieces], [key])
+            calls.append(what)
+            if what.startswith("Writing"):
+                self.assertIn("The search got faster.", prompt)
+                return {"items":{key: valid if len(calls) > 1 else {"gist":"wrong schema"}}}, ""
+            return {"items":{key:{"pass": True, "answerable": 5, "clarity": 5, "accurate": allow}}}, ""
+        model = dict(name="fake", kind="fake")
+        with patch.object(plain, "plain_models", return_value=(model,model)), \
+                patch.object(plain, "_cold_read_plain_chunk", return_value={}):
+            allow = True
+            self.assertEqual(plain.generate_plain(p.repo, milestone=scope, call=fake)["written"], 1)
+            self.assertEqual(sum(x.startswith("Writing") for x in calls), 2)
+            allow = False
+            self.assertEqual(plain.generate_plain(p.repo, milestone=scope, force=True, call=fake)["written"], 0)
+        self.assertEqual(plain.plain_view(p.repo, record.record_view(p.repo))["items"][key]["plain"], valid)
+        p.feed.write_text(json.dumps(dict(event, summary="The earlier comparison used the wrong baseline."))+"\n")
+        self.assertNotIn(key, plain.plain_view(p.repo, record.record_view(p.repo))["items"])
+        with patch.object(plain, "plain_models", return_value=(model,model)), \
+                patch.object(plain, "_cold_read_plain_chunk", return_value={}):
+            p.feed.write_text(json.dumps(dict(event, summary="The search got faster. But the groups differed."))+"\n")
+            self.assertEqual(plain.generate_plain(p.repo, milestone=scope, call=fake)["written"], 0)
+        rv = record.record_view(p.repo)
+        view = plain.plain_view(p.repo, rv)
+        self.assertNotIn(key, view["items"])
+        self.assertIn("did not pass review", view["last_error"])
+        saved = json.loads(plain.plain_file(p.repo).read_text())["items"]
+        sources = plain.all_sources(rv)
+        self.assertNotIn(key, {s[0] for s in plain._plain_todo(rv, sources, saved, "", False)})
+        self.assertEqual([s[0] for s in plain._plain_todo(rv, sources, saved, scope, False)], [key])
+
     def test_bounded_summaries_keep_old_and_individual_cache(self):
         from sloop import plain
         from sloop.util import save_json
@@ -123,6 +196,8 @@ class Evolution(unittest.TestCase):
         p = self.p
         p.record.mkdir(exist_ok=True)
         p.milestones.write_text("## M1: Speedup\n- Status: active\n- Done when: Validated\n")
+        p.knowledge.write_text(json.dumps(dict(id="speed", question="What speeds up search?", parent="",
+                                              order=1, experiments=["bench-0"])) + "\n")
         rows = [dict(id=f"bench-{i}", comparison_group="speed", run="r", milestone="M1", step=1,
                      is_baseline=i == 0, team="t1", mode="exploration", metrics={"score":0.12+i*0.02})
                 for i in range(2)]
@@ -136,7 +211,10 @@ class Evolution(unittest.TestCase):
                                                                  review={"pass": True})}})
 
         def write(model, cmd, *args):
-            self.assertTrue(any(takeaway in arg for arg in cmd))
+            prompt = next(arg for arg in cmd if takeaway in arg)
+            for heading in ("#q-speed", "### Big picture", "**Scientific goal:**", "**Current milestone:**", "**Current focus:**"):
+                self.assertIn(heading, prompt)
+            self.assertNotIn("Skip this section", prompt)
             return "A lead.\n\n### Recent discoveries & changes\n- [Test](#exp-bench-1) and [invalid](#exp-ghost)", ""
 
         model = {"ok": True, "name": "fixture", "kind": "claude"}
@@ -279,6 +357,48 @@ class Evolution(unittest.TestCase):
         self.p.results.write_text("".join(json.dumps(r) + "\n" for r in rows))
         self.assertFalse(skills._valid(self.fx.strategy, skills.evidence(self.p)))
 
+    def test_science_checkpoints_rotate_corrections_without_self_review(self):
+        from sloop.cards import _correction_review
+        loop, p = self.loop, self.p
+        p.record.mkdir(exist_ok=True)
+        p.objective.write_text("# Objective\nCheck assumptions")
+        p.results.write_text('{"id":"old"}\n{"id":"middle","corrects_id":"old"}\n'
+                             '{"id":"new","corrects_id":"middle"}\n')
+        claims = [dict(id=f"sample-{i}", status="supported", statement="A result", milestone="M1",
+                       evidence=[dict(kind="result", ref="old", t=1)],
+                       history=[dict(by="t1-science" if i == 0 else "import", status="supported", t=2)])
+                  for i in range(6)]
+        p.claims.write_text("".join(json.dumps(c)+"\n" for c in claims))
+        loop.st["checkpoint"] = dict(id=1, reason="scheduled", stage="reviews")
+        loop.hold_record("test", [dict(do="claim_status", claim="sample-5")])
+        first = loop.cp_review_card("t1", "science", 1, False)
+        self.assertIn("sample-1 → new", first)
+        self.assertIn("sample-2 → new", first)
+        self.assertNotIn("sample-0", first)
+        self.assertNotIn("Recheck earlier", loop.cp_review_card("t1", "bugs", 1, False))
+        self.assertNotIn("sample-1", loop.review_card("t1", "science", 1, False))
+        self.assertIn("sample-4 → new", str(_correction_review(loop, "t1", 2)))
+        loop.add_team("t2")
+        loop.team("t2")["active"] = True
+        cards = [str(_correction_review(loop, t, 1)) for t in ("t1", "t2")]
+        self.assertNotIn("sample-0", cards[0])
+        self.assertIn("sample-0", cards[1])
+        self.assertEqual("".join(cards).count("sample-1"), 1)
+        self.assertNotIn("sample-5", str(_correction_review(loop, "t1", 3)))
+
+    def test_summary_progress_survives_denied_process_probe(self):
+        import time
+        from sloop import jobs, plain
+        marker = plain.plain_busy_file(self.p.repo)
+        progress = dict(pid=135, t=time.time(), done=1, total=3)
+        marker.write_text(json.dumps(progress))
+        with patch.object(jobs.os, "kill", side_effect=PermissionError):
+            self.assertEqual(plain.is_plain_busy(self.p.repo), progress)
+            self.assertTrue(marker.exists())
+        with patch.object(jobs.os, "kill", side_effect=ProcessLookupError):
+            self.assertFalse(plain.is_plain_busy(self.p.repo))
+            self.assertFalse(marker.exists())
+
     def test_ordinary_gate_needs_review_of_replacement(self):
         from sloop.record import result_supersession, unsettled_results
         rows = [{"id": "orig"}, {"id": "redo", "corrects_id": "orig"}]
@@ -419,6 +539,52 @@ class Evolution(unittest.TestCase):
         text, todo = working_hypotheses(p)
         self.assertEqual(todo, ["H99"])
         self.assertNotIn("old explanation", text)
+
+    def test_reviewed_status_and_decisions_change_independently(self):
+        from sloop import briefing
+        from sloop.util import save_json
+        p = self.p
+        p.record.mkdir(exist_ok=True)
+        save_json(p.state, {"run_id": "r", "paused": False})
+        p.feed.write_text(json.dumps(memory.event(2, finalized=True, verdict="OK", t=2, results=["r2"],
+                                                 summary="The baseline won."))+"\n")
+        old = briefing._revision(p.repo)
+        version = briefing._revision(p.repo, full=True)
+        save_json(briefing.briefing_file(p.repo), dict(t=3, revision=version, evidence_version=1,
+                  status_revision=old, text="Working now.\n\n### Big picture\nShared goal.\n\n### Next steps & decisions\nApprove this proposal."))
+        save_json(p.state, {"run_id": "r", "paused": True})
+        self.assertNotEqual(briefing._revision(p.repo), old)
+        self.assertEqual(briefing._revision(p.repo, full=True), version)
+        with p.feed.open("a") as feed:
+            feed.write('{"kind":"proposal_decided","id":"mp1","approved":true,"t":4}\n')
+        with patch.object(briefing, "resolve_briefing_model", return_value=(None,"","",[])):
+            data = briefing.briefing_view(p.repo)
+        self.assertIn("Shared goal", data["brief"]["text"])
+        self.assertNotIn("Approve", data["brief"]["text"])
+        self.assertIn("baseline won", data["status"]["text"])
+        p.pending.write_text('{"events":[{"claim":"c","status":"contested"}]}')
+        self.assertNotEqual(briefing._revision(p.repo, full=True), version)
+
+    def test_registration_file_is_distinct_from_prospective_timing(self):
+        from sloop import record
+        p = self.p
+        file = p.repo / "prediction.md"
+        file.write_text("Prediction before the test")
+        _, stamp = record.registration_file_hash(p.repo, file.name)
+        r = dict(id="test", hypothesis="New method", expected="Faster", mode="confirmation",
+                 registration=file.name, registration_sha256=stamp)
+        def state():
+            p.results.write_text(json.dumps(r)+"\n")
+            return record.experiments_view(p.repo)[0]["registration_state"]
+        self.assertEqual(state(), "unverified")
+        r.update(registration_verified="prospective_launch")
+        self.assertEqual(state(), "verified")
+        file.write_text("Different prediction")
+        self.assertEqual(state(), "changed")
+        file.unlink()
+        self.assertEqual(state(), "missing")
+        r.pop("registration")
+        self.assertEqual(state(), "none")
 
     def test_correction_during_status_refresh(self):
         from sloop import briefing

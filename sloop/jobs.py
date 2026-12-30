@@ -21,6 +21,9 @@ def pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
         return True
+    except PermissionError:
+        # A sandbox may forbid probing a running worker. Keep its progress and avoid a duplicate resume.
+        return True
     except OSError:
         return False
 

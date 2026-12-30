@@ -37,7 +37,7 @@ async function loadBriefing(force = false) {
     const sig = JSON.stringify(r);
     if (force || sig !== brSig) {
       // Keep the other panels, selections and model picker in place during a status-only refresh.
-      const onlyStatus = BR && sig !== brSig && JSON.stringify({...BR, status: r.status, status_busy: r.status_busy}) === sig;
+      const onlyStatus = BR && $("#br-body") && JSON.stringify({...BR, status: r.status, status_busy: r.status_busy}) === sig;
       brSig = sig; BR = r;
       if (!onlyStatus || !updateStatusPanel()) renderBriefing();
     }
@@ -109,11 +109,15 @@ function statusPanelHtml(lead) {
   const stamp = when ? `<time title="${esc(when.toLocaleString())}">${esc(when.toDateString() === new Date().toDateString() ? clock(t) : when.toLocaleDateString())}</time>` : "";
   const action = SNAP ? "" : BR.status_busy ? `<span role="status">Updating…</span>`
     : `<button type="button" data-status-refresh title="Refresh current status" aria-label="Refresh current status"${BR.busy || !BR.model_ok ? " disabled" : ""}>↻</button>`;
-  const text = s.text || lead;
+  const inactive = !SNAP && ST && (!ST.running || ST.state?.paused || ST.state?.waiting_checkin);
+  const label = inactive ? (!ST.running ? "Stopped" : ST.state?.waiting_checkin ? "Waiting for your next task" : "Paused") : "";
+  const state = !ST?.running ? "stopped" : inactive ? "paused" : "running";
+  const fallback = !SNAP && ST && (inactive || s.controller) && s.controller !== state;
+  const text = fallback ? BR.reviewed_update || label : s.text || lead;
   const summary = text ? `<div class="prose br-md br-lead">${md(text)}</div>`
     : `<p class="br-dig">${esc(teamText(BR.latest_digest || "No status yet."))}</p>`;
   return `<section class="br-now" aria-labelledby="status-title">
-    <div class="br-now-head"><h2 class="br-title" id="status-title">Current Status</h2>${stamp}${action}</div>
+    <div class="br-now-head"><h2 class="br-title" id="status-title">Current Status</h2>${label && label !== text ? esc(label) : ""}${fallback ? "" : stamp}${action}</div>
     ${summary}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
 }
 function updateStatusPanel() {

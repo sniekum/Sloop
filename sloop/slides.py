@@ -1181,6 +1181,8 @@ def run_slides_pipeline(
             belief_changes=diff["belief_changes"],
             wording_count=diff["wording_count"],
             v=ver,
+            research_digest=_research_digest(snap["sources"]),
+            links=research_links(p, after, cur_sl),
             t=time.time(),
             reasons=list(reasons),
             requests=list(requests),
@@ -1554,6 +1556,81 @@ def generate_slides(
     return {"ok": False, "error": msg, "stopped": was_stopped, "resumable": resumable}
 
 
+def _research_digest(sources):
+    return update.digest(json.dumps({k: v for k, v in sources.items() if k not in
+                         ("story.md", "plain.json", "glossary.json", "briefing.json")}, sort_keys=True))
+
+
+def research_links(p, deck, story, saved=None):
+    """Join explicit storyline references to unique slides. Never match by title or position."""
+    from collections import Counter
+    from .slides_story import _piece_slide_role
+    from .record import parse_capabilities
+    from .knowledge import load_entries, suspended_ids
+    from .questions import outline
+    if not deck or (not saved and not isinstance(story, dict)):
+        return {}
+    story = story if isinstance(story, dict) else {}
+    keys = Counter(s["id"] for s in slide_entries(deck))
+    rows = [s for s in story.get("slides") or [] if isinstance(s, dict)]
+    counts = Counter(str(s.get("id", "")).lower() for s in rows)
+    parts = [c for c in parse_capabilities(read_text(p.capabilities)) if c["status"] != "dropped"]
+    questions = set(outline(load_entries(p))) - suspended_ids(p)
+    aliases = {c["id"]: {c["id"].lower(), c["slug"]} for c in parts}
+    for obj in story.get("pieces") or []:
+        if not isinstance(obj, dict):
+            continue
+        labels = {str(obj.get(k) or "").lower() for k in ("id", "name", "capability")} - {""}
+        found = [c for c in parts if (aliases[c["id"]] | {c["name"].lower()}) & labels]
+        if len(found) == 1:
+            aliases[found[0]["id"]].add(str(obj.get("id") or "").lower())
+    def unique(path):
+        counts = Counter(str(row["id"]) for row in jsonl_dicts(path) if row.get("id"))
+        return {i for i, count in counts.items() if count == 1}
+
+    evidence = {"milestone": {m["id"] for m in parse_milestones(read_text(p.milestones))},
+                "result": unique(p.results), "claim": unique(p.claims)}
+    if isinstance(saved, dict):
+        # Pinned associations survive renames. New targets cannot appear in an older deck.
+        allowed = {**evidence, "q": questions, "part": set(aliases)}
+        valid = {f"{kind}:{ident}" for kind, ids in allowed.items() for ident in ids}
+        links = {}
+        for sid, refs in saved.items():
+            if keys[sid] == 1 and isinstance(refs, list):
+                targets = [ref for ref in refs if isinstance(ref, str) and ref in valid]
+                if targets:
+                    links[sid] = targets
+        return links
+    links = {}
+    for row in rows:
+        sid = str(row.get("id") or "").lower()
+        if not sid or keys[sid] != 1 or counts[sid] != 1:
+            continue
+        targets = []
+        qid = row.get("question")
+        if isinstance(qid, str) and qid in questions:
+            targets.append("q:" + qid)
+        matches = [cid for cid, names in aliases.items() if any(_piece_slide_role(row, n) for n in names)]
+        if len(matches) == 1:
+            targets.append("part:" + matches[0])
+        for ref in row.get("evidence") or []:
+            kind, _, ident = str(ref).partition(":")
+            if ident and ident in evidence.get(kind, set()):
+                targets.append(str(ref))
+        if targets:
+            links[sid] = list(dict.fromkeys(targets))
+    return links
+
+
+def latest_navigation(repo):
+    p = Paths(repo)
+    versions = jsonl_dicts(p.deck_versions)
+    version = versions[-1]["v"] if versions else 0
+    story = load_json(p.slides / "versions" / f"v{version:03d}.storyline.json", {}) if version else load_storyline(repo)
+    saved = versions[-1].get("links") if versions else None
+    return dict(v=version, links=research_links(p, read_text(p.deck), story, saved))
+
+
 def slides_view(repo: Path, v: int = 0) -> dict:
     """The Slides tab: the deck (or one earlier version of it) and its versions, from files alone. The deck is HTML;
     decks and versions from before that are Markdown ("format" says which)."""
@@ -1580,6 +1657,11 @@ def slides_view(repo: Path, v: int = 0) -> dict:
     err_info = load_json(slides_err_file(root), None)
     last_err = str(err_info.get("error") or "") if isinstance(err_info, dict) else ""
     story_txt = read_story(root)
+    story = load_json(sd / "versions" / f"v{int(v):03d}.storyline.json", {}) if v else load_storyline(root)
+    if not isinstance(story, dict):
+        story = {}
+    entry = next((row for row in vs if row.get("v") == v), {})
+    freshness = entry.get("research_digest")
     return {
         "on": has_record(root),
         "deck": deck,
@@ -1600,7 +1682,8 @@ def slides_view(repo: Path, v: int = 0) -> dict:
         "story": story_txt,
         "story_template": "" if story_txt.strip() else (story_template(root) if has_record(root) else ""),
         "story_state": load_json(story_state_file(root), {}) or {},
-        "storyline": load_storyline(root, v),
+        "storyline": story, "links": research_links(Paths(root), deck, story, entry.get("links")),
+        "research_changed": bool(freshness and freshness != _research_digest(update.sources(Paths(root)))),
     }
 
 

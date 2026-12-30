@@ -131,6 +131,8 @@ def snapshot_data(repo: Path) -> tuple:
         items[it["id"]] = {"latest": d0["v"], "v": views}
     viz["items"] = [it for it in viz.get("items") or [] if it["id"] in items]
     rec = record_payload(repo)
+    for q in rec.get("questions", []):
+        q["objections"] = {}  # Keep raw reviewer comments private, as in the exported feed.
     if rec.get("plain"):
         rec["plain"].update(busy=None, stale=0, last_error="")  # nothing is being written in a snapshot
     data = _snap_scrub({"record": rec, "feed": feed, "briefing": dict(briefing_view(repo, 0.0), busy=False, status_busy=False),

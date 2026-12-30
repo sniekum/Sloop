@@ -595,7 +595,7 @@ function vizViewHtml(d) {
   const viewModelSel = !SNAP ? `<span class="msel-lbl"><span>Model</span>${modelSelectHtml("DATAVIZ_MODEL", VZ && VZ.model_configured, {ariaLabel: "Visualization model"})}</span>` : "";
   const viewRevSel = !SNAP ? `<span class="msel-lbl"><span>Reviewer</span>${modelSelectHtml("DATAVIZ_REVIEW_MODEL", VZ && VZ.review_configured, {ariaLabel: "Visualization reviewer model", autoLabel: "Auto (other provider)"})}</span>` : "";
   const regenBar = !SNAP ? `<div class="vz-genbar">
-    ${viewModelSel}${viewRevSel}
+    ${SNAP ? "" : `<details class="writing-options"><summary>Models</summary>${viewModelSel}${viewRevSel}</details>`}
     <span class="vz-genbar-acts">
       ${!modelOk ? `<span class="busy err">${esc(modelLbl)} isn't installed</span>` : ""}
       ${d.busy

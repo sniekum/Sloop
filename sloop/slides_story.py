@@ -210,8 +210,12 @@ def story_record_fingerprint(repo: Path) -> dict:
     rows = jsonl_dicts(Paths(root).results) if rids else []
     sup = result_supersession(rows)
     cited_results = {str(r.get("id")): r for r in rows if str(r.get("id")) in rids}
+    from .questions import reviewed
+    guide = reviewed(repo, rv) if rv.get("questions") else {}
     evidence = [issues, checks, {cid: [claims.get(cid, {}).get(k) for k in ("statement", "status", "evidence")]
                                  for cid in cited}, cited_results, {rid: sup["status"](rid) for rid in rids}]
+    if guide:
+        evidence.append(guide)
     return {"objective": obj_hash, "capabilities": caps, "milestones": ms, "findings": fds,
             "evidence": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()}
 
@@ -1205,6 +1209,22 @@ def _build(repo: Path, since: float) -> Path:
          "Retracted claims are left out of this file. Mention one only to explain a retraction that changed what the "
          "project believes.", ""]
 
+    from .questions import reviewed
+    guide = reviewed(repo, rv) if rv.get("questions") else {}
+    selected_claims = set()
+    if guide:
+        L += ["## Research questions", "When a slide addresses one of these questions, add its exact ID as the "
+              "optional question string on that storyline slide. This is navigation only. Use this outline for the story. Check the underlying claims and results "
+              "for every comparison and cite their exact IDs. Preserve contrary evidence and the limits of each test.", ""]
+        if "research" in guide:
+            L.append(guide["research"]["short_answer"])
+        for q in rv["questions"]:
+            a = guide.get("q:" + q["id"])
+            if a and not q.get("earlier"):
+                selected_claims.update(q["claims"])
+                L.extend(["", "### " + a["title"], "Question ID " + q["id"], a["what_we_know"], a["why_uncertain"],
+                          " ".join(q["issues"]), " ".join("claim:" + cid for cid in q["claims"]),
+                          " ".join("result:" + rid for rid in list(dict.fromkeys(q.get("key_results", []) + q["experiments"]))[:12])])
     story_txt = read_story(repo).strip()
     if story_txt:
         L += ["## The story contract (slides/story.md)", "",
@@ -1277,8 +1297,16 @@ def _build(repo: Path, since: float) -> Path:
             out.append(f"{' ' * len(indent)}Exact wording: “{_one(c.get('statement', ''), 1500)}”")
         return out
 
+    chosen = parse_story(story_txt)
+    selected_claims.update(ref[6:] for ref in chosen["key_sources"] if ref.startswith("claim:"))
+    for fid in chosen["key_findings"]:
+        selected_claims.update(rv.get("findings", {}).get(fid, {}).get("claims", []))
+
     def evidence_lines(m):
-        return [line for cid in m.get("claims") or [] for line in claim_lines(cid)] + [""]
+        return [line for cid in m.get("claims") or []
+                if not guide or not selected_claims or cid in selected_claims or cid in changed
+                or claims.get(cid, {}).get("status") in ("contested", "refuted")
+                for line in claim_lines(cid)] + [""]
 
     L += ["## What the project has learned", ""]
     project = rv.get("project") or {}

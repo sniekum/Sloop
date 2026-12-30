@@ -31,7 +31,7 @@ def _source(path, stamp, size):
 
 def sources(p):
     hashes = {p.feed.name: digest("")}  # The first slides event can create an otherwise empty feed.
-    for path in (objective_file(p.record), p.capabilities, p.milestones, p.claims, p.findings,
+    for path in (objective_file(p.record), p.capabilities, p.milestones, p.claims, p.findings, p.hypotheses,
                  p.decisions, p.progress, p.knowledge, p.knowledge_state, p.results, p.feed, p.notebook, p.slides / "story.md",
                  p.root / "briefing.json", p.root / "plain.json", p.root / "glossary.json"):
         try:
@@ -127,10 +127,10 @@ def outline(html, story, edits=()):
     rows = []
     for sid, slide in zip(sections(html), parse_slides(html)):
         row = dict(old.get(sid, {}))
-        for k in ("evidence", "numbers", "teaches", "uses", "beat", "layout"):
+        for k in ("evidence", "numbers", "teaches", "uses", "beat", "layout", "question"):
             if k in updates.get(sid, {}):
                 val = updates[sid][k]
-                if not isinstance(val, str if k in ("beat", "layout") else list):
+                if not isinstance(val, str if k in ("beat", "layout", "question") else list):
                     raise ValueError(f"Invalid {k} for slide {sid}.")
                 row[k] = val
         row.update(id=sid, headline=slide["title"], sub=slide["sub"],

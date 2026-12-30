@@ -53,6 +53,24 @@ class SlideUpdates(unittest.TestCase):
     def generate(self, writer, **kw):
         return slides.generate_slides(self.root, rebuild=False, call=writer, **kw)
 
+    def test_research_links_follow_explicit_ids_across_reordering(self):
+        p = self.p
+        p.capabilities.write_text("## C4: Compare models\n")
+        p.knowledge.write_text('{"id":"swap","question":"Does this work?","order":1}\n')
+        story = {"slides":[{"id":"method","beat":"piece:c4"},
+                          {"id":"result","question":"swap","evidence":["result:one","claim:missing"]}]}
+        links = {"method":["part:C4"], "result":["q:swap", "result:one"]}
+        self.assertEqual(slides.research_links(p, DECK, story), links)
+        self.assertEqual(slides.research_links(p, RESULT + COVER + METHOD, story), links)
+        self.assertEqual(slides.research_links(p, COVER, story), {})
+        self.assertNotIn("method", slides.research_links(p, DECK + METHOD, story))
+        p.capabilities.write_text("")
+        self.assertNotIn("method", slides.research_links(p, DECK, story))
+        p.capabilities.write_text("## C4: Renamed part\n")
+        self.assertEqual(slides.research_links(p, DECK, {}, saved=links), links)
+        p.knowledge_state.write_text('{"suspended":["swap"]}')
+        self.assertEqual(slides.research_links(p, DECK, story, saved=links)["result"], ["result:one"])
+
     def test_claim_only_story_tracks_sources_and_major_reversals(self):
         from sloop import slides_story as story
         p = self.p

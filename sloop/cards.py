@@ -13,7 +13,7 @@ from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
 from .heavy_lock import machine_specs_summary
 from .prompts import NO_ASK_GUIDANCE, marker_lines, rules_dir
-from .record import (ResultLinks, milestone_link_issues, result_supersession, step_directive_kind,
+from .record import (ResultLinks, milestone_link_issues, pending_corrections, result_supersession, step_directive_kind,
                      step_mode as _step_mode, unsettled_results, working_hypotheses)
 from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
@@ -72,6 +72,39 @@ def _mode_rules(loop, role, mode):
         if mode != "exploration" and line.startswith("- **Exploration.**"):
             continue
         yield line
+
+
+def _correction_review(loop, tid, k):
+    """Rotate through old support checks once per checkpoint, sharing work across eligible teams."""
+    teams = loop.active_teams() if k else [cfg.LEAD]
+    held = {c.get("claim") for c in loop.pending_record() if c.get("do") in ("claim_evidence", "claim_status")}
+    sup = result_supersession(jsonl_dicts(loop.p.results))
+    queue = []
+    for c in jsonl_dicts(loop.p.claims):
+        if c.get("status") != "supported" or not c.get("id") or c["id"] in held:
+            continue
+        proposer = (c.get("history") or [{}])[0].get("by")
+        eligible = [t for t in teams if loop.agent_of(t, "science").label != proposer]
+        fixes = pending_corrections(unsettled_results(c, sup), sup)
+        if fixes and eligible:
+            queue.append((eligible, c["id"], list(dict.fromkeys(fixes.values()))))
+    if not queue:
+        return []
+    start = (2 * max(0, k-1)) % len(queue)
+    lines = []
+    for n, (eligible, cid, refs) in enumerate((queue[start:] + queue[:start])[:2]):
+        if eligible[(k+n) % len(eligible)] == tid:
+            lines.append(f"- {cid} → {', '.join(refs)}")
+    if not lines:
+        return []
+    a = loop.agent_of(tid, "science")
+    return ["## Recheck earlier corrections",
+            f"Use `{loop.R(a, loop.p.claims)}` and `{loop.R(a, loop.p.results)}`. Check each claim against "
+            "the listed latest corrections and original evidence. In ## Record, attach any missing relevant "
+            "corrected IDs with CLAIM_EVIDENCE before CLAIM_STATUS. Reaffirm supported only after independent "
+            "verification of the full claim. Contest or refute conflicting claims. If evidence is inaccessible "
+            "or inconclusive, explain what remains unresolved. Never rerun old jobs or open sealed data. "
+            "An unrelated historical correction alone does not block this assignment.", *lines, ""]
 
 
 def _checkpoint_steps(loop, a, tid, team, summaries=None):
@@ -637,7 +670,9 @@ class CardsMixin:
         L += self.orders_block()
         L += skills.candidate_prompt(self.p)
         L += self.write_block(a, self.step_dir(tid, n) / "coder.md", "STATUS", [
-            f"`## For the human`: a short incremental summary (headline + 3-5 bullets, <=120 words). {self.reminder}",
+            "`## For the human`: a short incremental summary (headline + 3-5 bullets, <=120 words). "
+            "The headline also appears in Experiments. In one everyday sentence, say what you tested and what "
+            f"changed, failed or remains unknown. Put run names and metric keys in the team section. {self.reminder}",
             "`## For the team`: Did · Commits · Ran · Results and evidence scope · Decisions · Next",
             "when closing a directive, approaching a context reset, or hitting a significant dead end: a brief "
             "free-form `## Handoff` (open question, decisive evidence & paths, failed approaches, latest surprise or unresolved prediction, next test, live job IDs)",
@@ -664,12 +699,7 @@ class CardsMixin:
                 L.append("For CLAIM_NEW, check for a same-scope duplicate. Attach decisive evidence to the existing "
                          "claim with CLAIM_EVIDENCE and retract the duplicate, naming its replacement. Keep distinct "
                          "populations and scopes separate. Duplication alone is no reason for CHANGES.")
-            sup = result_supersession(jsonl_dicts(self.p.results))
-            flagged = [f"{c['id']}: {rid} ({state})"
-                       for c in jsonl_dicts(self.p.claims) if c.get("id") and c.get("status") == "supported"
-                       for rid, state in unsettled_results(c, sup).items()]
-            if flagged:
-                L.append("Reassess affected support. Check corrections independently. " + ", ".join(flagged[:4]))
+                L.append("If this step corrects a measurement, recheck claims that rely on it.")
         if light:
             L[3:3] = [*exploration.notice(t),
                       "**Quick independent review.** Verify the step diff and only the evidence needed to "
@@ -776,6 +806,8 @@ class CardsMixin:
             L += ["The planner owns direction and may weigh things differently; give it your evidence and your "
                   "honest read.", ""]
         L += self.orders_block()
+        if role == "science" and self.record_on() and not self.st.get("code_cleanup"):
+            L += _correction_review(self, tid, k)
         L += self.write_block(a, self.cp_dir(tid, k) / f"review-{role}.md", "ASSESSMENT", [
             f"optionally `## For the human` with anything the human should know. {self.reminder}",
             *self.record_part()])
@@ -932,8 +964,8 @@ class CardsMixin:
             if (unmatched or not self.p.knowledge.exists()) and self.p.claims.exists():
                 L.append("One-time review of earlier work. Compare the current notebook with supported claims. "
                          "Reuse existing hypothesis IDs for equivalent explanations. Keep "
-                         "only still-live ideas in the working set and summarize reusable cross-study results in "
-                         "Knowledge. Cite original sources. Do not invent old predictions, dates or new experiments.")
+                         "only still-live ideas in the working set and link decisive cross-study evidence in "
+                         "the research outline when relevant. Cite original sources. Do not invent old predictions, dates or new experiments.")
         if unmatched:
             L.append("Reconcile tentative notebook IDs against the ledger without inventing history: "
                      + ", ".join(unmatched[:3]))
@@ -1018,7 +1050,7 @@ class CardsMixin:
             L += ["Continue only work essential to the current assignment. Leave the directive empty when it is "
                   "answered or out of budget. A full checkpoint will handle the handoff."]
         L += skills.planner_lines(self, out.with_suffix(".skills-proposal.json"), local=True, context=memory)
-        L += knowledge.planner_lines(self, local=True)
+        L += knowledge.planner_lines(self, local=True, tid=tid)
         L += [
             f"**{team_name(tid)}** " + ("needs a build scope check" if step_directive_kind(t) == "build" else "needs a course correction" if t.get("prep_streak", 0) >= 3
                                    else "just finished its directive") +

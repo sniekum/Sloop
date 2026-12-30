@@ -788,6 +788,23 @@ class SkillTests(unittest.TestCase):
         self.assertIn("changed", self.learn(changed)["error"])
         self.assertFalse(skills.view(repo)["learned"])
 
+    def test_skills_with_changed_local_claims_are_withheld(self):
+        self.mode("auto")
+        self.p.record.mkdir(exist_ok=True)
+        claim = dict(id="proof", status="supported", statement="The paired check worked.",
+                     evidence=[dict(kind="result", ref="r2")])
+        self.p.claims.write_text(json.dumps(claim) + "\n")
+        self.apply(1, [dict(self.warning, claim_id="proof"), self.strategy])
+        self.assertEqual(set(skills.view(self.p.repo)["eligible"]), {"W1", "S1"})
+        with self.assertRaisesRegex(ValueError, "local research"):
+            skills.preview_global_promotion(self.p.repo, "W1")
+        self.p.claims.write_text(json.dumps(dict(claim, statement="Only in the first sample.")) + "\n")
+        self.assertEqual(set(skills.view(self.p.repo)["eligible"]), {"S1"})
+        self.p.claims.write_text(json.dumps(claim) + "\n")
+        self.assertIn("W1", skills.view(self.p.repo)["eligible"])
+        self.p.claims.unlink()
+        self.assertNotIn("W1", skills.view(self.p.repo)["eligible"])
+
     def test_off_inspect_and_immediate_delivery(self):
         loop = self.loop
         self.assertEqual(skills.view(self.p.repo)["mode"], "off")

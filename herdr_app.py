@@ -268,13 +268,15 @@ def project_fingerprint(repo: Path) -> dict:
         "record": ":".join(sig(p) for p in (
             rec / "MILESTONES.md", rec / "OBJECTIVE.md", rec / "GOALS.md", rec / H._config.CAPABILITIES_FILE,
             rec / "claims.jsonl", rec / "hypotheses.jsonl", rec / "findings.jsonl", rec / "decisions.jsonl",
-            rec / "progress.json", root / "record-pending.json", repo / H.RESULTS_FILE,
+            rec / "progress.json", rec / "knowledge.jsonl", root / "knowledge-state.json", root / "feed.jsonl",
+            root / "record-pending.json", repo / H.RESULTS_FILE,
         )),
         "feed": ":".join(sig(f) for f in (root / "feed.jsonl", repo / H.RESULTS_FILE,
                                             rec / "claims.jsonl", rec / "hypotheses.jsonl")),
-        "briefing": ":".join(sig(f) for f in (rec / "hypotheses.jsonl", rec / "claims.jsonl",
+        "briefing": ":".join(sig(f) for f in (rec / "hypotheses.jsonl", rec / "claims.jsonl", rec / "knowledge.jsonl",
                                                repo / H.RESULTS_FILE, root / "feed.jsonl")) + ":".join(sig(root / name) for name in (
-            "briefing.json", "briefing.busy", "briefing-status.json", "briefing-status.busy")),
+            "briefing.json", "briefing.busy", "briefing-status.json", "briefing-status.busy",
+            "knowledge-state.json")),
         "glossary": sig(root / "glossary.json"),
         "plain": f"{sig(root / 'plain.json')}:{sig(root / 'plain.busy')}",
         "slides": ":".join(sig(p) for p in (
@@ -881,6 +883,9 @@ _app_snapshot.reveal = reveal
 def record_payload(repo: Path, *, editor=False) -> dict:
     """The Explorer's record, with its plain-words versions (sloop/plain.py)."""
     rv = H.record_view(repo)
+    if rv.get("on") and not editor:
+        from sloop.slides import latest_navigation
+        rv["slide_nav"] = latest_navigation(repo)
     if editor:
         rv["reserved_milestones"] = sorted(H.reserved_milestones(H.Paths(repo), {m["id"] for m in rv.get("milestones", [])}))
     return dict(rv, plain=H.plain_view(repo, rv)) if rv.get("on") else rv
@@ -927,13 +932,18 @@ def plain_post(repo: Path, body: dict) -> dict:
     if is_resume and not job:
         return {"ok": True, "resumed": False}
     milestone = str(job.get("scope") if is_resume else (body.get("milestone") or "")).strip()
-    experiment_scope = re.fullmatch(r"comparisons:(?:recent|older)|runs:(?:cg|step):[a-f0-9]{24}", milestone)
+    experiment_scope = re.fullmatch(
+        r"comparisons:(?:recent|older)|(?:comparison|runs):(?:cg|step):[a-f0-9]{24}|comparison:exp:[\w.:-]{1,200}", milestone)
     if milestone and not experiment_scope and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", milestone):
         return {"ok": False, "msg": "invalid milestone id"}
     force = bool(job.get("force", True)) if is_resume else (op == "rewrite")
     writer, reviewer = H.plain_models()
     if not writer:
         return {"ok": False, "msg": "No model is installed to write the plain words. Choose one in Research Record."}
+    if experiment_scope and not reviewer:
+        return {"ok": False, "msg": "Choose an available reviewer before writing experiment summaries."}
+    if milestone == "research" and not reviewer:
+        return {"ok": False, "msg": "Choose an available reviewer before writing research answers."}
     if op == "refresh":
         rv = H.record_view(repo)
         counts = H.plain_view(repo, rv) if rv.get("on") else {}
@@ -1405,7 +1415,15 @@ def make_handler(conf: dict):
                     active, _, _ = storage_ctx(repo)
                     return self._json(H.storage_scan(repo, force=(q.get("refresh") == "1"), active_teams=active))
                 if u.path == "/api/record":  # the Explorer: objective, milestones, claims, sub-goals (from files)
-                    return self._json(record_payload(known_project(q.get("repo", "")), editor=q.get("editor") == "1"))
+                    repo = known_project(q.get("repo", ""))
+                    data = record_payload(repo, editor=q.get("editor") == "1")
+                    if data.get("on") and q.get("editor") != "1":
+                        # Interactive view only. Private steering never enters a snapshot or agent input.
+                        p = H.Paths(repo)
+                        if not p.steering.is_symlink() and not p.root.is_symlink():
+                            data["steering"] = [{k: m.get(k) for k in ("id", "t", "prompt", "done")}
+                                                for m in H.jsonl_dicts(p.steering) if m.get("done")]
+                    return self._json(data)
                 if u.path == "/api/glossary":  # merged project + core glossary for instant hover tooltips
                     return self._json(H.glossary_view(known_project(q.get("repo", ""))))
                 if u.path == "/api/slides":  # the Slides tab (from files)
@@ -1627,6 +1645,9 @@ def make_handler(conf: dict):
                         learning.stop(repo)
                         memory_words.stop(repo)
                     return self._json(result)
+                if path == "/api/questions":
+                    from sloop.questions import organize
+                    return self._json(organize(repo, body, child_env(), APP_SHUTTING_DOWN.is_set))
                 if path == "/api/knowledge":
                     from sloop import knowledge as _knowledge
                     return self._json(_knowledge.configure(repo, body))
