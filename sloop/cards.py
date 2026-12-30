@@ -568,6 +568,8 @@ class CardsMixin:
             t["new_directive"] = False
         elif fresh:
             L += skills.advice(self, tid, n, reinject=True)
+        else:
+            L += skills.after_objection(self, tid, n)
         for other in t.get("integrate") or []:
             other_branch = self.team(other).get("branch") if other in self.st["teams"] else None
             if other_branch and self.is_isolated(other):
@@ -1057,7 +1059,7 @@ class CardsMixin:
         if self.st.get("checkin"):
             L += ["Continue only work essential to the current assignment. Leave the directive empty when it is "
                   "answered or out of budget. A full checkpoint will handle the handoff."]
-        L += skills.planner_lines(self, out.with_suffix(".skills-proposal.json"), local=True, context=memory)
+        L += skills.planner_lines(self, out.with_suffix(".skills-proposal.json"), local=True, context=memory, tid=tid)
         L += knowledge.planner_lines(self, local=True, tid=tid)
         L += [
             f"**{team_name(tid)}** " + ("needs a build scope check" if step_directive_kind(t) == "build" else "needs a course correction" if t.get("prep_streak", 0) >= 3

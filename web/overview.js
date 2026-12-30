@@ -70,11 +70,18 @@ function briefKind(title) {
 }
 function bigPicCols(bp, ctx) {   // [{label, html}] from the brief's "**Label:** text" paragraphs, or null if they aren't
   const cols = [];
-  for (const para of String(bp || "").split(/\n\s*\n/).map(x => x.trim()).filter(Boolean)) {
+  for (const para of String(bp || "").split(/\n\s*\n|\n(?=\*\*Current (?:milestones?|focus)\b)/i).map(x => x.trim()).filter(Boolean)) {
     const m = /^\*\*([^*:]+):?\*\*:?\s*([\s\S]*)$/.exec(para);
     if (!m) return null;
     if (/^(current subgoal|subgoal progress|current work)\b/i.test(m[1])) continue;   // older briefs put the teams' work here
-    cols.push({label: m[1].trim(), html: md(m[2])});
+    const label = m[1].trim(), html = md(m[2]);
+    // Earlier Briefs requested a separate column for each team's milestone.
+    const focus = /^current (milestones?|focus)\b/i;
+    const prior = focus.test(label) && cols.find(c => focus.test(c.label));
+    if (prior) {
+      prior.label = "Current focus";
+      if (!prior.html.includes(html)) prior.html += html;
+    } else cols.push({label, html});
   }
   if (cols.length && !cols.some(c => /^(scientific )?goal$/i.test(c.label)) && ctx.question)
     cols.unshift({label: "Scientific goal", html: md(/[.!?…]$/.test(ctx.question) ? ctx.question : ctx.question + ".")});
@@ -82,16 +89,20 @@ function bigPicCols(bp, ctx) {   // [{label, html}] from the brief's "**Label:**
 }
 function contextCols(ctx) {   // the Big picture from the record, until the brief's model writes it
   if (!ctx) return [];
-  if (!ctx.total && !ctx.milestones?.length && (ctx.question || ctx.focus)) return [{label: "Scientific goal", html: md(ctx.question || "")},
-    {label: "Current focus", html: md(ctx.focus || ctx.milestones?.[0]?.title || "Planning the first test.")}];
+  if (!ctx.milestones?.length && (ctx.question || ctx.focus)) return [
+    ...(ctx.question ? [{label: "Scientific goal", html: md(ctx.question)}] : []),
+    ...(ctx.focus || !ctx.total ? [{label: "Current focus", html: md(ctx.focus || "Planning the first test.")}] : [])];
   const msLink = (id) => `<button class="link" data-xms="${esc(id)}">${esc(id)}</button>`;
   const end = (t) => /[.!?…]$/.test(t) ? t : t + ".";
-  const done = ctx.done || [];
   const cols = [];
   if (ctx.question) cols.push({label: "Scientific goal", html: `<p>${mdInline(end(ctx.question))}</p>`});
-  (ctx.milestones || []).forEach((m) => {
-    const where = m.n && ctx.total ? ` It's milestone ${m.n} of ${ctx.total}${done.length ? ` (${done.map(msLink).join(", ")} ${done.length === 1 ? "is" : "are"} done)` : ""}.` : "";
-    cols.push({label: "Current milestone", html: `<p>${msLink(m.id)}${m.title ? " " + esc(m.title) : ""}${m.objective ? ": " + mdInline(end(m.objective)) : "."}${where}</p>`});
+  const rows = ctx.milestones || [];
+  if (rows.length) cols.push({
+    label: rows.length > 1 ? "Current focus" : "Current milestone",
+    html: rows.map(m => {
+      const where = rows.length === 1 && m.n && ctx.total ? ` It's milestone ${m.n} of ${ctx.total}.` : "";
+      return `<p>${msLink(m.id)}${m.title ? " " + esc(m.title) : ""}${m.objective ? " — " + mdInline(end(m.objective)) : "."}${where}</p>`;
+    }).join("")
   });
   return cols;
 }
@@ -1251,7 +1262,7 @@ $("#watch-form")?.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-xms],[data-xclaim],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-report]"); if (!b) return;
+  const b = e.target.closest("[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-report]"); if (!b) return;
   const d = b.dataset;
   if (d.instAdd) {
     fillPlannerComposer("Please remember this project instruction: ");
@@ -1297,10 +1308,8 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (d.ack) { await runCmd("ack", [d.ack]); return; }
-  if (d.xms) { openMilestone(d.xms); return; }
-  if (d.xclaim) { openClaim(d.xclaim); return; }
   if (d.xopen) { setView("explorer"); return; }
-  if (d.cpReport) { openPreview("file", d.cpReport); return; }
+  if (d.cpReport) return b.closest(".cp-body") ? toggleCheckpointReport(b) : openPreview("file", d.cpReport);
   if (d.cancelSwarm) { await runCmd("cancel-swarm", [d.cancelSwarm]); return; }
   if (d.resume) { await runCmd("resume"); return; }
 });

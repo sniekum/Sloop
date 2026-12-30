@@ -51,8 +51,10 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
      matters.
    - `**Current milestone:**` 1–2 sentences: what the active milestone is trying to achieve, how that advances the
      goal (without restating it), and where it fits: what earlier milestones established and what this one opens the
-     way to. When active teams serve different milestones, give each its own `**Current milestone:**` paragraph.
-   If there are no milestones, replace the milestone paragraph with `**Current focus:**` from the current
+     way to. Include just one milestone paragraph. When teams work toward several milestones, use one
+     `**Current focus:**` paragraph that names the relevant milestones and explains how the work fits together.
+     Leave unassigned goals in the plan. Never call a future or blocked milestone current.
+   If there are no active milestones, use `**Current focus:**` from the current
    assignment in NOTEBOOK.md and active directives. Omit milestone numbers and links. For optimization,
    compare the best feasible candidate with its baseline, including trade-offs, or say none qualifies.
    Say nothing here about what the teams did recently or will do next: the sections below cover that, and Sloop shows
@@ -657,13 +659,10 @@ def _briefing_context(repo: Path) -> dict:
         question = clip_words(" ".join(q.split()), 240)
     ms_list = parse_milestones(read_text(p.milestones)) if p.milestones.exists() else []
     prog = load_json(p.progress, {}) or {}
-    active_ms = [m for m in ms_list if m.get("status") == "active"]
-    if not active_ms and ms_list:
-        active_ms = [m for m in ms_list if m.get("status") not in ("done", "dropped")][:2]
     st = load_json(p.state, {}) or {}
-    shown = {m["id"] for m in active_ms[:3]}
-    # with a milestone an active team serves, though it isn't marked active
-    shown |= {t.get("milestone") for t in (st.get("teams") or {}).values() if t.get("active") and t.get("milestone")}
+    active = {m["id"] for m in ms_list if m.get("status") == "active"}
+    assigned = {t.get("milestone") for t in (st.get("teams") or {}).values() if t.get("active")}
+    shown = active.intersection(assigned) or active
     milestones = []
     for m in [x for x in ms_list if x["id"] in shown]:
         crit = m.get("done_when") or []

@@ -217,7 +217,8 @@ def _write(repo, data, view_data, writer, reviewer, env, stopped):
     goals = read_text(objective_file(repo / cfg.RECORD_DIR))
     context = plain._context(repo, {"goals": goals})[:5500]
     pending = [v for k, v in sources.items() if k not in view_data["items"]]
-    for group in learning._groups(pending, 38000):
+    # Keep a large import from scheduling an entire library's worth of calls on tab open.
+    for group in learning._groups(pending[:24], 38000):
         if stopped():
             return
         inputs = {str(i): v for i, v in enumerate(group)}

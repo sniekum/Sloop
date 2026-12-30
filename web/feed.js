@@ -28,7 +28,7 @@ async function loadFeed(force = false) {
       fdRepo = SEL; fdExpanded = false; fdLimit = 60; fdOpen = new Set();
       fdSeen = SNAP ? null : store.get("feedSeen:" + SEL, null);
       for (const f of ["#f-team", "#f-ms"]) { $(f).innerHTML = ""; delete $(f).dataset.sig; }
-      $("#f-kind").value = ""; force = true;
+      $("#f-kind").value = ""; showFilters(false); force = true;
     }
     const q = `repo=${encodeURIComponent(SEL)}&team=${encodeURIComponent($("#f-team").value || "")}&kind=${encodeURIComponent($("#f-kind").value)}`
       + `&milestone=${encodeURIComponent($("#f-ms").value || "")}&limit=${fdLimit}`
@@ -91,7 +91,11 @@ function renderFeed() {
   const checkpoints = $("#f-kind").value === "checkpoints";
   $("#feed-checkpoints").setAttribute("aria-pressed", String(checkpoints));
   $("#feed-checkpoints").title = checkpoints ? "Return to all activity" : "Show checkpoints and rollbacks";
-  const filtered = !!($("#f-kind").value || $("#f-team").value || $("#f-ms").value);
+  const selected = ["#f-team","#f-kind","#f-ms"].map(id => $(id)).filter(el => el.value);
+  const filtered = selected.length > 0;
+  $("#feed-clear").hidden = !filtered;
+  $("#feed-filter").textContent = filtered && !(checkpoints && selected.length === 1)
+    ? "Filter · " + selected.map(el => el.value === $("#f-ms").value ? el.value : el.selectedOptions[0]?.textContent).join(" · ") : "Filter";
   const rows = feedRows(), preview = !filtered && !fdExpanded && rows.length > FEED_PREVIEW;
   const visible = preview ? rows.slice(0, FEED_PREVIEW) : rows;
   box.innerHTML = visible.length ? visible.map(entryHtml).join("")
@@ -106,7 +110,7 @@ function renderFeed() {
   for (const d of box.querySelectorAll("details[data-open]")) d.ontoggle = () => { d.open ? fdOpen.add(d.dataset.open) : fdOpen.delete(d.dataset.open); };
 }
 
-const msChip = (id) => id ? `<button class="link mschip" data-xms="${esc(id)}" title="${esc(FD.milestones[id] || "")}">${esc(id)}${FD.milestones[id] ? " " + esc(FD.milestones[id]) : ""}</button>` : "";
+const msChip = (id) => id ? `<button class="link mschip" data-xms="${esc(id)}" title="${esc(FD.milestones[id] || id)}">${esc(id)}</button>` : "";
 const det = (key, summary, body) => `<details data-open="${esc(key)}"${fdOpen.has(key) ? " open" : ""}><summary>${summary}</summary>${body}</details>`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 function longProse(key, text, opts) {
@@ -134,15 +138,24 @@ function recordLineText(line) {
 }
 function assignmentHtml(a) {
   if (!a) return "";
-  return det("assignment-" + a.sha256 + a.step, a.kind === "expected" ? "Expected before this step" : "Assignment context",
-    `<p>${esc(teamText(a.excerpt))}</p><button class="quiet" data-assignment="${esc(a.file)}" data-sha="${esc(a.sha256)}">Original assignment · step ${esc(a.step)}</button>`);
+  const label = a.kind === "expected" ? "Expected before this step" : "Assignment context";
+  return `<h4>${label}</h4><p>${esc(teamText(a.excerpt))}</p>
+    ${SNAP ? "" : `<button class="link" data-assignment="${esc(a.file)}" data-sha="${esc(a.sha256)}" aria-expanded="false">Original assignment</button>`}`;
 }
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-assignment]");
   if (!b) return;
+  if (b.getAttribute("aria-expanded") === "true") {
+    b.nextElementSibling?.remove(); b.setAttribute("aria-expanded", "false"); return;
+  }
   const repo = SEL;
+  b.disabled = true;
   const source = await get("/api/assignment?" + new URLSearchParams({repo, file: b.dataset.assignment, sha256: b.dataset.sha})).catch(() => null);
-  if (SEL === repo) tell("Original assignment", source?.text ? md(source.text, {verbatim: true}) : "<p>The saved directive changed or is missing. Only the original excerpt remains available.</p>");
+  b.disabled = false;
+  if (SEL !== repo || !b.isConnected) return;
+  b.setAttribute("aria-expanded","true");
+  const contents = source?.text ? md(source.text, {verbatim:true}) : "<p>The original is unavailable. Only the saved excerpt remains.</p>";
+  b.insertAdjacentHTML("afterend", `<div class="prose x-inline">${contents}</div>`);
 });
 
 function poeMiniHtml(poe) {
@@ -211,6 +224,27 @@ function checkpointData(e, live = liveCheckpoint(e)) {
     reviews: live?.reviews?.length ? live.reviews : reviews, record: e.record?.length ? e.record : live?.record,
     merge_notes: e.merge_notes?.length ? e.merge_notes : live?.merge_notes};
 }
+async function toggleCheckpointReport(button) {
+  const cp = button.closest(".cp-body"), repo = SEL;
+  const previous = cp.querySelector(".cp-report");
+  const closing = button.getAttribute("aria-expanded") === "true";
+  previous?.remove();
+  cp.querySelectorAll("[data-cp-report]").forEach(b => b.setAttribute("aria-expanded", "false"));
+  if (closing) return;
+  const ref = button.dataset.cpReport;
+  button.setAttribute("aria-expanded","true");
+  const block = document.createElement("div");
+  block.className = "cp-report x-inline";
+  block.textContent = "Loading report…";
+  (button.closest(".cp-acts,.cp-sec") || button).after(block);
+  const r = await get("/api/preview?" + new URLSearchParams({repo, kind:"file", ref})).catch(() => null);
+  if (repo !== SEL || !block.isConnected) return;
+  if (!r?.content) { block.textContent = "This report is unavailable."; return; }
+  block.innerHTML = `<div class="hint">${esc(ref.split("/").pop())}</div>`
+    + (r.markdown ? `<div class="prose">${md(r.content, {repo, base:ref.replace(/[^/]*$/, ""), verbatim:true})}</div>`
+       : `<pre>${esc(r.content)}</pre>`)
+    + (r.truncated ? '<p class="hint">Showing the first 60 KB.</p>' : "");
+}
 function checkpointHtml(e, isNew, key, time) {
   const live = liveCheckpoint(e), c = checkpointData(e, live), id = cpName(c.id);
   const {teams, reviews: revs, record: rec = [], experiments: exps = [], merge_notes: merges = []} = c;
@@ -251,18 +285,19 @@ function checkpointHtml(e, isNew, key, time) {
       <span class="cp-sum-main">
         <span class="cp-sum-top">
           <strong class="cp-id">Checkpoint ${esc(id)}</strong>
+          ${revs.some(r => ["STUCK","OFF_TRACK","DRIFTING"].includes(r.verdict)) ? '<span class="vpill warn">Review concern</span>' : ""}
           ${c.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}
-          ${c.reason ? `<span class="cp-reason">${esc(teamText(c.reason))}</span>` : ""}
           <span class="grow"></span>
           ${time}
         </span>
         ${(headline || sumBits) ? `<span class="cp-sum-sub">
           ${headline ? `<span class="cp-head-txt">${esc(teamText(headline))}</span>` : ""}
-          ${sumBits ? `<span class="cp-sum-meta">${esc(sumBits)}</span>` : ""}
+          ${!headline && sumBits ? `<span class="cp-sum-meta">${esc(sumBits)}</span>` : ""}
         </span>` : ""}
       </span>
     </summary>
     <div class="cp-body">
+      ${c.reason ? `<span class="cp-reason">${esc(teamText(c.reason))}</span>` : ""}
       ${c.digest ? `<div class="prose cp-digest">${md(c.digest)}</div>` : `<p class="hint cp-empty">No planner summary was recorded for this checkpoint.</p>`}
       ${adviceLink(`cp:${e.run}:${c.id}`)}
       ${actHtml}${critiqueHtml(c.plan_critique, live?.critique_file)}${revHtml}${teamsHtml}${recHtml}${mergeHtml}
@@ -290,27 +325,38 @@ function entryHtml(e) {
       const single = e.single_reviewed || Object.values(e.verdicts || {}).some(x => ["SKIPPED", "MISSING", "UNAVAILABLE"].includes(x));
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
-      return `<article class="fe step${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-step-key="${esc(e.team)}:${esc(e.step)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Step ${esc(e.step)}</strong>
-          <span class="ws" title="${esc(e.workstream || "")}">${esc(teamText(e.plain || e.workstream || ""))}</span>${e.mode ? `<span class="hint">${esc(e.mode)}${progress ? " · " + esc(progress) : ""}</span>` : ""}${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${single ? `<span class="spill bad">Single-reviewed</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
-        ${longProse(key, e.summary)}
-        ${e.science_note ? det(key + "advice", "Science review", md(e.science_note)) : ""}
-        ${adviceLink(`step:${e.run}:${e.team}:${e.step}`)}
-        ${Object.entries(e.objections || {}).filter(([, items]) => items.length).map(([role, items]) =>
-            det(key + role, (nice[role] || role) + " review", '<ul class="flist">' + items.map(s => '<li>' + esc(s) + '</li>').join("") + '</ul>')).join("")}
-        ${assignmentHtml(e.assignment)}
-        ${e.poe?.length ? det(key + "poe", "Original predictions and measurements", poeMiniHtml(e.poe)) : ""}
-        ${bits.length ? det(key + "d", bits.join(" · "), `
+      const reviews = Object.entries(e.objections || {}).filter(([, items]) => items.length).map(([role, items]) =>
+        `<h4>${esc(nice[role] || role)} review</h4><ul class="flist">${items.map(s => `<li>${esc(s)}</li>`).join("")}</ul>`).join("");
+      const title = teamText(e.plain || e.workstream || "");
+      const meta = [e.mode, progress, st].filter(Boolean);
+      const shown = new Set((e.poe || []).map(p => p.id));
+      const other = res.filter(r => !shown.has(typeof r === "string" ? r : r.id));
+      const detail = [
+        meta.length ? `<div class="hint">${esc(meta.join(" · "))}</div>` : "",
+        reviews, assignmentHtml(e.assignment),
+        e.poe?.length ? `<h4>Predictions and measurements</h4>${poeMiniHtml(e.poe)}` : "",
+        bits.length ? `<h4>${bits.join(" · ")}</h4>
           ${com.length ? `<ul class="flist">${com.map(c => { const sha = c.slice(0, 7); return `<li><button class="link" data-preview-commit="${esc(sha)}"><code>${esc(sha)}</code></button> ${esc(c.slice(8))}</li>`; }).join("")}</ul>` : ""}
-          ${res.length ? `<ul class="flist">${res.map(r => { const id = typeof r === "string" ? r : r.id; return `<li>Experiment <button class="link" data-xexp="${esc(id)}"><code>${esc(id)}</code></button>${r && r.hypothesis ? ` <span class="hint">hypothesis:</span> ${esc(r.hypothesis)}` : ""}${r && r.metrics ? ` <span class="hint">measured:</span> <code>${esc(typeof r.metrics === "string" ? r.metrics : JSON.stringify(r.metrics))}</code>` : ""}</li>`; }).join("")}</ul>` : ""}
+          ${other.length ? `<ul class="flist">${other.map(r => { const id = typeof r === "string" ? r : r.id; return `<li>Experiment <button class="link" data-xexp="${esc(id)}"><code>${esc(id)}</code></button>${r && r.hypothesis ? ` <span class="hint">hypothesis:</span> ${esc(r.hypothesis)}` : ""}${r && r.metrics ? ` <span class="hint">measured:</span> <code>${esc(typeof r.metrics === "string" ? r.metrics : JSON.stringify(r.metrics))}</code>` : ""}</li>`; }).join("")}</ul>` : ""}
           ${rec.length ? `<ul class="flist">${rec.map((l,i) => `<li>${esc(recordLineText(l))} <span class="hint">(${esc(receiptLabel(e.receipts?.[i]))})</span></li>`).join("")}</ul>` : ""}
-          ${(com.length || res.length) ? `<div style="margin-top:4px"><button type="button" class="quiet" data-code="step" data-codeid="${esc(e.team + ":" + e.step)}">View step code</button></div>` : ""}`) : ""}
+          ${(com.length || res.length) ? `<div style="margin-top:4px"><button type="button" class="quiet" data-code="step" data-codeid="${esc(e.team + ":" + e.step)}">View step code</button></div>` : ""}` : ""
+      ].join("");
+      return `<article class="fe step${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-step-key="${esc(e.team)}:${esc(e.step)}">
+        <div class="fhead"><strong>Step ${esc(e.step)}</strong><span class="fteam">${esc(teamName(e.team))}</span>
+          ${title && e.summary && title !== e.summary ? `<span class="ws">${esc(title)}</span>` : ""}
+          ${msChip(e.milestone)}${e.status === "WAITING" ? '<span class="hint">Job launched</span>' : ""}${time}</div>
+        ${single || v ? `<div class="f-alert">${v || "Only one review completed"}</div>` : ""}
+        ${longProse(key, e.summary || title)}
+        ${e.science_note ? `<div class="f-science"><strong>Science review</strong> ${md(e.science_note)}</div>` : ""}
+        ${adviceLink(`step:${e.run}:${e.team}:${e.step}`)}
+        ${detail || !SNAP ? det(key + "d", "Step details", `<div class="feed-detail">${detail}${askBtn("step", e.n)}</div>`) : ""}
       </article>`;
     }
     case "checkpoint": return checkpointHtml(e, isNew, key, time);
     case "question": {
       const open = ST && ST.running && ST.state.run === e.run && (ST.state.pending || []).some(q => q.id === e.id);
       const th = e.thread || [];
-      return `<article class="fe ask${isNew}"><div class="fhead"><mark>${esc(whoIs(e.agent))} asked you</mark><span class="qid">${esc(e.id)}</span>${msChip(e.milestone)}${time}</div>
+      return `<article class="fe ask${isNew}"><div class="fhead"><strong>${esc(whoIs(e.agent))} asked you</strong><span class="qid">${esc(e.id)}</span>${msChip(e.milestone)}${time}</div>
         ${longProse(key, e.question)}
         ${th.length ? det(key + "t", plural(th.filter(m => m.who === "you").length, "follow-up"), th.map(m => `<div class="m ${m.who === "you" ? "me" : ""}"><div class="who"><strong>${m.who === "you" ? "You" : esc(whoIs(m.who))}</strong></div><div class="prose">${md(m.text, {verbatim: m.who === "you"})}</div></div>`).join("")) : ""}
         ${e.answer !== undefined ? `<div class="fanswer"><strong>You answered</strong> <span class="hint">${esc(fdWhen(e.answered_t))}</span><div class="prose">${md(e.answer, {verbatim: true})}</div></div>`
@@ -339,8 +385,7 @@ function entryHtml(e) {
       const bList = bc.length
         ? `<ul class="flist">${bc.map(b => `<li><span class="sl-was">${esc(b.was || "")}</span> → <strong>${esc(b.now || "")}</strong></li>`).join("")}</ul>`
         : "";
-      return `<article class="fe dec${isNew}"><div class="fhead"><strong>The slides were updated</strong><span class="hint">version ${esc(e.v)}</span>
-          <button class="link" data-slopen="${esc(e.v)}">Open them</button>${time}</div>
+      return `<article class="fe dec${isNew}"><div class="fhead"><button class="link" data-slopen="${esc(e.v)}">Slides updated</button><span class="hint">Version ${esc(e.v)}</span>${time}</div>
         ${(e.requests || []).length ? `<p><span class="hint">You asked:</span> ${e.requests.map(esc).join("; ")}</p>` : ""}
         ${bList}
         ${parts.length ? `<p class="hint">${esc(parts.join("; "))}</p>` : ""}</article>`;
@@ -382,9 +427,19 @@ function entryHtml(e) {
   return "";
 }
 
+function showFilters(open) {
+  $("#feed-filters").hidden = !open;
+  $("#feed-filter").setAttribute("aria-expanded", String(open));
+}
+$("#feed-filter").onclick = () => showFilters($("#feed-filters").hidden);
+$("#feed-clear").onclick = () => {
+  $("#f-team").value = $("#f-kind").value = $("#f-ms").value = "";
+  filterFeed();
+};
 function filterFeed() { fdExpanded = false; fdLimit = 60; loadFeed(true); }
 for (const id of ["#f-team", "#f-kind", "#f-ms"]) $(id).onchange = filterFeed;
 $("#feed-checkpoints").onclick = () => {
+  showFilters(false);
   $("#f-team").value = $("#f-ms").value = "";
   $("#f-kind").value = $("#f-kind").value === "checkpoints" ? "" : "checkpoints";
   filterFeed();

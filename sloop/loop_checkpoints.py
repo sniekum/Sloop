@@ -659,16 +659,18 @@ class CheckpointsMixin:
                 cp_entry["plan_critique"] = cp["plan_critique"]
             if commit:
                 cp_entry["commit"] = commit
-            if memory.get("error"):
-                cp_entry["skill_error"] = memory["error"]
+            if memory.get("error") or memory.get("publish_error"):
+                cp_entry["skill_error"] = memory.get("error") or memory["publish_error"]
             elif memory:
                 self.st["skill_version"] = memory["version"]
-            if memory.get("skipped"):
-                cp_entry["skill_skipped"] = memory["skipped"]
+            skills.invalidate_catalogs(self.p)
+            missed = skills.unmatched(memory, (w[0] for w in assigned.values())) if v == "CONTINUE" else {}
+            if memory.get("skipped") or missed:
+                cp_entry["skill_skipped"] = {**memory.get("skipped", {}), **missed}
             if cp.get("history_reconciliation"):
                 self.st["history_reconciled"] = True
             # Reoffer historical drafts if every proposed change failed validation.
-            if (cp.get("history_offered") and not memory.get("error")
+            if (cp.get("history_offered") and not cp_entry.get("skill_error")
                     and (not memory.get("skipped") or memory.get("published"))):
                 self.st["history_seen"] = cp["history_offered"]
             cp_entry["skill_version"] = self.st.get("skill_version", "")
@@ -853,6 +855,7 @@ class CheckpointsMixin:
                 a["compact_cooldown"] = 0
                 a.pop("compact_explicit", None)
             self.st["deferred_checkpoint"] = None
+            skills.invalidate_catalogs(self.p)
             self.st["skill_version"] = next((c.get("skill_version", "") for c in self.st["checkpoints"]
                                               if c["id"] == k), "")
             for t in self.st["teams"].values():

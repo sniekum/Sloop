@@ -289,7 +289,7 @@ def project_fingerprint(repo: Path) -> dict:
         "memory": ":".join(sig(p) for p in (
             root / "NOTEBOOK.md", root / "NOTES.md", root / "state.json", memory_words.cache_file(repo),
             rec / "hypotheses.jsonl", root / "skills" / "global-drafts.json", root / "skills" / "assessments.jsonl",
-            root / "skills" / "settings.json", root / "skills" / "learned.json", root / "skills" / "learning.json",
+            root / "skills" / "settings.json", root / "skills" / "recovered.json", root / "skills" / "learned.json", root / "skills" / "learning.json",
         )),
         "storage": f"{sig(root / 'storage.json')}:{sig(root / 'storage-config.json')}",
     }
@@ -1634,6 +1634,9 @@ def make_handler(conf: dict):
                 if path == "/api/skills":
                     from sloop import skills as _skills
                     op = body.get("op")
+                    if op in ("recovery_preview", "recovery_stage"):
+                        from sloop.skill_recovery import recover
+                        return self._json(recover(repo, body.get("token", "") if op == "recovery_stage" else None))
                     if op == "global_preview":
                         return self._json(_skills.preview_global_promotion(repo, str(body.get("id") or "")))
                     if op == "global_promote":

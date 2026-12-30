@@ -413,6 +413,11 @@ function memoryWording(data) {
   }
 
   const active = !!(job?.busy && data.mode !== "off");
+  if (!active && memoryPlain && missing && !job?.error && job?.stamp === stamp && data.mode !== "off") {
+    note.hidden = false;
+    note.textContent = `${missing} more to summarize. Click Refresh to continue.`;
+    return;
+  }
   const failed = !!(!job?.busy && job?.error && job.error !== "Summaries stopped." && memoryPlain && missing && data.mode !== "off");
   note.hidden = !active && !failed;
   if (note.hidden) return;
@@ -603,7 +608,7 @@ function memoryCardHtml(item, opts = {}) {
   const assessNotes = (st?.recent || []).length
     ? `<p><strong>Recent assessments</strong></p><ul>${st.recent.map(a => `<li><code>${esc(a.status)}</code> (${esc(formatMemorySource(a.source))})${a.note ? ` — ${esc(a.note)}` : ""}</li>`).join("")}</ul>` : "";
   return `<article class="mem-card" data-lesson="${esc(key)}" data-kind="${esc(item.type)}">
-    <div class="mem-label"><div class="mem-kind">${kind}</div><span>${context.filter(Boolean).join(" · ")}</span></div>
+    <div class="mem-label"><div class="mem-kind">${kind}</div><span>${[projectLesson(item) ? "" : esc(item.scope), ...context].filter(Boolean).join(" · ")}</span></div>
     ${state ? `<p class="mem-state">${state}</p>` : ""}
     ${opts.stale ? '<p class="mem-state">The helper changed or is unavailable. Its usage hint is withheld.</p>' : ""}
     <div class="mem-card-title">${esc(text.action)}</div>
@@ -646,21 +651,86 @@ function memoryGroups(data, allEntries) {
   const project = [], current = [], dormant = [];
   for (const e of allEntries) {
     const group = projectLesson(e) ? project : active.has(e.scope) ? current : dormant;
-    group.push(memoryCardHtml(e, {
-      words: data.words, suspended: data.suspended.includes(e.id), missingEvidence: !available.has(e.id),
-      stale: data.stale_tools?.includes(e.id), broken: data.broken_deps?.[e.id], dependents: counts.get(e.id),
-      stats: data.skill_stats?.[e.id],
-    }));
+    group.push(e);
   }
-  const stack = cards => `<div class="mem-cards">${cards.join("")}</div>`;
-  const group = (title, cards) => cards.length ? `<h4>${title}</h4>${stack(cards)}` : "";
-  const open = $("#mem-dormant")?.open;
-  const html = group("Project-wide", project) + group("Active milestones and workstreams", current)
-    + (dormant.length ? `<details class="mem-sub" id="mem-dormant"${open ? " open" : ""}>
-        <summary>Other milestones and workstreams (${dormant.length})</summary>${stack(dormant)}</details>` : "");
-  const count = dormant.length ? `${project.length + current.length} in scope · ${dormant.length} dormant`
-    : `${available.size} available`;
-  return {html, count};
+  const sections = [["Project-wide", project], ["Active milestones and workstreams", current],
+    ["Other milestones and workstreams", dormant]];
+  const card = e => memoryCardHtml(e, {
+    words: data.words, suspended: data.suspended.includes(e.id), missingEvidence: !available.has(e.id),
+    stale: data.stale_tools?.includes(e.id), broken: data.broken_deps?.[e.id], dependents: counts.get(e.id),
+    stats: data.skill_stats?.[e.id],
+  });
+  function render(all, terms, page) {
+    let total = 0;
+    const start = page * 30;
+    const html = sections.map(([title, entries], index) => {
+      if (index === 2 && !all) return "";
+      const cards = [];
+      for (const e of entries) {
+        if (terms.length) {
+          const text = [e.id,e.scope,e.trigger,e.action,e.reason,e.exception,e.tool?.path,
+            ...Object.values(data.words?.items?.["lesson/" + e.id] || {})].join(" ").toLowerCase();
+          if (!terms.every(t => /^m\d+$/.test(t) ? e.scope.toLowerCase() === t : text.includes(t))) continue;
+        }
+        if (total >= start && total < start + 30) cards.push(card(e));
+        total++;
+      }
+      return cards.length ? `<div class="mem-section"><h4>${title}</h4>
+        <div class="mem-cards">${cards.join("")}</div></div>` : "";
+    }).join("");
+    if (page && total <= start) return render(all, terms, 0);
+    return html + (total > 30 ? `<div class="row">
+      <button type="button" class="link" data-sk-page="${page-1}" ${page ? "" : "disabled"}>Previous</button>
+      <span class="hint">${start+1}–${Math.min(start+30,total)} of ${total}</span>
+      <button type="button" class="link" data-sk-page="${page+1}" ${start+30 < total ? "" : "disabled"}>Next</button></div>` : "");
+  }
+  return {render, current: project.length + current.length, other: dormant.length};
+}
+function skillControls(groups, total) {
+  if (!groups.other && total < 6) return "";
+  return `<div class="mem-find">
+    ${groups.other && groups.current ? `<div role="group" aria-label="Skill scope">
+      <button type="button" class="link" data-skill-view="current">Current work (${groups.current})</button>
+      <button type="button" class="link" data-skill-view="all">All skills (${total})</button></div>` : ""}
+    <input type="search" id="skill-search" aria-label="Search all skills" placeholder="Search all skills or milestones">
+    </div><p class="hint" id="skill-empty" hidden>No skills match your search.</p>`;
+}
+function filterSkills(view, query, groups, page=0) {
+  const host = $("#memory-bank"), search = $("#skill-search"), results = $("#skill-results");
+  if (search) search.value = query;
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const all = terms.length || view === "all" || !host.querySelector("[data-skill-view]");
+  for (const b of host.querySelectorAll("[data-skill-view]"))
+    b.setAttribute("aria-pressed", String(b.dataset.skillView === (all ? "all" : "current")));
+  results.innerHTML = groups.render(all, terms, page);
+  if ($("#skill-empty")) $("#skill-empty").hidden = !!results.childElementCount;
+  for (const button of results.querySelectorAll("[data-sk-page]")) button.onclick = () => {
+    filterSkills(view, query, groups, +button.dataset.skPage);
+    host.scrollIntoView({block:"start"});
+  };
+  markTerms(results);
+}
+function offerSummary(offer) {
+  const items = offer.offered.map(id => {
+    const entry = offer.messages?.[id], trial = offer.trials?.[id];
+    return `<li>${trial ? `<strong>Trial from ${esc(entry?.scope)}</strong> · ` : ""}${esc(entry?.action || id)}
+      <div class="hint">${esc([trial, entry?.trigger, entry?.exception && "When to skip it — " + entry.exception].filter(Boolean).join(" · "))}</div></li>`;
+  });
+  const reasons = Object.entries(offer.omitted || {}).map(([id, reason]) => esc(id + " · " + reason));
+  return `<p><strong>${esc(teamName(offer.team))} · Step ${esc(offer.step)}</strong>
+    ${offer.trigger ? " · " + esc(offer.trigger) : ""}</p>`
+    + (items.length ? `<ul>${items.join("")}</ul>` : `<p>${reasons.length ? "No advice delivered." : "No skills selected."}</p>`)
+    + (reasons.length ? `<p class="hint">${reasons.join("<br>")}</p>` : "");
+}
+function skippedSkills(data) {
+  const full = data.capacity_skips || [];
+  if (!full.length && !data.skipped?.length) return "";
+  const capacity = full.length ? `<p>${plural(full.length, "proposal")} exceeded the former bank limit, most recently at checkpoint ${esc(full[full.length - 1])}. Saved skills were kept.</p>
+    <button type="button" class="link" data-recover-skills>Review skipped proposals</button>
+    <div role="status" class="recovery-preview"></div>` : "";
+  return `<details class="mem-sub"><summary>Skipped changes</summary>${capacity}${(data.skipped || []).filter(s => !full.includes(s.checkpoint)).map(s =>
+    `<p>Checkpoint ${esc(s.checkpoint)}${s.reason ? " · Proposal skipped · " + esc(s.reason) : ""}</p>`
+    + Object.entries(s.lessons || {}).map(([id, why]) => `<p>${esc(id)} · ${esc(why)}</p>`).join("")).join("")}</details>`;
 }
 function historyPanel(data) {
   clearTimeout(learnTimer);
@@ -760,6 +830,8 @@ async function loadMemory(refresh = false) {
   const [data] = await Promise.all([get("/api/skills?repo=" + encodeURIComponent(repo)), ensureModels()]);
   if (serial !== learnSerial || (refresh && VIEW !== "memory")) return;
   if (SEL !== repo || !data?.ok) return toast("Could not load project memory.");
+  const sameProject = memoryRepo === repo;
+  const preview = sameProject && $("#memory-bank details[open] .recovery-preview");
   memoryRepo = repo;
   memoryPlain = store.get("memoryPlain:" + repo, true);
   memoryWording(data);
@@ -776,23 +848,42 @@ async function loadMemory(refresh = false) {
   const allEntries = Object.values(data.entries || {}).sort((a, b) =>
     Number(b.type === "warning") - Number(a.type === "warning"));
   const groups = memoryGroups(data, allEntries);
+  const oldSearch = $("#skill-search"), typing = oldSearch && document.activeElement === oldSearch;
+  const page = Number($("#skill-results [data-sk-page]")?.dataset.skPage ?? -1) + 1;
+  const showing = $("#memory-bank [data-skill-view][aria-pressed=true]")?.dataset.skillView;
   const globalBtn = data.global_library_count > 0
     ? `<button type="button" class="quiet" id="mem-import-global" title="Stage global skills as unverified drafts requiring local reviewed evidence">Import global priors (${data.global_library_count})</button>` : "";
   $("#memory-bank").innerHTML = `<section class="mem-panel">
-    <div class="mem-sec-head"><h3>Skill Bank</h3><span class="hint">${allEntries.length ? `${groups.count} · ${allEntries.length} of ${data.cap} saved` : `Up to ${data.cap} per project`}</span>${globalBtn}</div>
+    <div class="mem-sec-head"><h3>Skill Bank</h3><span class="hint">${allEntries.length} saved</span>${globalBtn}</div>
     ${allEntries.length ? `<p class="mem-explainer">${data.mode === "off" || data.mode === "inspect" ? "Sharing with coders is off." : "Coders only receive lessons that fit their new assignment."}</p>` : ""}
-    ${groups.html || '<p class="hint">No skills yet. At each full checkpoint the planner checks which ideas have enough evidence to keep.</p>'}`
+    ${skillControls(groups, allEntries.length)}
+    ${allEntries.length ? '<div id="skill-results"></div>' : '<p class="hint">No skills yet. At each full checkpoint the planner checks which ideas have enough evidence to keep.</p>'}`
     + (data.offers.length ? '<details class="mem-sub"><summary>Recent assignments (' + data.offers.length + ')</summary><p class="hint">These are the lessons each coder saw, followed by the team’s report and the reviewers’ feedback.</p>'
-      + data.offers.map(o => `<p><strong>${esc(teamName(o.team))} · Step ${esc(o.step)}</strong> · ${esc(o.offered.join(", ") || "No advice")} <span class="hint">${esc(o.version)}</span></p>
+      + data.offers.map(o => offerSummary(o) + `
         <p>${esc(o.summary || "No reviewed summary available.")}</p><p class="hint">${esc(Object.entries(o.verdicts || {}).map(([r, v]) => r + " " + v).join(" · "))}</p>
         ${Object.values(o.objections || {}).flat().map(text => "<p>" + esc(text) + "</p>").join("")}`).join("") + "</details>" : "")
-    + (data.skipped?.length ? '<details class="mem-sub"><summary>Skipped lessons and proposals</summary>' + data.skipped.map(s =>
-      `<p>Checkpoint ${esc(s.checkpoint)}${s.reason ? " · Whole proposal skipped · " + esc(s.reason) : ""}</p>`
-      + Object.entries(s.lessons || {}).map(([id, why]) => `<p>${esc(id)} · ${esc(why)}</p>`).join("")).join("") + "</details>" : "")
+    + skippedSkills(data)
     + (data.history.length ? '<details class="mem-sub"><summary>Revision history</summary>' + data.history.map(h =>
       `<p><strong>${esc(h.version)}</strong></p>` + Object.entries(h.changes).map(([id, why]) =>
         `<p>${esc(id)} · ${esc(why)}</p>`).join("")).join("") + "</details>" : "")
     + `</section>`;
+  // A live state refresh must not close a preview between reading and staging.
+  const panel = $("#memory-bank .recovery-preview");
+  if (panel && preview) {
+    panel.closest("details").open = true;
+    if (preview.dataset.version === data.version && preview.dataset.mode === data.mode) {
+      panel.replaceWith(preview); // staging still checks the evidence token on the server
+    }
+  }
+  if (panel) { panel.dataset.version = data.version; panel.dataset.mode = data.mode; }
+  const search = $("#skill-search");
+  if (allEntries.length) filterSkills(showing, oldSearch?.value || "", groups, page);
+  if (search) {
+    search.oninput = () => filterSkills("all", search.value, groups);
+    for (const button of $("#memory-bank").querySelectorAll("[data-skill-view]"))
+      button.onclick = () => filterSkills(button.dataset.skillView, "", groups);
+    if (typing) { search.focus({preventScroll:true}); search.setSelectionRange(oldSearch.selectionStart, oldSearch.selectionEnd); }
+  }
   renderNotebookPanel(data);
   for (const el of document.querySelectorAll(".mem-card")) {
     if (openSources.has(el.dataset.lesson)) el.querySelector(".mem-source").open = true;
@@ -835,6 +926,28 @@ $("#v-memory").addEventListener("toggle", event => {
   if (event.target.open) markTerms(event.target);
 }, true);
 $("#v-memory").onclick = async event => {
+  const recovery = event.target.closest("[data-recover-skills]");
+  if (recovery) {
+    const repo = SEL, panel = recovery.closest("details").querySelector(".recovery-preview");
+    const token = recovery.dataset.recoverSkills;
+    recovery.disabled = true;
+    const result = await post("/api/skills", {repo, token, op:token ? "recovery_stage" : "recovery_preview"}).catch(() => null);
+    if (repo !== SEL || !panel.isConnected) return;
+    recovery.disabled = false;
+    if (!result?.ok) { panel.textContent = result?.msg || "Unable to read the proposals."; return; }
+    if (result.pending || token) {
+      if (token) toast("Drafts saved for the next full planner review.");
+      panel.textContent = result.pending ? "Drafts are waiting for planner review." : "Drafts saved for the next full planner review.";
+      panel.closest("details").querySelector("[data-recover-skills]").hidden = true;
+      return;
+    }
+    panel.innerHTML = `<p>${plural(result.available,"possible addition")} · ${plural(result.duplicate,"repeat")} · ${result.unsupported} unsupported edits · ${result.unresolved} unavailable checkpoints</p>
+      ${result.drafts.length ? `<p>These are suggestions for planner review. Previous assignments stay unchanged.</p>
+      <ul>${result.drafts.map(d => `<li>${esc(d.action)} <span class="hint">Checkpoint ${esc(d.recovered_from)} · ${esc(d.scope)}</span>
+      <div class="hint">${esc(d.trigger)} · ${esc(d.exception)}</div></li>`).join("")}</ul>
+      ${result.enabled ? `<button type="button" class="quiet" data-recover-skills="${esc(result.token)}">Stage ${plural(result.drafts.length,"draft")} for review</button>` : "<p>Enable learning to stage drafts for review.</p>"}` : ""}`;
+    return;
+  }
   const imp = event.target.closest("#mem-import-global");
   if (imp) {
     imp.disabled = true;
@@ -937,7 +1050,12 @@ $("#search-res")?.addEventListener("click", async (e) => {
     setView("memory");
     setTimeout(() => {
       if (!target.startsWith("skill:")) $("#mem-nb-panel").open = true;
-      const sel = target.startsWith("skill:") ? `#memory [data-skill="${CSS.escape(target.slice(6))}"]` : "#memory .mem-nb, #memory";
+      const search = $("#skill-search");
+      if (target.startsWith("skill:") && search) {
+        search.value = target.slice(6);
+        search.dispatchEvent(new Event("input"));
+      }
+      const sel = target.startsWith("skill:") ? `#memory-bank [data-skill="${CSS.escape(target.slice(6))}"]` : "#mem-notebook";
       const el = document.querySelector(sel);
       if (el) { el.classList.add("flash"); el.scrollIntoView({block: "center", behavior: "smooth"}); }
     }, 250);

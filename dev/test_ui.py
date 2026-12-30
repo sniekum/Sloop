@@ -566,22 +566,67 @@ def memory_scope_checks(pg, prior, out):
     (root / "state.json").write_text(json.dumps(dict(skill_version="run/c2", teams={"t1": dict(active=True, milestone="M1")})))
     pg.evaluate("() => loadMemory(true)")
     body = pg.inner_text("#memory-bank")
-    check(all(t in body for t in ("3 of 48 saved", "1 dormant", "Project-wide", "Active milestones",
+    check(all(t in body for t in ("3 saved", "All skills (3)", "Project-wide", "Active milestones",
                                    "Confirmation only", "Planner guidance only", "helper changed", "pauses 1 related lesson"))
-          and not pg.is_visible("#mem-dormant .mem-card"), "Scope, routing, stale helpers and suspension impact are visible")
-    pg.click("#mem-dormant summary")
+          and not pg.is_visible('[data-lesson="lesson/C"]'), "The active scopes show availability and suspension impact")
+    skips = pg.evaluate("""() => skippedSkills({entries:{}, cap:48, capacity_skips:[11, 12],
+        skipped:[{checkpoint:12, reason:'skill bank full'}, {checkpoint:13, reason:'Evidence missing'}]})""")
+    check("2 proposals" in skips and "Review skipped proposals" in skips and "skill bank full" not in skips
+          and "Evidence missing" in skips, "Old capacity skips are grouped separately from recent evidence problems")
+    pg.fill("#skill-search", "M2")
+    check(pg.locator(".mem-card:visible").count() == 1 and "Exploration only" in pg.inner_text('[data-lesson="lesson/C"]'),
+          "Search reaches earlier milestones from Current work")
+    pg.click('[data-skill-view="current"]')
+    check(not pg.input_value("#skill-search") and pg.locator(".mem-card:visible").count() == 2,
+          "Current work clears the search and restores the matching scopes")
+    pg.click('[data-skill-view="all"]')
     pg.click('[data-lesson="lesson/A"] summary')
     pg.click('[data-lesson="lesson/B"] summary')
     check("tools/check.py" in pg.inner_text("#memory-bank") and "Builds on A" in pg.inner_text("#memory-bank")
-          and "Exploration only" in pg.inner_text("#mem-dormant"), "Details expose helper and dependencies on demand")
+          and "Exploration only" in pg.inner_text('[data-lesson="lesson/C"]'), "Details expose helper and dependencies on demand")
     pg.click('[data-skill="A"]')
     pg.wait_for_selector('[data-skill="A"][data-op="restore"]')
     check("supporting lesson changed" in pg.inner_text('[data-lesson="lesson/B"]')
-          and pg.is_visible("#mem-dormant .mem-card"), "Suspending a child pauses its parent and preserves the drawer")
+          and pg.is_visible('[data-lesson="lesson/C"]'), "Suspending a child pauses its parent and preserves All skills")
     pg.screenshot(path=str(out / "memory-scopes.png"))
     pg.click('[data-skill="A"]')
     pg.wait_for_selector('[data-skill="A"][data-op="suspend"]')
     check("supporting lesson changed" not in pg.inner_text('[data-lesson="lesson/B"]'), "Restoring a child releases its parent")
+    bank["entries"].update({f"old{i}": dict(other, id=f"old{i}", action=f"Investigate feature {i}.")
+                            for i in range(60)})
+    (root / "skills/run/c2.json").write_text(json.dumps(bank))
+    pg.evaluate("() => loadMemory(true)")
+    pg.click('[data-skill-view="all"]')
+    check(pg.locator(".mem-card").count() == 30, "A large library renders one page at a time")
+    pg.click('[data-sk-page="1"]')
+    pg.fill("#skill-search", "old59")
+    check(pg.locator(".mem-card").count() == 1 and "feature 59" in pg.inner_text(".mem-card-title"),
+          "Skill search considers entries beyond the current page")
+    receipt = pg.evaluate("""() => offerSummary({step:3, team:'t1', offered:['S'],
+        trials:{S:'Retest the comparator'}, messages:{S:{action:'Compare the methods.', scope:'M1'}},
+        omitted:{W:'Did not fit the reading budget'}})""")
+    check(all(s in receipt for s in ("Trial from M1", "Compare the methods.", "reading budget")),
+          "Assignment history explains trial advice and omissions")
+    folder = root / "checkpoints/c03"
+    folder.mkdir(parents=True, exist_ok=True)
+    draft = dict(base, id="new", action="Hold back labels until after training.")
+    del draft["tool"]
+    (folder / "skills-proposal.json").write_text(json.dumps(dict(base_version="run/c2", changes=[draft])))
+    state = json.loads((root / "state.json").read_text())
+    state["checkpoints"] = [dict(id=3, skill_version="run/c2", skill_error="skill bank full")]
+    (root / "state.json").write_text(json.dumps(state))
+    pg.evaluate("() => loadMemory(true)")
+    pg.click("#memory-bank summary:has-text('Skipped changes')")
+    pg.click("[data-recover-skills]")
+    pg.wait_for_selector(".recovery-preview button")
+    staged = root / "skills/recovered.json"
+    check("Hold back labels" in pg.inner_text(".recovery-preview") and not staged.exists(),
+          "Previewing skipped proposals is read-only")
+    pg.evaluate("() => loadMemory(true)")
+    pg.click(".recovery-preview button")
+    pg.wait_for_function("() => document.body.innerText.includes('Drafts saved for the next full planner review')")
+    check(len(json.loads(staged.read_text())["drafts"]) == 1 and json.loads((root / "skills/run/c2.json").read_text()) == bank,
+          "A separate action stages suggestions without approving any lessons")
 
 
 def history_invitation_checks(pg, app, out):
@@ -944,6 +989,7 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     if sp.is_visible("#feed-more"):
         sp.click("#feed-more")
     n_all = sp.locator("#feed .fe").count()
+    sp.click("#feed-filter")
     sp.select_option("#f-kind", "checkpoints")
     sp.wait_for_function("n => document.querySelectorAll('#feed .fe').length < n", arg=n_all, timeout=5000)
     check(sp.locator("#feed .fe.step").count() == 0 and sp.locator("#feed .fe").count() > 0,
@@ -989,8 +1035,7 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
         if srcs.nth(i).inner_text() == "file" or ".txt" in (srcs.nth(i).get_attribute("title") or ""):
             srcs.nth(i).click()
             break
-    sp.wait_for_selector("#dlg[open]", timeout=5000)
-    sp.locator("#dlg-body [data-preview-file]").first.click()
+    sp.locator(".x-inline [data-preview-file]").first.click()
     sp.wait_for_selector("#dlg[open] .prev-code", timeout=5000)
     check(sp.locator("#dlg-title").inner_text().startswith("work/") and sp.locator("#dlg .prev-code").inner_text().strip() != "",
           f"a file the record points to opens as a preview ({sp.locator('#dlg-title').inner_text()!r})")
@@ -1351,7 +1396,23 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.click(".sli:has-text('Where things stand')")
     check("Update 1." in pg.locator(".dpage").inner_text(), "an earlier version of the deck can be shown")
     position = pg.evaluate("() => slIdx")
+    # Visit the very same destination twice, leaving the first visit scrolled down.
     pg.click("[data-slresearch]")
+    pg.wait_for_selector("#v-explorer:not([hidden]) [data-xback]")
+    pg.evaluate("""() => {
+        const box = document.querySelector('#explorer .xdetail');
+        const spacer = document.createElement('div');
+        spacer.style.height = '3000px'; box.append(spacer);
+        box.scrollTop = 700;
+        if (!box.scrollTop) throw Error("Missing initial scroll position");
+        box.querySelector("[data-xback]").click();
+    }""")
+    pg.wait_for_function("() => VIEW === 'slides' && !slLoading && !slDestination")
+    pg.locator("#explorer .xdetail").evaluate("el => el.dataset.old = 'yes'")
+    pg.click("[data-slresearch]")
+    pg.wait_for_selector("#v-explorer:not([hidden]) .xdetail:not([data-old]) [data-xback]")
+    check(pg.locator("#explorer .xdetail").evaluate("el => el.scrollTop") == 0,
+          "Reopening the same research section from a slide starts at the top")
     pg.click("#v-explorer:not([hidden]) [data-xback]")
     pg.wait_for_function("() => VIEW === 'slides' && !slLoading && !slDestination")
     check(pg.evaluate("() => [SL.v, slIdx]") == [1, position] and "Update 1." in pg.inner_text(".dpage"),
@@ -1382,7 +1443,9 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.wait_for_selector('#v-explorer:not([hidden]) .claim details[open] [data-challenge], #v-explorer:not([hidden]) .claim details[open] .trail',
                          timeout=10000)
     check(pg.locator(".xi.sel").inner_text().startswith("M1"), "a claim link in a slide opens the claim in the Explorer")
-    pg.click("#tab-slides")
+    check("Return to Overview Slides" in pg.inner_text("#explorer .q-back"),
+          "An inline claim link offers the same return path as Explore in Research")
+    pg.click("#explorer .q-back")
     pg.wait_for_selector(".sl .dpage", timeout=10000)
     n0 = pg.locator("#sl-ver option").count()
     # Slides tab exposes inline Writer (REPORTER_MODEL) + Reviewer (SLIDES_REVIEW_MODEL) dropdowns and Regenerate button
@@ -2810,13 +2873,16 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
       renderBriefing();
       return {big, heads, fb};
     }""")
+    merged = pg.evaluate(r"""() => bigPicCols("**Current milestone:** One.\n\n**Current milestone:** Two.", {question:"Why?"})""")
+    check(len(merged) == 2 and merged[1]["label"] == "Current focus"
+          and all(t in merged[1]["html"] for t in ["One.", "Two."]), "Earlier briefs keep both milestones under one heading")
     legacy_up, fb = legacy["big"], legacy["fb"]
     at_leg = [legacy_up.find(x) for x in ("Scientific goal", "Current milestone")]
     check(-1 not in at_leg and at_leg == sorted(at_leg) and "sets a bar" in legacy_up and "Recent progress" in legacy["heads"]
           and not any(x in legacy_up for x in ("Check leakage", "seed 1", "seed 2")),
           f"older briefs gain the Scientific goal, and lose the teams' paragraphs ({legacy!r})")
-    at = [fb.find(x) for x in ("Scientific goal", "Current milestone")]
-    check(-1 not in at and at == sorted(at) and re.search(r"milestone \d of \d", fb) and "Refresh" in fb and "subgoal" not in fb.lower(),
+    at = [fb.find(x) for x in ("Scientific goal", "Current focus")]
+    check(-1 not in at and at == sorted(at) and "M1" in fb and "M2" in fb and "Refresh" in fb and "subgoal" not in fb.lower(),
           f"until the brief's model writes it, the record fallback gives the goal and the milestone ({fb!r})")
     brief_file = toy / ".herdr-loop" / "briefing.json"
     before = brief_file.read_bytes()
@@ -3280,6 +3346,12 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and "Get the baseline right" in pg.locator(".team .ws").all_inner_texts(),
           "steps in the feed and the team cards name the work in plain words")
     check(pg.locator(".fe:has-text('You requested a record change')").count() == 1, "your challenge of a claim is in the feed")
+    check(not pg.is_visible("#f-team") and not pg.is_visible("#f-kind"), "The Feed starts without a row of filters")
+    pg.locator(".fe.step").first.evaluate("el => el.scrollIntoView({block:'start'})")
+    pg.screenshot(path=str(out / "feed-steps.png"))
+    pg.locator(".fe.step details > summary").first.click()
+    check(pg.locator(".fe.step .feed-detail:visible").count() == 1, "A single details control holds the step's sources")
+    pg.click("#feed-filter")
     pg.select_option("#f-team", "t2")
     pg.wait_for_function("() => [...document.querySelectorAll('.fe.step .fteam')].every(x => x.textContent === 'Team 2')",
                          timeout=10000)
@@ -3401,10 +3473,10 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator("#explorer .xdetail h3", has_text="Decisions").count() == 0,
           "Decisions section is removed from individual milestone pages")
     now.locator("[data-work]").click()
-    pg.wait_for_selector("#dlg[open]")
-    check("Objective" in pg.locator("#dlg-body").inner_text() and "directive" not in pg.locator("#dlg-body").inner_text().lower(),
-          "clicking the work opens its objective and criteria without internal directive jargon")
-    pg.click("#dlg-ok")
+    check(not pg.is_visible("#dlg") and "Objective" in now.locator(".x-inline").inner_text()
+          and "directive" not in now.locator(".x-inline").inner_text().lower(), "The work and criteria open in place")
+    now.locator("[data-work]").click()
+    check(not now.locator(".x-inline").count(), "Clicking the assignment again closes just that detail")
     pg.click('[data-open="claims:M1"] > summary')
     pg.select_option("#claim-status", "proposed")
     pg.fill("#claim-q", "split-clean")
@@ -3436,8 +3508,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           f"evidence says what each source shows; two experiments that show the same thing share a line ({items})")
     # file source jumps directly to the Code tab (one home for reading files & diffs)
     claim.locator(".src", has_text="document").first.click()
-    pg.wait_for_selector("#dlg[open] [data-preview-file]", timeout=5000)
-    pg.click("#dlg [data-preview-file]")
+    claim.locator(".x-inline [data-preview-file]").first.click()
     pg.wait_for_selector("#v-code:not([hidden]) .code-tbl", timeout=10000)
     check("t1-coder-1.txt" in pg.locator(".cd-crumb").inner_text()
           and pg.locator(".code-tbl .lc").first.inner_text().strip() == "x",
@@ -3455,9 +3526,9 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.locator(".xdetail h2.xh").click()
     check(pg.locator(".argmap").count() == 0, "ugly Mermaid visual map is removed from milestone pages")
     claim.locator(".src", has_text="experiment").first.click()
-    pg.wait_for_selector("#dlg[open]")
-    check("Hypothesis" in pg.locator("#dlg-body").inner_text(), "a source's tag opens it: the experiment and its hypothesis")
-    pg.click("#dlg-ok")
+    check("Hypothesis" in claim.locator(".x-inline").first.inner_text() and not pg.is_visible("#dlg"),
+          "The experiment and its hypothesis open beneath their evidence")
+    claim.locator(".src", has_text="experiment").first.click()
     crit_txt = pg.locator("ul.crit").inner_text()
     check("two more seeds are next" in pg.locator(".stands").inner_text().lower()
           and pg.locator("ul.crit .ck-partly").count() == 1
@@ -3778,7 +3849,13 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     }""")
     check(notice == [True, 0, 1, 1, 1, True], "One quiet correction notice links the current result and claim across questions")
     pg.screenshot(path=str(out / "research.png"))
+    pg.click('.research-focus [data-work]')
+    check(pg.locator(".research-focus .x-inline").count() == 1 and not pg.is_visible("#dlg"),
+          "Current focus expands in place without a dialog")
     pg.click('.q-row[data-xquestion="generalize"]')
+    pg.click('.q-row[data-xquestion="accuracy"]')
+    pg.click('.q-path [data-xquestion="generalize"]')
+    check(not pg.locator(".q-back").count(), "Moving up never offers a return down into the child")
     pg.click('.q-row[data-xquestion="accuracy"]')
     check("Why we’re uncertain" in pg.inner_text(".research") and "both checks" not in pg.inner_text(".research")
           and "A challenge" in pg.inner_text(".research") and "Challenge awaiting review" in pg.inner_text(".research"),
@@ -3944,6 +4021,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     }
     with feed_p.open("a", encoding="utf-8") as f:
         f.write(json.dumps(sw_entry) + "\n")
+    if not pg.is_visible("#f-kind"):
+        pg.click("#feed-filter")
     pg.select_option("#f-kind", "swarms")
     pg.wait_for_selector("article.fe.swarm", timeout=10000)
     sw_txt = pg.locator("article.fe.swarm").first.inner_text()
@@ -3966,11 +4045,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     reviewed_cp = pg.locator('#feed details.cp-item:has([data-cp-report$="plan-critique.md"])').first
     reviewed_cp.locator("summary.cp-sum").click()
     reviewed_cp.locator('[data-cp-report$="plan-critique.md"]').click()
-    pg.wait_for_selector("#dlg[open]", timeout=5000)
-    check("The comparison directly tests the goal" in pg.locator("#dlg").inner_text(),
-          "The checkpoint critique opens the saved read-only model response")
-    pg.keyboard.press("Escape")
-    pg.wait_for_function("() => !document.querySelector('#dlg').open", timeout=5000)
+    reviewed_cp.locator(".cp-report").get_by_text("The comparison directly tests the goal", exact=False).first.wait_for(timeout=5000)
+    check(not pg.is_visible("#dlg"), "Checkpoint critiques stay beside the adopted plan")
     reviewed_cp.locator("summary.cp-sum").click()
     critique = pg.evaluate("""critiqueHtml({outcome:"revised_partial", cross_provider:false,
         objections:[{concern:"<wrong>",decision:"overrule",reason:"Replicated twice"}]})""")
@@ -4002,10 +4078,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     # Planner report preview modal (if live planner.md exists)
     if first_cp.locator('[data-cp-report$="planner.md"]').count() > 0:
         first_cp.locator('[data-cp-report$="planner.md"]').click()
-        pg.wait_for_selector("#dlg[open]", timeout=5000)
-        check("planner.md" in pg.locator("#dlg").inner_text(), "Planner report button opens checkpoint planner.md preview")
-        pg.keyboard.press("Escape")
-        pg.wait_for_function("() => !document.querySelector('#dlg').open", timeout=5000)
+        first_cp.locator(".cp-report").get_by_text("planner.md", exact=True).first.wait_for(timeout=5000)
+        check(not pg.is_visible("#dlg"), "Planner report opens inline at its checkpoint")
     # Ask Advisor attaches this checkpoint cleanly
     first_cp.locator('[data-ask="checkpoint"]').click()
     pg.wait_for_selector("#chat-about:not([hidden])", timeout=5000)

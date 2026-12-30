@@ -141,7 +141,9 @@ def _prior(p, proposals):
               (jsonl_dicts(p.claims) if _regular(p, p.claims) else []) if c.get("status") == "supported"]
     return dict(notebook=clip_words(text(p.notebook), 10000), rules=clip_words(text(p.notes), 2800),
                 lessons=excerpts(lessons.splitlines(), 3800), claims=excerpts(claims or text(p.claims_md).splitlines(), 3000),
-                existing=[clip_words(e["trigger"] + " " + e["action"], 280) for e in bank.values()])
+                existing=[clip_words(s, 280) for s in sorted(
+                    (e["trigger"] + " " + e["action"] for e in bank.values()),
+                    key=lambda s: -sum(terms[t] for t in set(words(s))))[:24]])
 
 
 def _parse(reply, allowed, rows, merging, repository=False):

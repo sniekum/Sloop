@@ -188,9 +188,9 @@ Sloop requests read-only access for Advisor calls. On macOS with `sandbox-exec`,
 
 ### Research Feed
 
-The feed starts with the three most recent events. Choose **Show more** to browse earlier events, newest first. Filter by team, entry type, or milestone. The **new** badge counts matching feed entries since you last opened the project or marked the feed as read, including entries beyond the preview. **Mark all as read** clears the badge and the dots beside new entries.
+The feed starts with the three most recent events. Choose **Show more** to browse earlier events, newest first. Select **Filter** to narrow the feed by team, entry type, or milestone. The **new** badge counts matching feed entries since you last opened the project or marked the feed as read, including entries beyond the preview. **Mark all as read** clears the badge and the dots beside new entries.
 
-- A step links the assignment, what the coder tried, experiment results, commits, review objections, and proposed record changes. Follow a commit or **View step code** into File Explorer.
+- Each step shows the team's summary and any review warnings. Open **Step details** for the assignment, predictions, measurements, review objections, commits, and proposed record changes. Follow a commit or **View step code** into File Explorer.
 - Select **Checkpoints** to see checkpoints and rollbacks. Expand a checkpoint for the planner’s decision, reviewer verdicts, Plan Critic objections, assignments, merge notes, and record changes. For the current run’s 20 most recent checkpoints, Sloop also links available reports and offers rollback to tagged checkpoints. Select **Checkpoints** again to return to recent events.
 - Swarm rounds, questions, answers, and decisions have their own entries.
 - When evaluating a prediction, distinguish the expectation in the assignment at launch, the prediction the coder reported with the result, and the planner’s later explanation. Only the first is known to have been in that assignment before the step.
@@ -210,13 +210,15 @@ The deck introduces the scientific objective and any outlined capabilities, expl
 
 After checkpoints, automatic updates normally wait up to 15 minutes for refreshed Research Record summaries. The reporter prepares a story and headlines, then builds the deck. Sloop checks structure, numbers, citations, and wording. A separate reviewer can read the deck without project context, check it against the record, and inspect rendered slides when a browser is available. Incremental updates focus visual review on changed pages. Inspect any remaining warnings in the deck.
 
-Use **Explore in Research** to go from a saved slide to the related system part, question or evidence. **Back to slides** returns to that version and position. When a slide has no reliable match, the link opens Research.
+Use **Explore in Research** to go from a saved slide to the related system part, question or evidence. **Return to Overview Slides** takes you back to that version and position. When a slide has no reliable match, the link opens Research.
 
 Open **Models** in the toolbar to pick the writer and reviewer. **Export HTML** saves a standalone deck. Storyline also offers an export with a **Check yourself** quiz. Use **Print / PDF** to print through your browser. The live deck and versions are under `.herdr-loop/slides/`. The copy in `research/slides/` reflects the most recent checkpoint that saved it.
 
 ### Research Record
 
 Use the record to answer *What do we know, how do we know it, and what is still disputed?* It organizes the work by question and evidence. The [Research Feed](#research-feed) is better for reconstructing the order of events.
+
+Select an assignment in **Current focus** or a source on a claim to read it in place. Select it again to close it. Use the path above a question to move up to its parent or the Research overview. When you follow a link to related evidence, **Return to…** restores your previous view, including filters and reading position.
 
 Start with one of three views.
 
@@ -277,7 +279,9 @@ The **Skill Bank** holds reusable advice from reviewed work. Amber cards show a 
 
 A method may also cite a specific project claim. **Scientific basis** opens that claim. When the claim or its evidence changes, Sloop pauses the affected advice for review. Methods that depend on project claims stay local.
 
-**Share lessons with** controls this project. Select a mode and click **Apply**.
+**Current work** shows project-wide skills and those scoped to active milestones or workstreams. **All skills** includes earlier work. Search across both views by phrase, skill ID, or milestone number such as `M11`. These filters only change what you see. **Recent assignments** shows which skills actually reached a coder.
+
+**Share skills with** controls this project. Select a mode and click **Apply**.
 
 | Setting | Behavior |
 |---|---|
@@ -288,10 +292,15 @@ A method may also cite a specific project claim. **Scientific basis** opens that
 
 For a new project, **Learn from completed reviews** on the launch form enables learning at checkpoints. It does not start a historical review. Existing projects retain their saved choice.
 
-The planner can keep 48 lessons, including up to 16 project-wide. Other lessons apply to a milestone or workstream. The planner checks scope, mode, audience, and exceptions when selecting advice. A coder can receive up to two methods and one warning within 320 words on a new assignment. Relevant advice can reappear when a coder starts with fresh context mid-assignment. Reviewers and swarm explorers receive no automatic suggestions.
+The Skill Bank has no fixed size limit. Sloop searches it locally before planning and gives each active team a chance to contribute matches to a short list. The planner can look up another trigger if the direction changes. It can revise a skill, combine checks that work together, or retire an obsolete entry. Sloop keeps earlier versions. Older releases with size limits can read larger banks but may reject edits.
 
-- **Recent assignments** shows what a coder was offered. Outcomes such as *helped*, *declined*, or *challenged* are the planner’s assessments of reviewed work. An offer alone tells you nothing about whether the advice worked.
-- **Ask planner…** drafts a request to reconsider a lesson. **Suspend** prevents future use and can also disable dependent lessons. **Restore** makes a lesson eligible again if its evidence and dependencies still check out. **Revision history** and **Skipped lessons and proposals** explain changes and validation failures.
+**Which skills carry over?** Project-wide skills can apply across milestones. A workstream skill follows that workstream. A milestone skill normally stays within its milestone. At a full checkpoint the planner can offer a method from another milestone for one exploratory assignment. The coder sees its origin and the assumption to check locally. Confirmation and local replans cannot start these trials. Permanent local adoption requires reviewed evidence in the new scope. Project-wide methods need successful review across at least two workstreams or milestones. A verified mistake can become a project-wide warning if the same failure and remedy apply elsewhere.
+
+**How much advice appears?** The planner may choose any mix of methods and warnings, including none. For exploratory scouting and building, Sloop aims for 200 words with a limit of 300. Other assignments aim for 350 with a limit of 450. Each suggestion must fit with its exception and sources. A coder starting with fresh context can receive the advice again. The planner can use lessons intended for it. Reviewers and independent explorers receive no automatic suggestions.
+
+- **Recent assignments** shows what reached the coder, any trial conditions, and reasons for omissions. Outcomes such as *helped*, *declined*, or *challenged* are the planner’s assessments of reviewed work. An offer alone tells you nothing about whether the advice worked.
+- **Ask planner…** drafts a request to reconsider a lesson. **Suspend** prevents future use and can also disable dependent lessons. **Restore** makes a lesson eligible again if its evidence and dependencies still check out. **Revision history** and **Skipped changes** explain edits and validation failures. If an edit fails, Sloop withholds that entry and affected dependents. Unrelated valid nominations can still reach the team.
+- **Skipped changes → Review skipped proposals** appears when a previous bank limit blocked proposals. Preview the surviving additions for free. With learning enabled, stage up to 24 drafts at a time for the planner’s next full review. You can return after review for another batch. Staging leaves existing skills, local drafts and past assignments intact. Edits to older skills and proposals that need helpers, dependencies or scientific claim links require separate review.
 - **Plain** requests summaries for new or changed material. A reviewer checks for missing conditions and exceptions, and the writer can retry with feedback. **Refresh** continues unfinished work. **Original** shows the source wording. Expand **Planner’s internal scratchpad** for the original `NOTEBOOK.md`. Edit lasting instructions through [Direct the Planner](#direct-the-planner).
 - **Promote to global…** previews which fields of an eligible project-wide lesson will enter your local Global Skill Library. Sloop strips project-specific references, source links, and helpers. Check the remaining text before confirming. In another project, **Import global priors** stages unverified drafts alongside that project’s own candidates. They need local evidence and planner approval before delivery.
 

@@ -44,9 +44,10 @@ function openResearchSlide(slide) {
   slCompare = false;
   setView("slides");
 }
+function currentSlideRef() {
+  return {id:slList(SL)[slIdx]?.id, v:SL.v, index:slIdx};
+}
 function exploreSlide(target) {
-  const slide = slList(SL)[slIdx];
-  xpTrail = [{slide:{id:slide?.id, v:SL.v, index:slIdx}}];
   const sep = target.indexOf(":"), id = target.slice(sep + 1);
   switch (target.slice(0,sep)) {
     case "part": return readPart(id);

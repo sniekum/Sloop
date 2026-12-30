@@ -60,6 +60,21 @@ class StrategyTests(unittest.TestCase):
             briefing.generate_briefing(self.p.repo, focused=focused)
         return next(a for a in call.call_args.args[1] if "# Project Brief" in a)
 
+    def test_big_picture_uses_active_assignments_and_never_promotes_planned_work(self):
+        p = self.p
+        p.milestones.write_text("## M1: First\n- Status: active\n## M2: Second\n- Status: active\n"
+                                "## M3: Later\n- Status: planned\n## M4: Blocked\n- Status: blocked\n")
+
+        def focus(*ids):
+            save_json(p.state, {"teams": {mid: dict(active=True, milestone=mid) for mid in ids}})
+            return [m["id"] for m in briefing._briefing_context(p.repo)["milestones"]]
+
+        self.assertEqual(focus("M2"), ["M2"])
+        self.assertEqual(focus("M1", "M2", "M3"), ["M1", "M2"])
+        self.assertEqual(focus(), ["M1", "M2"])
+        p.milestones.write_text(p.milestones.read_text().replace("active", "done"))
+        self.assertEqual(focus("M3", "M4"), [])
+
     def test_context_before_and_after_decision(self):
         p, loop = self.p, self.loop
         cp = loop.st["checkpoint"] = dict(id=207, reason="review", plan_critique={"trigger_reasons": []},

@@ -87,12 +87,20 @@
     <section id="feedsec" class="feedsec" hidden>
      <div class="feedhead"><h2>Research Feed <span id="feed-new" tabindex="0" hidden
        data-tip="Feed entries added since you last opened this project or marked the feed as read. The count follows your filters."></span></h2>
-      <div class="row filters"><button type="button" class="tool" id="feed-checkpoints" aria-pressed="false">Checkpoints</button><select id="f-team" aria-label="Team"></select><select id="f-kind" aria-label="Kind">
-        <option value="">Everything</option><option value="steps">Steps</option><option value="swarms">Swarm rounds</option><option value="checkpoints">Checkpoints</option>
-        <option value="questions">Questions and answers</option><option value="decisions">Decisions and changes</option></select>
-       <select id="f-ms" aria-label="Milestone"></select><button type="button" class="tool" id="feed-read">Mark all as read</button></div></div>
+      <div class="feed-actions">
+        <button type="button" class="link" id="feed-read" hidden>Mark all as read</button>
+        <button type="button" class="link" id="feed-checkpoints" aria-pressed="false">Checkpoints</button>
+        <button type="button" class="link" id="feed-filter" aria-controls="feed-filters" aria-expanded="false">Filter</button>
+      </div></div>
+     <div class="row filters" id="feed-filters" hidden>
+       <select id="f-team" aria-label="Team"></select><select id="f-kind" aria-label="Kind">
+        <option value="">Everything</option><option value="steps">Steps</option><option value="swarms">Swarm rounds</option>
+        <option value="checkpoints">Checkpoints</option><option value="questions">Questions and answers</option>
+        <option value="decisions">Decisions and changes</option></select>
+       <select id="f-ms" aria-label="Milestone"></select><button type="button" class="link" id="feed-clear" hidden>Clear</button>
+     </div>
      <div id="feed"></div>
-     <div class="row feed-controls"><button type="button" id="feed-more" hidden>Show more</button><button type="button" class="quiet" id="feed-less" hidden>Show latest 3</button></div>
+     <div class="row feed-controls"><button type="button" id="feed-more" class="link" hidden>Show more</button><button type="button" class="quiet" id="feed-less" hidden>Show latest 3</button></div>
     </section>
    </div>
    <div id="v-explorer" class="view" hidden><div id="explorer"></div><div id="record-ed" hidden></div></div>
@@ -104,7 +112,7 @@
       <div class="mem-head-top">
        <div>
         <h2>Agent Skills</h2>
-        <p class="hint">The planner saves reusable skills from reviewed work. Only coders get suggestions, so reviewers and idea teams work independently.</p>
+        <p class="hint">The planner draws on reviewed skills and selects relevant ones for coders. Reviewers and independent explorers work without suggestions.</p>
        </div>
        <div class="mem-tools">
         <div role="group" aria-label="Skill wording" id="mem-wording">

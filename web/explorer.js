@@ -4,6 +4,38 @@
 let xpOutlineBusy = "", xpTrail = [], xpClaimMs = "all", xpClaimSort = "recent", xpDecisionLimit = 30;
 const qTitle = q => answerFor(q).title || q.question;
 const partLink = c => `<button class="link" data-xpart="${esc(c.id)}">${esc(c.id)} · ${esc(c.name)}</button>`;
+// A page change starts at the top. A refresh, an explicit evidence target, and a return have
+// their own positions. A slide jump can arrive before the asynchronous record fetch completes.
+let xpStart = false;
+function startReading() {
+  xpStart = true;
+  if (VIEW === "explorer") return;
+  xpTrail = VIEW === "slides" && SL ? [{slide:currentSlideRef()}] : [];
+}
+function readingReturn(question) {
+  const page = xpTrail[xpTrail.length - 1];
+  if (!page) return "";
+  const from = page.sel;
+  // Research and the parent question already have a place in the breadcrumb.
+  if ((from === "research" && (question || xpSel.startsWith("part:"))) ||
+      (question?.parent && from === "q:" + question.parent)) return "";
+  const previous = XP.questions.find(q => "q:" + q.id === from);
+  const label = page.slide ? "Overview Slides" : from === xpSel ? "previous position" : from.startsWith("part:") ?
+    XP.capabilities.find(c => "part:" + c.id === from)?.name || "system component" :
+    previous ? qTitle(previous) : ({
+      research:"Research", experiments: page.filters[6] ? "filtered experiments" : "Experiments",
+      records:"All claims", hypotheses:"Hypotheses", decisions:"Decisions", goals:"Scientific objective",
+      capabilities:"Technical capabilities", unlinked:"Project claims"
+    })[from] || (from.startsWith("q:") ? "research question" : from);
+  return `<button class="link q-back" data-xback>← Return to ${esc(label)}</button>`;
+}
+function upReading(id) {
+  const target = id ? "q:" + id : "research";
+  const i = xpTrail.map(page => page.sel).lastIndexOf(target);
+  if (i >= 0) { xpTrail.length = i + 1; return readingBack(); }
+  xpTrail = xpTrail.filter(page => page.slide);
+  openQuestion(id);
+}
 function rememberReading(button) {
   const host = $("#explorer .xdetail");
   if (!host?.contains(button)) return;
@@ -16,6 +48,7 @@ function readingBack() {
   const page = xpTrail.pop();
   if (!page) return;
   if (page.slide) return openResearchSlide(page.slide);
+  xpStart = false;
   xpSel = xpClaimScope = page.sel;
   xpOpen = page.opened;
   [xpExpFilter,xpExpKind,xpExpHyp,xpExpMode,xpExpMs,xpExpTeam,xpExpQuery,xpExpLimit,xpExpView] = page.filters;
@@ -27,6 +60,7 @@ function readingBack() {
   host.querySelectorAll("button,a")[page.index]?.focus({preventScroll:true});
 }
 function readPart(id) {
+  startReading();
   xpSel = "part:" + id;
   store.set("xp:" + SEL, xpSel);
   if (!XP || VIEW !== "explorer") return setView("explorer");
@@ -115,23 +149,27 @@ async function loadExplorer(force = false) {
     if (xpPendingForce && SEL && VIEW === "explorer") { xpPendingForce = false; loadExplorer(true); }
   }
 }
-function openMilestone(id) { xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
+function openMilestone(id) { startReading(); xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
 let xpFocus = null, xpExpFocus = null, xpHypFocus = null, xpTopicFocus = null, xpFindingFocus = null;
-function openClaim(id) { xpFocus = id; if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
-function openFinding(id) { xpFindingFocus = id; if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
+function openClaim(id) { startReading(); xpFocus = id; if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
+function openFinding(id) { startReading(); xpFindingFocus = id; if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
 function openTopic(id) {
   xpTopicFocus = id || null;
   const q = XP?.questions?.find(q => !q.suspended && q.topics.includes(id));
   openQuestion(q?.id || "");
 }
 function openExperiment(id) {
+  startReading();
   xpExpFilter = xpExpMode = xpExpMs = xpExpTeam = xpExpKind = xpExpHyp = "all";
   xpExpQuery = ""; xpExpView = "cards"; xpSel = "experiments"; xpExpFocus = id;
   store.set("xp:" + SEL, xpSel);
   if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer");
 }
-function openHypothesis(id, eid) { xpSel = "hypotheses"; xpHypFocus = id ? {id, eid} : null; store.set("xp:" + SEL, xpSel); setView("explorer"); }
-function resetExplorer() { xpTrail = []; XP = null; xpSig = ""; xpRepo = null; $("#explorer").innerHTML = ""; }
+function openHypothesis(id, eid) { startReading(); xpSel = "hypotheses"; xpHypFocus = id ? {id, eid} : null; store.set("xp:" + SEL, xpSel); setView("explorer"); }
+function resetExplorer() {
+  xpStart = false; xpTrail = [];
+  xpFocus = xpExpFocus = xpHypFocus = xpTopicFocus = xpFindingFocus = null;
+  XP = null; xpSig = ""; xpRepo = null; $("#explorer").innerHTML = ""; }
 
 function renderExplorer() {
   const box = $("#explorer");
@@ -178,7 +216,9 @@ function renderExplorer() {
   if (focus || xpClaimScope !== xpSel) {
     xpClaimScope = xpSel; xpClaimMs = "all"; xpClaimStatus = "all"; xpClaimQuery = "";
   }
-  const detail = box.querySelector(".xdetail"), scroll = detail ? detail.scrollTop : 0;
+  const detail = box.querySelector(".xdetail");
+  const scroll = !xpStart && detail?.dataset.page === xpSel ? detail.scrollTop : 0;
+  xpStart = false;
   const nav = box.querySelector(".xlist-nav"), navScroll = nav ? nav.scrollTop : 0;
   const un = XP.unlinked || {}, project = XP.project || un;
   const nUn = (un.steps_total || 0) + (un.results_total || 0) + (un.subgoals?.length || 0)
@@ -219,7 +259,7 @@ function renderExplorer() {
       <button class="xi${xpSel === "records" ? " sel" : ""}" data-xsel="records"><span class="xt">All claims</span><span class="xs">${Object.keys(XP.claims).length} including withdrawals</span></button>
       <button class="xi${xpSel === "hypotheses" ? " sel" : ""}" data-xsel="hypotheses"><span class="xt">Hypotheses</span><span class="xs">${esc(hypMeta)}</span></button>
       </details>
-    </div>${footBtns}</nav><div class="xdetail">${xpTrail.length ? `<button class="link q-back" data-xback>← Back${xpTrail[xpTrail.length-1].slide ? " to slides" : xpTrail[xpTrail.length-1].sel?.startsWith("q:") ? " to question" : ""}</button>` : ""}${showPlainBar ? plainBar() : ""}${plan ? proposalsHtml() : ""}${part ? partHtml(part) : research ? researchHtml(selectedQuestion) : detailHtml()}</div></div>`;
+    </div>${footBtns}</nav><div class="xdetail" data-page="${esc(xpSel)}">${readingReturn(selectedQuestion)}${showPlainBar ? plainBar() : ""}${plan ? proposalsHtml() : ""}${part ? partHtml(part) : research ? researchHtml(selectedQuestion) : detailHtml()}</div></div>`;
   if (xpSel !== "goals") markTerms(box.querySelector(".xdetail"));
   box.querySelector(".xdetail").scrollTop = scroll;
   box.querySelector(".xlist-nav").scrollTop = navScroll;
@@ -234,20 +274,24 @@ function renderExplorer() {
     };
   }
   filterClaims();
-  if (focus) { const el = box.querySelector(`[data-open="claim:${CSS.escape(xpFocus)}"]`); if (el) { el.querySelector("summary").focus({preventScroll: true}); el.closest(".claim").scrollIntoView({block: "center"}); } xpFocus = null; }
-  if (fFocus) { const el = box.querySelector(`.finding[data-finding="${CSS.escape(xpFindingFocus)}"]`); if (el) { el.classList.add("flash"); el.scrollIntoView({block: "center"}); } xpFindingFocus = null; }
+  for (const b of box.querySelectorAll("[data-work],[data-src]")) {
+    b.setAttribute("aria-expanded", "false");
+    if (xpOpen.has(inlineKey(b))) showInline(b);
+  }
+  if (focus) { const el = box.querySelector(`[data-open="claim:${CSS.escape(xpFocus)}"]`); if (el) { el.querySelector("summary").focus({preventScroll: true}); el.closest(".claim").scrollIntoView({block: "start"}); } xpFocus = null; }
+  if (fFocus) { const el = box.querySelector(`.finding[data-finding="${CSS.escape(xpFindingFocus)}"]`); if (el) { el.classList.add("flash"); el.scrollIntoView({block: "start"}); } xpFindingFocus = null; }
   if (xpTopicFocus && research) {
     const el = box.querySelector(`[data-topic="${CSS.escape(xpTopicFocus)}"]`);
     if (el) {
       for (let d = el.parentElement; d && d !== box; d = d.parentElement) {
         if (d.tagName === "DETAILS") { d.open = true; xpOpen.add(d.dataset.open); }
       }
-      el.classList.add("flash"); el.scrollIntoView({block: "center"});
+      el.classList.add("flash"); el.scrollIntoView({block: "start"});
     }
     xpTopicFocus = null;
   }
   syncAdviceLinks(box);
-  if (xpExpFocus && xpSel === "experiments") { const el = box.querySelector(`[data-exp="${CSS.escape(xpExpFocus)}"]`); if (el) { el.classList.add("flash"); el.scrollIntoView({block: "center"}); } xpExpFocus = null; }
+  if (xpExpFocus && xpSel === "experiments") { const el = box.querySelector(`[data-exp="${CSS.escape(xpExpFocus)}"]`); if (el) { el.classList.add("flash"); el.scrollIntoView({block: "start"}); } xpExpFocus = null; }
   if (xpHypFocus && xpSel === "hypotheses") {
     const card = box.querySelector(`[data-hyp="${CSS.escape(xpHypFocus.id)}"]`);
     const el = (xpHypFocus.eid && card?.querySelector(`[data-update="${CSS.escape(xpHypFocus.eid)}"]`)) || card;
@@ -257,7 +301,7 @@ function renderExplorer() {
       }
       el.tabIndex = -1;
       el.focus({preventScroll: true});
-      el.classList.add("flash"); el.scrollIntoView({block: "center"});
+      el.classList.add("flash"); el.scrollIntoView({block: "start"});
     }
     xpHypFocus = null;
   }
@@ -1124,9 +1168,43 @@ function nowHtml(s) {
   return `<li><div class="now-h"><button class="link" data-work="${esc(s.id)}">${esc(workTitle(s))}</button> <span class="hint">${esc(workMeta(s))}</span></div>
     ${s.summary ? `<div class="now-sum">${mdInline(s.summary)}</div>` : ""}</li>`;
 }
-function workHtml(s) {
-  return `${s.summary ? `<p>${mdInline(s.summary)}</p>` : ""}<p class="row">${pill("sub-" + s.status, SUB_STATUS[s.status] || s.status)} <span class="hint">${esc(workMeta(s))}${s.milestone ? `, toward ${esc(s.milestone)}` : ""}</span>${askBtn("subgoal", s.id)}</p>
-    ${s.objective ? `<div class="prose"><h4>Objective</h4>${md(s.objective)}</div>` : ""}${s.done_when ? `<div class="prose"><h4>Done when</h4>${md(s.done_when)}</div>` : ""}`;
+function workHtml(s, row) {
+  const summary = !row.querySelector(".now-sum") && s.summary !== workTitle(s) ? s.summary : "";
+  const objective = s.objective && ![s.summary,workTitle(s)].includes(s.objective) ? s.objective : "";
+  const criteria = s.done_when;
+  const milestone = XP.milestones.find(m => m.id === s.milestone);
+  const task = (objective ? `<h4>Objective</h4>${md(objective)}` : "")
+    + (criteria ? `<h4>Done when</h4>${md(criteria)}` : "");
+  const long = s.summary && (objective || "").length + (criteria || "").length > 450;
+  return `${summary ? `<p>${mdInline(summary)}</p>` : ""}
+    ${long ? `<details><summary>Full objective and criteria</summary>${task}</details>` : task}
+    <div class="inline-meta">${row.querySelector(".now-h") ? "" : esc(workMeta(s))}
+      ${milestone && xpSel !== milestone.id ? `<button class="link" data-xsel="${esc(milestone.id)}">${esc(milestone.id + " · " + milestone.title)}</button>` : ""}
+      ${askBtn("subgoal", s.id)}</div>`;
+}
+function inlineKey(b) {
+  const d = b.dataset;
+  return JSON.stringify([xpSel, b.closest("[data-claim]")?.dataset.claim, d.work, d.src, d.srci]);
+}
+function showInline(b) {
+  const row = b.closest(".corigin,li");
+  if (!row) return;
+  const open = b.getAttribute("aria-expanded") === "true";
+  for (const other of row.querySelectorAll('[aria-expanded=true]:is([data-src],[data-work])')) {
+    other.setAttribute("aria-expanded","false");
+    xpOpen.delete(inlineKey(other));
+  }
+  row.querySelector(":scope > .x-inline")?.remove();
+  if (open) return;
+  const d = b.dataset, work = XP.subgoals?.[d.work], ev = XP.claims[d.src]?.evidence?.[+d.srci];
+  const info = document.createElement("div");
+  info.className = "x-inline prose";
+  info.innerHTML = work ? workHtml(work, row) : ev ? sourceHtml(ev, d.src, +d.srci)
+    : "<p>The source is no longer available.</p>";
+  row.append(info);
+  b.setAttribute("aria-expanded","true");
+  xpOpen.add(inlineKey(b));
+  markTerms(info);
 }
 function stepRange(ns) {
   const runs = [];
@@ -1192,7 +1270,7 @@ function evidenceList(c, P) {
 function sourceHtml(e, claimId = "", evIdx = -1) {
   const row = (k, v) => v ? `<div><span class="lbl">${k}</span> ${v}</div>` : "";
   const by = [e.team && esc(teamName(e.team)), e.step && "step " + esc(e.step), e.checkpoint !== undefined && e.checkpoint !== null && "checkpoint " + esc(e.checkpoint)].filter(Boolean).join(", ");
-  let h = e.shows ? `<p>${mdInline(e.shows)}</p>` : "";
+  let h = "";  // the source now sits directly beneath the sentence it supports
   if (e.kind === "result") {
     const r = e.result;
     if (e.evidence_status === "corrected") {
@@ -1257,7 +1335,7 @@ function boxDecision(index) {
   if (det) det.open = true;
   el.tabIndex = -1;
   el.focus();
-  el.scrollIntoView({block:"center"});
+  el.scrollIntoView({block:"start"});
 }
 function decisionsPage() {
   const rows = [...XP.decisions, ...(XP.steering || []).map(e => ({...e, kind:"steering"}))].sort((a,b) => (b.t||0)-(a.t||0));
@@ -1350,13 +1428,20 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "claim-q") { xpClaimQuery = e.target.value; filterClaims(); }
 });
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-xback],[data-xpart],[data-full-group],[data-xslide],[data-xdecision],[data-more-decisions],[data-xquestion],[data-organize],[data-exp-more],[data-exp-group],[data-xsel],[data-xclaim],[data-xfinding],[data-xexp],[data-xknowledge],[data-xhyp],[data-topic-ask],[data-topic-op],[data-expf],[data-expv],[data-expsort],[data-exp-cmp-clear],[data-jump-crit],[data-src],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
+  const b = e.target.closest("[data-xback],[data-xpart],[data-full-group],[data-xslide],[data-xdecision],[data-more-decisions],[data-xquestion],[data-organize],[data-exp-more],[data-exp-group],[data-xsel],[data-xms],[data-xclaim],[data-xfinding],[data-xexp],[data-xknowledge],[data-xhyp],[data-topic-ask],[data-topic-op],[data-expf],[data-expv],[data-expsort],[data-exp-cmp-clear],[data-jump-crit],[data-src],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
   const d = b.dataset;
   if (d.xback !== undefined) return readingBack();
   if (d.xslide !== undefined) return openResearchSlide(JSON.parse(d.xslide));
   if (d.organize !== undefined) return organizeQuestions();
+  if (b.closest(".q-path") && d.xquestion !== undefined) return upReading(d.xquestion);
   if (b.closest(".xlist")) xpTrail = [];
-  else if (b.matches("[data-xquestion],[data-xpart],[data-xclaim],[data-xsel],[data-xknowledge],[data-xhyp],[data-xexp],[data-full-group],[data-xdecision],[data-xfinding]")) rememberReading(b);
+  else if (b.closest(".xdetail") && b.matches("[data-xquestion],[data-xpart],[data-xclaim],[data-xsel],[data-xms],[data-xknowledge],[data-xhyp],[data-xexp],[data-full-group],[data-xdecision],[data-xfinding]")) {
+    const target = d.xpart ? "part:" + d.xpart : d.xquestion ? "q:" + d.xquestion : d.xsel || d.xms;
+    if (target === xpSel) return;
+    const i = target ? xpTrail.map(p => p.sel).lastIndexOf(target) : -1;
+    if (i >= 0) { xpTrail.length = i + 1; return readingBack(); }
+    rememberReading(b);
+  }
   if (d.xpart) return readPart(d.xpart);
   if (d.xquestion !== undefined) return openQuestion(d.xquestion);
   if (d.fullGroup) return openExperiment(d.fullGroup);
@@ -1385,7 +1470,7 @@ document.addEventListener("click", async (e) => {
   if (d.xfinding) { if ($("#dlg").open) $("#dlg").close(); openFinding(d.xfinding); return; }
   if (d.jumpCrit) {
     const li = $("#explorer")?.querySelector(`.crit li[data-crit="${CSS.escape(d.jumpCrit)}"]`);
-    if (li) { li.classList.remove("flash"); void li.offsetWidth; li.classList.add("flash"); li.scrollIntoView({block: "center", behavior: "smooth"}); }
+    if (li) { li.classList.remove("flash"); void li.offsetWidth; li.classList.add("flash"); li.scrollIntoView({block: "start", behavior: "smooth"}); }
     return;
   }
   if (d.expMore !== undefined) { xpExpLimit += 30; renderExplorer(); return; }
@@ -1405,10 +1490,9 @@ document.addEventListener("click", async (e) => {
   if (d.xknowledge) { if ($("#dlg").open) $("#dlg").close(); openTopic(d.xknowledge); return; }
   if (d.xhyp !== undefined) { if ($("#dlg").open) $("#dlg").close(); openHypothesis(d.xhyp, d.revision); return; }
   if (d.xexp) { if ($("#dlg").open) $("#dlg").close(); openExperiment(d.xexp); return; }
-  if (d.work) { const s = XP && XP.subgoals[d.work]; if (s) tell(workTitle(s), workHtml(s)); return; }
-  if (d.src) { const ev = XP && XP.claims[d.src] && XP.claims[d.src].evidence[+d.srci]; if (ev) tell(`The ${srcKind(ev)} behind it`, sourceHtml(ev, d.src, +d.srci)); return; }
-  if (d.xclaim && b.closest("#memory")) return openClaim(d.xclaim);
-  if (d.xclaim && b.closest("#explorer")) { xpFocus = d.xclaim; renderExplorer(); return; }
+  if (d.work || d.src) return showInline(b);
+  if (d.xms) return openMilestone(d.xms);
+  if (d.xclaim) return openClaim(d.xclaim);
   if (d.xsel) { xpSel = d.xsel; store.set("xp:" + SEL, xpSel); renderExplorer(); $("#explorer .xdetail").scrollTop = 0; return; }
   if (d.challenge) {
     const why = await ask({title: "Challenge this claim?", body: `<p>It's marked <strong>contested</strong> at the next checkpoint, and the planner is told why, so the teams can work out what would settle it.</p><p>What makes you doubt it?</p>`, input: "", ok: "Challenge"});
@@ -1433,6 +1517,7 @@ setInterval(() => { if (VIEW === "explorer" && (!window.SSE_OK || (XP && XP.plai
 
 // The research outline is a reading guide. Its links never grant scientific status.
 function openQuestion(id = "") {
+  startReading();
   if ($("#dlg")?.open) $("#dlg").close();
   xpSel = id ? "q:" + id : "research";
   store.set("xp:" + SEL, xpSel);
@@ -1555,12 +1640,14 @@ function focusHtml() {
     : status.paused ? "Paused" : status.pending?.length ? "Waiting for you" : jobs.length ? "Assigned work" : "Between assignments";
   const cards = jobs.map(job => {
     const q = XP.questions.find(q => !q.suspended && q.id === job.question);
-    const summary = job.title || job.objective || job.summary || job.workstream;
+    const summary = job.title || job.summary || job.objective || teamText(job.workstream || "Open assignment");
     const ask = q ? `<button class="link" data-xquestion="${esc(q.id)}">${esc(qTitle(q))}</button>` : "";
     const t = status.teams?.[job.team];
     const state = !running() || status.paused ? "Last assignment" : t?.phase === "wait" ? "Waiting for a job"
       : t?.phase === "error" ? "Blocked" : "";
-    return `<li>${esc(teamName(job.team))} · ${state ? state+" · " : ""}<button class="link" data-work="${esc(job.id)}">${esc(summary)}</button> ${ask}</li>`;
+    return `<li><span class="focus-team">${esc(teamName(job.team))}${state ? " · " + state : ""}</span>
+      <button class="link" data-work="${esc(job.id)}">${esc(summary)}</button>
+      ${ask && qTitle(q) !== summary ? `<div class="hint">Related question · ${ask}</div>` : ""}</li>`;
   });
   const plans = active.filter(m => !jobs.some(j => j.milestone === m.id)).map(m => {
     const status = m.status === "blocked" ? "Blocked" : "In the plan";
@@ -1608,7 +1695,7 @@ function partHtml(c) {
   const a = plainOf("part:" + c.id) || {};
   const qs = XP.questions.filter(q => !q.suspended && c.questions?.includes(q.id));
   const hasEvidence = qs.some(q => q.claims.length || q.experiments.length);
-  return `<article class="research"><button class="link" data-xquestion="">Research</button>
+  return `<article class="research"><div class="q-path"><button class="link" data-xquestion="">Research</button></div>
     <h2 class="xh" tabindex="-1">${esc(c.id)} · ${esc(c.name)}</h2>
     <p class="q-lead">${mdInline(a.short_answer || c.idea || c.approach || "")}</p>
     <div class="hint">${esc(CAP_STATUS[c.status] || "Planned")} · <button class="link" data-xsel="capabilities">View in Plan</button> ${slideJump("part:"+c.id)}</div>

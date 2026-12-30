@@ -336,6 +336,7 @@ You own the final decision. Read `{folder}/plan-critique.md` and the complete dr
 Treat the critique as advisory evidence. Address each of the {count} numbered concerns once. Preserve
 the human's instructions, budget and data limits. Never escalate a disagreement to the human.
 
+If you rename a workstream, update any matching skill nominations and trials in the private proposal.
 Edit only files in `{folder}/revision/`. This folder contains private copies of PLAN.md, NOTEBOOK.md and
 any optional proposal files. Keep them coherent. If you abandon a proposed change remove its proposal.
 Do not edit the live files. You may keep your plan and explain why. Preserve the original report’s valid
