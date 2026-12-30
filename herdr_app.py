@@ -386,7 +386,7 @@ def enrich_agents_models(agents: list) -> list:
     """Ensure every agent dict carries its resolved concrete model label (works even for already-running loops)."""
     sess = herdr_agent_sessions() if any(a.get("kind") == "claude" for a in agents or []) else {}
     for a in agents or []:
-        if a.get("role") in ("explorer", "synthesizer") and a.get("model"):
+        if a.get("role") in ("explorer", "synthesizer", "plan_critic") and a.get("model"):
             continue
         sid = sess.get(a.get("name") or "", "")
         lbl = H._config.agent_model_label(a.get("kind") or "", a.get("role") or "", session_id=sid)
@@ -395,7 +395,7 @@ def enrich_agents_models(agents: list) -> list:
     return agents
 
 
-def agents_from_state(st: dict) -> list:
+def agents_from_state(st: dict, repo: Path = None) -> list:
     out = []
     teams = st.get("teams", {})
     for aid, a in st.get("agents", {}).items():
@@ -408,6 +408,12 @@ def agents_from_state(st: dict) -> list:
                     "activity": "", "min": 0, "held": None,
                     "turns": int(a.get("turns", 0) or 0),
                     "turns_since_reset": int(a.get("turns_since_reset", a.get("turns", 0)) or 0)})
+    if out and repo is not None:
+        from sloop import plan_critic as _pc
+        planner_kind = (st.get("agents", {}).get("planner") or {}).get("kind") or ""
+        critic = _pc.agent_info(repo, st, planner_kind=planner_kind, active_cp=st.get("checkpoint"))
+        if critic:
+            out.append(critic)
     return enrich_agents_models(out)
 
 
@@ -490,7 +496,7 @@ def setup_info(repo: Path) -> dict:
         }
     st = read_state(repo)
     if st:
-        d["agents"] = agents_from_state(st)
+        d["agents"] = agents_from_state(st, repo)
         d["run"] = {"id": st.get("run_id"), "phase": st.get("phase"), "version": st.get("version", 2),
                     "plan": f"P{int(st.get('plan_no') or 0):03d}", "checkpoints": len(st.get("checkpoints", [])),
                     "paused": bool(st.get("paused")), "branch": st.get("branch"), "code_cleanup": st.get("code_cleanup"),

@@ -2,6 +2,7 @@
 // ── overview: running dashboard ──
 const whoIs = (label) => {
   if (!label || label === "planner") return refactorNow() ? "The lead architect" : "The planner";
+  if (label === "plan-critic") return "Plan Critic";
   if (label === "reporter") return "The reporter";
   const [t, r] = label.split("-");
   if (r && /^s\d+$/i.test(r)) return `${swarmSlotName(r)} (${teamName(t)})`;
@@ -1270,7 +1271,7 @@ function launchFormHtml(u, {exploratory = false} = {}) {
        <span class="hint">${capMeta}${rs.total ? rs.total + (rs.total === 1 ? " milestone" : " milestones") : "No milestones (optional)"}${rs.done ? ` (${rs.done} done)` : ""}${activeMs ? ` · ${esc(activeMs)}` : ""}</span>
        <button type="button" class="quiet" data-reedit>Edit</button></div>
       ${rs.objective_gist ? `<p class="start-rec-gist">${mdInline(rs.objective_gist)}</p>` : ""}
-      ${u.prior_work && u.prior_work.needs_backfill ? `<p class="hint">Existing work detected${esc(priorWorkSummary(u.prior_work))} — the starting assessment will inspect prior commits and results and backfill claims, findings, and experiments.</p>` : ""}
+      ${u.prior_work && u.prior_work.needs_backfill ? `<p class="hint">Existing work detected${esc(priorWorkSummary(u.prior_work))} — the starting assessment will inspect prior commits and results and backfill claims and experiments.</p>` : ""}
     </div>` : "";
   const goals = (u.goal_files || []).map(g => `<li><label><input type="checkbox" class="goal" value="${esc(g)}"${exploratory ? " checked" : ""}> <code>${esc(g)}</code></label></li>`).join("");
   const extraDocs = `<div class="field"><label>${exploratory ? "Planning documents" : "Extra reference files"} <span class="hint">(optional)</span></label>

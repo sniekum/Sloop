@@ -1202,13 +1202,8 @@ def audit_viz_provenance(
         if strict_block and msg not in strict_fails:
             strict_fails.append(msg)
 
-    if undeclared:
-        non_reg = [f for f in undeclared if f not in _REGISTRY_FILES]
-        _warn(
-            "Extraction read file(s) not listed in the chart's declared sources (added automatically): "
-            + ", ".join(undeclared[:4]) + ".",
-            strict_block=(mode == "strict" and bool(non_reg)),
-        )
+    # Track undeclared files in provenance metadata (and auto-include them in sources),
+    # without emitting a noisy user-facing comparability warning.
 
     # Check retracted / superseded experiments or files
     used_exps = []
@@ -1254,17 +1249,16 @@ def audit_viz_provenance(
         distinct_ms = series_ms if len(series_ms) > 1 else art_ms
         if len(distinct_ms) > 1 and not hist_asked:
             _warn(
-                f"Combines data from multiple milestones ({', '.join(distinct_ms)}) under 'Current & comparable only'. "
-                "Verify they share the same protocol, omit incomparable series, or switch to 'Allow historical comparison'.",
+                f"Combines data from multiple milestones ({', '.join(distinct_ms)}) — confirm they share the same evaluation setup.",
                 strict_block=True,
             )
         comp_groups = sorted({s["comparable_group"].lower() for s in series if s["comparable_group"]})
         if len(comp_groups) > 1 and not hist_asked:
             _warn(
-                f"Combines series from different protocol groups ({', '.join(comp_groups)}) on one figure.",
+                f"Combines series from different evaluation groups ({', '.join(comp_groups)}) on one chart.",
                 strict_block=True,
             )
-        # Flag unlinked stray files read alongside recorded experiment data
+        # Flag unlinked files only when mixed with linked files from a different time period (> 7 days apart).
         if cat.get("experiments"):
             unlinked_opened = [
                 es for es in enriched_sources
@@ -1272,19 +1266,15 @@ def audit_viz_provenance(
                 and es["path"] not in ref_files and es["path"] not in scope_files
             ]
             linked_opened = [es for es in enriched_sources if es["opened_at_runtime"] and es["linked"]]
-            if unlinked_opened:
-                u_names = ", ".join(es["path"] for es in unlinked_opened[:3])
-                # Block if mixed with linked files whose mtimes differ by > 7 days
-                age_gap = False
-                if linked_opened:
-                    l_times = [es["mtime"] for es in linked_opened if es.get("mtime")]
-                    u_times = [es["mtime"] for es in unlinked_opened if es.get("mtime")]
-                    if l_times and u_times and abs(max(l_times) - min(u_times)) > 7 * 86400:
-                        age_gap = True
-                _warn(
-                    f"Reads unlinked file(s) not tied to the experiment record ({u_names}) — verify they belong to the current protocol.",
-                    strict_block=age_gap,
-                )
+            if unlinked_opened and linked_opened:
+                l_times = [es["mtime"] for es in linked_opened if es.get("mtime")]
+                u_times = [es["mtime"] for es in unlinked_opened if es.get("mtime")]
+                if l_times and u_times and abs(max(l_times) - min(u_times)) > 7 * 86400:
+                    u_names = ", ".join(es["path"] for es in unlinked_opened[:3])
+                    _warn(
+                        f"Combines recorded experiment data with unlinked file(s) from a different time period ({u_names}).",
+                        strict_block=True,
+                    )
 
     integrity = "warning" if warnings else ("omitted" if omitted else "verified")
     return {
@@ -2391,7 +2381,12 @@ def _viz_frame_document(repo, vid, ver_num, it, ver_meta, spec, data_payload, ra
         kind_note = " · Conceptual explainer (illustrative)" if ver_meta.get("kind") == "explainer" else ""
         sc_mode = (ver_meta.get("scope") or {}).get("mode") or "strict"
         sc_lbl = {"strict": "Current & comparable only", "historical": "Historical comparison", "selected": "Selected sources"}.get(sc_mode, sc_mode)
-        warns = ver_meta.get("warnings") or []
+        warns = [
+            w for w in (ver_meta.get("warnings") or [])
+            if not re.match(r"^(?:Extraction read file\(s\) not listed|Reads unlinked file\(s\) not tied)", str(w or ""), re.I)
+        ]
+        severe_warns = [w for w in warns if re.search(r"\b(?:retracted|superseded)\b", str(w or ""), re.I)]
+        note_warns = [w for w in warns if w not in severe_warns]
         omits = ver_meta.get("omitted") or []
         series_list = ver_meta.get("series") or []
         srcs = ", ".join(s.get("path", "") for s in (ver_meta.get("sources") or []) if s.get("path"))
@@ -2401,10 +2396,15 @@ def _viz_frame_document(repo, vid, ver_num, it, ver_meta, spec, data_payload, ra
             + (f' · Scope: {_html.escape(sc_lbl)}' if ver_meta.get("kind") != "explainer" else "")
             + '</div></header>'
         )
-        if warns:
+        if severe_warns:
             body_parts.append(
-                '<div class="ex-warn"><strong>Data comparability warning:</strong> '
-                + " ".join(_html.escape(w) for w in warns) + '</div>'
+                '<div class="ex-warn"><strong>Includes retracted or superseded data:</strong> '
+                + " ".join(_html.escape(w) for w in severe_warns) + '</div>'
+            )
+        if note_warns:
+            body_parts.append(
+                '<div class="ex-omit"><strong>Data note:</strong> '
+                + " ".join(_html.escape(w) for w in note_warns) + '</div>'
             )
         if omits:
             body_parts.append(

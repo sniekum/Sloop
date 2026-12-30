@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .record import step_directive_kind
 from .steering import LIMIT as STEERING_LIMIT
-from . import config as cfg, exploration
+from . import config as cfg, exploration, plan_critic
 from .gitops import dirty, git_head
 from .feed import checkpoint_list_view, question_for_display
 from .slides_story import story_problems, write_story
@@ -641,6 +641,12 @@ class ControlMixin:
             cps_raw = list(self.st["checkpoints"][-20:])
             cps_total = len(self.st["checkpoints"])
             run_id = str(self.st.get("run_id") or "")
+            critic_st = {"checkpoints": list(self.st["checkpoints"]), "agents": dict(self.st["agents"])}
+            critic_cp = dict(self.st["checkpoint"]) if isinstance(self.st.get("checkpoint"), dict) else None
+            planner_kind = pl.kind
+        critic = plan_critic.agent_info(self.repo, critic_st, planner_kind=planner_kind, active_cp=critic_cp)
+        if critic:
+            s["agents_info"].append(critic)
         s["checkpoints_total"] = cps_total
         s["checkpoint_list"] = checkpoint_list_view(self.repo, cps_raw, run_id=run_id, limit=20)
         s["summaries"] = self.summaries()

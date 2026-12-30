@@ -412,43 +412,34 @@ function memoryWording(data) {
     });
   }
 
-  note.hidden = !missing || (!memoryPlain && !job?.busy);
+  const active = !!(job?.busy && data.mode !== "off");
+  const failed = !!(!job?.busy && job?.error && job.error !== "Summaries stopped." && memoryPlain && missing && data.mode !== "off");
+  note.hidden = !active && !failed;
   if (note.hidden) return;
-  const lessons = Object.values(data.entries);
-  const ready = lessons.filter(e => data.words.items["lesson/" + e.id]).length;
-  const progress = memoryPlain && ready < lessons.length
-    ? `Plain summaries are ready for ${ready} of ${plural(lessons.length, "lesson")}. The rest appear in full. ` : "";
-  let message;
-  if (data.mode === "off") {
-    message = "Learning is off. You can read the originals and any saved summaries.";
-  } else if (job?.busy) {
-    const action = data.words.revising ? "revising summaries using feedback" : "preparing summaries";
-    message = job.stopping ? "Stopping…" : `${data.words.writer} and a reviewer are ${action}.`;
-  } else if (data.learning.busy) {
-    message = "Summaries will update when the history review finishes.";
-  } else {
-    message = (job?.error || "Some summaries still need corrections.") + " Click Refresh to continue.";
+  if (active) {
+    note.textContent = job.stopping ? "Stopping…" : "Writing plain wording…";
+    if (!job.stopping) {
+      const stop = document.createElement("button");
+      stop.className = "quiet";
+      stop.textContent = "Stop";
+      stop.onclick = async () => {
+        stop.disabled = job.stopping = true;
+        job.error = "Summaries stopped.";
+        try {
+          const result = await post("/api/skills/words", {repo, op: "stop"});
+          if (!result?.ok) throw Error();
+        } catch {
+          job.stopping = false;
+          job.error = "";
+          stop.disabled = false;
+          toast("Couldn’t stop the update.");
+        }
+      };
+      note.append(" ", stop);
+    }
+    return;
   }
-  note.textContent = progress + message;
-  if (job?.busy && !job.stopping && data.mode !== "off") {
-    const stop = document.createElement("button");
-    stop.className = "quiet";
-    stop.textContent = "Stop summaries";
-    stop.onclick = async () => {
-      stop.disabled = job.stopping = true;
-      job.error = "Summaries stopped.";
-      try {
-        const result = await post("/api/skills/words", {repo, op: "stop"});
-        if (!result?.ok) throw Error();
-      } catch {
-        job.stopping = false;
-        job.error = "";
-        stop.disabled = false;
-        toast("Couldn’t stop the summaries.");
-      }
-    };
-    note.append(" ", stop);
-  }
+  note.textContent = `${job.error} Click Refresh to retry.`;
 }
 function setMemoryWording(plain) {
   if (!memoryRepo || memoryRepo !== SEL) return;
@@ -462,10 +453,10 @@ function memoryMode() {
   const mode = $("#memory-mode").value;
   $("#memory-target").hidden = mode !== "pilot";
   $("#memory-note").textContent = {
-    auto: "Each team’s coder gets relevant lessons when a new assignment starts.",
-    pilot: "Only this team’s coder gets lessons when a new assignment starts.",
-    inspect: "The planner can save and use lessons. Coders won’t receive them.",
-    off: "Sloop keeps saved lessons but stops learning and sharing them."
+    auto: "Each team’s coder gets relevant skills when a new assignment starts.",
+    pilot: "Only this team’s coder gets skills when a new assignment starts.",
+    inspect: "The planner can save and use skills. Coders won’t receive them.",
+    off: "Sloop keeps saved skills but stops learning and sharing them."
   }[mode];
   if (sharingSaved?.mode === mode && sharingSaved.team === $("#memory-team").value)
     $("#memory-note").textContent = "Saved for this project. " + $("#memory-note").textContent;

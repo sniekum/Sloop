@@ -61,7 +61,8 @@ function vzAboutDetail(id) {
   if (d.caveats) L.push(`Caveats: ${d.caveats}`);
   if (d.milestone) L.push(`Milestone: ${d.milestone}`);
   if (d.scope && d.scope.mode) L.push(`Data scope: ${vzScopeLabel(d.scope)}`);
-  if ((d.warnings || []).length) L.push("Comparability warnings:", ...d.warnings.map(w => `- ${w}`));
+  const {severe: sW, notes: nW} = classifyVizWarnings(d.warnings);
+  if (sW.length || nW.length) L.push("Data notes:", ...[...sW, ...nW].map(w => `- ${w}`));
   if (d.review && d.review.pass === false) {
     L.push(`Reviewer flagged (${d.review.reviewer || "reviewer"}): ${d.review.summary || "See issues below."}`);
     for (const iss of (d.review.issues || [])) L.push(`- [${iss.area || "Visual"}] ${iss.problem || ""}`);
@@ -515,6 +516,19 @@ function vizDataUsedHtml(d) {
   </section>`;
 }
 
+function classifyVizWarnings(warnings) {
+  const severe = [], notes = [];
+  for (const raw of (warnings || [])) {
+    const w = String(raw || "").trim();
+    if (!w) continue;
+    // Skip internal file-plumbing messages (especially from older saved charts); all files are already listed in Data used.
+    if (/^(Extraction read file\(s\) not listed|Reads unlinked file\(s\) not tied)/i.test(w)) continue;
+    if (/\b(retracted|superseded)\b/i.test(w)) severe.push(w);
+    else notes.push(w);
+  }
+  return {severe, notes};
+}
+
 function vizViewHtml(d) {
   if (!d) return `<p class="hint">Loading visualization…</p>`;
   const metaBits = [];
@@ -536,14 +550,24 @@ function vizViewHtml(d) {
         `<option value="${v.v}"${v.v === d.v ? " selected" : ""}>v${v.v}${v.v === d.versions[0].v ? " (latest)" : ""}</option>`).join("")}</select>`
     : "";
 
-  const warnBanner = !d.busy && (d.warnings || []).length
+  const {severe: vzSevereWarns, notes: vzDataNotes} = classifyVizWarnings(d.warnings);
+  const warnBanner = !d.busy && vzSevereWarns.length
     ? `<div class="vz-warn" role="alert">
         <div class="vz-warn-body">
-          <strong>Data comparability notice</strong>
-          <ul>${d.warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul>
+          <strong>Includes retracted or superseded data</strong>
+          <ul>${vzSevereWarns.map(w => `<li>${esc(w)}</li>`).join("")}</ul>
         </div>
         ${SNAP ? "" : `<button type="button" class="quiet" id="vz-warn-edit">Edit sources</button>`}
       </div>`
+    : "";
+  const dataNotesHtml = !d.busy && vzDataNotes.length
+    ? `<details class="vz-notes">
+        <summary>Data note${vzDataNotes.length > 1 ? `s (${vzDataNotes.length})` : ""}</summary>
+        <div class="vz-notes-body">
+          <ul>${vzDataNotes.map(w => `<li>${esc(w)}</li>`).join("")}</ul>
+          ${SNAP ? "" : `<button type="button" class="quiet" data-vz-edit-sources="1">Edit sources</button>`}
+        </div>
+      </details>`
     : "";
 
   const omitNote = !d.busy && (d.omitted || []).length
@@ -648,6 +672,7 @@ function vizViewHtml(d) {
     ${refineBox}
     ${stageHtml}
     ${explainBox}
+    ${dataNotesHtml}
     ${vizDataUsedHtml(d)}
     ${provDrawer}
   </div>`;
@@ -835,7 +860,7 @@ document.addEventListener("click", async (e) => {
     vzRefineOpen = !vzRefineOpen; renderViz();
     return;
   }
-  if (b.id === "vz-edit-sources" || b.id === "vz-warn-edit") {
+  if (b.id === "vz-edit-sources" || b.id === "vz-warn-edit" || b.dataset.vzEditSources) {
     openRefineSources(vzDetail, true);
     return;
   }

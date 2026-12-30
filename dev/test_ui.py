@@ -511,10 +511,14 @@ def memory_wording_checks(pg, prior, out):
           and pg.locator("#memory-bank .mem-kind").all_inner_texts() == ["Mistake to avoid"] * 2 + ["Method to reuse"] * 2,
           "The Skill Bank distinguishes mistakes to avoid from methods to reuse")
     check(lesson_order() == expected, "Plain groups mistakes before methods and preserves order within each group")
-    check("0 of 4 lessons" in pg.inner_text("#mem-words-note")
+    check("Share skills with" in pg.inner_text("#v-memory .mem-mode-row")
+          and "Share lessons with" not in pg.inner_text("#v-memory .mem-mode-row"),
+          "Agent Skills uses 'Share skills with' wording")
+    check("Writing plain wording" in pg.inner_text("#mem-words-note")
+          and "Plain summaries are" not in pg.inner_text("#mem-words-note")
           and "Read exact lesson" not in pg.inner_text("#memory-bank")
           and all(lesson[k] in pg.inner_text("#memory-bank") for k in ("action", "trigger", "reason", "exception")),
-          "Plain shows the entire lesson inline until a checked summary is available")
+          "Plain shows the entire skill inline while updating plain wording without confusing summary counts")
     check(title.evaluate("""el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
                          && el.clientHeight > parseFloat(getComputedStyle(el).lineHeight)"""),
           "Long lesson text wraps onto multiple lines without clipping")
@@ -1463,15 +1467,25 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     heads = pg.locator("#alist h3").all_inner_texts()
     am_texts = pg.locator("#alist .ag .am").all_inner_texts()
     check(pg.locator('.ag[data-agent="reporter"]').count() == 0
+          and pg.locator('.ag[data-agent="plan-critic"]').count() == 1
           and heads.count("Planner") == 1
           and any(h.startswith("Team 1") for h in heads)
           and not any("t1" in h.lower() for h in heads),
-          f"the Agents tab hides the background reporter and shows Team 1 / Team 2 cleanly ({heads})")
+          f"the Agents tab hides the background reporter, shows Plan Critic under Planner, and shows Team 1 / Team 2 cleanly ({heads})")
     check("Gemini 4 Neon (XHigh)" in am_texts and "GPT-6.3-Astra (High)" in am_texts
           and "Gemini 4 Neon (High)" in am_texts and "Claude Opus (XHigh)" in am_texts
           and "Gemini 4 Neon (XHigh)" in pg.locator("#tact").inner_text()
           and "turn" in pg.locator("#tact").inner_text(),
           f"the Agents tab lists the active model and quiet turn age for every agent ({am_texts}, header={pg.locator('#tact').inner_text()!r})")
+    pg.click('.ag[data-agent="plan-critic"]')
+    pg.wait_for_selector("#agent-ro:not([hidden])", timeout=5000)
+    ro_txt = pg.locator("#agent-ro").inner_text()
+    check(pg.locator("#tname").inner_text() == "Plan Critic"
+          and pg.is_hidden("#tframe")
+          and ("Latest critique" in ro_txt or "No plan critiques yet" in ro_txt),
+          f"clicking Plan Critic shows its read-only review panel without opening a dead terminal ({pg.locator('#tname').inner_text()!r}, ro={ro_txt[:120]!r})")
+    pg.click('.ag[data-agent="planner"]')
+    pg.wait_for_selector("#tframe:not([hidden])", timeout=5000)
     pg.screenshot(path=str(out / "agents.png"))
     pg.click("#tab-slides")
     # the print view: every slide, diagrams drawn, then the print dialog
@@ -1942,6 +1956,20 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
           and "Unfinished follow-up ablation" in pg.locator(".vz-omit").inner_text()
           and "Selected sources" in pg.locator(".vz-meta").inner_text(),
           "manual selected scope passes allowlist and surfaces honest omitted-data notice clearly")
+    vz_cls = pg.evaluate("""() => {
+      const a = classifyVizWarnings([
+        "Extraction read file(s) not listed in the chart's declared sources (added automatically): .herdr-loop/results.jsonl.",
+        "Reads unlinked file(s) not tied to the experiment record (results/eval.json) — verify they belong to the current protocol.",
+      ]);
+      const b = classifyVizWarnings(["Combines data from multiple milestones (M0, M1) — confirm they share the same evaluation setup."]);
+      const c = classifyVizWarnings(["Uses experiment 'exp-old', whose linked claim(s) were retracted."]);
+      return {a, b, c};
+    }""")
+    check(not vz_cls["a"]["severe"] and not vz_cls["a"]["notes"]
+          and not vz_cls["b"]["severe"] and len(vz_cls["b"]["notes"]) == 1
+          and len(vz_cls["c"]["severe"]) == 1 and not vz_cls["c"]["notes"]
+          and "Data comparability notice" not in pg.locator("#viz").inner_text(),
+          f"Visualization suppresses noisy plumbing warnings, tucks caveats into collapsed Data notes, and reserves alerts for retracted/superseded data ({vz_cls})")
     pg.screenshot(path=str(out / "dataviz-omitted.png"))
 
     # 5. Switch DATAVIZ_MODEL inline in Visualization composer (including from claude:opus@xhigh, effort changes, and while a background poll is active)
