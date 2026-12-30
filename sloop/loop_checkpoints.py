@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from . import guards, plan_critic, skills
+from . import guards, plan_critic, skills, strategy
 from .cleanup import (
     SIZES as CLEANUP_SIZES,
     cited_files,
@@ -311,6 +311,7 @@ class CheckpointsMixin:
         cp = self.st["checkpoint"]
         cp["planner_started"] = started
         cp.setdefault("goal_edits", self.goal_edit_ids())
+        cp.setdefault("record_revision", strategy.record_revision(self.p))
         cp.setdefault("milestone_ids", sorted(m["id"] for m in self.milestones()))
         if cp.get("handoff") and "previous_plan_time" not in cp:
             cp["previous_plan_time"] = mtime(self.p.plan)
@@ -481,6 +482,7 @@ class CheckpointsMixin:
                 directive_fields(body)  # Validate even on resume directly into apply.
         self.done_now = []
         before_ids = cp.get("milestone_ids", sorted(m["id"] for m in self.milestones()))
+        cp.pop("record_revision", None)  # applying approved edits changes the record itself
         applied = self.apply_record(k)
         # A held edit can change the assignment rules at this barrier.
         after_ids = sorted(m["id"] for m in self.milestones())
@@ -731,6 +733,7 @@ class CheckpointsMixin:
         for rtid, rsw in retired_swarms:
             self._close_swarm_agents(rtid, rsw)
         self.feed_add({"kind": "checkpoint", "id": k, "reason": cp["reason"], "plan": v, "tag": tag,
+                       "strategy_progress": strategy.progress_key(self.p),
                        "teams": {tid: {"workstream": w[0], "milestone": self.team(tid).get("milestone"),
                                        "mode": self.team(tid).get("mode", "exploration"),
                                        "directive": self.team(tid).get("directive"), "new_directive": w[2] is not None}
@@ -745,6 +748,8 @@ class CheckpointsMixin:
             if cfg.SLIDES_AFTER_CHECKPOINT and self.record_on():
                 self.request_slides(f"checkpoint c{k:02d}", after_plain=True)
             self.request_briefing(f"checkpoint c{k:02d}")
+        elif cp.get("goal_edits") or cp.get("handoff") or v == "CHECK_IN" or not cp.get("keep_assignments"):
+            self.request_advice(f"plan changed c{k:02d}")
         for tid in self.active_teams():
             if self.stop_req.is_set() or self.st.get("paused"):
                 break

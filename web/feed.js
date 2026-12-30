@@ -97,6 +97,7 @@ function renderFeed() {
   box.innerHTML = visible.length ? visible.map(entryHtml).join("")
     : `<div class="hint">${FD.total ? "Nothing matches these filters." : "Nothing yet. Each step, checkpoint, question and decision appears here as it happens."}</div>`;
   markTerms(box);
+  syncAdviceLinks(box);
   scroller.scrollTop = top;
   const more = $("#feed-more");
   more.hidden = !preview && (!FD.more || fdLimit >= 500);
@@ -263,6 +264,7 @@ function checkpointHtml(e, isNew, key, time) {
     </summary>
     <div class="cp-body">
       ${c.digest ? `<div class="prose cp-digest">${md(c.digest)}</div>` : `<p class="hint cp-empty">No planner summary was recorded for this checkpoint.</p>`}
+      ${adviceLink(`cp:${e.run}:${c.id}`)}
       ${actHtml}${critiqueHtml(c.plan_critique, live?.critique_file)}${revHtml}${teamsHtml}${recHtml}${mergeHtml}
       <div class="cp-acts">
         <div class="cp-acts-l">
@@ -291,6 +293,8 @@ function entryHtml(e) {
       return `<article class="fe step${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-step-key="${esc(e.team)}:${esc(e.step)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Step ${esc(e.step)}</strong>
           <span class="ws" title="${esc(e.workstream || "")}">${esc(teamText(e.plain || e.workstream || ""))}</span>${e.mode ? `<span class="hint">${esc(e.mode)}${progress ? " · " + esc(progress) : ""}</span>` : ""}${msChip(e.milestone)}${st ? `<span class="spill ${e.status === "DIRECTIVE_DONE" ? "good" : ""}">${esc(st)}</span>` : ""}${single ? `<span class="spill bad">Single-reviewed</span>` : ""}${v}${time}${askBtn("step", e.n)}</div>
         ${longProse(key, e.summary)}
+        ${e.science_note ? det(key + "advice", "Science review", md(e.science_note)) : ""}
+        ${adviceLink(`step:${e.run}:${e.team}:${e.step}`)}
         ${Object.entries(e.objections || {}).filter(([, items]) => items.length).map(([role, items]) =>
             det(key + role, (nice[role] || role) + " review", '<ul class="flist">' + items.map(s => '<li>' + esc(s) + '</li>').join("") + '</ul>')).join("")}
         ${assignmentHtml(e.assignment)}

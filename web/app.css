@@ -743,7 +743,15 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .br-acts{max-width:100%;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .br-acts .msel{max-width:185px}
 .br-body{margin-top:10px;padding-top:10px;border-top:1px solid var(--rule)}
-.br-body[hidden]{display:none}
+.br-body[hidden],.advice-link[hidden]{display:none}
+.br-assessment{border-top:1px solid var(--rule);padding:14px 4px 4px;margin-top:10px;overflow-wrap:anywhere}
+.br-assess-head,.advice-acts{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap}
+.br-assess-head{margin-bottom:6px}
+.br-assess-head .br-h{margin:0;color:var(--ink)}
+.br-assessment details,.advice-acts{margin-top:9px}
+.br-assessment summary{cursor:pointer;color:var(--soft);font-size:13px}
+.br-assessment details[open] summary{margin-bottom:6px}
+.advice-link{font-size:13px;margin:4px 0}
 
 /* Inline Model + Thinking Effort pickers (Project Brief, Advisor, Visualization, Explorer) */
 .mpick{display:inline-flex;align-items:center;max-width:100%;min-width:0}

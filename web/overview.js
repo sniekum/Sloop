@@ -127,12 +127,94 @@ function updateStatusPanel() {
   markTerms($("#status-slot .br-now"));
   return true;
 }
+function assessmentHtml() {
+  const a = BR?.assessment, note = BR?.review_note;
+  const alert = note ? `<div class="br-md"><span class="hint">Science review · Step ${esc(note.step)}</span>
+    ${md(note.text)}</div>` : "";
+  const state = BR?.reassessing ? "Reassessing…" : BR?.advice_error && !BR?.busy
+    ? "Advice couldn't be refreshed. Refresh the brief to try again." : "";
+  if (!a?.text && !alert && !state) return "";
+  const [lead, ...rest] = (a?.text || "").split(/\n\s*\n/);
+  const coverage = a?.coverage || {};
+  const where = [coverage.step && "Step " + coverage.step, coverage.checkpoint != null && "Checkpoint " + coverage.checkpoint,
+    a?.model !== BR.brief?.model && a?.model, a?.t && Math.abs(a.t - (BR.brief?.t || 0)) > 2 && ago(a.t)].filter(Boolean).join(" · ");
+  const actions = SNAP || !lead ? "" : `<div class="advice-acts">
+    ${a.draft && ST?.running ? '<button type="button" class="tool" data-advice-edit>Edit in Planner</button>' : ""}
+    <button type="button" class="link" data-advice-discuss>Discuss with Advisor</button></div>`;
+  return `<div class="br-assessment" id="assessment" role="region" aria-label="Strategic assessment" tabindex="-1">
+    <div class="br-assess-head"><h3 class="br-h">Strategic assessment</h3><span class="hint">${esc(where)}</span></div>
+    ${alert}${lead ? `<div class="prose br-md">${md(lead)}</div>` : ""}
+    ${rest.length ? `<details id="assessment-details"${$("#assessment-details")?.open ? " open" : ""}>
+      <summary>Reasoning and evidence</summary><div class="prose br-md">${md(rest.join("\n\n"))}</div></details>` : ""}
+    ${state ? `<span class="hint">${esc(state)}</span>` : ""}${actions}</div>`;
+}
+
+function adviceLink(ref) {
+  return `<button type="button" class="link advice-link" data-advice-link="${esc(ref)}" hidden>See strategic assessment</button>`;
+}
+
+function syncAdviceLinks(root = document) {
+  const a = BR?.assessment, c = a?.coverage;
+  const related = new Set();
+  if (a?.text && c) {
+    for (const m of a.text.matchAll(/\]\(#([\w.:-]+)\)/g)) related.add(m[1]);
+    for (const id of c.requests || []) related.add("request:" + id);
+    if (c.checkin) related.add("checkin");
+    if (c.checkpoint != null) related.add(`cp:${c.run}:${c.checkpoint}`);
+    for (const e of c.events || []) {
+      related.add(`step:${c.run}:${e.team}:${e.step}`);
+      related.add("team:" + e.team);
+    }
+  }
+  for (const el of root.querySelectorAll("[data-advice-link]")) {
+    const key = el.dataset.adviceLink;
+    el.hidden = !related.has(key) || (key.startsWith("request:") && c.requests.length === 1);
+  }
+  for (const el of root.querySelectorAll("[data-advice-choice]")) {
+    const choice = el.dataset.adviceChoice;
+    const show = related.has(choice) && (choice === "checkin" || c.requests.length === 1);
+    el.hidden = !show;
+    const [lead, ...why] = show ? a.text.split(/\n\s*\n/) : [];
+    setHtml(el, show ? `<strong>Independent advice</strong>${md(lead)}
+      ${why.length ? `<details><summary>Trade-offs and evidence</summary>${md(why.join("\n\n"))}</details>` : ""}` : "");
+  }
+}
+
+document.addEventListener("click", async e => {
+  const btn = e.target.closest("[data-advice-link],[data-advice-edit],[data-advice-discuss]");
+  if (!btn) return;
+  const repo = SEL, shown = BR?.assessment;
+  if (!shown?.text) return;
+  if (!SNAP) {
+    const current = await get(`/api/briefing?repo=${encodeURIComponent(repo)}`).catch(() => null);
+    if (repo !== SEL) return;
+    if (!current?.assessment?.text || current.assessment.t !== shown.t || current.assessment.decision !== shown.decision ||
+        current.assessment.revision !== shown.revision) {
+      toast("The advice needs a fresh check. Review the latest brief first."); loadBriefing(true); return;
+    }
+  }
+  if (btn.hasAttribute("data-advice-edit")) {
+    if ($("#msg")?.value.trim()) { setDrawer("planner"); toast("Your unsent message is still here."); return; }
+    fillPlannerComposer(shown.draft);
+  } else if (btn.hasAttribute("data-advice-discuss")) {
+    if ($("#chat-text")?.value.trim()) { setDrawer("advisor"); toast("Your unsent question is still here."); return; }
+    askAbout({kind:"other", label:"the strategic assessment",
+      detail:"Independent advice, not an adopted instruction. Recheck the evidence and remaining uncertainty.\n" + shown.text});
+  } else {
+    if (VIEW !== "overview") setView("overview");
+    const box = $("#assessment");
+    if (!box) return;
+    if ($("#assessment-details")) $("#assessment-details").open = true;
+    box.focus({preventScroll:true}); box.scrollIntoView({block:"center", behavior:"smooth"});
+  }
+});
+
 function renderBriefing() {
   const slot = $("#briefing-slot"), statusSlot = $("#status-slot");
   if (!slot) return;
   const b = BR && BR.brief;
   const hasText = !!(b && b.text);
-  if (!BR || (!BR.has_activity && !hasText && !BR.busy && !BR.status?.text && !BR.status_busy)) {
+  if (!BR || (!BR.has_activity && !BR.assessment?.text && !BR.review_note && !hasText && !BR.busy && !BR.status?.text && !BR.status_busy)) {
     if (statusSlot) statusSlot.innerHTML = "";
     slot.innerHTML = "";
     return;
@@ -146,13 +228,14 @@ function renderBriefing() {
   } else if (hasText) {
     metaBits.push(`<span>${esc(modelLbl)}</span>`);
     if (b.t) metaBits.push(`<span>${esc(ago(b.t))}</span>`);
+    if (BR.dated) metaBits.push("Earlier brief");
     if (b.checkpoint) metaBits.push(`<span>as of ${esc(b.checkpoint)}</span>`);
 
   } else {
     metaBits.push(`<span>${esc(modelLbl || "No model available")}</span>`);
     if (BR.latest_cp) metaBits.push(`<span>latest ${esc(BR.latest_cp)}</span>`);
   }
-  const modelSel = !SNAP && !BR.busy ? modelSelectHtml("BRIEFING_MODEL", BR.model_configured, {ariaLabel: "Project Brief model"}) : "";
+  const modelSel = !SNAP && !BR.busy ? modelSelectHtml("BRIEFING_MODEL", BR.model_configured, {ariaLabel: "Project Brief model", autoLabel: BR.model_effective ? "Auto · " + BR.model_effective : "Auto"}) : "";
   const actions = BR.busy
     ? `<button type="button" class="tool" data-brief-stop="1">Stop</button>`
     : `${modelSel}<button type="button" class="tool" data-brief-refresh="1"${BR.model_ok ? "" : " disabled"}>${hasText ? "Refresh" : "Generate brief"}</button>`
@@ -198,7 +281,9 @@ function renderBriefing() {
       </button>
       <span class="br-acts">${actions}</span>
     </div>
+    ${assessmentHtml()}
     <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div></section>`;
+  syncAdviceLinks();
   const steer = slot.querySelector("[data-brief-steer]");
   if (steer) steer.onclick = () => fillPlannerComposer("About the next steps in the Project Brief, ");
   const tog = $("#br-toggle"), body = $("#br-body");
@@ -597,7 +682,7 @@ function renderDash(s) {
       <div class="thead"><strong>${esc(teamName(t.id))}</strong><span class="ws">${esc(teamText(title))}</span>
         <span class="team-state"><span class="dot ${status.cls}"></span>${esc(status.text)}</span></div>
       ${purpose && purpose !== title ? `<div class="team-purpose">${esc(teamText(purpose))}</div>` : ""}
-      ${swarmBlock}${(t.assessments || []).map(x => `<div class="note">${esc(teamText(x))}</div>`).join("")}
+      ${adviceLink("team:" + t.id)}${swarmBlock}${(t.assessments || []).map(x => `<div class="note">${esc(teamText(x))}</div>`).join("")}
       <div class="team-meta"><span class="tstep">${esc(meta)}</span>${wake}</div>
       ${log || target || job?.paths?.length ? `<details class="team-job"${open.has(t.id) ? " open" : ""}><summary>Job details</summary>
         ${job?.paths?.length ? `<div class="job-details"><code>${esc(job.paths.join(", "))}</code></div>` : ""}
@@ -643,6 +728,8 @@ function renderRequests(s) {
       ? `<details class="more"><summary>Original agent wording</summary><div class="prose">${md(p.why, {verbatim: true})}</div></details>` : "";
     want.push(["p:" + p.id, `<div class="rhead"><mark>The planner proposes changing the milestones</mark><span class="qid">${esc(p.id)}</span></div>
       <div class="prose">${md(whyTxt)}</div>${rawWhy}
+      <div class="note prose" data-advice-choice="request:${esc(p.id)}" hidden></div>
+      ${adviceLink("request:" + p.id)}
       <div class="row end"><span class="hint">Approved changes take effect at the next checkpoint.</span><button class="primary" data-xopen="proposal">Review it in Research Record</button></div>`]);
   }
   for (const o of (s.orders_view && s.orders_view.fired) || []) {
@@ -703,6 +790,8 @@ function buildQuestion(el, q) {
   el.classList.add("rq");
   el.innerHTML = `<div class="rhead"><mark>${esc(whoIs(q.agent))} needs you</mark><span class="qid">${esc(q.id)}</span><span class="hint since"></span><span class="rq-hold"></span>${askBtn("request", q.id)}</div>
     <div class="ctx"></div>
+    <div class="note prose" data-advice-choice="request:${esc(q.id)}" hidden></div>
+    ${adviceLink("request:" + q.id)}
     <div class="opt-cards" hidden></div>
     <div class="prose qtext"></div>
     <details class="more raw-req-box" hidden><summary>Original agent wording</summary><div class="prose raw-req"></div></details>
@@ -1125,11 +1214,13 @@ function renderInstructions(s) {
   if (setHtml($("#handoff"), hand ? `<div class="task-answer" data-handoff="${esc(hand.id)}">
       <strong>Ready for your next task</strong>
       <div class="prose">${md(hand.text)}</div>
+      <div class="note prose" data-advice-choice="checkin" hidden></div>
       <p class="hint">Research paused. Resume replans within your existing limits. Any automatic slide or status refresh may wait.</p>
       <button type="button" class="tool" data-direct-planner>Direct the Planner</button>
       ${s.suggested_task ? `<p>${esc(s.suggested_task)}</p><button type="button" class="primary" data-start-task>Start this task</button>` : ""}
       ${s.record?.on && !s.teams?.length && s.record.milestones.every(m => ["done", "dropped"].includes(m.status)) ? '<button class="tool" data-finish-task>Conclude project</button>' : ""}
     </div>` : "") && hand) markTerms($("#handoff"));
+  syncAdviceLinks($("#v-overview"));
   if (transcript.repo !== SEL) resetTranscript();
   const ps = s.planner_status || {}, rev = JSON.stringify([ps.run_id,ps.revision,s.checkpoint_list?.[0]?.id,
     ps.msg_seq, s.convo?.length, s.convo?.at(-1)?.who]);

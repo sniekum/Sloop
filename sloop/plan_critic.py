@@ -8,7 +8,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import config as cfg
+from . import config as cfg, strategy
 from .cards import _checkpoint_comparisons
 from .cleanup import is_cleanup
 from .herdr import StopLoop
@@ -25,7 +25,7 @@ def triggers(loop, cp):
         return []
     teams = [loop.team(tid) for tid in loop.active_teams()]
     active = {t["workstream"]: t for t in teams if t.get("workstream")}
-    reasons = []
+    reasons = strategy.signals(loop.p, loop.st)
     k = cp["id"]
     if not k:
         reasons.append("initial plan")
@@ -79,6 +79,7 @@ def packet(loop, cp):
     d = p.cp(k)
     teams = [cfg.LEAD] if k == 0 else loop.active_teams()
     lines = [read_text(rules_dir() / "plan-critic.md") or read_text(cfg.BASE_DIR / "rules/plan-critic.md"),
+             strategy.context(p, loop.st, audience="critic"),
              "\n## Evidence (excerpts, with paths relative to the project)",
              "Reasons: " + ", ".join(cp["plan_critique"]["trigger_reasons"])]
 
@@ -87,9 +88,8 @@ def packet(loop, cp):
 
     report = read_text(d / "planner.md")
     streams = parse_plan(cp["validated_plan"])
-    for slug, _, body in streams:
-        add(p.plan, f"{slug}\n{body}", 6600 // len(streams))
     add(d / "planner.md", section(report, "For the human") or report, 1400)
+    add(d / "planner.md", section(report, "For the team"), 700)
     lines.append("Proposed edits: " + _clip("\n".join(c["line"] for c in cp.get("draft_edits", [])), 1400))
     notes = read_text(p.notebook)
     add(p.notebook, "\n".join(section(notes, x) for x in ("Human constraints", "Current assignment")), 1600)
@@ -97,7 +97,6 @@ def packet(loop, cp):
         add(p.kickoff, read_text(p.kickoff), 500)
     scope = [cp.get("request"), (cp.get("handoff") or {}).get("text")]
     scope += [e.get("text") for e in loop.pending_record() if e.get("eid") in cp.get("goal_edits", [])]
-    scope += [m["text"] for m in loop.st.get("convo", [])[-8:] if m.get("who") == "you" and m.get("text")]
     lines.append("Human direction: " + _clip("\n".join(filter(None, scope)), 1400))
     lines.append("Check the research/ record (OBJECTIVE.md, MILESTONES.md, CAPABILITIES.md, CLAIMS.md, "
                  "hypotheses.jsonl, knowledge.jsonl) where present. Goal files: " +
@@ -119,6 +118,10 @@ def packet(loop, cp):
     summaries, comparisons = _checkpoint_comparisons(loop, teams)
     lines.append("Recent comparisons and observations:\n" +
                  _clip("\n".join(comparisons + list(summaries.values())[-4:]), 1600))
+    header = "\n".join(lines)
+    room = max(1800, 24500 - len(header.encode()) - len(streams) * 100)
+    for slug, _, body in streams:
+        add(p.plan, f"Draft {slug}\n{body}", room // len(streams))
     return _clip("\n".join(lines), 24500)
 
 
@@ -327,6 +330,8 @@ def _revision_card(loop, k, count):
     folder = rel(loop.p.cp(k), loop.repo)
     return f"""# Plan revision at c{k:02d}
 
+{strategy.planning(loop)}
+
 You own the final decision. Read `{folder}/plan-critique.md` and the complete draft under `{folder}/draft/`.
 Treat the critique as advisory evidence. Address each of the {count} numbered concerns once. Preserve
 the human's instructions, budget and data limits. Never escalate a disagreement to the human.
@@ -507,7 +512,8 @@ def finalize(loop, cp):
 
 
 def stale(loop, cp):
-    if "goal_edits" in cp and cp["goal_edits"] != loop.goal_edit_ids():
+    if (("goal_edits" in cp and cp["goal_edits"] != loop.goal_edit_ids())
+            or ("record_revision" in cp and cp["record_revision"] != strategy.record_revision(loop.p))):
         restart_planning(loop, cp)
         return True
     return False
@@ -525,7 +531,7 @@ def restart_planning(loop, cp):
             path.rename(prior / name)
     if cp.get("draft_edits") and loop.record_on():
         loop.hold_record(rel(d / "planner.md", loop.repo), [])
-    for key in ("plan_value", "milestone_ids", "goal_edits", "keep_assignments", "previous_plan_time",
+    for key in ("plan_value", "milestone_ids", "goal_edits", "record_revision", "keep_assignments", "previous_plan_time",
                 "validated_plan", "validated_draft", "selected_revision", "draft_edits", "proposal_ready",
                 "plan_critique"):
         cp.pop(key, None)

@@ -22,7 +22,7 @@ from collections import deque
 from pathlib import Path
 
 from . import config as cfg
-from . import exploration, guards, skills
+from . import exploration, guards, skills, strategy
 from .briefing import generate_briefing, is_briefing_busy, read_live_briefing_settings
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings, rewrite_request_plain
 from .cards import CardsMixin, review_objection_keys
@@ -172,7 +172,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.st.setdefault("review_error_seq", 0)
         self.done_now: list = []           # milestones the current checkpoint marked done (a cleanup's cue)
         self.brief_wake = threading.Event()
-        self.brief_trigger = ""
+        self.brief_trigger = self.advice_trigger = ""
         self.brief_proc = None
         self.status_thread = threading.Thread(target=self.status_worker, daemon=True, name="current-status")
         self.idea_procs = set()
@@ -1336,6 +1336,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             if a.team and key in ("STATUS", "VERDICT") and re.search(
                     rf"(?m)^QUESTION_SCOPE: TEAM[ \t]*\n{key}: NEEDS_HUMAN(?::[^\n]*)?\Z", report):
                 entry["scope"] = "team"
+            if not self.st.get("code_cleanup") and strategy.scientific_request(a.role, reason + " " + question):
+                entry["scientific"] = True
             self.st["pending"].append(entry)
             self.replies[qid] = queue.Queue()
             self.save()
@@ -1346,6 +1348,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         end = "" if reason.rstrip().endswith((".", "?", "!")) else "."
         self.alert(f"{a.label} needs you ({qid}): {reason.rstrip()}{end} Answer it in the {cfg.APP_TITLE} app, or talk "
                    f"to '{a.name}' directly.")
+        if entry.get("scientific"):
+            self.request_advice(f"decision {qid}")
         self.say_convo(a.label, f"Question {qid}:\n\n{question}", kind="question", qid=qid)
         a.set("waiting for you")
         self.rewrite_pending(entry, "question", question, a, out)
@@ -1418,6 +1422,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 q["answered"] = True  # persist with the grant, including on restart before the reply is consumed
                 if "id" in cp:
                     self.grant_swarm_auth(f"question {q['id']}", text, q.get("question", ""), cp["id"])
+            q["answered"] = True
             self.replies[q["id"]].put(text)
         self.say_convo("you", f"Answer to {q['id']}: {text}", kind="answer", qid=q["id"])
         self.feed_add({"kind": "answer", "id": q["id"], "agent": q["agent"], "answer": text,
@@ -1428,6 +1433,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                                    "question": q.get("question", ""), "answer": text,
                                    "milestone": self.team(team).get("milestone") if team in self.st["teams"] else None,
                                    "by": "human", "t": time.time(), "eid": secrets.token_hex(6)}])
+        if q.get("scientific"):
+            self.request_advice("decision answered")
         return f"Sent to {q['agent']} ({q['id']})."
 
     def decide_without_asking(self, a: Agent, card: Path, out: Path, key: str):
@@ -1974,6 +1981,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 elif slug_changed or (cfg.CODER_COMPACT_TURNS and c_tsc >= cfg.CODER_COMPACT_TURNS):
                     coder_ast["compact"] = True
             self.save()
+        self.request_advice("local plan changed")
         self.ev(f"{team_name(tid)}: local replan assigned {label} (`{slug}`) without stalling on busy peer teams")
         return True
 
@@ -2126,6 +2134,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             if scheduled:
                 reasons.append(f"scheduled (every {self.N} steps)")
             if isinstance(row, dict):
+                if row.get("results"):
+                    from .record import result_supersession
+                    lineage = result_supersession(jsonl_dicts(self.p.results))
+                    if any(r in lineage["corrects"] or lineage["status"](r) != "current" for r in row["results"]):
+                        row["invalidates_evidence"] = True
                 self.st.setdefault("unpublished_steps", []).append(row)
             if wake_mode == "completed":
                 wr_done = {"result": "finished", **wait_obj, "review_objections": obj_roles, "objection_step": n}

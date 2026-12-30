@@ -1489,6 +1489,9 @@ def unit(code: Path) -> None:
         (repo / ".herdr-loop" / "checkpoints").mkdir(parents=True)
 
         class FakeGuardLoop:
+            def request_advice(self, reason):
+                self.events.append(reason)
+
             def __init__(self, r: Path):
                 self.repo = r
                 self.p = H.Paths(r)
@@ -2691,6 +2694,8 @@ def unit(code: Path) -> None:
 
             def request_briefing(self, *a, **kw):
                 pass
+
+            request_advice = request_briefing
 
             def ensure_team_agents(self, tid):
                 pass

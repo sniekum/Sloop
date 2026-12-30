@@ -8,7 +8,7 @@ import secrets
 import time
 from pathlib import Path
 
-from . import config as cfg, knowledge
+from . import config as cfg, knowledge, strategy
 from .gitops import commit_paths, git, git_ok, is_git
 from .history import corrected_steps, review_excerpts
 from .record import (
@@ -711,6 +711,7 @@ class RecordMixin:
             change.update(do="decision", kind="proposal_rejected", why=why)
         self.hold_record("", [change])
         self.feed_add({"kind": "proposal_decided", "eid": change["eid"], "id": p["id"], "approved": approve, "why": why})
+        self.request_advice("milestone proposal resolved")
         return (f"{'Approved' if approve else 'Rejected'} {p['id']}."
                 + (" The checkpoint will recheck and apply eligible edits." if approve else ""))
 
@@ -750,6 +751,7 @@ class RecordMixin:
             self.save()
         self.feed_add({"kind": "human_change", "line": c["line"], "eid": c["eid"]})
         self.ev(f"the human: {c['line']}")
+        self.request_advice("human review of the record")
         return "Noted. It goes into the record at the next checkpoint, and the planner has been told."
 
     def record_edit(self, ch: dict) -> str:
@@ -846,6 +848,8 @@ class RecordMixin:
                 return
             self.st.pop("unpublished_steps", None)
             self.save()
+            if not self.st.get("code_cleanup") and any(strategy.material(e) for e in pending):
+                self.request_advice("new review evidence")
 
     def step_feed(self, tid: str, n: int, verdicts: dict, directive_held_back: bool = False) -> dict:
         t, wd, d = self.team(tid), self.team_dir(tid), self.step_dir(tid, n)
@@ -861,6 +865,10 @@ class RecordMixin:
                       for r, v in verdicts.items() if v == "CHANGES"}
         fixed = {r: corrected_steps(read_text(d / f"review-{r}.md"))
                  for r, v in verdicts.items() if v == "OK"}
+        note = ""
+        if (verdicts.get("science") in ("OK", "CHANGES", "OFF_TRACK") and not self.st.get("code_cleanup")
+                and t.get("coder_status") != "WAITING" and not t.get("review_wake_step")):
+            note = strip_markers(section(read_text(d / "review-science.md"), "For the human"))[:850]
         held = [c for c in self.pending_record() if str(c.get("src", "")).startswith(src)]
         return {"kind": "step", "team": tid, "step": n, "workstream": t.get("workstream"),
                 "finalized": True, "run": self.st.get("run_id"), "t": time.time(),
@@ -872,6 +880,9 @@ class RecordMixin:
                 **({"launch_step": t["launch_step"]} if t.get("launch_step") else {}),
                 "status": t.get("coder_status"), "verdicts": verdicts,
                 "single_reviewed": single_rev,
+                **({"science_note": note} if note else {}),
+                **({"invalidates_evidence": True} if any(c.get("do") == "claim_status" and
+                    c.get("status") in ("refuted", "retracted", "contested") for c in held) else {}),
                 **({"directive_held_back": True} if directive_held_back else {}),
                 "summary": strip_markers(section(read_text(d / "coder.md"), "For the human")),
                 "commits": commits, "results": self.results_since(tid, t.get("results_mark") or 0),

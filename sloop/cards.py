@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from . import exploration, guards, knowledge, skills
+from . import exploration, guards, knowledge, skills, strategy
 from .history import must_fix_items as _must_fix_items
 from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
@@ -749,6 +749,10 @@ class CardsMixin:
               ""]
         L += self.orders_block()
         L += skills.candidate_prompt(self.p)
+        if role == "science" and not self.st.get("code_cleanup"):
+            L.append("Only if this changes the next scientific decision, even with OK, explain why and what "
+                     "to try instead in ## For the human (1–2 sentences). Include failed controls. "
+                     "Skip routine updates, launches and bookkeeping. This is advisory, never a verdict gate.")
         L += self.write_block(a, d / f"review-{role}.md", "VERDICT", [
             ("MUST FIX (blocking correctness and validity only) and at most three lines of Notes. No optional work."
              if light else "MUST FIX (blocking correctness and validity only) · SHOULD FIX · Notes · optionally Suggested next"),
@@ -762,6 +766,8 @@ class CardsMixin:
         ld = self.loop_dir(tid)
         L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} ({team_name(tid)}), checkpoint c{k:02d}", fresh)
         L[2:2] = [_mode_banner(t) if k else "**Default research mode: exploration** · Preserve prior evidence scope.", ""]
+        if not self.st.get("code_cleanup"):
+            L.append(strategy.context(self.p, self.st, audience="reviewer"))
         if k == 0:
             pw = repo_prior_work(self.repo)
             L += ["## Starting assessment (checkpoint c00)",
@@ -820,6 +826,7 @@ class CardsMixin:
         L[2:2] = [_PLAN_MODE, exploration.GUIDANCE, exploration.CONSTRAINTS, ""]
         objective_only = self.record_on() and not self.milestones()
         if not self.st.get("code_cleanup"):
+            L.append(strategy.planning(self))
             L += ["### When to hand back control",
                   ("**One task at a time.** Use PLAN: CHECK_IN when you can answer the current request. "
                    "Treat interesting follow-ups as suggestions. After the active directives finish or two full "
@@ -1045,6 +1052,7 @@ class CardsMixin:
         others = [o for o in self.active_teams() if o != tid]
         other_desc = ", ".join(f"{team_name(o)} (`{self.team(o).get('workstream')}`, {self.team(o).get('phase')}, {_assignment(self.team(o))})" for o in others)
         rec = self.record_on()
+        L.append(strategy.planning(self))
         memory = skills.planner_context(self, tid=tid)
         if self.st.get("checkin"):
             L += ["Continue only work essential to the current assignment. Leave the directive empty when it is "
@@ -1290,6 +1298,8 @@ class CardsMixin:
         L = self.header(a, "Message from the human", fresh)
         L += ["The human wrote:", "", "> " + text.replace("\n", "\n> "), ""]
         if a.role == "planner":
+            if text.strip().lower() not in ("pause", "stop", "resume", "start", "checkpoint"):
+                L.append(strategy.planning(self))
             handoff = self.st.get("waiting_checkin")
             if handoff:
                 L += ["Paused after this answer:", *_quote_block(handoff["text"]),

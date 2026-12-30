@@ -1024,7 +1024,7 @@ const SETTING_META = {
   SLIDES_AFTER_CHECKPOINT: ["Update slides after checkpoints", "Run the reporter automatically after every checkpoint"],
   SLIDES_STORY: ["Plan slides from a story contract", "Keep a stable story contract (story.md) and headlines-only storyline before writing slide HTML"],
   SLIDES_COLD_READ: ["Cold-read slide review", "Have the slides reviewer answer newcomer and operator questions from the deck alone before checking accuracy against the record"],
-  BRIEFING_AFTER_CHECKPOINT: ["Auto-refresh Project Brief after checkpoints", "Synthesize recent progress, sticking points, and next steps after each checkpoint"],
+  BRIEFING_AFTER_CHECKPOINT: ["Automatic Project Brief and strategic advice", "Update after checkpoints and reassess important new evidence between checkpoints using the Brief model"],
   BRIEFING_STATUS_MIN: ["Current status refresh interval (minutes)", "Update only Current status while the loop runs. Default 15 minutes. Set to 0 to turn off the timer."],
   ADVISOR_TERMINALS: ["Allow the Advisor to read agent terminals", "Across all projects, the Advisor can request recent output from the current project’s planner, coders and reviewers. Excerpts go to your selected model and may contain sensitive text."],
   PLAIN_AFTER_CHECKPOINT: ["Plain words in Research Record after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
@@ -1542,7 +1542,7 @@ function connectEvents(repo) {
     if (!first) {
       if (fp.state !== ssePrev.state) { refreshProject(); refreshAll(); }
       if (fp.feed !== ssePrev.feed && VIEW === "overview") { loadFeed(); loadBriefing(); }
-      if (fp.briefing !== ssePrev.briefing && VIEW === "overview") loadBriefing();
+      if (fp.briefing !== ssePrev.briefing && ["overview","explorer"].includes(VIEW)) loadBriefing();
       if (fp.glossary !== ssePrev.glossary) ensureGlossary(SEL, true);
       if (fp.plain !== ssePrev.plain && VIEW === "explorer") loadExplorer();
       if (fp.record !== ssePrev.record) { glossRepo = null; ensureGlossary(SEL, true); if (VIEW === "explorer") loadExplorer(); if (VIEW === "overview") loadBriefing(); }
@@ -1570,7 +1570,7 @@ function setView(v, {save = true} = {}) {
   $("#tab-" + v).scrollIntoView({inline: "nearest", block: "nearest"});
   if (v !== "memory") { clearTimeout(learnTimer); learnSerial++; }
   if (!SEL) { showTerm(null); return; }
-  if (v === "explorer") loadExplorer(true);
+  if (v === "explorer") { loadExplorer(true); if (!SNAP) loadBriefing(); }
   if (v === "slides") loadSlides(true);
   if (v === "viz" && typeof loadViz === "function") loadViz(true);
   if (v === "memory") loadMemory(false);

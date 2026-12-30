@@ -13,7 +13,8 @@ import time
 import traceback
 from pathlib import Path
 
-from . import advisor_context, config as cfg
+from . import advisor_context, config as cfg, strategy
+from .util import Paths
 from .advisor_terminals import REQUEST, TerminalReads
 from .app_terminal import child_env
 from .jobs import SANDBOX_EXEC, sandbox_readonly_cmd
@@ -63,6 +64,8 @@ running examples, glossary terms, and milestones.
 `research/decisions.jsonl`: the researcher's decisions.
 - `.herdr-loop/NOTEBOOK.md`: the planner's summary at the last checkpoint. `.herdr-loop/PLAN.md`: the plan. \
 `.herdr-loop/STATUS.md`: where the loop is now.
+- `research/hypotheses.jsonl` and `research/knowledge.jsonl`: beliefs, revisions and questions. Check the cited data.
+- `.herdr-loop/checkpoints/cNN/plan-critique.md` and `planner.md`: challenges and their dispositions.
 - `.herdr-loop/feed.jsonl`: what happened, one line per step, checkpoint, question and answer.
 - `.herdr-loop/steps/NNNN/` and `.herdr-loop/checkpoints/cNN/`: reports and reviews (older ones are archived in \
 `.herdr-loop/archive/`).
@@ -304,7 +307,7 @@ def chat_prompt(th: dict, first: bool, repo: Path = None, *, terminals=None) -> 
         if th.get("files"):
             parts.append("The documents to import:\n" + "\n".join(f"- `{f}`" for f in th["files"]))
     elif first:
-        parts += [CHAT_INTRO, "## How to write for them\n\n" + load_rules()["writing"]]
+        parts += [CHAT_INTRO, "When advising on the next decision: " + strategy.JUDGMENT, "## How to write for them\n\n" + load_rules()["writing"]]
     if first:
         earlier = [m for m in th["msgs"][:-2] if m.get("text")][-20:]  # (when switching models)
         if earlier:
@@ -324,6 +327,7 @@ def chat_prompt(th: dict, first: bool, repo: Path = None, *, terminals=None) -> 
     if th.get("mode", "chat") == "chat":
         if repo:
             state = terminals.state if terminals else advisor_context.read_state(repo)
+            parts.append(strategy.context(Paths(repo), state, audience='advisor'))
             parts.append(advisor_context.activity_prompt(repo, state))
             if terminals:
                 parts.append(terminals.instructions())

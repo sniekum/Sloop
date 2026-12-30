@@ -25,7 +25,8 @@ def _source(path, stamp, size):
                 ("step", "checkpoint", "answer", "human_change", "proposal_decided", "rollback"))
         return digest("\n".join(json.dumps(e, sort_keys=True) for e in rows))
     if path.name == "briefing.json":
-        return digest(str((load_json(path, {}) or {}).get("text") or ""))
+        brief = load_json(path, {}) or {}
+        return digest(str(brief.get("text") or "") + str((brief.get("assessment") or {}).get("text") or ""))
     return digest(read_text(path))
 
 

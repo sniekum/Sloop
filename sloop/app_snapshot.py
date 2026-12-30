@@ -135,7 +135,10 @@ def snapshot_data(repo: Path) -> tuple:
         q["objections"] = {}  # Keep raw reviewer comments private, as in the exported feed.
     if rec.get("plain"):
         rec["plain"].update(busy=None, stale=0, last_error="")  # nothing is being written in a snapshot
-    data = _snap_scrub({"record": rec, "feed": feed, "briefing": dict(briefing_view(repo, 0.0), busy=False, status_busy=False),
+    brief = dict(briefing_view(repo, 0.0), busy=False, status_busy=False, reassessing=False)
+    if brief.get("assessment"):
+        brief["assessment"].pop("draft", None)
+    data = _snap_scrub({"record": rec, "feed": feed, "briefing": brief,
                         "glossary": glossary_view(repo),
                         "slides": slides, "slidesLatest": s0["v"], "viz": viz, "vizItems": items, "frames": frames}, subs)
 

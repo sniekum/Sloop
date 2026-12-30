@@ -611,7 +611,7 @@ def planner_lines(loop, proposal: Path = None, *, local: bool = False, tid=None)
                     "id": x["id"], "topic": x["topic"], "reasons": x["needs_review_reasons"][:4],
                 }, ensure_ascii=False))
 
-    if local or proposal is None:
+    if local or proposal is None or not items:
         return lines + [""]
 
     lines += [

@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import config as cfg
+from . import config as cfg, strategy
 from .feed import briefing_since
 from .glossary import extract_briefing_terms, merge_glossary_terms
 from .jobs import (
@@ -64,10 +64,8 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
 4. `### Sticking points & tensions` — up to 3 bullets, each at most 50 words and with no nested bullets, on what is
    holding back a milestone or slowing progress: unresolved scientific gates, **any overruled reviewer concerns or planner–reviewer
    disagreements** you find in recent reviews, and multi-round engineering/audit churn.
-5. `### Next steps & decisions` — in 1–2 sentences say which test comes next, why, and what would change course.
-   Only for a genuine decision between competing possibilities, optionally add a short Markdown table with
-   columns Possibility | Evidence for | Evidence against. Sloop displays live requests separately. Never ask for approval or describe a pending decision as current.
-   No invented alternatives or equal weight for a refuted explanation.
+5. `### Strategic assessment` — form your own judgment before comparing it with the adopted plan.
+   Follow the decision guidance below. Always include this section, including at a check-in.
 6. Optionally, if the brief or recent project work uses domain-specific technical terms or jargon that aren't everyday
    English (skip ordinary words), append a compact fenced ```` ```glossary ```` JSON array at the very end (stripped
    before display and merged into Sloop's hover glossary):
@@ -75,7 +73,7 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
    [{"term": "MLP freezing", "definition": "Holding later feed-forward layers fixed during a swap to measure how much effect flows through them."}]
    ```
 
-Select zero to three material points per section. Omit empty sections. Use the checkpoint window, never
+Select zero to three material points per section. Omit empty optional sections. Use the checkpoint window, never
 "since your last visit". Pair conclusions with any material contrary evidence, including older negative controls.
 Link short descriptive phrases using the exact ref anchors in Evidence candidates. Cite specific experiments,
 hypothesis revisions and research questions when relevant. Link changes and next steps to supplied #q- anchors
@@ -115,7 +113,12 @@ def available_models() -> list:
 
 def resolve_briefing_model(override: str = "") -> tuple:
     """Return (model_dict_or_None, configured_name, effective_name, models_list)."""
-    return cfg.resolve_model_setting("BRIEFING_MODEL", override)
+    default = cfg.resolve_model_setting("BRIEFING_MODEL", override)
+    if not override and not default[1]:
+        advisor, configured, name, models = cfg.resolve_model_setting("ADVISOR_MODEL")
+        if configured and advisor and advisor.get("ok"):
+            return advisor, "", name, models
+    return default
 
 
 def _cli_command(
@@ -325,7 +328,7 @@ def _controller_pid(repo):
     return pid if isinstance(pid, int) and _pid_alive(pid) else None
 
 
-def _revision(repo, *, full=False):
+def _revision(repo, *, full=False, background=False):
     """Append-only routine progress can coexist with a dated summary. Corrections invalidate it."""
     p = Paths(repo)
     state = load_json(p.state, {})
@@ -339,7 +342,7 @@ def _revision(repo, *, full=False):
                 or lineage["status"](r.get("id")) != "current"]
     feed = jsonl_dicts(p.feed)
     rollback = [e.get("t") for e in feed if e.get("kind") == "rollback"]
-    parts = [state.get("run_id"), (state.get("checkpoints") or [{}])[-1].get("id"),
+    parts = [state.get("run_id"), None if background else (state.get("checkpoints") or [{}])[-1].get("id"),
              rollback, read_text(p.hypotheses), read_text(p.claims), material]
     parts.extend([read_text(p.objective),
                   [(x.get("claim"), x.get("status")) for x in load_json(p.pending, {}).get("events", [])
@@ -513,11 +516,29 @@ def _current_status(repo: Path, brief: dict, fallback=None) -> dict:
 
 
 def generate_briefing(repo: Path, trigger: str = "manual", model_override: str = "",
-                      env: dict = None, on_proc=None, is_stopped=None) -> dict:
+                      env: dict = None, on_proc=None, is_stopped=None, *, focused=False) -> dict:
+    """Serialize app and loop writers without holding any research loop lock."""
+    root = Paths(repo).root
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "briefing.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"deferred": True}
+        try:
+            return _write_brief(repo, trigger, model_override, env, on_proc, is_stopped, focused)
+        finally:
+            briefing_busy_file(repo).unlink(missing_ok=True)
+
+
+def _write_brief(repo, trigger, model_override, env, on_proc, is_stopped, focused):
     """Run a read-only headless model synthesis and save .herdr-loop/briefing.json."""
     chosen, _, eff_name, _ = resolve_briefing_model(model_override)
     if not chosen or not chosen.get("ok"):
-        raise ValueError(f"Briefing model '{eff_name}' isn't installed or available on PATH.")
+        data = load_json(briefing_file(repo), {}) or {}
+        data["advice_error"] = f"Briefing model '{eff_name}' isn't installed or available on PATH."
+        save_json(briefing_file(repo), data)
+        return data
 
     p = Paths(repo)
     p.root.mkdir(parents=True, exist_ok=True)
@@ -526,27 +547,33 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
     prev = load_json(bf, {}) or {}
 
     feed = jsonl_dicts(p.feed)
-    steps = [e for e in feed if e.get("kind") == "step"]
-    cps = [e for e in feed if e.get("kind") == "checkpoint"]
+    events = strategy.published(p, feed)
+    steps = [e for e in events if e.get("kind") == "step"]
+    cps = [e for e in events if e.get("kind") == "checkpoint"]
     latest_cp = f"c{int(cps[-1]['id']):02d}" if cps else None
-
+    decision, coverage, _, requests = strategy.decision(p, feed)
     rules = load_rules()
     revision = _revision(repo, full=True)
     status_revision = _revision(repo)
+    background_revision = _revision(repo, full=True, background=True)
     context, sources = _grounding(repo)
     from .brief_evidence import checked_text, shortlist
     candidates, anchors, allow_table = shortlist(repo)
-    prompt = BRIEFING_PROMPT + context + candidates + "\n\n## How to write for the researcher\n\n" + rules.get("writing", "")
+    task = ("# Project Brief (read-only decision update)\nRead the scientific record and finalized reviews. "
+            "Never change files or take action. Return only the Strategic assessment in plain language."
+            if focused else BRIEFING_PROMPT)
+    prompt = (task + "\n" + strategy.ASSESS + strategy.instruction(p, requests) + context + candidates
+              + "\n\n## How to write for the researcher\n\n" + rules.get("writing", ""))
     cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, repo), repo)
-
-    save_json(busy_f, {"pid": os.getpid(), "t": time.time(), "model": chosen["name"], "trigger": trigger})
-    try:
-        text, err = run_readonly(chosen, cmd, repo, env, on_proc, is_stopped, "Briefing")
-    finally:
-        try:
-            busy_f.unlink()
-        except OSError:
-            pass
+    save_json(busy_f, {"pid": os.getpid(), "t": time.time(), "model": chosen["name"], "trigger": trigger,
+                       "focused": focused})
+    text, err = run_readonly(chosen, cmd, repo, env, on_proc, is_stopped, "Briefing")
+    if is_stopped and is_stopped():
+        return {}
+    if revision != _revision(repo, full=True):
+        return {"superseded": True}
+    if decision != strategy.decision(p)[0]:
+        return {"superseded": True}
 
     if text:
         real = os.path.realpath(str(repo))
@@ -554,8 +581,18 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
             text = text.replace(f"file://{base}/", "")
         text, new_terms = extract_briefing_terms(_strip_preamble(text))
         text = checked_text(text, anchors, allow_table)
-        if revision != _revision(repo, full=True):
-            return {}
+        text, assessment, issue = strategy.parse(text, sources)
+        if assessment:
+            assessment.update(revision=revision, decision=decision, coverage=coverage,
+                              t=time.time(), model=chosen["name"])
+        if not assessment and issue:
+            old = prev.get("assessment") or {}
+            if old.get("decision") == decision and old.get("revision") == revision:
+                assessment = old
+        if focused:
+            data = dict(prev, assessment=assessment, advice_error=issue)
+            save_json(bf, data)
+            return data
         try:
             _check_status(text.split("\n\n", 1)[0], sources)
         except ValueError:
@@ -568,7 +605,9 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
         data = {
             "text": text,
             "headline": _extract_headline(text),
-            "revision": revision, "evidence_version": 1, "status_revision": status_revision,
+            "revision": revision, "evidence_version": 2, "status_revision": status_revision,
+            "background_revision": background_revision,
+            "assessment": assessment, "advice_error": issue,
             "model": chosen["name"],
             "kind": chosen["kind"],
             "t": time.time(),
@@ -580,8 +619,12 @@ def generate_briefing(repo: Path, trigger: str = "manual", model_override: str =
         save_json(bf, data)
         return data
 
+    if focused:
+        data = dict(prev, advice_error=err or "Could not refresh advice.")
+        save_json(bf, data)
+        return data
     # Preserve an existing good brief if a refresh failed or was stopped
-    if prev.get("text"):
+    if prev.get("text") or prev.get("assessment"):
         prev["last_error"] = err
         prev["last_error_t"] = time.time()
         save_json(bf, prev)
@@ -624,7 +667,7 @@ def _briefing_context(repo: Path) -> dict:
     milestones = []
     for m in [x for x in ms_list if x["id"] in shown]:
         crit = m.get("done_when") or []
-        checks = (prog.get(m["id"]) or {}).get("criteria") or {}
+        checks = (prog.get(m["id"]) or {}).get("checks") or {}
         met = sum(1 for c in crit if (checks.get(c) or {}).get("state") == "met")
         milestones.append({
             "id": m["id"],
@@ -640,6 +683,43 @@ def _briefing_context(repo: Path) -> dict:
             "done": [m["id"] for m in ms_list if m.get("status") == "done"]}
 
 
+def validated(repo, feed=None):
+    """Single freshness check for the UI, snapshots and reporter. Never return a stale draft."""
+    p = Paths(repo)
+    saved = load_json(briefing_file(repo), {}) or {}
+    revision = _revision(repo, full=True)
+    stale = bool(saved.get("revision") and saved["revision"] !=
+                 (revision if saved.get("evidence_version") else _revision(repo)))
+    advice = saved.pop("assessment", None) or {}
+    issue = saved.pop("advice_error", "")
+    feed = jsonl_dicts(p.feed) if feed is None else feed
+    stamp, _, recent, _ = strategy.decision(p, feed)
+    if advice.get("decision") != stamp or advice.get("revision") != revision:
+        advice = {}
+    if not advice and not issue:
+        issue = saved.get("last_error") or saved.get("error")
+    note = None
+    if recent and not advice:
+        e = recent[-1]
+        note = {"step": e["step"], "team": e.get("team"), "text": e.get("science_note")
+                or "New review evidence may change the next decision."}
+    if stale and saved.get("background_revision") != _revision(repo, full=True, background=True):
+        saved = None
+    brief = saved
+    # A legacy brief may embed a request which has already been resolved.
+    if isinstance(brief, dict) and brief.get("text"):
+        newer = {e.get("kind") for e in feed if (e.get("t") or 0) >= brief.get("t", 0)}
+        if "rollback" in newer and not brief.get("revision"):
+            return None, {}, note, True, issue
+        if "proposal_decided" in newer:
+            # The earlier goals and results still stand. Remove obsolete requests and decision prose.
+            text = re.split(r"(?im)^#{1,4} +(?:next steps|coming next|requests|decisions)\b", brief["text"])[0]
+            text = "\n".join(line for line in text.splitlines()
+                             if not re.search(r"\b(?:approval|approve|awaiting your|pending proposal)\b", line, re.I))
+            brief = dict(brief, text=text, headline=_extract_headline(text), status_revision="decision")
+    return brief, advice, note, stale, issue
+
+
 def briefing_view(repo: Path, since: float = 0.0) -> dict:
     """Full Project Brief payload for Command Center: cached synthesis + live staleness + model info + delta fallback."""
     delta = briefing_since(repo, since)
@@ -651,19 +731,8 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
 
     auto_refresh, configured = read_live_briefing_settings()
     chosen, _, eff_name, models = resolve_briefing_model()
-    brief = load_json(briefing_file(repo), None)
-    stale = isinstance(brief, dict) and brief.get("revision") and brief["revision"] != _revision(repo, full=bool(brief.get("evidence_version")))
-    # A legacy brief may embed a request which has already been resolved.
-    if isinstance(brief, dict) and brief.get("text"):
-        newer = {e.get("kind") for e in feed if (e.get("t") or 0) >= brief.get("t", 0)}
-        stale = stale or "rollback" in newer
-        if "proposal_decided" in newer:
-            # The earlier goals and results still stand. Remove obsolete requests and decision prose.
-            text = re.split(r"(?im)^#{1,4} +(?:next steps|coming next|requests|decisions)\b", brief["text"])[0]
-            text = "\n".join(line for line in text.splitlines()
-                             if not re.search(r"\b(?:approval|approve|awaiting your|pending proposal)\b", line, re.I))
-            brief = dict(brief, text=text, headline=_extract_headline(text), status_revision="decision")
-    if not isinstance(brief, dict) or stale:
+    brief, assessment, note, stale, advice_error = validated(repo, feed)
+    if not isinstance(brief, dict) or not brief.get("text"):
         brief = None
     elif brief.get("text"):  # a brief saved before notes ahead of its lead were dropped
         clean = _strip_preamble(brief["text"])
@@ -684,6 +753,11 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
     fallback = _reviewed_fallback(repo) if steps or stale else ""
     out.update({
         "brief": brief,
+        "assessment": assessment,
+        "advice_error": advice_error,
+        "review_note": note,
+        "reassessing": bool(busy.get("focused")),
+        "dated": bool(stale and brief),
         "reviewed_update": fallback,
         "status": _current_status(repo, brief, fallback) or ({"text": fallback} if stale else {}),
         "status_busy": status_busy(repo),

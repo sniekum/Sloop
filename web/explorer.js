@@ -246,6 +246,7 @@ function renderExplorer() {
     }
     xpTopicFocus = null;
   }
+  syncAdviceLinks(box);
   if (xpExpFocus && xpSel === "experiments") { const el = box.querySelector(`[data-exp="${CSS.escape(xpExpFocus)}"]`); if (el) { el.classList.add("flash"); el.scrollIntoView({block: "center"}); } xpExpFocus = null; }
   if (xpHypFocus && xpSel === "hypotheses") {
     const card = box.querySelector(`[data-hyp="${CSS.escape(xpHypFocus.id)}"]`);
@@ -718,7 +719,7 @@ function experimentsHtml() {
       ${!plainOf("exp:"+e.id) && (!single || !plainOf("expgrp:"+groupKey(e))) ?
         `<div class="exp-values">${metricStrip(e) || esc(clipText(e.hypothesis || e.metrics_text || e.notes, 160))}</div>` : ""}
       ${single ? experimentStory(groupKey(e), {single}) : experimentStory(e.id, {individual:true})}
-      ${(e.questions || []).map(id => `<button class="link" data-xquestion="${esc(id)}">${esc(plainOf("q:" + id)?.title || XP.questions.find(q => q.id === id)?.question || id)}</button>`).join(" ")}
+      ${adviceLink("exp-" + e.id)}${(e.questions || []).map(id => `<button class="link" data-xquestion="${esc(id)}">${esc(plainOf("q:" + id)?.title || XP.questions.find(q => q.id === id)?.question || id)}</button>`).join(" ")}
       <details class="exp-details" data-open="run:${esc(e.id)}"${xpOpen.has("run:"+e.id) ? " open" : ""}>
       <summary>Run details and original evidence</summary>
       <div class="exp-meta"><code>${esc(e.id)}</code>
@@ -1028,7 +1029,7 @@ function detailHtml() {
   if (xpSel === "decisions") return decisionsPage();
   const m = XP.milestones.find(x => x.id === xpSel);
   const ps = m.pending.map(c => `<span class="pend">waiting: ${esc(MS_STATUS[c.status] || c.status)}${c.why ? ", " + esc(c.why) : ""}</span>`).join(" ");
-  let h = `<h2 class="xh"><span class="mid">${esc(m.id)}</span> ${esc(m.title)} ${pill("ms-" + (m.status || "planned"), MS_STATUS[m.status] || "No status")} ${ps}<span class="xh-acts">${askBtn("milestone", m.id)}</span></h2>`;
+  let h = `<h2 class="xh"><span class="mid">${esc(m.id)}</span> ${esc(m.title)} ${pill("ms-" + (m.status || "planned"), MS_STATUS[m.status] || "No status")} ${ps}<span class="xh-acts">${askBtn("milestone", m.id)}</span></h2>${adviceLink(m.id)}`;
   if (m.depends_on) h += `<p class="ms-dep">Depends on ${msLinks(m.depends_on)}</p>`;
   if ((m.capabilities || []).length) h += `<p class="ms-dep">Capabilities: ${m.capabilities.map(c => `<button class="link" data-xsel="capabilities">${esc(c.id)}: ${esc(c.name)}</button>`).join(" · ")}</p>`;
   const P = plainOf("ms:" + m.id), reviewed = plainDoubt("ms:" + m.id) === null && P;
@@ -1650,7 +1651,7 @@ function researchHtml(q) {
   if (q) h += `<div class="q-path"><button class="link" data-xquestion="">Research</button>
     ${parent ? `<span>›</span><button class="link" data-xquestion="${esc(parent.id)}">${esc(qTitle(parent))}</button>` : ""}</div>`;
   const title = q && (a.title || q.question);
-  h += `<h2 class="xh" tabindex="-1">${title ? esc(title) : "Research"} ${q ? askBtn("research", q.id) : ""}</h2>`;
+  h += `<h2 class="xh" tabindex="-1">${title ? esc(title) : "Research"} ${q ? askBtn("research", q.id) : ""}</h2>${q ? adviceLink("q-" + q.id) : ""}`;
   if (root) {
     const objective = objectiveGist();
     if (XP.goals) h += `<p class="q-lead">${objective} <button class="link" data-xsel="goals">View objective</button></p>`;

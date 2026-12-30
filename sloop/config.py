@@ -41,7 +41,7 @@ BRIEFING_STATUS_MIN = 15           # refresh only Current status during a run (0
 PLAN_CRITIC_ENABLED = True         # independent challenge before high-leverage plans run
 PLAN_CRITIC_MODEL = ""             # Auto prefers a different provider from the active planner
 PLAN_CRITIC_TIMEOUT_SEC = 480      # time limit for the read-only critique
-BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = first installed)
+BRIEFING_MODEL = ""                # model name from CHAT_MODELS for Project Brief (empty = Advisor setting or first installed)
 ADVISOR_TERMINALS = True           # allow the Advisor to request recent agent output for this project
 ADVISOR_MODEL = ""                 # model name from CHAT_MODELS for Research Advisor & record drafting (empty = first installed)
 DATAVIZ_MODEL = "claude:opus@high"         # model for Visualization generation (empty = first installed)

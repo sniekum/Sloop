@@ -2678,8 +2678,48 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "The Project Brief header omits the visit count and feed link")
     br_txt = pg.locator("#briefing-slot .briefing").text_content() or ""
     check("Project Brief" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
-          and "Coming next" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
+          and "Strategic assessment" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
           f"Refreshed Project Brief has structured sections, clear model badge, and stripped glossary fence ({br_txt[:140]!r})")
+    check("Check the baseline" in pg.inner_text("#assessment") and "PLANNER:" not in br_txt
+          and "smaller benchmark" not in br_txt, "Independent recommendation is visible without exposing its draft")
+    choice = pg.evaluate("""() => {
+      const saved = BR.assessment, box = document.createElement("div");
+      try {
+        box.innerHTML = '<div data-advice-choice="checkin"></div><div data-advice-choice="request:q1"></div>'
+          + '<div data-advice-choice="request:q2"></div>' + adviceLink("request:q1");
+        BR.assessment = {...saved, coverage:{checkin:true,requests:["q1"]}};
+        syncAdviceLinks(box);
+        const shown = [...box.children].map(el => !el.hidden && el.textContent.includes("Check the baseline"));
+        BR.assessment = {};
+        syncAdviceLinks(box);
+        return [shown, [...box.children].every(el => el.hidden && !el.textContent.includes("Check the baseline"))];
+      } finally { BR.assessment = saved; }
+    }""")
+    check(choice == [[True, True, False, False], True],
+          "Only the relevant decision and check-in show the advice, and both clear when it expires")
+    pg.click("#assessment summary")
+    check("memorization" in pg.inner_text("#assessment"), "The reasoning expands in place")
+    pg.click("[data-advice-edit]")
+    pg.wait_for_function("() => document.querySelector('#msg').value.includes('smaller benchmark')")
+    pg.fill("#msg", "Keep my draft")
+    pg.click("#planner-close")
+    pg.click("[data-advice-edit]")
+    pg.wait_for_selector("#composer")
+    check(pg.input_value("#msg") == "Keep my draft", "Editing advice preserves an unsent Planner message")
+    pg.fill("#msg", "")
+    pg.click("#planner-close")
+    pg.click("[data-advice-discuss]")
+    pg.wait_for_selector("#chat-about")
+    check("strategic assessment" in pg.inner_text("#chat-about"), "Discuss opens Advisor with the assessment attached")
+    pg.click("#chat-about-x")
+    pg.fill("#chat-text", "Preserve this question")
+    pg.click("#chat-close")
+    pg.click("[data-advice-discuss]")
+    pg.wait_for_selector("#chat-text")
+    check(pg.input_value("#chat-text") == "Preserve this question" and not pg.is_visible("#chat-about"),
+          "Discuss keeps an unsent Advisor question and its context")
+    pg.fill("#chat-text", "")
+    pg.click("#chat-close")
     check("Team 2 started ablations" in br_txt and "Team 1 is waiting" in br_txt,
           "Previously generated briefs use readable team names throughout")
     labels = pg.evaluate(r"""() => {
@@ -2732,27 +2772,27 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check("accuracy" in pg.locator("#term-pop").inner_text().lower(),
           "clicking floating Explain explains the selected phrase in project context and caches it")
     pg.keyboard.press("Escape")
-    # Big picture opens the brief, then Recent progress beside Sticking points and Coming next across the width.
+    # The recommendation leads, followed by Big picture and the two progress columns.
     tiles = pg.evaluate("""() => [...document.querySelectorAll('#briefing-slot .br-sec')].map(t => {
       const r = t.getBoundingClientRect();
       return {cls: t.className, title: t.querySelector('.br-h').textContent, x: r.x, y: r.y, w: r.width, bg: getComputedStyle(t).backgroundColor}; })""")
-    check([t["title"] for t in tiles] == ["Big picture", "Recent progress", "Sticking points & tensions", "Coming next"],
+    check([t["title"] for t in tiles] == ["Big picture", "Recent progress", "Sticking points & tensions"],
           f"the brief's parts come in order, each under its title ({[t['title'] for t in tiles]})")
     done, stuck = tiles[1], tiles[2]
-    check(abs(done["y"] - stuck["y"]) < 1 and stuck["x"] > done["x"] + done["w"] - 1 and tiles[3]["w"] > done["w"] * 1.8,
-          "Recent progress sits beside Sticking points, with Coming next across the width below")
+    check(abs(done["y"] - stuck["y"]) < 1 and stuck["x"] > done["x"] + done["w"] - 1 and tiles[0]["w"] > done["w"] * 1.8,
+          "Recent progress sits beside Sticking points under the full-width Big picture")
     check(len({t["bg"] for t in tiles}) >= 3, f"the panels are told apart by gentle tints ({[t['bg'] for t in tiles]})")
     lead_w = pg.evaluate("() => getComputedStyle(document.querySelector('#status-slot .br-lead p')).fontWeight")
     check(int(lead_w) < 600, f"the lead isn't bold now that it has a title (weight {lead_w})")
-    check(pg.locator("#briefing-slot details").count() == 0, "Big picture is always shown, not folded away")
+    check(pg.locator("#briefing-slot .br-big details").count() == 0, "Big picture is always shown, not folded away")
     big = pg.locator("#briefing-slot .br-big")
     ctx_txt = big.inner_text()
     labels = big.locator(".br-k").all_inner_texts()
     check(labels == ["Scientific goal", "Current milestone"] and big.locator("ul").count() == 0
           and "fair bar" in ctx_txt and "subgoal" not in ctx_txt.lower(),
           f"Big picture gives the Scientific goal, then the Current milestone, and nothing about the teams ({labels}, {ctx_txt[:120]!r})")
-    nx_txt = pg.locator("#briefing-slot .br-next").inner_text()
-    check("Team 1" in nx_txt and "Team 2" in nx_txt, f"Coming next says what each team does now and next ({nx_txt[-160:]!r})")
+    check(pg.locator("#assessment").bounding_box()["y"] < tiles[0]["y"]
+          and "Check the baseline" in pg.inner_text("#assessment"), "Strategic assessment leads the brief")
     pg.locator("#briefing-slot").screenshot(path=str(out / "project-brief.png"))
     # Briefs saved before the Big picture was cut down still list each team's work there
     legacy = pg.evaluate("""() => {

@@ -364,9 +364,10 @@ if "# Project Brief" in prompt or "# Current status (read-only)" in prompt:
         f"- **Parallel ablation launched:** Team t2 started ablations toward [M2](#M2).\n\n"
         f"### Sticking points & tensions\n"
         f"- **Open benchmark question:** Team t1 is waiting on your benchmark choice before finalizing the evaluation.\n\n"
-        f"### Coming next\n"
-        f"- **Team 1** finishes the held-out evaluation once you choose the benchmark.\n"
-        f"- **Team 2** folds its ablation results into the next checkpoint.\n\n"
+        f"### Strategic assessment\n"
+        f"Check the baseline on a different benchmark before committing to a larger run.\n\n"
+        f"The first benchmark may reward memorization. If the gain disappears, inspect the controls.\n"
+        f"PLANNER: Compare both approaches on the smaller benchmark.\n\n"
         f"```glossary\n"
         f'[{{"term": "data leakage", "definition": "When test examples accidentally influence training or fitting, inflating accuracy."}}, '
         f'{{"term": "benchmark choice", "definition": "The agreed test dataset used to compare the baseline against the new loss."}}]\n'

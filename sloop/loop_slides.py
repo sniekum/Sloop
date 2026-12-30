@@ -145,6 +145,12 @@ class SlidesMixin:
                     self.deck_progress = {}
                     self.save()
 
+    def request_advice(self, reason: str) -> None:
+        # Never count a focused update toward the plain-language barrier for slides.
+        with self.lock:
+            self.advice_trigger = reason
+        self.brief_wake.set()
+
     def request_briefing(self, reason: str) -> None:
         auto, _ = read_live_briefing_settings()
         if not auto and not read_live_plain_settings():
@@ -179,36 +185,59 @@ class SlidesMixin:
         while not self.exiting.is_set():
             if not self.brief_wake.wait(1.0):
                 continue
-            self.brief_wake.clear()
-            if self.exiting.is_set():
+            if self.exiting.wait(0.6):  # combine nearby completions from independent teams
                 return
+            if is_briefing_busy(self.repo):
+                continue
             with self.lock:
-                trigger = self.brief_trigger or "checkpoint"
-                self.brief_trigger = ""
+                if (not self.brief_trigger and self.st.get("checkpoint")
+                        and not any(q.get("scientific") and not q.get("answered")
+                                    for q in self.st.get("pending", []))):
+                    continue  # don't read a half-written plan or duplicate an imminent checkpoint update
+                self.brief_wake.clear()
+                focused = not self.brief_trigger
+                trigger = self.brief_trigger or self.advice_trigger
+                self.brief_trigger = self.advice_trigger = ""
                 n = self.brief_req_n
+            if not trigger:
+                continue
             try:
-                self.briefing_round(trigger)
+                self.briefing_round(trigger, focused=focused)
             finally:
-                self.plain_round_done(n)
+                if not focused:
+                    self.plain_round_done(n)
 
-    def briefing_round(self, trigger: str) -> None:
-        """One round of briefing_worker(): the Project Brief, then the plain words."""
+    def briefing_round(self, trigger: str, *, focused=False) -> None:
+        """A full checkpoint supersedes any queued assessment for earlier steps."""
         auto, _ = read_live_briefing_settings()
-        if auto and not is_briefing_busy(self.repo):
+        if auto:
             try:
                 res = generate_briefing(
-                    self.repo, trigger=trigger,
+                    self.repo, trigger=trigger, focused=focused,
                     on_proc=lambda p: setattr(self, "brief_proc", p),
                     is_stopped=lambda: self.exiting.is_set(),
                 )
-                if res.get("text"):
-                    self.ev(f"Project Brief updated ({res.get('model')}, {trigger})")
-                elif res.get("error"):
-                    self.ev(f"Project Brief skipped ({res.get('error')[:120]})")
+                if res.get("deferred") or res.get("superseded"):
+                    # A step that finished during a full write still needs the checkpoint narrative.
+                    # A newer checkpoint takes priority. Don't repeat the plain-language pass here.
+                    with self.lock:
+                        if not self.brief_trigger:
+                            if focused:
+                                self.advice_trigger = self.advice_trigger or trigger
+                            else:
+                                self.brief_trigger = trigger
+                            self.brief_wake.set()
+                    return
+                elif res.get("error") or res.get("advice_error"):
+                    self.ev(f"Brief update incomplete ({res.get('error') or res.get('advice_error')})")
+                elif res.get("text") or res.get("assessment"):
+                    self.ev(f"{'Strategic assessment' if focused else 'Project Brief'} updated ({trigger})")
             except Exception as e:
                 self.ev(f"Project Brief skipped ({e})")
             finally:
                 self.brief_proc = None
+        if focused:
+            return
         if self.exiting.is_set() or not read_live_plain_settings() or is_plain_busy(self.repo) \
                 or not self.record_on():
             return

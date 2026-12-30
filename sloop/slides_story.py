@@ -1153,14 +1153,21 @@ def _latest_checkpoint(repo: Path) -> str:
 
 def _brief(repo: Path) -> tuple:
     """(label, big picture, coming next) from the Project Brief, or ('', '', '')."""
-    b = load_json(Paths(repo).root / "briefing.json", {}) or {}
+    from .briefing import validated
+    brief, assessment, _, stale, _ = validated(repo)
+    b = brief or {}
     text = str(b.get("text") or "")
     if not text.strip():
         return "", "", ""
     cp = str(b.get("checkpoint") or "")
     when = time.strftime("%b %d, %H:%M", time.localtime(b.get("t") or 0)) if b.get("t") else ""
     label = ", ".join(x for x in (f"after checkpoint {cp}" if cp else "", when) if x)
-    return label, heading_body(text, "Big picture"), heading_body(text, "Coming next")
+    next_step = ""
+    if assessment:
+        next_step = "Independent recommendation, not an adopted instruction: " + assessment["text"]
+    elif not stale:
+        next_step = heading_body(text, "Next steps & decisions") or heading_body(text, "Coming next")
+    return label, heading_body(text, "Big picture"), next_step
 
 
 def build_inputs(repo: Path, since: float = 0.0) -> Path:
