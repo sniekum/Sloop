@@ -13,7 +13,8 @@ from .gitops import dirty, git, git_head, is_git
 from .cleanup import code_size, planner_end_lines as cleanup_end_lines, planner_lines as cleanup_planner_lines
 from .heavy_lock import machine_specs_summary
 from .prompts import NO_ASK_GUIDANCE, marker_lines, rules_dir
-from .record import working_hypotheses, ResultLinks, result_supersession, unsettled_results, placed_claims, step_directive_kind, step_mode as _step_mode
+from .record import (ResultLinks, milestone_link_issues, result_supersession, step_directive_kind,
+                     step_mode as _step_mode, unsettled_results, working_hypotheses)
 from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
 from .slides_story import format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
@@ -459,8 +460,8 @@ class CardsMixin:
 
     def record_part(self) -> list:
         """The `## Record` item of a task card's Write block, if there's a project record."""
-        return (["`## Record`: record lines for the claims this touches (only if it touches any; see \"The project "
-                 "record\" in PROTOCOL.md for the formats and who may write what)"] if self.record_on() else [])
+        return (["`## Record`: check `CLAIMS.md`. Reuse CLAIM_EVIDENCE for decisive repeats. Reserve CLAIM_NEW "
+                 "for a distinct result worth citing (see \"The project record\" in PROTOCOL.md for the formats and who may write what)"] if self.record_on() else [])
 
     def goal_lines(self, a: Agent) -> list:
         lines = ["- Goal files: " + (", ".join(f"`{g}`" for g in self.st["goal_files"]) or "none")]
@@ -659,6 +660,10 @@ class CardsMixin:
         L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} ({team_name(tid)}), step {n}", fresh, brief_review=light)
         L[2:2] = [_mode_banner(t), ""]
         if role == "science":
+            if self.record_on():
+                L.append("For CLAIM_NEW, check for a same-scope duplicate. Attach decisive evidence to the existing "
+                         "claim with CLAIM_EVIDENCE and retract the duplicate, naming its replacement. Keep distinct "
+                         "populations and scopes separate. Duplication alone is no reason for CHANGES.")
             sup = result_supersession(jsonl_dicts(self.p.results))
             flagged = [f"{c['id']}: {rid} ({state})"
                        for c in jsonl_dicts(self.p.claims) if c.get("id") and c.get("status") == "supported"
@@ -801,7 +806,7 @@ class CardsMixin:
                       "Human direction:", *_quote_block(cp.get("request") or "Continue with the suggested next step if authorized.")]
             if objective_only:
                 L.append("No milestones. Organize work around the objective and omit ### Milestone. "
-                         "Use project for CLAIM_NEW and FINDING_SET. When the objective is answered, "
+                         "Use project for CLAIM_NEW. When the objective is answered, "
                          "return PLAN: CHECK_IN for human sign-off, even in No-ask. A supported claim alone "
                          "does not establish completion. Respect any agreed stop condition.")
         for edit in self.pending_record():
@@ -853,20 +858,11 @@ class CardsMixin:
         if rec:
             L += self.record_lines(a) + [f"- The human's decisions so far: `{self.R(a, self.p.decisions)}`"
                                          if self.p.decisions.exists() else None]
+            issues = milestone_link_issues(self.p)
+            if issues:
+                L.append("- Recheck milestone wording against changed sources. Preserve genuine counterexamples. "
+                         + ", ".join(issues[:8]))
             held = self.pending_record()
-            claims, findings = self.load_claims(), self.load_findings()
-            placed = placed_claims(findings.values())
-            loose = [c for c in claims.values() if c["id"] not in placed and c["status"] != "retracted"] + [
-                {"id": c["claim"], "milestone": c.get("milestone"), "status": "new", "statement": c.get("text", "")}
-                for c in held if c.get("do") == "claim_new"]
-            if findings:
-                L.append(f"- The findings so far are in `{self.R(a, self.p.claims_md)}`, alongside their supporting claims.")
-            if loose:
-                L.append("- Claims not under a finding yet: place each under a finding with FINDING_CLAIMS (a new "
-                         "finding if none fits), or ask the science reviewer to merge or withdraw it if it repeats "
-                         "another:")
-                L += [f"  - `{c['id']}` ({c.get('milestone') or 'project'}, {c['status']}): {clip_words(c['statement'], 200)}"
-                      for c in loose[:40]]
             if held:
                 L.append("- Record changes from the agents and the human since the last checkpoint (the loop applies "
                          "them when this checkpoint finishes):")
@@ -908,8 +904,8 @@ class CardsMixin:
         if k == 0 and rec and pw.get("needs_backfill"):
             L += ["### Backfill existing repository progress (starting checkpoint)",
                   "This folder already contains prior work. Make sure Sloop's structured views start accurate:",
-                  "- Group any claims proposed by the c00 science reviewer (plus any key prior claims you add with "
-                  "`CLAIM_NEW`) under clear findings (`FINDING_SET`, `FINDING_WHY`, `FINDING_CLAIMS`).",
+                  "- Check prior claims against the c00 science review. Propose CLAIM_NEW only for distinct "
+                  "results worth citing, keeping the original scope.",
                   *(["- Emit `MILESTONE_NOTE` and `MILESTONE_CHECK` for **every** milestone that already has prior "
                   "progress — including milestones already marked `done` — so their \"Done when\" criteria and "
                   "\"Where it stands\" reflect existing evidence right away."] if not objective_only else []),
@@ -933,11 +929,11 @@ class CardsMixin:
         unmatched = working_hypotheses(self.p)[1] if rec else []
         if rec and not self.st.get("history_reconciled") and not self.st.get("code_cleanup"):
             cp["history_reconciliation"] = True
-            if (unmatched or not self.p.knowledge.exists()) and self.p.findings.exists():
-                L.append("One-time review of earlier work. Compare the current notebook with established findings "
-                         "and supported claims. Reuse existing hypothesis IDs for equivalent explanations. Keep "
-                         "only still-live ideas in the working set and synthesize useful cross-study findings as "
-                         "Topics. Cite original sources. Do not invent old predictions, dates or new experiments.")
+            if (unmatched or not self.p.knowledge.exists()) and self.p.claims.exists():
+                L.append("One-time review of earlier work. Compare the current notebook with supported claims. "
+                         "Reuse existing hypothesis IDs for equivalent explanations. Keep "
+                         "only still-live ideas in the working set and summarize reusable cross-study results in "
+                         "Knowledge. Cite original sources. Do not invent old predictions, dates or new experiments.")
         if unmatched:
             L.append("Reconcile tentative notebook IDs against the ledger without inventing history: "
                      + ", ".join(unmatched[:3]))
@@ -962,7 +958,7 @@ class CardsMixin:
               "question, deliverable, limits, stopping point and best feasible result or key finding with evidence. "
               "Preserve the previous answer and launch conditions when switching tasks.",
               hyp_line, ""]
-        notebook = ("Progress with evidence, Decisions, Open questions; the objective, milestones, findings and claims "
+        notebook = ("Progress with evidence, Decisions, Open questions; the objective, milestones and claims "
                     f"are in `{cfg.RECORD_DIR}/`, so refer to them by id instead of copying them" if rec else
                     "Objective, Milestone status, Progress with evidence, Findings, Decisions, Open questions")
         memory = skills.planner_context(self)
@@ -978,7 +974,7 @@ class CardsMixin:
               "3. Write your report (below)." + (" If a milestone's status changed, add a MILESTONE_STATUS line for it."
                                                   if rec and not objective_only else ""), ""]
         if objective_only:
-            L.append("Track meaningful evidence and findings. Skip empty criteria and routine milestone updates.")
+            L.append("Track evidence and decision-relevant claims. Skip empty criteria and routine milestone updates.")
         elif rec and self.p.no_ask:
             L += ["Stay within approved milestones. Note potential changes in the digest for later. "
                   "Do not submit a milestone proposal.", ""]
@@ -995,12 +991,13 @@ class CardsMixin:
             f"**Key tension / Overruled concern** whenever you overruled a reviewer, and **### Looming decisions** "
             f"for forks likely coming in the next 1-2 checkpoints). {self.reminder}",
             "`## For the team`: your detailed reasoning, including reviewer trade-offs",
-            *(["`## Record`: project findings and claims, plus any changes to capability status or approach."] if objective_only else ["`## Record`: a MILESTONE_NOTE line, and MILESTONE_CHECK lines for criteria whose progress changed, for "
+            *(["`## Record`: project claims, plus any changes to capability status or approach."] if objective_only else ["`## Record`: a MILESTONE_NOTE line, and MILESTONE_CHECK lines for criteria whose progress changed, for "
                "the active milestone; MILESTONE_STATUS lines for milestones whose status changed; "
                + ("CAPABILITY_APPROACH and CAPABILITY_STATUS lines whenever a capability's implemented/planned method "
                   "or validation status changed; " if self.p.capabilities.exists() else "")
-               + "FINDING_SET, FINDING_WHY, FINDING_CLAIMS and FINDING_DROP lines so that every live claim sits under "
-               "a finding that still says what the project has learned; and any claims you propose or retract",
+               + "revise the answer, strongest caveat and next test in 1–3 sentences. Link decisive evidence "
+               "in the note and criterion reasons, e.g. [control](#claim-control-gap) or [comparison](#exp-run-3). "
+               "Include any distinct claims you propose or retract.",
                None if self.p.no_ask else "`## Milestone proposal`: only if you propose new milestones"]
               if rec else [])])
         return "\n".join([x for x in L if x is not None]) + "\n"
@@ -1058,7 +1055,7 @@ class CardsMixin:
         """Give both slide stages the same links to available evidence."""
         files = [
             (self.p.milestones, "the milestones and their status"),
-            (self.p.record / "CLAIMS.md", "findings, claims and evidence IDs"),
+            (self.p.record / "CLAIMS.md", "claims and evidence IDs"),
             (self.p.claims, "claim history"),
             (self.p.results, "the experiments behind the numbers"),
         ]
@@ -1093,7 +1090,7 @@ class CardsMixin:
             L += ["## Story & storyline rules", story_rules, ""]
         L += ["## Read"]
         if inputs.exists():
-            L.append(f"- `{R(inputs)}`: **start here.** The milestones, findings and claims in checked plain words, "
+            L.append(f"- `{R(inputs)}`: **start here.** The milestones and claims in checked plain words, "
                      "claim status firmness rules, what changed since the last deck, active work in outcome terms, "
                      "the project's terms, and the big picture.")
         L += [
@@ -1120,7 +1117,7 @@ class CardsMixin:
             "(title summarizing the project's overarching scientific objective from `OBJECTIVE.md`, NOT implementation/results) and "
             "**Slide 2 Scientific Objectives** (`beat: \"system:objective\"`, summarizing scientific goals & proof bar without implementation/results), "
             "followed by the system overview and **2 consecutive slides per outlined technical piece** (`piece:<id>:idea` then `piece:<id>:method`), "
-            "pithy 3–9 word conceptual titles (detailed takeaways in `sub`), acyclic taught-before-used concepts, live finding/claim/result evidence, and every key finding covered."),
+            "pithy 3–9 word conceptual titles (detailed takeaways in `sub`), acyclic taught-before-used concepts, live claim/result evidence, and every key finding covered."),
             "3. Change nothing else yet (don't write `deck.html`, don't touch the record or code, and don't commit).",
             "",
         ]
@@ -1152,7 +1149,7 @@ class CardsMixin:
             L += ["## Story & storyline rules", rules["slides_story"], ""]
         L += ["## Writing for the human", self.rules["writing"], "", "## Read"]
         if inputs.exists():
-            L.append(f"- `{R(inputs)}`: **start here.** The story contract, milestones, findings and claims in plain "
+            L.append(f"- `{R(inputs)}`: **start here.** The story contract, milestones and claims in plain "
                      "words a second model checked for a reader from outside the field, with each claim's status and "
                      "how firmly a slide may state it; what changed since the last deck; active work in outcome terms; "
                      "the project's terms; and the big picture. Write the slides' words from it, not from the record's "

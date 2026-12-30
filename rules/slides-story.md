@@ -13,7 +13,7 @@ Never invent milestones or capabilities to fill a template.
 
 ### 1. Plan the story before writing slides
 Before writing HTML, keep two small files in `.herdr-loop/slides/`:
-- **`story.md`** (the story contract): stays stable across routine updates and changes only when the objective, milestone statuses, or findings change — or when the human edits it. If the human edited `story.md`, treat their edits as authoritative.
+- **`story.md`** (the story contract): stays stable across routine updates and changes only when the objective, milestone progress, or central evidence changes — or when the human edits it. If the human edited `story.md`, treat their edits as authoritative.
 - **`storyline.json`** (the headlines-only outline): lists the system's core technical pieces (`pieces`), its taught concepts (`concepts`), and every slide in exact 3-act narrative order with its stable id, section, pithy conceptual headline, subtitle takeaway, and live evidence.
 
 ### 2. The story contract (`slides/story.md`)
@@ -21,7 +21,7 @@ Use these exact `##` headings so Sloop can check and display the contract:
 - `## Readers` — Two readers: the operator (checking in between other work, needing what changed, what works, and what needs a call) and a newcomer from an adjacent field. List the 1–3 ideas the newcomer is assumed to know already.
 - `## The audience question` — One sentence naming the central research question or overarching scientific objective (from `research/OBJECTIVE.md`).
 - `## The main point` — One plain sentence saying where the project stands overall across Acts 2–3. (Keep **Slide 1's cover title and Slide 2** focused on the project's *scientific objectives* — do NOT turn them into a spoiler of current results or implementation details.)
-- `## Key findings` — 3–5 findings (citing their finding ids like `` `finding-id` `` when present) that support the main point without overlapping. Each answers: "what has the project learned?"
+- `## Key findings` — choose a few decisive comparisons that support or qualify the main point. Cite selected sources as `claim:claim-id` or `result:result-id` in backticks. Include each exact reference in slide evidence. Keep older Finding IDs when updating a story that cites them. Skip unsupported takeaways.
 - `## The spine` — Name the 3–5 core technical pieces of the system (with short conceptual names reused throughout the deck) and trace the 3-act arc in six short lines:
   - **Scientific objective:** the project's overarching scientific goal, why it matters, why obvious approaches fall short, and what counts as scientific proof (Slide 1 cover title & Slide 2 — zero implementation details or results)
   - **System idea:** the full system at a glance and its 3–5 connected technical pieces
@@ -57,7 +57,7 @@ Write valid JSON with these top-level keys:
     "beat": "system:cover | system:objective | system:overview | piece:<piece-id>:idea | piece:<piece-id>:method | impl:roadmap | impl:M1 | status:board | status:next",
     "teaches": ["concept-id"],
     "uses": ["earlier-concept-id"],
-    "evidence": ["finding:id", "claim:id", "result:id", "milestone:M1"],
+    "evidence": ["claim:id", "result:id", "milestone:M1"],
     "numbers": [{"text": "97%", "vs": "80% bar", "src": "claim:id"}],
     "layout": "cover | divider | diagram | flow | poe | stats | cards | table | traj"
   }

@@ -257,10 +257,9 @@ def unit(code: Path) -> None:
           and "no milestone M4" in probs[3] and probs[4] is None,
           "only the planner writes findings, over findings and claims that exist, under milestones that exist")
     md = H.render_claims_md(list(claims.values()), H.parse_milestones(MILESTONES), list(fs.values()))
-    check(md.startswith("# Findings and claims") and "### Findings\n\n- **base-works** (established): It works after all." in md
-          and "  - Why it matters: It meets criterion 1.\n  - Claims: acc-90" in md
-          and md.index("### Findings") < md.index("### Claims") and "**loose** (proposed): u\n  - Not under a finding yet." in md,
-          "CLAIMS.md lists each milestone's findings before its claims, and marks claims not under one")
+    check(md.startswith("# Claims") and "findings.jsonl" in md and "It works after all." not in md
+          and "**loose** (proposed): u" in md and "Not under" not in md,
+          "CLAIMS.md lists every claim directly, leaving historical interpretations in findings.jsonl")
     check(H.render_claims_md(list(claims.values()), H.parse_milestones(MILESTONES)).count("Not under a finding") == 0,
           "with no findings at all, CLAIMS.md doesn't nag about them")
     check("FINDING" not in H.strip_markers("x\nFINDING_SET: M1: a: b\nFINDING_CLAIMS: a: b"), "finding lines stay out of summaries")
@@ -955,8 +954,9 @@ def unit(code: Path) -> None:
         sci_c0 = dummy_loop.cp_review_card("t1", "science", 0, True)
         pl_c0 = dummy_loop.planner_card(0, True)
         check("Backfill prior work" in sci_c0 and "CLAUDE.md" in sci_c0
-              and "Backfill existing repository progress" in pl_c0 and "MILESTONE_CHECK" in pl_c0 and "prior" in pl_c0,
-              "c00 science reviewer and planner cards instruct backfilling claims, findings, criterion marks, and results.jsonl")
+              and "Backfill existing repository progress" in pl_c0 and "MILESTONE_CHECK" in pl_c0 and "prior" in pl_c0
+              and "FINDING_" not in pl_c0,
+              "c00 science reviewer and planner cards instruct backfilling claims, criterion marks, and results.jsonl")
     finally:
         shutil.rmtree(stmp, ignore_errors=True)
         shutil.rmtree(ext_dir, ignore_errors=True)
@@ -1129,10 +1129,10 @@ def unit(code: Path) -> None:
                      "c-old": {"statement": "Withdrawn.", "status": "retracted", "history": [], "evidence": []}},
           "unlinked": {"claims": []}}
     srcs = PL.plain_sources(rv)
-    check([s[0] for s in srcs] == ["ms:M1", "fd:f1", "cl:c1", "cl:c2"] and srcs[2][2]["evidence"] == [
-        {"i": 0, "kind": "file", "shows": "the first run's log"}] and srcs[2][2]["status_reason"] == "Two runs agree."
+    check([s[0] for s in srcs] == ["ms:M1", "cl:c1", "cl:c2"] and srcs[1][2]["evidence"] == [
+        {"i": 0, "kind": "file", "shows": "the first run's log"}] and srcs[1][2]["status_reason"] == "Two runs agree."
           and srcs[0][2]["done_when"][1] == {"criterion": "no leakage", "state": "", "note": ""},
-          "plain words cover each milestone, finding and claim in the Explorer's order (not dropped or withdrawn ones)")
+          "plain words cover each milestone and claim in the Explorer's order (not dropped or withdrawn ones)")
     check(PL._json_block("Here:\n```json\n{\"items\": {}}\n```\nDone.") == {"items": {}} and PL._json_block("no json") == {},
           "a model's JSON reply is found inside its text")
     calls = []
@@ -1178,7 +1178,7 @@ def unit(code: Path) -> None:
             res = PL.generate_plain(repo, call=fake)
             st = json.loads((repo / H.LOOP / "plain.json").read_text())
             c1 = st["items"]["cl:c1"]
-            check(res["ok"] and res["written"] == 4 and res["sent_back"] == 1
+            check(res["ok"] and res["written"] == 3 and res["sent_back"] == 1
                   and [c[1] for c in calls] == ["write", "cold_read", "review", "write", "review"]
                   and calls[0][0] == "W" and calls[1][0] == "R" and calls[2][0] == "R"
                   and calls[3][2] == ["cl:c1"] and c1["plain"]["gist"].startswith("Clearer") and c1["review"]["pass"]
@@ -1212,7 +1212,7 @@ def unit(code: Path) -> None:
             check(any(g.get("term") == "seed" for g in sys.modules["sloop.glossary"].load_project_glossary(repo)),
                   "terms the writer needed go into the hover glossary")
             v = PL.plain_view(repo, rv)
-            check(v["stale"] == 0 and set(v["items"]) == {"ms:M1", "fd:f1", "cl:c1", "cl:c2"} and v["busy"] is None,
+            check(v["stale"] == 0 and set(v["items"]) == {"ms:M1", "cl:c1", "cl:c2"} and v["busy"] is None,
                   "the Explorer gets every piece's plain words")
             calls.clear()
             check(PL.generate_plain(repo, call=fake)["written"] == 0 and not calls, "nothing changed, so nothing is rewritten")
@@ -1226,7 +1226,7 @@ def unit(code: Path) -> None:
             H._config.PLAIN_COLD_READ = False
             calls.clear()
             res_force = PL.generate_plain(repo, call=fake, force=True)
-            check(res_force["ok"] and res_force["written"] == 4
+            check(res_force["ok"] and res_force["written"] == 3
                   and [c[1] for c in calls] == ["write", "review", "write", "review"],
                   f"PLAIN_COLD_READ=False skips the blind cold read cleanly ({calls})")
             H._config.PLAIN_COLD_READ = True
@@ -1396,7 +1396,7 @@ def unit(code: Path) -> None:
             (repo / H.LOOP).mkdir()
             srcs = {k: s for k, _, s, _ in PL.plain_sources(rv)}
             (repo / H.LOOP / "plain.json").write_text(json.dumps({"items": {
-                "fd:f1": {"src": PL._hash(srcs["fd:f1"]), "plain": {"gist": "PLAIN finding gist.", "why": "PLAIN why."}},
+                "fd:f1": {"src": "historic", "plain": {"gist": "PLAIN finding gist.", "why": "PLAIN why."}},
                 "cl:c1": {"src": PL._hash(srcs["cl:c1"]), "plain": {"gist": "PLAIN claim gist.", "why": "PLAIN claim why."}},
                 "cl:c2": {"src": "stale", "plain": {"gist": "OLD gist."}}}}))
             (repo / H.LOOP / "glossary.json").write_text(json.dumps({"terms": [
@@ -1408,7 +1408,7 @@ def unit(code: Path) -> None:
             REC.record_view = lambda r: dict(rv, on=True)
             f = SS.build_inputs(repo, 0)
             txt = f.read_text() if f else ""
-            check(f == repo / H.LOOP / "slides" / "inputs.md" and "PLAIN finding gist." in txt and "PLAIN claim gist." in txt
+            check(f == repo / H.LOOP / "slides" / "inputs.md" and "PLAIN finding gist." not in txt and "PLAIN claim gist." in txt
                   and "OLD gist." not in txt and "It's stable. _(record wording; no plain version yet)_" in txt
                   and "Withdrawn." not in txt and "| proposed |" in txt and "This is the first version" in txt
                   and "**swap test**" in txt and "BIG PICTURE TEXT" in txt and "NEXT THING" in txt
@@ -1839,9 +1839,12 @@ def unit(code: Path) -> None:
                     (st_repo / "research" / "OBJECTIVE.md").write_text("# Scientific objective\n## Question\nDoes X beat Z?\n")
                     need_obj_chg, r_obj = H.story_needs_revision(st_repo)
                     check(need0 is True and need1 is False and need1_reb is True
-                          and need_human_reb is False and need_obj_chg is True and "objective" in r_obj,
-                          f"story_needs_revision reuses unchanged contracts, preserves human edits, and triggers on record changes ({need0},{need1},{need1_reb},{need_human_reb},{need_obj_chg})")
+                          and need_human_reb is False and need_obj_chg is False and "objective" in r_obj,
+                          f"story_needs_revision reuses unchanged contracts, reports source changes without overwriting human edits ({need0},{need1},{need1_reb},{need_human_reb},{need_obj_chg})")
 
+                    # Resume with a machine-authored story for the remaining revision checks.
+                    SS.story_state_file(st_repo).unlink()
+                    H.write_story(st_repo, good_story)
                     # Teaching-order check (Python port of SlideSage check-dag.mjs) + uses + evidence + key findings
                     bad_dag = {
                         "main_point": "X beats Y.",
@@ -3821,12 +3824,12 @@ def run_with_record(tmp: Path, code: Path, py: str) -> None:
     fj = {f["id"]: f for f in jsonl(rd / "findings.jsonl")}
     bw = fj.get("base-works", {})
     check(bw.get("claims") == ["base-acc"] and bw.get("why") == "It is what the first criterion asks for."
-          and bw["history"][0].get("by") == "planner" and "**base-works** (in question)" in cmd,
-          "the planner's finding is in findings.jsonl and CLAIMS.md (in question: its claim was contested)")
+          and bw["history"][0].get("by") == "planner" and "**base-works**" not in cmd and "findings.jsonl" in cmd,
+          "legacy Finding writes remain readable without duplicating their prose in CLAIMS.md")
     cards = sorted((p / ".herdr-loop" / "checkpoints").glob("c*/planner.task.md"))
     c2 = text(cards[-1]) if cards else ""
-    check("Claims not under a finding yet" in c2 and "`abl-" in c2 and "`base-acc`" not in c2.split("Claims not under a finding yet")[1].split("\n- ")[0],
-          "the planner's last checkpoint card lists the claims not under a finding (the ablation's, not the baseline's)")
+    check("Claims not under" not in c2 and "FINDING_SET," not in c2 and "Link decisive evidence" in c2,
+          "checkpoint asks for a current linked answer without mandatory Finding placement")
     rv = load(code / "herdr_loop.py", "hl_rv").record_view(p)
     m1v = next(m for m in rv["milestones"] if m["id"] == "M1")
     check(m1v["findings"] == ["base-works"] and rv["findings"]["base-works"]["status"] == "in_question"

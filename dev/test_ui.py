@@ -805,7 +805,7 @@ def task_record_checks(pg, app, repo):
     pg.wait_for_function("() => !RE && XP?.on && !XP.milestones.length")
     check(not path.exists() and "Cut latency" in (path.parent / "OBJECTIVE.md").read_text()
           and pg.locator("#explorer [data-xsel=capabilities]").is_visible()
-          and "Findings & claims" in pg.inner_text("#explorer [data-xsel=unlinked]"),
+          and pg.inner_text("#explorer [data-xsel=unlinked]").strip() == "Claims",
           "Clearing the last milestone keeps the record available with optional capabilities")
     (path.parent / "claims.jsonl").write_text(json.dumps(dict(id="speed", statement="Faster on CPU",
         status="proposed", milestone="", history=[], evidence=[])) + "\n")
@@ -813,9 +813,11 @@ def task_record_checks(pg, app, repo):
         milestone="", claims=["speed"], history=[])) + "\n")
     pg.evaluate("() => loadExplorer(true)")
     pg.click("#explorer [data-xsel=unlinked]")
-    pg.wait_for_selector("#explorer .xdetail:has-text('CPU time matters')")
+    pg.wait_for_selector('#explorer .claim[data-claim="speed"]')
+    pg.click('[data-open="earlier:project"] > summary')
+    pg.wait_for_selector("#explorer .finding:has-text('CPU time matters')")
     check(pg.locator("#explorer .plbar").is_visible() and not pg.locator("#explorer [data-xsel=M1]").count(),
-          "The objective-only evidence page uses the same finding cards and plain summaries")
+          "The objective-only page expands claims and keeps its earlier findings")
     pg.click("#explorer [data-xsel=milestones]")
     pg.click("#explorer [data-reedit=milestone]")
     pg.wait_for_selector("#re-ms .mid")
@@ -956,8 +958,7 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     sp.keyboard.press("Escape")
 
     sp.click("#tab-explorer")
-    sp.wait_for_selector(".xp .finding", timeout=10000)
-    sp.locator('.finding[data-finding="base-works"] > details > summary').click()
+    sp.click('[data-open="claims:M1"] > summary')
     claim = sp.locator('.claim[data-claim="base-acc"]')
     claim.locator("summary").click()
     sp.wait_for_selector('.claim[data-claim="base-acc"] [data-src]', timeout=5000)
@@ -1198,8 +1199,8 @@ RULES = {
         why="the held-out split is clean, external registry times checked and independent rerun agrees", replication_ids=["exp-1", "exp-2"],
         external_registration_ids=["exp-1", "exp-2"])]),
     "planner:c1": "PLAN:baseline=M1,ablation=M2|MILESTONE_STATUS: M2: active: the ablation starts"
-                  "|MILESTONE_NOTE: M1: The baseline reaches 90% with one seed; two more seeds are next."
-                  "|MILESTONE_CHECK: M1: 1: partly: One of the three seeds has run."
+                  "|MILESTONE_NOTE: M1: The [baseline](#claim-base-acc) reaches 90% with one seed. Two more seeds are next."
+                  "|MILESTONE_CHECK: M1: 1: partly: One of the three [seeds](#exp-exp-1) has run."
                   "|FINDING_SET: M1: base-works: The baseline holds up on data it never saw."
                   "|FINDING_WHY: base-works: It is what the first criterion asks for."
                   "|FINDING_CLAIMS: base-works: base-acc"
@@ -1239,7 +1240,7 @@ def record_api_checks(app: App, toy: Path, fresh: Path) -> None:
           f"M1's sub-goals: two earlier directives, one in progress ({[s['status'] for s in subs]})")
     check(all(s.get("title") == "Get the baseline right" and s.get("summary") == "So the baseline result can be trusted."
               for s in subs), "each sub-goal has the planner's plain title and summary")
-    check(m1.get("stands") == "The baseline reaches 90% with one seed; two more seeds are next."
+    check(m1.get("stands") == "The [baseline](#claim-base-acc) reaches 90% with one seed. Two more seeds are next."
           and (m1.get("checks") or [None])[0] and m1["checks"][0].get("state") == "partly" and m1["checks"][1] is None,
           f"M1: where it stands, and the mark on its first criterion ({m1.get('checks')})")
     check(m1["steps"] >= 4 and any(v["subgoals"][k]["team"] == "t2" for k in v["milestones"][1]["subgoals"]),
@@ -2089,10 +2090,8 @@ def code_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#tab-explorer")
     pg.wait_for_selector("[data-xsel='M1']", timeout=10000)
     pg.click("[data-xsel='M1']")
-    pg.wait_for_selector(".finding[data-finding='base-works']", timeout=10000)
-    fd = pg.locator(".finding[data-finding='base-works']")
-    if fd.locator(":scope > details:not(.tw)").get_attribute("open") is None:
-        fd.locator(":scope > details:not(.tw) > summary").click()
+    if pg.locator('[data-open="claims:M1"]').get_attribute("open") is None:
+        pg.click('[data-open="claims:M1"] > summary')
     cl = pg.locator(".claim[data-claim='base-acc']")
     cl.wait_for(timeout=10000)
     if cl.locator("details").get_attribute("open") is None:
@@ -2393,11 +2392,16 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#explorer .xi[data-xsel='M1']")
     pg.wait_for_function("() => (document.querySelector('#explorer .xdetail') || {}).textContent?.includes("
                          "'Three seeds agree within half a point.')", timeout=10000)
+    check("1 new claim awaiting checkpoint" in pg.inner_text("#explorer .xdetail")
+          and pg.locator('[data-open="pending:M1"]').get_attribute("open") is None,
+          "A new proposal is visible above the collapsed claim history")
+    for key in ("pending:M1", "claims:M1"):
+        if pg.locator(f'[data-open="{key}"]').get_attribute("open") is None:
+            pg.click(f'[data-open="{key}"] > summary')
     txt = pg.locator("#explorer .xdetail").inner_text()
-    check(pg.locator("#explorer .pendingbar").count() == 0 and "changes are waiting" not in txt
-          and "waiting: Supported" in txt and "joins the record at the next checkpoint" in txt,
-          "waiting changes show only on what they change (a claim's waiting status, a new claim), "
-          "with no list of them above the page")
+    check(pg.locator("#explorer .pendingbar").count() == 0 and "waiting: Supported" in txt
+          and "joins the record at the next checkpoint" in txt,
+          "Opening proposals and claims reveals pending decisions and proposed text")
     pend_f.unlink()
     if claims_before is None:
         claims_f.unlink()
@@ -3282,16 +3286,32 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
 def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-explorer")
-    pg.wait_for_selector(".xp .finding", timeout=20000)
+    pg.wait_for_selector('[data-open="claims:M1"] > summary', timeout=20000)
     check(pg.locator(".xi.sel").inner_text().startswith("M1"), "the Explorer opens on the active milestone")
-    check("1 finding" in pg.locator(".xi.sel").inner_text() and "a team on it now" in pg.locator(".xi.sel").inner_text(),
-          f"the list counts M1's findings and the team on it ({pg.locator('.xi.sel').inner_text()!r})")
-    fd = pg.locator('.finding[data-finding="base-works"]')
-    check("Established" in fd.locator(":scope > .chead .pill").inner_text() and "the first criterion" in fd.locator(":scope > .cwhy").inner_text()
-          and pg.locator(".xdetail .sub").count() == 0 and "Sub-goals" not in pg.locator(".xdetail").inner_text(),
-          "M1 shows its finding first, established, with why it matters; there's no sub-goals section")
-    check(pg.locator('.xdetail > .claim[data-claim="split-clean"]').count() == 1
-          and "Not under a finding yet" in pg.locator(".xdetail").inner_text(), "a claim under no finding is listed apart")
+    check("2 claims" in pg.locator(".xi.sel").inner_text() and "a team on it now" in pg.locator(".xi.sel").inner_text(),
+          "The list counts M1's claims and current team")
+    check(pg.locator('[data-open="earlier:M1"]:not([open])').count() == 1
+          and pg.locator('[data-open="claims:M1"]:not([open])').count() == 1
+          and pg.locator('.claims-list .claim').count() == 2 and "Not under a finding" not in pg.inner_text(".xdetail"),
+          "All claims appear once. Both claim history and earlier interpretations start collapsed")
+    check(pg.locator('.crit .note-links [data-xexp="exp-1"]').count() == 1,
+          "Criterion links retain the source experiment")
+    check(pg.evaluate("""() => {
+        const m = XP.milestones[0], [a, b] = m.claims.map(id => XP.claims[id]);
+        const old = a.status;
+        try {
+          a.status = 'contested';
+          a.history.push({status: 'contested', t: 1, why: 'Earlier concern'});
+          b.pending.push({do: 'claim_status', status: 'contested', t: 2, why: 'Latest concern'});
+          const node = document.createElement('div');
+          node.innerHTML = evidenceHtml(m);
+          const alert = node.querySelector('.claim-alert');
+          return alert.querySelector('[data-xclaim]').dataset.xclaim === b.id
+            && alert.querySelector('div').textContent.includes('Latest concern')
+            && alert.querySelector('details').textContent.includes('Earlier concern')
+            && !node.querySelector('.claims-list').closest('details').open;
+        } finally { a.status = old; a.history.pop(); b.pending.pop(); }
+    }"""), "The newest objection stays visible above the collapsed claims with older concerns one click away")
     now = pg.locator(".stands ul.now li")
     check(now.count() == 1 and "Get the baseline right" in now.inner_text() and "Team 1" in now.inner_text()
           and pg.locator(".stands .now-lbl .askit").count() == 1 and now.locator(".askit").count() == 0,
@@ -3303,12 +3323,17 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("Objective" in pg.locator("#dlg-body").inner_text() and "directive" not in pg.locator("#dlg-body").inner_text().lower(),
           "clicking the work opens its objective and criteria without internal directive jargon")
     pg.click("#dlg-ok")
-    fd.locator(":scope > details > summary").click()
+    pg.click('[data-open="claims:M1"] > summary')
+    pg.select_option("#claim-status", "proposed")
+    pg.fill("#claim-q", "split-clean")
+    check(pg.locator(".claims-list .claim:visible").count() == 1, "Claim filters combine")
+    pg.click('.stands .note-links [data-xclaim="base-acc"]')
+    pg.wait_for_selector('.claim[data-claim="base-acc"] details[open]')
+    check(not pg.input_value("#claim-q") and pg.input_value("#claim-status") == "all", "A citation clears filters")
     claim = pg.locator('.claim[data-claim="base-acc"]')
     check("the held-out split is clean" in claim.locator(".cwhy").inner_text()
           and "Why it's supported" not in claim.locator(".cwhy").inner_text(),
           "a claim gives its basis without repeating 'Supported' in the label")
-    claim.locator("summary").click()
     pg.wait_for_timeout(300)
     check("Get the baseline right" in claim.locator(".corigin").inner_text() and "Team 1" in claim.locator(".corigin").inner_text(),
           f"an expanded claim says which work it came from ({claim.locator('.corigin').inner_text()!r})")
@@ -3336,7 +3361,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and pg.locator(".code-tbl .lc").first.inner_text().strip() == "x",
           "file source opens directly in the Code tab")
     pg.click("#tab-explorer")
-    pg.wait_for_selector(".xp .finding", timeout=10000)
+    pg.wait_for_selector(".xp .claims-list", timeout=10000)
     claim = pg.locator('.claim[data-claim="base-acc"]')
     # universal glossary popover on a term from OBJECTIVE.md ## Terms (must beat CORE_GLOSSARY's 'held-out')
     term_el = pg.locator(".xdetail .term", has_text="held-out data").first
@@ -3352,7 +3377,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("Hypothesis" in pg.locator("#dlg-body").inner_text(), "a source's tag opens it: the experiment and its hypothesis")
     pg.click("#dlg-ok")
     crit_txt = pg.locator("ul.crit").inner_text()
-    check("two more seeds are next" in pg.locator(".stands").inner_text()
+    check("two more seeds are next" in pg.locator(".stands").inner_text().lower()
           and pg.locator("ul.crit .ck-partly").count() == 1
           and pg.locator("ul.crit .ck-open").count() == 1
           and "no mark yet" not in crit_txt.lower(),
@@ -3600,16 +3625,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           f"Question this jumps to Direct the Planner pre-filled ({pg.input_value('#msg')!r})")
     pg.fill("#msg", "")
     pg.click("#planner-close")
-    # Return to Topics, test All findings cross-milestone filter and Open -> jumps to M1 with provenance chips
-    pg.click("#tab-explorer")
-    pg.wait_for_selector('[data-xsel="topics"]', timeout=5000)
-    pg.click('[data-xsel="topics"]')
-    pg.wait_for_selector(".kb-f-row[data-top-finding='base-works']", timeout=5000)
-    pg.fill("#top-q", "baseline")
-    check(pg.locator(".kb-f-row[data-top-finding='base-works']").count() == 1,
-          "All findings browser filters live findings across milestones by keyword")
-    pg.fill("#top-q", "")
-    pg.click(".kb-f-row[data-top-finding='base-works'] .kb-f-jump")
+    check(not pg.locator(".kb-f-row, #top-q").count(), "Knowledge has no duplicate Findings browser")
+    pg.click('.kb-card[data-topic="baseline-topic"] [data-xfinding="base-works"]')
     pg.wait_for_selector(".finding[data-finding='base-works'] .fprov .prov-chip", timeout=5000)
     check(pg.locator(".finding[data-finding='base-works'] .fprov .prov-chip").count() >= 1,
           "Finding cards render mechanical provenance chips and jump cleanly from Topics")
@@ -3640,9 +3657,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(cold_calls and all(c["kind"] == "codex" and c["cwd"] != str(toy) and c["cwd_entries"] == [] and not c["saw_record"]
                              for c in cold_calls),
           f"Milestones blind cold read ran from an empty scratch folder with zero record text ({cold_calls})")
-    fd = pg.locator('.finding[data-finding="base-works"]')
-    if fd.locator(":scope > details").get_attribute("open") is None:
-        fd.locator(":scope > details > summary").click()
+    if pg.locator('[data-open="claims:M1"]').get_attribute("open") is None:
+        pg.click('[data-open="claims:M1"] > summary')
     claim = pg.locator('.claim[data-claim="base-acc"]')
     sizes = pg.evaluate("""() => {
       const g = document.querySelector('.pl-lead .pl-gist'), w = document.querySelector('.pl-lead .pl-why');
@@ -3652,9 +3668,9 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator(".pl-gist").inner_text().startswith("In plain words: A trustworthy baseline")
           and "Plain check 1" in pg.locator("ul.crit").first.inner_text()
           and "Plainly, where it stands now." in pg.locator(".stands").inner_text()
-          and fd.locator(":scope > .chead .fstate").inner_text().startswith("In plain words:")
+          and pg.locator('.stands .note-links [data-xclaim="base-acc"]').count() == 1
           and "(clearer)" in claim.locator(".cstate").inner_text() and "simply" in claim.locator(".cwhy").inner_text(),
-          f"the milestone, its checks, where it stands, the finding and the claim read in plain words (the claim rewritten: "
+          f"the milestone, its checks, where it stands, and the claim read in plain words with original links (the claim rewritten: "
           f"{claim.locator('.cstate').inner_text()!r})")
     check(pg.locator(".tw, .pl-toggle, [data-xplain]").count() == 0
           and "in the team's words" not in pg.locator("#explorer .xdetail").inner_text().lower(),

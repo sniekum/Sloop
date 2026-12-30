@@ -26,20 +26,18 @@ def _sources(p):
                 if e.get("kind") == "step" and e.get("status") != "WAITING"
                 and all(e.get("verdicts", {}).get(role) == "OK" for role in ("bugs", "science"))
                 for rid in e.get("current_results", [])}
-    claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("milestone")}
-    findings = {f["id"]: f for f in jsonl_dicts(p.findings) if f.get("id") and f.get("milestone")}
+    claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id")}
+    findings = {f["id"]: f for f in jsonl_dicts(p.findings) if f.get("id")}
     sources = {}
-    for key, f in findings.items():
-        if record.finding_status(f, claims) != "established":
+    for key, claim in claims.items():
+        if claim.get("status") != "supported" or record.unsettled_results(claim, sup):
             continue
-        backing = [claims.get(cid, {}) for cid in f.get("claims", [])]
-        if any(c.get("status") != "supported" or record.unsettled_results(c, sup) for c in backing):
-            continue
-        ids = sorted({str(e["ref"]) for c in backing for e in c.get("evidence", [])
+        ids = sorted({e["ref"] for e in claim.get("evidence", [])
                       if e.get("kind") == "result" and e.get("ref") in reviewed
                       and e["ref"] not in duplicates and sup["status"](e["ref"]) == "current"})
         if ids:
-            sources[key] = dict(milestone=f["milestone"], statement=f["statement"], results=ids)
+            sources[key] = dict(milestone=claim.get("milestone") or "project",
+                                statement=claim["statement"], results=ids)
     return sources, claims, findings, (results, sup, duplicates)
 
 
@@ -54,11 +52,10 @@ def _context(p):
     # Pin the actual source contents locally. In-place edits can leave IDs and titles unchanged.
     source_ids = {r for f in sources.values() for r in f["results"]}
     source_ids.update(r for h in ledger.values() for r in h["evidence"])
-    claim_ids = {c for k in sources for c in findings[k].get("claims", [])}
     fingerprint = _digest([load_json(p.state, {}).get("run_id"), existing, topics,
-                           {k: claims[k] for k in claim_ids}, {k: index[0].get(k) for k in source_ids}])
+                           {k: claims[k] for k in sources}, {k: index[0].get(k) for k in source_ids}])
     context = dict(notebook=notebook, ledger=ledger, fingerprint=fingerprint,
-                   topics={k: x["topic"] for k, x in topics.items()}, findings=sources)
+                   topics={k: x["topic"] for k, x in topics.items()}, claims=sources)
     return context, existing, topics, claims, findings, index
 
 
@@ -72,12 +69,12 @@ ID), statement (1–2 concise sentences, <=260 chars, stating a falsifiable clai
 or failure cause — NOT a task plan, engineering recipe, harness parentheticals, or '—or identifies…' hedge),
 status (falsified, weakened, favored or inconclusive),
 interpretation (why it changed, with comparator and scope, <=500 chars), next_test (<=240 chars),
-findings (one or two exact supplied finding IDs), evidence_ids (1-6 exact result IDs belonging to those
-findings). Use only results relevant to the comparison. Do not invent predictions, chronology, tests,
+claims (one or two exact supplied claim IDs), evidence_ids (1-6 exact result IDs belonging to those
+claims). Use only results relevant to the comparison. Do not invent predictions, chronology, tests,
 certifications or outcomes. A broken measurement cannot falsify a method. Do not duplicate live hypotheses.
-"topics": up to 8 useful syntheses across findings. Each has id (lowercase slug, <=60 chars), topic (<=100
-chars), takeaway (<=260 chars), explanation (<=700 chars), limits (<=500 chars), findings (2-5 exact
-finding IDs). Together <=180 words per topic. These are facts about the domain, not procedures or advice.
+"topics": up to 8 useful syntheses across comparisons. Each has id (lowercase slug, <=60 chars), topic (<=100
+chars), takeaway (<=260 chars), explanation (<=700 chars), limits (<=500 chars), claims (2-5 exact
+claim IDs with distinct comparisons, count shared results once). Together <=180 words per topic. These are facts about the domain, not procedures or advice.
 Use plain language, include important counterexamples and distinguish synthetic, development and held-out
 evidence. Do not claim generality from a narrow result. Never infer success from a title or an ID.
 """
@@ -85,16 +82,16 @@ evidence. Do not claim generality from a narrow result. Never infer success from
 
 def draft(p, model):
     context, _, _, _, _, index = _context(p)
-    if not context["findings"]:
-        raise ValueError("No established findings with current, reviewed results")
+    if not context["claims"]:
+        raise ValueError("No supported claims with current, reviewed results")
     chosen, _ = learning.memory_model(model)
     if not chosen or not chosen.get("ok") or chosen["kind"] != "claude":
         raise ValueError("Select an available Claude model for a tool-free review")
     # Brief labels help separate the comparator from the candidate in multi-arm studies.
     items = {k: dict(v, results={r: str(index[0][r].get("notes") or "")[:60] for r in v["results"]})
-             for k, v in context["findings"].items()}
-    public = {k: context[k] for k in ("notebook", "ledger", "topics", "findings")}
-    prompt = _TASK + json.dumps(dict(public, findings=items), ensure_ascii=False, separators=(",", ":"))
+             for k, v in context["claims"].items()}
+    public = {k: context[k] for k in ("notebook", "ledger", "topics", "claims")}
+    prompt = _TASK + json.dumps(dict(public, claims=items), ensure_ascii=False, separators=(",", ":"))
     if len(prompt.encode()) > 112000:
         prompt = _TASK + json.dumps(public, ensure_ascii=False, separators=(",", ":"))
     if len(prompt.encode()) > 112000:
@@ -139,15 +136,15 @@ def _hypothesis(row, ledger, sources, stamp):
         v = row.get(key, "")
         if not isinstance(v, str) or len(v) > size or (not v.strip() and key != "next_test"):
             raise ValueError(f"{hid}: check {key}")
-    refs = _names(row, "findings", sources, 1, 2)
+    refs = _names(row, "claims", sources, 1, 2)
     evidence = _names(row, "evidence_ids", {r for k in refs for r in sources[k]["results"]}, 1, 6)
     scopes = {sources[k]["milestone"] for k in refs}
     if any(not set(sources[k]["results"]).intersection(evidence) for k in refs):
-        raise ValueError(f"{hid}: cite evidence for each finding")
+        raise ValueError(f"{hid}: cite evidence for each claim")
     base = dict(status=status, statement=row["statement"].strip(), next_test=row.get("next_test", "").strip())
     tr = dict(base, **stamp, eid="history-" + _digest(row)[:16], by="historical review", checkpoint=None,
               interpretation="Retrospective review. " + row["interpretation"].strip(), prediction="",
-              observation="", evidence_ids=evidence, findings=refs)
+              observation="", evidence_ids=evidence, claims=refs)
     ledger[hid] = dict(base, id=hid, scope=next(iter(scopes)) if len(scopes) == 1 else "project", transitions=[tr])
 
 
@@ -156,9 +153,13 @@ def _topic(row, topics, sources, claims, findings, index, stamp):
     if key in topics or sum(not t.get("retired") for t in topics.values()) >= knowledge._MAX_ACTIVE:
         raise ValueError(f"Cannot add topic {key} to current record")
     item = {field: row.get(field) for field in ("id", "topic", "takeaway", "explanation", "limits")}
-    item.update(stamp, reason="Retrospective synthesis of reviewed findings", revision=1, history=[],
-                findings=_names(row, "findings", sources, 2, 5), claims=[], contrasts_with=[],
-                checkpoint=None, retired=False)
+    refs = _names(row, "claims", sources, 2, 5)
+    # A second description of the same measurement isn't an independent comparison.
+    sets = [set(sources[c]["results"]) for c in refs]
+    if not any(a - b and b - a for a in sets for b in sets):
+        raise ValueError(f"{key}: cite distinct comparisons, not repeated references to the same evidence")
+    item.update(stamp, reason="Retrospective synthesis of reviewed claims", revision=1, history=[],
+                findings=[], claims=refs, contrasts_with=[], checkpoint=None, retired=False)
     problem = knowledge._edit_problem(item, topics, claims, findings)
     if problem:
         raise ValueError(f"{key}: {problem}")
@@ -172,7 +173,7 @@ def prepare(p, data):
     """Validate the whole proposal before writing either ledger. Never infer a prediction."""
     context, ledger, topics, claims, findings, index = _context(p)
     if data.get("base") != _digest(context):
-        raise ValueError("Project evidence or ledger changed since review. Check the proposal again.")
+        raise ValueError("Project evidence, ledger or source format changed since review. Request a fresh draft.")
     stamp = dict(retrospective=True, t=time.time(), run=load_json(p.state, {}).get("run_id"),
                  model=data["model"], base=data["base"], review_id=_digest(data["proposal"]))
     entries = data["proposal"]
@@ -183,9 +184,9 @@ def prepare(p, data):
     for row in entries["aliases"]:
         _alias(row, ledger, context["notebook"])
     for row in entries["hypotheses"]:
-        _hypothesis(row, ledger, context["findings"], stamp)
+        _hypothesis(row, ledger, context["claims"], stamp)
     for row in entries["topics"]:
-        _topic(row, topics, context["findings"], claims, findings, index, stamp)
+        _topic(row, topics, context["claims"], claims, findings, index, stamp)
     return ledger, topics
 
 
@@ -273,7 +274,7 @@ def main(args):
         if args.apply:
             raise ValueError("No draft to apply")
         context = _context(p)[0]
-        print(f"{len(context['findings'])} eligible findings, {len(context['ledger'])} hypotheses, "
+        print(f"{len(context['claims'])} eligible claims, {len(context['ledger'])} hypotheses, "
               f"{len(context['topics'])} Topics. Use --model to request a draft.")
         return 0
     data = json.loads(path.read_text())

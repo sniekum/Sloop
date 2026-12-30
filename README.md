@@ -216,9 +216,11 @@ Use the record to answer *What do we know, how do we know it, and what is still 
 
 #### Follow a claim to its evidence
 
-Without milestones, open **Findings & claims**. With milestones, open a milestone to see its findings and progress against each **Done when** criterion. **Not tied to a milestone** includes project-wide findings and earlier evidence whose milestone was removed. Technical capabilities describe the components, approaches, and success criteria.
+Open a milestone and read **Where it stands** for the current answer, strongest caveat and next test. The planner updates it at checkpoints. Each **Done when** criterion shows what the evidence settles or leaves open. Follow the links below the text to inspect claims, experiments, hypotheses or Knowledge. Sloop flags citations that have changed or become unavailable.
 
-Expand a **finding** to see its claims. A finding is established when all its claims are supported. Contested or refuted claims put it in question. Open **The evidence** on a claim to inspect the underlying experiments, files, or commits, the status history, and the reviewers’ reasoning. **Challenge this claim** lets you contest it and tell the planner why. **View code** and **Visualize evidence** open the relevant tools.
+**All claims** lists every current claim once, including claims outside the short summary. Filter by text or review status. Disputes and pending proposals are visible above the list. Withdrawn claims remain accessible in their own history. For projects without milestones, open **Claims**. **Not tied to a milestone** keeps project-wide claims and earlier evidence when a milestone is removed.
+
+Open a claim’s **Evidence & history** to inspect the experiments, files, commits and review decisions behind it. **Challenge this claim** lets you contest it and tell the planner why. **View code** and **Visualize evidence** open the relevant tools.
 
 | Badge | What it records |
 |---|---|
@@ -241,7 +243,7 @@ Only the science reviewer can mark a claim supported or refuted, and it cannot c
 
 **Hypotheses** tracks explanations the teams are testing. Open an entry to see what strengthened or weakened it, which measurements mattered, and what test might settle it. Closed explanations and dead ends remain available. Retrospective entries are labeled separately from predictions made during a live assignment.
 
-**Knowledge** collects what the project has learned across studies. Each synthesis gives a takeaway, its limits, and links to supporting or contrasting evidence. **Needs review** identifies entries whose sources require another look. Sloop withholds them from the planner’s current guidance. Use **Question this** to raise a concern, **Suspend** to set an entry aside, or **Restore** to make it eligible again. The cross-study findings browser also lets you inspect individual findings and their provenance.
+**Knowledge** collects what the project has learned across studies. Each synthesis gives a takeaway, its limits, and links to supporting or contrasting evidence. **Needs review** identifies entries whose sources require another look. Sloop withholds them from the planner’s current guidance. Use **Question this** to raise a concern, **Suspend** to set an entry aside, or **Restore** to make it eligible again. The planner draws on independently supported claims. Earlier projects keep their planner interpretations under **Earlier findings** in the original milestone or project scope. Their labels describe the status of the underlying claims. Existing links still work without rerunning historical analysis.
 
 For example, “the speedup appears only for short sequences” belongs in Knowledge once the evidence supports it. “Always check sequence length before comparing throughput” is a reusable method for the [Skill Bank](#agent-skills). “The speedup comes from reduced padding” is a hypothesis until a test separates it from other explanations.
 
@@ -288,7 +290,7 @@ The planner can reconcile earlier notebook ideas and gaps in Knowledge during or
 python3 herdr_loop.py backfill --repo /path/to/project
 ```
 
-Add `--model claude:opus@high` to send selected project excerpts to your Claude CLI in a single tool-free call. This uses your quota. The draft can cover up to ten explanations and eight Knowledge entries. Eligible results must be current and come from steps approved by both reviewers.
+Add `--model claude:opus@high` to send selected project excerpts to your Claude CLI in a single tool-free call. This uses your quota. The draft can cover up to ten explanations and eight Knowledge entries. Eligible results must be current, cited by a supported claim and come from steps approved by both reviewers. If an older draft cites Findings, preserve it separately and request a fresh draft before applying.
 
 Inspect `.herdr-loop/backfill-proposal.json`, remove entries you disagree with, and rerun the preview to recheck the draft. Finish any pending checkpoint and stop the controller or pause it until the teams are idle. Check out the run branch and make sure `research/` has no uncommitted changes. Then add `--apply` to the preview command. Sloop checks for stale inputs and makes a local Git commit limited to the two ledgers. Original predictions, results, claims, and milestone decisions stay intact. Retrospective interpretations never count as advance predictions.
 
@@ -495,8 +497,9 @@ The durable scientific record lives in `research/` inside the project. An object
 | `MILESTONES.md` | Optional milestones, dependencies, acceptance criteria, and status |
 | `CAPABILITIES.md` | Optional technical components, approaches, and success criteria |
 | `progress.json` | Progress against individual milestone criteria |
-| `findings.jsonl` and `claims.jsonl` | Findings, the claims behind them, evidence links, and claim status history |
-| `CLAIMS.md` | A human-readable view generated from the findings and claims |
+| `claims.jsonl` | Scoped claims, evidence links, and review history |
+| `findings.jsonl` | Earlier planner interpretations and their sources, when present |
+| `CLAIMS.md` | A human-readable list of claims grouped by milestone or project |
 | `hypotheses.jsonl` | Competing explanations, their revisions, and dead ends |
 | `knowledge.jsonl` | Cross-study syntheses and their source references |
 | `decisions.jsonl` | Human answers and decisions, including milestone changes |
@@ -526,7 +529,7 @@ Milestone statuses are `planned`, `active`, `done`, `blocked`, and `dropped`. An
 
 #### What changes with a record
 
-When milestones exist, each research workstream identifies the one it advances. Agents use `project` for findings or claims that apply across milestones or have no milestone. The planner organizes claims into findings and tracks progress against the criteria. It can update status and propose a change of scope. You decide whether to accept changed milestones.
+When milestones exist, each research workstream identifies the one it advances. Agents use `project` for claims that apply across milestones or have no milestone. The planner links evidence directly to the milestone answer and criteria. Routine measurements stay in Experiments. Repeated tests can strengthen or challenge an existing claim. It can update status and propose a change of scope. You decide whether to accept changed milestones.
 
 When a loop is running, record edits from the app wait for the next checkpoint. With no loop running, saving in the editor writes the record and commits it when possible. Older projects using `research/GOALS.md` are migrated to `research/OBJECTIVE.md` on startup.
 

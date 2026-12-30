@@ -287,9 +287,13 @@ class TaskTests(unittest.TestCase):
         rv = record.record_view(self.repo)
         self.assertEqual(rv["unlinked"], {})
         self.assertEqual(rv["findings"]["first"]["why"], "Faster feedback")
-        self.assertIn("Project findings & claims", self.p.claims_md.read_text())
-        self.assertIn("CPU improvement", slides_story.build_inputs(self.repo).read_text())
-        self.assertEqual({s[0] for s in plain.plain_sources(rv)}, {"fd:first", "fd:second", "cl:fast", "cl:later"})
+        before = self.p.findings.read_bytes()
+        self.p.cp(3).mkdir(parents=True, exist_ok=True)
+        l.apply_record(3)
+        self.assertEqual(self.p.findings.read_bytes(), before)
+        self.assertIn("Project claims", self.p.claims_md.read_text())
+        self.assertIn("Lower latency", slides_story.build_inputs(self.repo).read_text())
+        self.assertEqual({s[0] for s in plain.plain_sources(rv)}, {"cl:fast", "cl:later"})
         for term in ("CPU improvement", "Lower latency"):
             self.assertTrue(record.search_project(self.repo, term)["hits"])
         bad = "## Record\nCLAIM_NEW: M1: stale: Result\nMILESTONE_NOTE: M1: Not here"
@@ -300,6 +304,55 @@ class TaskTests(unittest.TestCase):
         self.assertFalse(problems)
         self.assertEqual(changes[0]["milestone"], "")
         self.assertIn("first", record.record_view(self.repo)["unlinked"]["findings"])
+
+    def test_linked_note_and_criterion_follow_original_text(self):
+        p = self.p
+        p.milestones.write_text("## M1: Faster\n- Done when:\n  - Faster\n  - Accurate\n")
+        p.results.write_text('{"id":"r"}\n')
+        p.claims.write_text(json.dumps(dict(id="fast", milestone="M1", status="supported", history=[],
+                                           statement="Faster", evidence=[dict(kind="result", ref="r")])) + "\n")
+        p.hypotheses.write_text('{"id":"H2","statement":"Less IO","status":"active","transitions":[]}\n')
+        note = "With [caching](#claim-fast) we saved time.\nTry [fewer reads](#hyp-H2)."
+        edits = "```record\n" + json.dumps([
+            dict(do="MILESTONE_NOTE", milestone="M1", text=note),
+            dict(do="MILESTONE_CHECK", milestone="M1", n=1, state="partly", why="See [timing](#exp-r)")]) + "\n```"
+        changes, problems = self.loop.check_record(self.loop.agents["planner"], edits, "plan", {})
+        self.assertFalse(problems)
+        self.assertEqual(len(changes), 2)
+        self.loop.hold_record("plan", changes)
+        self.p.cp(0).mkdir(parents=True, exist_ok=True)
+        self.loop.apply_record(0)
+        self.assertFalse(p.findings.exists())
+        rv = record.record_view(self.repo)
+        m = rv["milestones"][0]
+        self.assertEqual(m["stands"], note.replace("\n", " "))
+        self.assertEqual([a["id"] for a in m["stand_sources"]], ["fast", "H2"])
+        self.assertFalse(record.milestone_link_issues(p))
+        src = plain.plain_sources(rv)[0][2]
+        self.assertEqual(src["where_it_stands"], "With caching we saved time. Try fewer reads.")
+        self.assertEqual(src["done_when"][0]["note"], "See timing")
+        p.milestones.write_text(p.milestones.read_text().replace("  - Faster\n  - Accurate", "  - Changed\n  - Faster"))
+        p.results.write_text('{"id":"r"}\n{"id":"new","corrects_id":"r"}\n')
+        m = record.record_view(self.repo)["milestones"][0]
+        self.assertIsNone(m["checks"][0])
+        self.assertEqual(m["checks"][1]["sources"][0]["issue"], "corrected")
+        self.assertEqual(m["stand_sources"][0]["issue"], "needs review")
+        self.assertIn("M1 exp r (corrected)", record.milestone_link_issues(p))
+        p.results.write_text('{"id":"r"}\n{"id":"r"}\n')
+        self.assertIn("M1 exp r (ambiguous)", record.milestone_link_issues(p))
+        p.results.write_text("")
+        self.assertIn("M1 exp r (missing)", record.milestone_link_issues(p))
+
+    def test_role_contracts_retire_placement(self):
+        for milestones in (False, True):
+            if milestones:
+                self.p.milestones.write_text("## M1: Speed\n")
+            for role in (None, "coder", "planner", "reviewer"):
+                self.assertNotIn("FINDING_", protocol_text(self.loop, role))
+            self.assertIn("Routine runs need no claim", protocol_text(self.loop, "coder"))
+            self.assertIn("same-scope duplicate", protocol_text(self.loop, "reviewer"))
+            self.assertIn("CLAIM_EVIDENCE", self.loop.record_part()[0])
+        self.assertIn("#claim-control-gap", protocol_text(self.loop, "planner"))
 
     def test_live_first_record_and_explicit_clear(self):
         self.p.objective.unlink()

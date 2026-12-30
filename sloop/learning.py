@@ -137,11 +137,10 @@ def _prior(p, proposals):
     version = load_json(p.state, {}).get("skill_version")
     bank = skills._snapshot(p, version).get("entries", {})
     lessons = text(p.repo / "docs" / "LESSONS_LEARNED.md") or text(p.repo / "LESSONS_LEARNED.md")
-    findings = [clip_words(f.get("statement"), 420) for f in
-                (jsonl_dicts(p.findings) if _regular(p, p.findings) else []) if not f.get("dropped")]
+    claims = [clip_words(c.get("statement"), 420) for c in
+              (jsonl_dicts(p.claims) if _regular(p, p.claims) else []) if c.get("status") == "supported"]
     return dict(notebook=clip_words(text(p.notebook), 10000), rules=clip_words(text(p.notes), 2800),
-                lessons=excerpts(lessons.splitlines(), 3800), findings=excerpts(findings, 3600),
-                claims=excerpts(text(p.claims_md).splitlines(), 3000),
+                lessons=excerpts(lessons.splitlines(), 3800), claims=excerpts(claims or text(p.claims_md).splitlines(), 3000),
                 existing=[clip_words(e["trigger"] + " " + e["action"], 280) for e in bank.values()])
 
 

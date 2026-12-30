@@ -4,7 +4,7 @@ Decoupled from Skill Bank (`sloop/skills.py`):
 - Stored in `research/knowledge.jsonl` (Git-versioned with checkpoints, rollback-safe, snapshot-safe).
 - Researcher-only suspensions live in `.herdr-loop/knowledge-state.json` (never dirties Git).
 - Planner- and researcher-facing only: never injected privately into coder cards or reviewer prompts.
-  When a topic distinction matters for an assignment, the planner cites finding/claim IDs openly in DIRECTIVE.md.
+  When a topic distinction matters for an assignment, the planner cites claim IDs openly in DIRECTIVE.md.
 """
 from __future__ import annotations
 
@@ -186,7 +186,7 @@ def evaluate_entry(entry: dict, claims: dict, findings: dict, results: dict, sup
                 reasons.append(f"Finding `{fid}` status changed ({pf.get('status')} → {live_st}).")
             elif live_cs != list(pf.get("claims") or []):
                 reasons.append(f"Finding `{fid}` backing claims changed.")
-        elif live_st in ("in_question", "unsupported"):
+        elif live_st != "established":
             reasons.append(f"Finding `{fid}` is currently {live_st.replace('_', ' ')}.")
 
     checked_claims = list(dict.fromkeys([*(entry.get("claims") or []), *pin_claims.keys()]))
@@ -197,7 +197,7 @@ def evaluate_entry(entry: dict, claims: dict, findings: dict, results: dict, sup
             reasons.append(f"Claim `{cid}` is missing from the record.")
             continue
         live_st = str(c.get("status") or "")
-        if live_st in ("retracted", "contested", "refuted"):
+        if live_st != "supported":
             reasons.append(f"Claim `{cid}` is now {live_st}.")
             continue
         if pc:
@@ -289,9 +289,9 @@ def knowledge_view(repo: Path, *, claims: dict = None, findings: dict = None,
     if not entries:
         return []
     if claims is None:
-        claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("milestone")}
+        claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id")}
     if findings is None:
-        findings = {f["id"]: f for f in jsonl_dicts(p.findings) if f.get("id") and f.get("milestone")}
+        findings = {f["id"]: f for f in jsonl_dicts(p.findings) if f.get("id")}
     if results is None or sup is None or dup_ids is None:
         results, sup, dup_ids = _load_results_index(p)
     susp = suspended_ids(p)
@@ -338,13 +338,13 @@ def _edit_problem(edit: dict, existing: dict, claims: dict, findings: dict) -> s
         f = findings.get(fid)
         if not f or f.get("dropped"):
             return f"unknown or dropped finding `{fid}`"
-        if finding_status(f, claims) in ("in_question", "unsupported"):
+        if finding_status(f, claims) != "established":
             return f"finding `{fid}` is currently {finding_status(f, claims).replace('_', ' ')}"
     for cid in cids:
         c = claims.get(cid)
         if not c:
             return f"unknown claim `{cid}`"
-        if c.get("status") in ("retracted", "contested", "refuted"):
+        if c.get("status") != "supported":
             return f"claim `{cid}` is {c.get('status')}"
 
     contrasts = edit.get("contrasts_with") or []
@@ -380,8 +380,8 @@ def apply_proposal(loop, path: Path, k: int) -> dict:
         if not edits:
             return {}
 
-        claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("milestone")}
-        findings = {f["id"]: f for f in jsonl_dicts(p.findings) if f.get("id") and f.get("milestone")}
+        claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id")}
+        findings = {f["id"]: f for f in jsonl_dicts(p.findings) if f.get("id")}
         results, sup, dup_ids = _load_results_index(p)
         entries = load_entries(p)
 
@@ -472,22 +472,21 @@ def planner_lines(loop, proposal: Path = None, *, local: bool = False) -> list:
         return []
     p = loop.p
     items = knowledge_view(loop.repo)
-    live_findings = [f for f in jsonl_dicts(p.findings) if f.get("id") and not f.get("dropped")]
-    live_claims = [c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("status") != "retracted"]
+    live_claims = [c for c in jsonl_dicts(p.claims) if c.get("id") and c.get("status") == "supported"]
     current = [x for x in items if x["state"] == "current"]
     review = [x for x in items if x["state"] == "needs_review"]
 
     if local:
         if not current:
             return []
-    elif not items and len(live_findings) < 1 and len(live_claims) < 2:
+    elif not items and len(live_claims) < 2:
         return []
 
     lines = ["", "## Project topic syntheses (`research/knowledge.jsonl`)"]
     lines.append(
-        "Planner-curated cross-finding syntheses with inspectable sources. They earn no verification badge "
+        "Planner-curated cross-study syntheses with inspectable sources. They earn no verification badge "
         "and cannot satisfy confirmation gates. When a distinction matters for a team's assignment, cite the "
-        "underlying finding/claim IDs openly in `DIRECTIVE.md` (coders and reviewers do not receive hidden notes)."
+        "underlying claim IDs openly in `DIRECTIVE.md` (coders and reviewers do not receive hidden notes)."
     )
 
     if current or (review and not local):
@@ -524,17 +523,17 @@ def planner_lines(loop, proposal: Path = None, *, local: bool = False) -> list:
         return lines + [""]
 
     lines += [
-        f"Optional: if cross-study findings changed in a way that affects future decisions, write one JSON file at "
+        f"Optional: if evidence across studies changed in a way that affects future decisions, write one JSON file at "
         f"`{loop.R(loop.agents['planner'], proposal)}` (omit to leave unchanged; doing nothing is normal):",
         json.dumps({"changes": [{
             "id": "topic-slug", "topic": "Short topic heading", "takeaway": "One-sentence takeaway.",
-            "explanation": "Concise synthesis across findings/claims.", "limits": "Explicit scope & caveats.",
-            "findings": ["finding-id"], "claims": ["claim-id"],
+            "explanation": "What the comparisons establish together.", "limits": "Explicit scope & caveats.",
+            "claims": ["claim-id"],
             "contrasts_with": [{"id": "other-id", "note": "Why distinct / not comparable."}],
             "reason": "Why added or revised.",
         }]}, ensure_ascii=False),
         "Or retire an obsolete topic with `{\"id\": \"topic-slug\", \"retire\": true, \"reason\": \"...\"}`. "
-        "Cite only applied finding/claim IDs (validated after `## Record` applies). Prefer updating an existing "
+        "Cite only independently supported claims. Explain limits and contrary evidence. Count shared results once. Use hypotheses for open explanations. Cite applied claim IDs (validated after `## Record` applies). Prefer updating an existing "
         "topic over adding near-duplicates. Aim under ~120 words of plain everyday language (max 180 words).",
         "",
     ]

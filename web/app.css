@@ -673,8 +673,8 @@ details.gone{margin:10px 0}details.gone > summary{font-size:13px;color:var(--sof
 .finding.fs-dropped{opacity:.7}.finding.pending-new{border-style:dashed}
 .finding .fstate{font-family:var(--prose);font-size:16.5px;font-weight:600;line-height:1.45;flex:1;min-width:0}
 .finding > details{margin-top:8px}.finding > details > summary{font-size:13px;color:var(--soft);cursor:pointer}
-.finding > details .claim{border:none;border-top:1px solid var(--rule);border-radius:0;background:transparent;padding:10px 0 4px 10px;margin:6px 0 2px}
-.finding > details .claim.cs-contested{border-left:3px solid var(--hl)}.finding > details .claim.cs-refuted{border-left:3px solid var(--bad)}
+
+
 .pill.fs-established{color:var(--sheet);background:var(--good);border-color:var(--good)}
 .pill.fs-in_question{color:var(--hlink);background:var(--hl);border-color:var(--hl)}
 .pill.fs-emerging{color:var(--work);border-color:var(--work)}
@@ -709,18 +709,20 @@ details.gone{margin:10px 0}details.gone > summary{font-size:13px;color:var(--sof
 .kb-hist > summary{cursor:pointer}
 .kb-hist-list{margin:6px 0 0;padding-left:18px;color:var(--ink)}
 .kb-empty{padding:10px 12px;border:1px dashed var(--rule);border-radius:8px;margin:10px 0 16px}
-.kb-all-h{margin-top:20px;display:flex;align-items:baseline;gap:8px}
-.kb-filters{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 12px}
-.kb-filters input[type="search"]{flex:1;min-width:210px;padding:5px 9px;border:1px solid var(--rule);border-radius:6px;background:var(--sheet);color:var(--ink);font-size:13.5px}
-.kb-filters select{padding:5px 8px;border:1px solid var(--rule);border-radius:6px;background:var(--sheet);color:var(--ink);font-size:13px}
-.kb-f-list{display:flex;flex-direction:column;gap:8px}
-.kb-f-row{border:1px solid var(--rule);border-radius:8px;padding:10px 13px;background:var(--sheet)}
-.kb-f-row.fs-in_question{border-left:3px solid var(--hl)}
-.kb-f-h{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px}
-.kb-f-id{font-size:11.5px}
-.kb-f-jump{margin-left:auto;font-size:12px;padding:1px 6px}
-.kb-f-stmt{font-family:var(--prose);font-size:15px;font-weight:600;line-height:1.45}
-.kb-f-why{margin-top:3px;font-size:13px}
+/* Milestone evidence */
+.note-links{display:flex;gap:4px 16px;flex-wrap:wrap;margin:5px 0;font:13.5px/1.5 var(--ui)}
+.note-links .link,.claim-ref{text-align:left;white-space:normal;overflow-wrap:anywhere}
+.record-drawer{margin:12px 0;border-top:1px solid var(--rule);padding-top:12px}
+.record-drawer>summary{font:600 15px/1.45 var(--ui);cursor:pointer}
+.claim-alert{margin:16px 0;border-left:3px solid var(--hl);padding:4px 12px;font:14px/1.6 var(--ui)}
+.claims-list .claim{border-radius:0;border-width:0 0 1px;margin:0;padding:10px 4px;background:transparent}
+.claims-list .claim[hidden]{display:none}
+.claims-list .claim.cs-contested,.claims-list .claim.cs-refuted{padding-left:10px}
+.claims-list .cstate{font-size:15px;overflow-wrap:anywhere}
+.claims-list .claim-empty{margin:14px 0}
+.claim-filters{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 12px}
+.claim-filters input[type="search"]{flex:1;min-width:210px;padding:5px 9px;border:1px solid var(--rule);border-radius:6px;background:var(--sheet);color:var(--ink);font-size:13.5px}
+.claim-filters select{padding:5px 8px;border:1px solid var(--rule);border-radius:6px;background:var(--sheet);color:var(--ink);font-size:13px}
 .corigin{font-size:13.5px;margin:8px 0 4px;color:var(--soft)}.corigin .lbl{font-size:12px;font-weight:600;margin-right:5px}
 .stands .now-lbl{margin-top:12px;padding-top:10px;border-top:1px solid var(--rule)}
 ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}

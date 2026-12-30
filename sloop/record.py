@@ -1034,37 +1034,23 @@ def _evidence_label(e):
 
 
 def render_claims_md(claims: list, milestones: list, findings: list = ()) -> str:
-    """CLAIMS.md: each milestone's findings, then its claims, for people and agents (findings.jsonl and claims.jsonl
-    hold the same data). Completed milestones render settled claims compactly to save agent context; contested/refuted
-    claims and active milestones stay in full detail."""
+    """List each claim once in its own scope. Compact settled claims in completed milestones."""
     titles = {m["id"]: m["title"] for m in milestones}
     statuses = {m["id"]: m.get("status", "") for m in milestones}
     by_ms: dict = {}
     for c in claims:
         by_ms.setdefault(c.get("milestone") or "", []).append(c)
-    f_ms: dict = {}
-    for f in findings:
-        if not f.get("dropped"):
-            f_ms.setdefault(f.get("milestone") or "", []).append(f)
-    by_id, placed = {c["id"]: c for c in claims}, placed_claims(findings)
-    L = ["# Findings and claims", "", "_The loop writes this file at each checkpoint, from `findings.jsonl` and "
-         "`claims.jsonl`. Don't edit it: they change through record lines in the agents' reports._", ""]
-    for mid in [m["id"] for m in milestones] + sorted(k for k in set(by_ms) | set(f_ms) if k not in titles):
-        if mid not in by_ms and mid not in f_ms:
+    L = ["# Claims", "", "_Generated at checkpoints from `claims.jsonl`. Update through record lines._", ""]
+    if findings:
+        L += ["Earlier planner interpretations and their original sources remain in `findings.jsonl`.", ""]
+    for mid in [m["id"] for m in milestones] + sorted(k for k in by_ms if k not in titles):
+        if mid not in by_ms:
             continue
         is_done = statuses.get(mid) == "done"
-        heading = f"{mid}: {titles.get(mid, '(not in MILESTONES.md)')}" if mid else "Project findings & claims"
+        heading = f"{mid}: {titles.get(mid, '(not in MILESTONES.md)')}" if mid else "Project claims"
         L += [f"## {heading}" + (" (done)" if is_done else ""), ""]
-        if f_ms.get(mid):
-            L += ["### Findings", ""]
-            for f in f_ms[mid]:
-                L.append(f"- **{f['id']}** ({finding_status(f, by_id).replace('_', ' ')}): {f['statement']}")
-                if f.get("why"):
-                    L.append(f"  - Why it matters: {f['why']}")
-                L.append("  - Claims: " + (", ".join(f.get("claims", [])) or "none yet"))
-            L.append("")
-        if by_ms.get(mid):
-            L += ["### Claims" + (" (compact — see claims.jsonl for full evidence)" if is_done else ""), ""]
+        if is_done:
+            L += ["_Compact view. Full evidence is in `claims.jsonl`._", ""]
         for c in by_ms.get(mid, []):
             compact = is_done and c.get("status") not in ("contested", "refuted")
             if compact:
@@ -1082,11 +1068,9 @@ def render_claims_md(claims: list, milestones: list, findings: list = ()) -> str
             if last and last.get("why"):
                 who = "imported from the project's documents" if last.get("by") == "import" else f"by {last.get('by', '?')}"
                 L.append(f"  - Latest: {last['status']}, {who}: {last['why']}")
-            if findings and c["id"] not in placed and c["status"] != "retracted":
-                L.append("  - Not under a finding yet.")
         L.append("")
-    if not claims and not f_ms:
-        L.append("No findings or claims yet.")
+    if not claims:
+        L.append("No claims yet.")
     return "\n".join(L).rstrip() + "\n"
 
 
@@ -1504,6 +1488,77 @@ def hypotheses_view(repo: Path, experiments: list = None) -> list:
     return out
 
 
+_NOTE_LINK = re.compile(r"\[([^\[\]\n]+)\]\(#(claim|exp|hyp|knowledge)-([\w.:-]+)\)")
+
+
+def note_prose(text):
+    """Keep the label. Only the original record supplies navigation targets."""
+    return _NOTE_LINK.sub(r"\1", text or "")
+
+
+def _attach_progress(ms, progress):
+    for m in ms:
+        pr = progress.get(m["id"]) or {}
+        m["stands_at"] = pr.get("stands")
+        m["checks"] = [(pr.get("checks") or {}).get(d) for d in m["done_when"]]
+
+
+def milestone_link_issues(p):
+    """Surface invalidated citations at planning time without loading the Explorer or step history."""
+    ms = parse_milestones(read_text(p.milestones))
+    _attach_progress(ms, load_json(p.progress, {}))
+    if not any(_NOTE_LINK.search(m["stands"]) or any(_NOTE_LINK.search((c or {}).get("why", ""))
+                                                     for c in m["checks"]) for m in ms):
+        return []
+    from .knowledge import knowledge_view
+    claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id")}
+    sup = result_supersession(jsonl_dicts(p.results))
+    milestone_sources(ms, claims, sup, jsonl_dicts(p.hypotheses), knowledge_view(p.repo))
+    return list(dict.fromkeys(
+        f"{m['id']} {link['kind']} {link['id']} ({link['issue']})" for m in ms
+        for row in [m["stand_sources"]] + [(check or {}).get("sources", []) for check in m["checks"]]
+        for link in row if link["issue"] and link["issue"] != "proposed"))
+
+
+def milestone_sources(ms, claims, sup, hypotheses, topics):
+    """Resolve optional note/check citations after applying changes. Never use them for closure."""
+    hyps = {h["id"]: h for h in hypotheses if h.get("id")}
+    knowledge = {k["id"]: k for k in topics}
+
+    def resolve(kind, key):
+        if kind == "exp":
+            status = sup["status"](key)
+            return "" if status == "current" else status
+        if kind == "claim":
+            c = claims.get(key)
+            if not c:
+                return "missing"
+            if c["status"] != "supported":
+                return c["status"]
+            return "needs review" if unsettled_results(c, sup) else ""
+        if kind == "knowledge":
+            state = knowledge.get(key, {}).get("state", "missing")
+            return "" if state == "current" else state.replace("_", " ")
+        hid, _, revision = key.partition(":")
+        if hid not in hyps:
+            return "missing"
+        trs = hyps[hid].get("transitions") or []
+        tr = next((t for t in trs if t.get("eid") == revision), None) if revision else (trs or [{}])[-1]
+        if tr is None:
+            return "missing"
+        return "needs review" if any(sup["status"](ref) != "current" for ref in tr.get("evidence_ids", [])) else ""
+
+    def links(text):
+        return [dict(kind=k, id=i, label=label, issue=resolve(k, i))
+                for label, k, i in _NOTE_LINK.findall(text or "")]
+
+    for m in ms:
+        m["stand_sources"] = links(m.get("stands"))
+        for check in m.get("checks", []):
+            if check:
+                check["sources"] = links(check.get("why"))
+
+
 def record_view(repo: Path) -> dict:
     """Everything the app's Explorer shows, from files alone (so it works whether or not a loop is running)."""
     p = Paths(repo)
@@ -1641,16 +1696,13 @@ def record_view(repo: Path) -> dict:
         f["criteria"] = sorted({int(x) for x in re.findall(r"\bcriterion\s*(\d+)\b", f.get("why") or "", re.I)})
     new_findings = [dict(brief(x), id=x["finding"], statement=x.get("text"), status="new", pending_new=True)
                     for x in pend if x.get("do") == "finding_set" and x.get("finding") not in findings]
-    progress = load_json(p.progress, {})
+    _attach_progress(ms, load_json(p.progress, {}))
     caps_text = read_text(p.capabilities)
     caps = parse_capabilities(caps_text)
     for cap in caps:
         cap["pending"] = [brief(x) for x in pend if x.get("capability") == cap["id"]
                           and x.get("do") in ("capability_status", "capability_approach")]
     for m in ms:
-        pr = progress.get(m["id"]) or {}
-        m["stands_at"] = pr.get("stands")
-        m["checks"] = [(pr.get("checks") or {}).get(d) for d in m["done_when"]]  # by the criterion's text
         m["capabilities"] = [{"id": cap["id"], "name": cap["name"], "status": cap.get("status") or "planned"}
                              for cap in caps if m["id"] in (cap.get("milestones") or [])]
         m["claims"] = [c["id"] for c in claims.values() if c["milestone"] == m["id"]]
@@ -1676,6 +1728,7 @@ def record_view(repo: Path) -> dict:
     hyps = hypotheses_view(repo, exps)
     from .knowledge import knowledge_view
     topics = knowledge_view(repo, claims=claims, findings=findings, results=results, sup=res_sup, dup_ids=dup_result_ids)
+    milestone_sources(ms, claims, res_sup, hyps, topics)
     return {
         "on": True, "goals": goals_text, "terms": parse_terms(goals_text),
         "capabilities_text": caps_text, "capabilities": caps,

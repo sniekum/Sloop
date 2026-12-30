@@ -163,7 +163,7 @@ class RecordMixin:
             return f"the {cfg.ROLE_TITLE[a.role].lower()} can't write {key} lines"
         if c.get("milestone") and c["milestone"] not in milestones:
             if not milestones:
-                return "this project has no milestones. Use project for claims and findings and omit MILESTONE_* lines"
+                return "this project has no milestones. Use project for claims and omit MILESTONE_* lines"
             return f"there's no milestone {c['milestone']} in {cfg.RECORD_DIR}/MILESTONES.md"
         if "capability" in c and c["capability"] not in capabilities:
             return f"there's no capability {c['capability']} in {cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}"

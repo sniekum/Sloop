@@ -32,7 +32,7 @@ from .jobs import (
     resumable_job_state,
 )
 from .prompts import rules_dir
-from .record import experiment_groups, record_view
+from .record import experiment_groups, note_prose, record_view
 from .slides_lint import (
     _ACRONYM_RE,
     _ANTITHESIS_RE,
@@ -62,8 +62,7 @@ You are rewriting parts of a research project's record so that a smart reader fr
 **Do NOT read files, search the repository, or run tools.** Everything you need is pasted below. NEVER create, modify, or delete any file.
 
 For each piece under "Pieces", write these fields:
-- **milestone:** `gist` (<=25 words), `why` (<=45 words), `stands` (<=45 words, "" if empty), `checks` (`{"what", "how"}`).
-- **finding:** `gist` (<=25 words), `why` (<=45 words).
+- **milestone:** `gist` (<=25 words), `why` (<=45 words), `stands` (aim for <=55 words, cap 75, "" if empty), `checks` (`{"what", "how"}`).
 - **experiment:** `question` (<=14 words) and `takeaway` (<=35 words). State what was tested, observed and limited. Keep raw units. Compare only comparable runs. A step batch may contain unrelated probes. Never generalize a partial sample, cite withdrawn or corrected runs as support, or turn development into proof.
 - **claim:** `gist` (<=25 words), `why` (<=45 words), `evidence` (`{"<i>": "<=30 words>"}`).
 
@@ -287,7 +286,7 @@ def lint_plain_piece(kind: str, piece: dict, *, rules: dict, known_ac: set, know
     chk("gist", piece.get("gist") or "", 25, 35)
     chk("why", piece.get("why") or "", 45, 60)
     if kind == "milestone":
-        chk("stands", piece.get("stands") or "", 45, 60)
+        chk("stands", piece.get("stands") or "", 55, 75)
         for i, c in enumerate(piece.get("checks") or [], 1):
             if isinstance(c, dict):
                 chk(f"criterion {i}", c.get("what") or "", 45, 60)
@@ -428,36 +427,18 @@ def plain_sources(rv: dict) -> list:
         out.append(("cl:" + cid, "claim", {"statement": c.get("statement", ""), "status": st,
                                             "status_reason": _claim_why(c), "evidence": ev},
                     f"status badge shown: {st}; under {under}"))
-    seen_findings = set()
-
-    def finding(fid, under):
-        f = rv["findings"].get(fid)
-        if not f or f.get("dropped") or fid in seen_findings:
-            return
-        seen_findings.add(fid)
-        fst = f.get("status") or "emerging"
-        out.append(("fd:" + fid, "finding", {"statement": f.get("statement", ""), "why_it_matters": f.get("why", ""),
-                                              "status": fst},
-                    f"status badge shown: {fst}; under {under}"))
-        for cid in f.get("claims") or []:
-            claim(cid, f"the finding: {f.get('statement', '')}")
-
     for m in rv.get("milestones") or []:
         checks = m.get("checks") or []
         crit = [{"criterion": d, "state": (checks[i] or {}).get("state", "") if i < len(checks) and checks[i] else "",
-                 "note": (checks[i] or {}).get("why", "") if i < len(checks) and checks[i] else ""}
+                 "note": note_prose((checks[i] or {}).get("why", "")) if i < len(checks) and checks[i] else ""}
                 for i, d in enumerate(m.get("done_when") or [])]
         out.append(("ms:" + m["id"], "milestone", {"id": m["id"], "title": m.get("title", ""),
                                                     "status": m.get("status", ""), "objective": m.get("objective", ""),
-                                                    "where_it_stands": m.get("stands", ""), "done_when": crit},
+                                                    "where_it_stands": note_prose(m.get("stands", "")), "done_when": crit},
                     f"The milestones of the project, listed in order ({m['id']} is number "
                     f"{rv['milestones'].index(m) + 1} of {len(rv['milestones'])})"))
-        for fid in m.get("findings") or []:
-            finding(fid, f"milestone {m['id']}: {m.get('title', '')}")
         for cid in m.get("claims") or []:
             claim(cid, f"milestone {m['id']}: {m.get('title', '')}")
-    for fid in rv.get("findings") or {}:
-        finding(fid, "project findings")
     for cid in rv.get("claims") or {}:
         claim(cid, "project claims")
     return out
@@ -533,25 +514,20 @@ def _plain_todo(rv, sources, items, scope, force):
 
 
 def _owner_milestone_map(rv: dict) -> dict:
-    """Map every ms:/fd:/cl: key to its owning milestone id (or '' if unlinked)."""
+    """Map every ms:/cl: key to its owning milestone id (or '' if unlinked)."""
     owner_ms = {}
     for m in rv.get("milestones") or []:
         mid = m.get("id") or ""
         if not mid:
             continue
         owner_ms["ms:" + mid] = mid
-        for fid in m.get("findings") or []:
-            owner_ms["fd:" + fid] = mid
-            f = (rv.get("findings") or {}).get(fid) or {}
-            for cid in f.get("claims") or []:
-                owner_ms.setdefault("cl:" + cid, mid)
         for cid in m.get("claims") or []:
             owner_ms.setdefault("cl:" + cid, mid)
     return owner_ms
 
 
 def _prioritize_todo(todo: list, rv: dict) -> list:
-    """Order pieces to rewrite so active milestones (and their findings/claims) run first, then blocked/planned/done."""
+    """Order pieces to rewrite so active milestones (and their claims) run first, then blocked/planned/done."""
     if not todo:
         return []
     ms_status = {m["id"]: str(m.get("status") or "planned").lower() for m in (rv.get("milestones") or []) if m.get("id")}
@@ -568,24 +544,19 @@ def _prioritize_todo(todo: list, rv: dict) -> list:
 
 
 def _parent_map(rv: dict) -> dict:
-    """Map key -> ('ms', mid) or ('fd', fid) so shown_under can substitute already-translated plain parent gists."""
+    """Map key -> ('ms', mid) so shown_under can substitute already-translated plain parent gists."""
     pm = {}
     for m in rv.get("milestones") or []:
         mid = m.get("id") or ""
         if not mid:
             continue
-        for fid in m.get("findings") or []:
-            pm["fd:" + fid] = ("ms", mid)
-            f = (rv.get("findings") or {}).get(fid) or {}
-            for cid in f.get("claims") or []:
-                pm.setdefault("cl:" + cid, ("fd", fid))
         for cid in m.get("claims") or []:
             pm.setdefault("cl:" + cid, ("ms", mid))
     return pm
 
 
 def _shown_under_plain(key: str, default_under: str, parent_map: dict, plain_items: dict, chunk_texts: dict) -> str:
-    """Substitute the translated plain gist of a finding/claim's parent when already available."""
+    """Substitute the translated plain gist of a claim's parent when already available."""
     par = parent_map.get(key)
     if not par:
         return default_under
@@ -596,8 +567,6 @@ def _shown_under_plain(key: str, default_under: str, parent_map: dict, plain_ite
         return default_under
     prefix = default_under.split("; under ", 1)[0] if "; under " in default_under else ""
     lead = f"{prefix}; under " if prefix else "under "
-    if pkind == "fd":
-        return f"{lead}the finding: {pgist}"
     return f"{lead}milestone {pid}: {pgist}"
 
 
@@ -1171,6 +1140,14 @@ def plain_view(repo: Path, rv: dict) -> dict:
             stale += 1
         elif key.startswith("expgrp:"):
             missing_groups.add(key)
+    # Read old summaries while their exact sources match. Never queue another Finding rewrite.
+    for fid, f in (rv.get("findings") or {}).items():
+        key = "fd:" + fid
+        it = have.get(key)
+        if it and not f.get("dropped") and it.get("plain") and it.get("src") == _hash({
+                "statement": f.get("statement", ""), "why_it_matters": f.get("why", ""),
+                "status": f.get("status") or "emerging"}):
+            items[key] = {"plain": it["plain"], "review": it.get("review") or {}}
     recent, older = _comparison_queues(rv, missing_groups)
     busy = is_plain_busy(repo)
     w_res, w_cfg, w_eff, _ = cfg.resolve_model_setting("PLAIN_MODEL")

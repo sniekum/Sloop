@@ -19,7 +19,7 @@ These files are the judgment part of the agents' rulebook: how they write for yo
 | `bug-reviewer.md` | What the bug reviewer looks for: MUST FIX vs. SHOULD FIX and two-failure zoom-out |
 | `science-reviewer.md` | What the science reviewer looks for: exploration guardrails, registered predictions and independent confirmation |
 | `claims.md` | What counts as a claim, curbing evidence clutter, and separating proposer from certifier (project record only) |
-| `milestones.md` | How the planner treats milestones and ties findings to `"Done when"` criteria (project record only) |
+| `milestones.md` | How the planner treats milestones and links evidence to `"Done when"` criteria (project record only) |
 | `objective-and-milestones.md` | How to write the scientific objective (including running examples) and milestones (project record only) |
 | `reporter.md` | How the reporter builds the deck: findings-based story in categories with dividers, about 12–18 slides early on and 20–32 for a mature project, plus an optional Appendix (in the reporter's task card) |
 | `slides-story.md` | How the reporter writes the story contract (`story.md`) and headlines-only storyline (`storyline.json`) before HTML |

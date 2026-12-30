@@ -128,6 +128,22 @@ class KnowledgeTests(unittest.TestCase):
         loop = H.Loop(self.p, st, SimpleNamespace())
         return loop
 
+    def test_project_claims_require_review(self):
+        claim = dict(id="shared", milestone="", statement="Across samples", status="proposed",
+                     evidence=[dict(kind="result", ref="r-single")])
+        topic = dict(id="shared", topic="Shared", takeaway="Seen twice", limits="Exploration",
+                     explanation="Both tasks show it", claims=["shared"], reason="Use in follow-up work")
+        prop = self.p.cp(1) / "knowledge-proposal.json"
+        prop.parent.mkdir(parents=True, exist_ok=True)
+        prop.write_text(json.dumps({"changes": [topic]}))
+        _write_jsonl(self.p.claims, [claim])
+        self.assertFalse(knowledge.apply_proposal(self._loop(), prop, 1).get("applied"))
+        _write_jsonl(self.p.claims, [dict(claim, status="supported")])
+        self.assertIn("shared", knowledge.apply_proposal(self._loop(), prop, 1)["applied"])
+        self.assertTrue(knowledge.knowledge_view(self.repo)[0]["eligible_for_planner"])
+        _write_jsonl(self.p.claims, [claim])
+        self.assertFalse(knowledge.knowledge_view(self.repo)[0]["eligible_for_planner"])
+
     def test_stage_a1_finding_provenance_audit(self):
         rv = record.record_view(self.repo)
         fs = rv["findings"]

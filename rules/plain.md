@@ -7,17 +7,14 @@
 You are rewriting parts of a research project's record so that a smart reader from outside the field can follow it — and so Milestones, Overview Slides, and Requests all speak the same plain project vocabulary.
 **Do NOT read files, search the repository, or run tools.** Everything you need — the project question, milestones, running examples, `story.md` term choices, and each piece's exact record — is pasted below. NEVER create, modify, or delete any file.
 
-The research agents write the record precisely, for each other. Milestones shows your versions first, with the agents' wording one click away, so yours should give the idea clearly rather than every internal detail. A reader opens a milestone, sees each finding as one line, opens a finding to see its claims, and opens a claim to see its evidence. Each piece must make sense where it's shown, without reading the rest of the record.
+The research agents write the record precisely, for each other. Milestones shows your versions first, with the agents' wording one click away, so yours should give the idea clearly rather than every internal detail. A reader sees the milestone answer and criteria, then opens individual claims to inspect their evidence. Each piece must make sense where it's shown, without reading the rest of the record.
 
 For each piece under "Pieces", write these fields:
 - **milestone:**
   - `gist`: what the milestone is trying to achieve (one sentence, target ≤ 25 words).
   - `why`: why that matters for the project's scientific goal, and where it fits among earlier and upcoming milestones (target ≤ 45 words).
-  - `stands`: where it stands now (`""` if the record says nothing; target ≤ 45 words).
+  - `stands`: keep the answer, decisive caveat and next test within 55 words where possible (75 maximum). Preserve scope. Use `""` for an empty note. The app supplies source links separately.
   - `checks`: one entry per "Done when" criterion, in the record's order: `{"what": the criterion in plain words (target ≤ 45 words), "how": the evidence or remaining gap from its note ("" if no note; never start with "Met", "Partly met", or "Not yet" — the UI shows the status icon)}`.
-- **finding:**
-  - `gist`: what the project has learned (one sentence, target ≤ 25 words).
-  - `why`: why it matters for the milestone or scientific goal (target ≤ 45 words; never start with "Established", "Emerging", or "In question" — the UI shows the status pill).
 - **claim:**
   - `gist`: what it says (one sentence, target ≤ 25 words).
   - `why`: the concrete reason behind its status from `status_reason` (`""` if empty; target ≤ 45 words; never start with "Supported", "Contested", "Proposed", or "Refuted" — the UI shows the status pill right beside it).
@@ -43,7 +40,7 @@ You are reading short plain-language summaries of a research project as a smart 
 
 For each piece under "Pieces", answer its reader questions in 1 short sentence each:
 - **milestone:** [1] What is it trying to achieve? [2] Why does it matter for the project's question? [3] Where does it stand and what is left? (if `stands` or `checks` says)
-- **finding:** [1] What did the project learn? [2] Why does it matter?
+
 - **claim:** [1] What does it say? [2] What does its evidence show? [3] Why does it have its status? (the UI shows the status pill named in `shown_under`)
 
 Also list any jargon, acronyms, or coined phrases in `plain` that were NOT clearly explained by the text or `Glossary` under `stuck_terms`.

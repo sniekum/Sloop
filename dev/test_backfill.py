@@ -22,19 +22,22 @@ class Backfill(unittest.TestCase):
                               "## Human constraints\nprivate order\n")
         p.hypotheses.write_text(json.dumps(dict(id="H2a", statement="Another idea", status="active",
                                                 transitions=[dict(evidence_ids=["r2"])])) + "\n")
-        p.claims.write_text(json.dumps(dict(id="test", milestone="M1", status="supported", statement="Tested",
-                                          evidence=[dict(kind="result", ref="r2")])) + "\n")
-        p.findings.write_text("".join(json.dumps(dict(id=f, milestone="M1", claims=["test"], statement=f))
-                                      + "\n" for f in ["first", "second"]))
+        p.claims.write_text("".join(json.dumps(dict(id=cid, milestone="", status="supported", statement=cid,
+                                                   evidence=[dict(kind="result", ref=ref)])) + "\n"
+                                   for cid, ref in [("first", "r2"), ("second", "r3"), ("same", "r2")]))
+        with p.results.open("a") as f:
+            f.write('{"id":"r3"}\n')
+        with p.feed.open("a") as f:
+            f.write(json.dumps(memory.event(4, verdict="OK", finalized=True, results=["r3"])) + "\n")
         git(p.repo, "add", "research")
         git(p.repo, "commit", "-qm", "initial findings")
         self.proposal = dict(aliases=[dict(alias="H-CA2n", id="H2a")],
                              hypotheses=[dict(id="H-R1", status="falsified", statement="The old idea",
-                                              interpretation="The control tied", findings=["first"],
+                                              interpretation="The control tied", claims=["first"],
                                               prediction="Do not import this", evidence_ids=["r2"])],
                              topics=[dict(id="pair", topic="Earlier findings", explanation="Both used the same data",
                                           takeaway="Control mattered", limits="Development only",
-                                          findings=["first", "second"])])
+                                          claims=["first", "second"])])
         self.data = dict(proposal=self.proposal, model="offline", base=b._digest(b._context(p)[0]))
 
     def test_no_model_without_opt_in_and_draft_does_not_publish(self):
@@ -65,6 +68,9 @@ class Backfill(unittest.TestCase):
         self.assertFalse(record.working_hypotheses(p)[1])
         tr = jsonl_dicts(p.hypotheses)[1]["transitions"][0]
         self.assertTrue(tr["retrospective"])
+        self.assertEqual(tr["claims"], ["first"])
+        self.assertEqual(jsonl_dicts(p.hypotheses)[1]["scope"], "project")
+        self.assertFalse(p.findings.exists())
         self.assertEqual([tr["prediction"], tr["observation"], tr["evidence_ids"]], ["", "", ["r2"]])
         summary = self.fx.loop.record_summary()["hypotheses"]
         self.assertIsNone(summary["latest"])
@@ -74,7 +80,8 @@ class Backfill(unittest.TestCase):
         text = record.working_hypotheses(p)[0]
         self.assertIn("1 historical hypothesis", text)
         self.assertNotIn("The old idea", text)
-        self.assertEqual({x["id"]: x["retrospective"] for x in record.experiments_view(p.repo)[0]["planner_citations"]},
+        cited = next(e for e in record.experiments_view(p.repo) if e["id"] == "r2")
+        self.assertEqual({x["id"]: x["retrospective"] for x in cited["planner_citations"]},
                          {"H2a": False, "H-R1": True})
         topic = knowledge.knowledge_view(p.repo)[0]
         self.assertEqual((topic["state"], topic["retrospective"]), ("current", True))
@@ -101,7 +108,7 @@ class Backfill(unittest.TestCase):
             b.prepare(p, self.data)
         for bad in ['{"id":"r2"}', '{"id":"next","corrects_id":"r2"}']:
             p.results.write_text('{"id":"r2"}\n' + bad + '\n')
-            self.assertFalse(b._context(p)[0]["findings"])
+            self.assertFalse(b._context(p)[0]["claims"])
         p.results.write_text('{"id":"r2"}\n')
         for step in [memory.event(2, finalized=True, results=["r2"]),
                      memory.event(2, verdict="OK", finalized=False, results=["r2"])]:
@@ -109,9 +116,17 @@ class Backfill(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed"):
                 b.prepare(p, self.data)
 
+    def test_reject_shared_and_legacy_drafts(self):
+        with patch.dict(self.proposal["topics"][0], claims=["first", "same"]):
+            with self.assertRaisesRegex(ValueError, "distinct comparisons"):
+                b.prepare(self.p, self.data)
+        with patch.dict(self.data, base="old-finding-fingerprint"):
+            with self.assertRaisesRegex(ValueError, "fresh draft"):
+                b.prepare(self.p, self.data)
+
     def test_reject_conflict_false_alias_and_unrelated_result(self):
         for kind, update in (("aliases", dict(alias="H9")), ("hypotheses", dict(id="H2a")),
-                             ("hypotheses", dict(evidence_ids=["bad"])), ("topics", dict(findings=["first"]))):
+                             ("hypotheses", dict(evidence_ids=["bad"])), ("topics", dict(claims=["first"]))):
             with patch.dict(self.proposal[kind][0], update), self.assertRaises(ValueError):
                 b.prepare(self.p, self.data)
         self.assertFalse(self.p.knowledge.exists())

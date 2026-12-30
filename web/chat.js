@@ -51,8 +51,6 @@ function aboutItem(kind, id) {
     if (c.evidence.length) L.push("Evidence:", ...c.evidence.map(e => `- ${e.kind} \`${e.ref}\`${e.shows ? `: ${e.shows}` : ""}`));
     L.push("History:", ...c.history.map(h => `- ${h.status}, by ${whoName(h.by)}${where(h)}, ${when(h.t)}${h.why ? `: ${h.why}` : ""}`));
     if ((c.origin || []).length) L.push("It came from:", ...c.origin.map(o => `- “${o.title}” (${teamName(o.team)}'s work, directive file .herdr-loop/directives/${o.work}.md${o.steps.length ? `, steps ${o.steps.join(", ")}` : ""})`));
-    const under = Object.values(XP.findings || {}).filter(f => f.claims.includes(c.id));
-    if (under.length) L.push("It supports the findings:", ...under.map(f => `- [${f.status}] ${f.statement}`));
     return {kind, label: `the claim “${clip(c.statement, 70)}”`, detail: L.join("\n")};
   }
   if (kind === "finding" && XP && (XP.findings || {})[id]) {
@@ -72,9 +70,10 @@ function aboutItem(kind, id) {
     if (m.done_when.length) L.push("Done when:", ...m.done_when.map((d, i) => `- ${d}${m.checks && m.checks[i] ? ` [${m.checks[i].state}: ${m.checks[i].why}]` : ""}`));
     if (m.depends_on) L.push(`Depends on: ${m.depends_on}`);
     if (m.notes.length) L.push("Notes:", ...m.notes);
-    const fs = (m.findings || []).map(k => XP.findings[k]).filter(f => !f.dropped);
-    if (fs.length) L.push("Its findings:", ...fs.map(f => `- [${f.status}] ${f.statement} (claims: ${f.claims.join(", ")})`));
-    if (m.claims.length) L.push("Its claims:", ...m.claims.map(k => `- \`${k}\` [${XP.claims[k].status}] ${XP.claims[k].statement}`));
+    const important = m.claims.map(k => XP.claims[k]).filter(c => c.status === "contested" || c.needs_review
+      || [m.stands, ...m.checks.map(x => x?.why)].some(text => text?.includes("#claim-" + c.id + ")")));
+    if (important.length) L.push("Cited or disputed claims:", ...important.map(c => `- \`${c.id}\` [${c.status}] ${c.statement}`));
+    L.push("Other claims and evidence are in research/CLAIMS.md.");
     if ((m.now || []).length) L.push("Being worked on now (the teams' directives, in .herdr-loop/directives/):", ...m.now.map(k => { const s = XP.subgoals[k]; return `- ${k}: ${s.title || s.workstream || ""}${s.summary ? ` — ${s.summary}` : ""}`; }));
     return {kind, label: `milestone ${m.id}, “${clip(m.title, 60)}”`, detail: L.join("\n")};
   }

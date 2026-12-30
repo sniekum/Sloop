@@ -32,7 +32,7 @@ def _source(path, stamp, size):
 def sources(p):
     hashes = {p.feed.name: digest("")}  # The first slides event can create an otherwise empty feed.
     for path in (objective_file(p.record), p.capabilities, p.milestones, p.claims, p.findings,
-                 p.decisions, p.progress, p.results, p.feed, p.notebook, p.slides / "story.md",
+                 p.decisions, p.progress, p.knowledge, p.knowledge_state, p.results, p.feed, p.notebook, p.slides / "story.md",
                  p.root / "briefing.json", p.root / "plain.json", p.root / "glossary.json"):
         try:
             st = path.stat()
@@ -213,7 +213,7 @@ def prompt(p, draft, story, files, keys, ctx, allowed):
         "Use the latest record for retractions and status changes.",
         "Changed sources: " + files, "See changes.md for new, changed and removed records and recent activity.",
         "Current slides (* means a cited record changed, a hint only):", *rows,
-        "First identify all affected slides. Check new results, findings, milestone progress, stale claims, "
+        "First identify all affected slides. Check new results, milestone progress, stale claims, "
         "summaries and next steps across the entire story. Include important negative results. "
         "Skip routine activity. Add a slide only for a new point and remove only obsolete ones. "
         "Keep each claim within its evidence and explain it in plain language.",
@@ -223,7 +223,7 @@ def prompt(p, draft, story, files, keys, ctx, allowed):
         'First give one fenced json block with {"edits":[{"id":"existing-id","evidence":["claim:..."]},'
         '{"id":"new-id","after":"existing-id"}],"remove":["obsolete-id"],"note":"What changed and why"}.',
         "Only new slides use after. Chain insertions in order. Use the listed legacy- IDs on edits to unlabelled slides. "
-        "Include updated evidence (IDs with claim:, finding:, milestone: or result: prefixes), numbers "
+        "Include updated evidence (claim:, milestone: or result: IDs, preserving existing finding: links), numbers "
         "(objects with text, vs and src), teaches and uses as arrays when they change. Use [] to clear an array. "
         "Keep beat and layout as strings. "
         "If the deck is already accurate, give empty edits and remove lists and explain why in note.",

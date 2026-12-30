@@ -53,6 +53,35 @@ class SlideUpdates(unittest.TestCase):
     def generate(self, writer, **kw):
         return slides.generate_slides(self.root, rebuild=False, call=writer, **kw)
 
+    def test_claim_only_story_tracks_sources_and_major_reversals(self):
+        from sloop import slides_story as story
+        p = self.p
+        row = dict(id="test", statement="Wins", milestone="M1", status="supported", history=[],
+                   evidence=[dict(kind="result", ref="one")])
+        p.claims.write_text(json.dumps(row) + "\n")
+        content = "## Key findings\n- `claim:test` against `result:one`\n"
+        story.write_story(self.root, content)
+        self.assertFalse(story.story_needs_revision(self.root)[0])
+        with p.claims.open("a") as f:
+            f.write(json.dumps(dict(row, id="other", status="proposed")) + "\n")
+        p.milestones.write_text(p.milestones.read_text() + "- Where it stands: Routine update.\n")
+        self.assertFalse(story.story_needs_revision(self.root)[0])
+        p.results.write_text('{"id":"one","metrics":{"baseline":0.8}}\n')
+        self.assertTrue(story.story_needs_revision(self.root)[0])
+        story.write_story(self.root, content)
+        p.claims.write_text(json.dumps(dict(row, status="refuted")) + "\n")
+        self.assertTrue(story.story_needs_revision(self.root)[0])
+        story.write_story(self.root, content, human_edited=True)
+        p.claims.write_text(json.dumps(row) + "\n")
+        self.assertFalse(story.story_needs_revision(self.root)[0])
+        outline = {"slides": [dict(id="result", headline="Comparison", evidence=["claim:test"])]}
+        rv = dict(on=True, claims={"test": row})
+        errors = story.check_storyline(outline, rv, [{"id":"one"}], content)["errors"]
+        self.assertTrue(any("result:one" in msg for msg in errors))
+        outline["slides"][0]["evidence"].append("result:one")
+        errors = story.check_storyline(outline, rv, [{"id":"one"}], content)["errors"]
+        self.assertFalse(any("Key source" in msg for msg in errors))
+
     def test_old_deck_update_and_skip(self):
         def write(model, prompt, *args):
             self.assertIn("# Incremental slide update", prompt)

@@ -1301,7 +1301,7 @@ def generate_slides(
             *([inputs_note(root, inputs)] if inputs_note(root, inputs) else []),
             f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
             *([f"- `{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}`: canonical technical capabilities — use these exact pieces (in order) for Act 1 Idea+Method pairs and Act 3 System Status"] if (rd / cfg.CAPABILITIES_FILE).exists() else []),
-            f"- `{cfg.RECORD_DIR}/MILESTONES.md` (if present) and `{cfg.RECORD_DIR}/CLAIMS.md`: milestones, findings, and claims",
+            f"- `{cfg.RECORD_DIR}/MILESTONES.md` (if present) and `{cfg.RECORD_DIR}/CLAIMS.md`: milestones and claims",
             f"- `{cfg.RESULTS_FILE}`: experiment ids, if cited",
             *([f"- `{sf.relative_to(root)}`: current story contract"] if sf.exists() else []),
             *([f"- `{slf.relative_to(root)}`: previous storyline (keep stable slide ids)"] if slf.exists() else []),
@@ -1316,7 +1316,7 @@ def generate_slides(
         else:
             L.append("- Reuse the existing `story.md` unchanged (no ```story block needed).")
         L += [
-            "- A fenced ```storyline block containing valid JSON (`main_point`, `pieces`, `concepts`, `slides`) structured in the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) starting with Slide 1 Cover (title summarizing the overarching scientific objective from `OBJECTIVE.md`, NOT implementation/results) and Slide 2 Scientific Objectives (`beat: \"system:objective\"`, summarizing scientific goals & proof bar without implementation/results), followed by the system overview and **2 consecutive slides per outlined technical piece** (`piece:<id>:idea` followed by `piece:<id>:method`), pithy 3–9 word conceptual headlines, detailed takeaways in `sub`, stable slide ids, acyclic taught-before-used concepts, and live finding/claim/result evidence.",
+            "- A fenced ```storyline block containing valid JSON (`main_point`, `pieces`, `concepts`, `slides`) structured in the 3-act flow (`system`, `implementation`, `status`, optional `appendix`) starting with Slide 1 Cover (title summarizing the overarching scientific objective from `OBJECTIVE.md`, NOT implementation/results) and Slide 2 Scientific Objectives (`beat: \"system:objective\"`, summarizing scientific goals & proof bar without implementation/results), followed by the system overview and **2 consecutive slides per outlined technical piece** (`piece:<id>:idea` followed by `piece:<id>:method`), pithy 3–9 word conceptual headlines, detailed takeaways in `sub`, stable slide ids, acyclic taught-before-used concepts, and live claim/result evidence.",
             "- Do NOT output slide HTML yet.",
             "",
         ]
@@ -1363,7 +1363,7 @@ def generate_slides(
             f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
             *([f"- `{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}`: canonical technical capabilities (Idea + evolving Approach) for Act 1 piece slides and Act 3 status"] if (rd / cfg.CAPABILITIES_FILE).exists() else []),
             f"- `{cfg.RECORD_DIR}/MILESTONES.md` (if present): the milestones and their status",
-            f"- `{cfg.RECORD_DIR}/CLAIMS.md` and `{cfg.RECORD_DIR}/claims.jsonl`: findings, claims, and evidence",
+            f"- `{cfg.RECORD_DIR}/CLAIMS.md` and `{cfg.RECORD_DIR}/claims.jsonl`: claims and evidence",
             f"- `{cfg.RESULTS_FILE}`: the experiment registry, for concrete numbers and metrics",
             f"- `{cfg.LOOP}/NOTEBOOK.md` and `{cfg.LOOP}/feed.jsonl` (if present): recent narrative progress and decisions",
         ]

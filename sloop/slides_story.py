@@ -133,6 +133,7 @@ def parse_story(text: str) -> dict:
         fid = m.group(1).strip()
         if fid and fid not in kf_ids:
             kf_ids.append(fid)
+    sources = list(dict.fromkeys(re.findall(r"`((?:claim|result):[\w.:-]+)`", sections.get("Key findings", ""))))
     # Parse Terms lines: "- **term** (teach|replace|cut): ..." or "- term — teach: ..."
     terms = []
     for ln in sections.get("Terms", "").splitlines():
@@ -156,6 +157,7 @@ def parse_story(text: str) -> dict:
         "missing": missing,
         "main_point": " ".join(sections.get("The main point", "").split()),
         "key_findings": kf_ids,
+        "key_sources": sources,
         "terms": terms,
         "out_of_scope": sections.get("Keep out of the main story", ""),
     }
@@ -172,9 +174,8 @@ def story_problems(text: str) -> list:
 
 
 def story_record_fingerprint(repo: Path) -> dict:
-    """Compact fingerprint of the record elements that justify revising `story.md`:
-    objective text, milestone statuses, and live finding set & statuses."""
-    from .record import record_view
+    """Track narrative changes separately from the incremental deck's full change list."""
+    from .record import record_view, result_supersession
 
     root = Path(repo)
     rd = root / cfg.RECORD_DIR
@@ -187,12 +188,32 @@ def story_record_fingerprint(repo: Path) -> dict:
         for c in (rv.get("capabilities") or [])
         if isinstance(c, dict) and c.get("id") and c.get("status") != "dropped"
     }
-    fds = {
-        fid: str(f.get("status") or "emerging")
-        for fid, f in sorted((rv.get("findings") or {}).items())
-        if isinstance(f, dict) and not f.get("dropped")
-    }
-    return {"objective": obj_hash, "capabilities": caps, "milestones": ms, "findings": fds}
+    selected = parse_story(read_story(root))
+    claims, findings = rv.get("claims") or {}, rv.get("findings") or {}
+    cited = {ref.split(":", 1)[1] for ref in selected["key_sources"] if ref.startswith("claim:")}
+    rids = {ref.split(":", 1)[1] for ref in selected["key_sources"] if ref.startswith("result:")}
+    fds = {}
+    for key in selected["key_findings"]:
+        if key in findings:
+            f = findings[key]
+            fds[key] = [f.get("status"), f.get("statement"), f.get("claims")]
+            cited.update(f.get("claims") or [])
+    for cid in cited:
+        rids.update(e["ref"] for e in claims.get(cid, {}).get("evidence") or []
+                    if e.get("kind") == "result" and e.get("ref"))
+    # Revisit a major reversal even if the previous story missed it. Routine proposals
+    # and edits to the wording of the daily progress note only affect the deck.
+    issues = {cid: c["status"] for cid, c in claims.items()
+              if c.get("status") in ("contested", "refuted", "retracted")}
+    checks = {m["id"]: [(check or {}).get("state", "open") for check in m.get("checks", [])]
+              for m in rv.get("milestones") or []}
+    rows = jsonl_dicts(Paths(root).results) if rids else []
+    sup = result_supersession(rows)
+    cited_results = {str(r.get("id")): r for r in rows if str(r.get("id")) in rids}
+    evidence = [issues, checks, {cid: [claims.get(cid, {}).get(k) for k in ("statement", "status", "evidence")]
+                                 for cid in cited}, cited_results, {rid: sup["status"](rid) for rid in rids}]
+    return {"objective": obj_hash, "capabilities": caps, "milestones": ms, "findings": fds,
+            "evidence": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()}
 
 
 def story_needs_revision(repo: Path, rebuild: bool = False) -> tuple:
@@ -217,13 +238,13 @@ def story_needs_revision(repo: Path, rebuild: bool = False) -> tuple:
         changed.append("technical capabilities changed")
     if prev_fp.get("milestones") != fp["milestones"]:
         changed.append("milestone status changed")
-    if prev_fp.get("findings") != fp["findings"]:
-        changed.append("findings changed")
+    if prev_fp.get("findings") != fp["findings"] or prev_fp.get("evidence") != fp["evidence"]:
+        changed.append("key evidence or criterion status changed")
+    if st.get("human_edited"):
+        return False, "keeping the human-edited story contract" + (" despite changes to " + ", ".join(changed) if changed else "")
     if changed:
         return True, "; ".join(changed)
-    if st.get("human_edited"):
-        return False, "keeping the human-edited story contract"
-    return False, "objective, milestone statuses, and findings are unchanged; reusing story.md"
+    return False, "objective, milestones and key evidence are unchanged; reusing story.md"
 
 
 def record_story_state(repo: Path, human_edited: bool = False) -> dict:
@@ -272,11 +293,6 @@ def story_template(repo: Path) -> str:
         q = re.split(r"\n\s*\n|\n#", body, maxsplit=1)[0]
     q = " ".join(q.split())[:400] or "What question is this project answering, and why does it matter?"
     rv = record_view(root)
-    fds = [
-        f"- `{fid}`: {clip_words(f.get('statement') or '', 160)}"
-        for fid, f in sorted((rv.get("findings") or {}).items())
-        if isinstance(f, dict) and not f.get("dropped")
-    ]
     terms = parse_terms(obj)
     term_lines = [f"- **{t['term']}** (teach): {t['definition']}" for t in terms[:8] if t.get("term")]
     live_caps = [c for c in (rv.get("capabilities") or []) if isinstance(c, dict) and c.get("name") and c.get("status") != "dropped"]
@@ -299,7 +315,8 @@ def story_template(repo: Path) -> str:
         "State the single governing takeaway here in 1–2 plain sentences.",
         "",
         "## Key findings",
-        *(fds or ["- Summarize the 2–4 key findings that back the main point."]),
+        "- Choose a few decisive comparisons, including important counterexamples. "
+        "Cite each selected claim or result by its exact typed ID in backticks.",
         "",
         "## The spine",
         "- Scientific objective: the overarching scientific goal, why it matters, why obvious approaches fall short, and what counts as proof (Slide 1 cover title & Slide 2).",
@@ -799,7 +816,7 @@ def check_storyline(storyline: dict, rv: dict = None, results: list = None, stor
         return {"ok": False, "errors": errors, "warnings": warnings}
 
     seen_ids = set()
-    covered_findings = set()
+    covered_findings, covered_sources = set(), set()
     live_findings, live_claims, retracted_claims, milestones = set(), set(), set(), set()
     if isinstance(rv, dict):
         for fid, f in (rv.get("findings") or {}).items():
@@ -858,6 +875,7 @@ def check_storyline(storyline: dict, rv: dict = None, results: list = None, stor
                 elif lvl == "warning":
                     warnings.append(f'Slide {idx} ("{sid or headline[:40]}") cites {msg}.')
                 rs = str(ref or "").strip()
+                covered_sources.add(rs)
                 if rs.startswith("finding:"):
                     covered_findings.add(rs.split(":", 1)[1].strip())
                 elif rs in live_findings:
@@ -867,6 +885,7 @@ def check_storyline(storyline: dict, rv: dict = None, results: list = None, stor
                     continue
                 src = str(num.get("src") or "").strip()
                 if src:
+                    covered_sources.add(src)
                     lvl, msg = _check_evidence_ref(src, live_findings, live_claims, retracted_claims, live_results, milestones)
                     if lvl == "error":
                         errors.append(f'Slide {idx} ("{sid or headline[:40]}") number "{num.get("text", "")}" cites {msg}.')
@@ -890,10 +909,15 @@ def check_storyline(storyline: dict, rv: dict = None, results: list = None, stor
     # Act 1 piece pairs: 2 consecutive slides (idea + method/implementation) per outlined piece
     errors.extend(piece_slides_problems(storyline))
 
-    # Key findings coverage: every finding named in story.md's Key findings must have a slide
-    if story_text and live_findings:
-        kf_ids = [fid for fid in parse_story(story_text)["key_findings"] if fid in live_findings]
-        for fid in kf_ids:
+    # Legacy story contracts use bare Finding IDs. New selections must have exact evidence links.
+    if story_text and check_ev:
+        selected = parse_story(story_text)
+        for ref in selected["key_sources"]:
+            if ref not in covered_sources:
+                errors.append(f'Key source "{ref}" from story.md has no slide in storyline.json.')
+        for fid in selected["key_findings"]:
+            if fid not in live_findings:
+                continue
             if fid not in covered_findings:
                 errors.append(f'Key finding "{fid}" from story.md has no slide in storyline.json.')
 
@@ -1154,7 +1178,7 @@ def _build(repo: Path, since: float) -> Path:
     if not rv.get("on"):
         return None
     plain = _plain_items(repo, rv)
-    claims, findings = rv.get("claims") or {}, rv.get("findings") or {}
+    claims = rv.get("claims") or {}
     new, shifts = _changes_since(rv, since)
     changed = new | {s[0] for s in shifts}
     n_plain = n_record = 0
@@ -1254,32 +1278,18 @@ def _build(repo: Path, since: float) -> Path:
         return out
 
     def evidence_lines(m):
-        L = []
-        placed = set()
-        for fid in m.get("findings") or []:
-            f = findings.get(fid)
-            if not f or f.get("dropped"):
-                continue
-            pf = plain.get("fd:" + fid) or {}
-            L.append("")
-            L.append(f"**Finding `{fid}` ({f.get('status') or 'emerging'}):** {gist('fd:' + fid, f.get('statement', ''))}")
-            why = pf.get("why") or f.get("why") or ""
-            if str(why).strip():
-                L.append(f"Why it matters: {_one(why)}")
-            for cid in f.get("claims") or []:
-                placed.add(cid)
-                L += claim_lines(cid)
-        loose = [cid for cid in m.get("claims") or [] if cid not in placed]
-        lines = [x for cid in loose for x in claim_lines(cid)]
-        if lines:
-            L += ["", "**Claims not under a finding yet:**", *lines]
-        L.append("")
-        return L
+        return [line for cid in m.get("claims") or [] for line in claim_lines(cid)] + [""]
 
     L += ["## What the project has learned", ""]
     project = rv.get("project") or {}
-    if project.get("findings") or project.get("claims"):
-        L += ["### Project findings and claims", *evidence_lines(project)]
+    if project.get("claims"):
+        L += ["### Project claims", *evidence_lines(project)]
+    # Still supply sources explicitly named in older story contracts.
+    for fid in parse_story(read_story(repo))["key_findings"]:
+        f = (rv.get("findings") or {}).get(fid)
+        if f and not f.get("dropped"):
+            L.append(f"Earlier finding `{fid}` ({f.get('status')}): {f.get('statement')} "
+                     f"(claims: {', '.join(f.get('claims') or [])})")
     for m in rv.get("milestones") or []:
         mid, pm = m["id"], plain.get("ms:" + m["id"]) or {}
         L.append(f"### {mid}: {m.get('title', '')} (status: {m.get('status') or 'planned'})")
@@ -1348,7 +1358,7 @@ def inputs_note(repo: Path, f: Path) -> str:
         rel = Path(f).relative_to(Path(repo))
     except ValueError:
         rel = Path(f)
-    return (f"- `{rel}`: **start here.** The story contract, milestones, findings and claims in checked plain words, "
+    return (f"- `{rel}`: **start here.** The story contract, milestones and claims in checked plain words, "
             "with each claim's status and how firmly a slide may state it, what changed since the last deck, active "
             "work in outcome terms, the project's terms, and the big picture. Write the slides' words from it.")
 
