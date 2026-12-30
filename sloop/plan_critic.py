@@ -16,7 +16,7 @@ from .herdr import StopLoop
 from .jobs import resolve_cross_provider_reviewer
 from .prompts import NoAskBlocked, rules_dir
 from .record import directive_fields, milestones_problem, plan_milestone
-from .util import Paths, heading_body, parse_plan, read_marker, read_text, rel, section, strip_markers
+from .util import heading_body, parse_plan, read_marker, read_text, rel, section, strip_markers
 
 
 def triggers(loop, cp):
@@ -172,103 +172,6 @@ def choose_model(lead):
             if chosen and chosen["ok"]:
                 return chosen
     return resolve_cross_provider_reviewer(key, lead, reload=False)[0]
-
-
-def agent_info(repo: Path, st: dict | None = None, *, planner_kind: str = "", active_cp: dict | None = None) -> dict | None:
-    """Build an Agents-tab entry for the read-only Plan Critic (live or stopped)."""
-    cfg.reload_if_changed()
-    state = st if isinstance(st, dict) else {}
-    cp = active_cp if isinstance(active_cp, dict) else (state.get("checkpoint") if isinstance(state.get("checkpoint"), dict) else None)
-    cp_info = (cp.get("plan_critique") or {}) if cp else {}
-    reviewing = bool(
-        cp and cp.get("stage") == "plan_critique"
-        and not cp_info.get("outcome") and not cp_info.get("verdict")
-    )
-    if not cfg.PLAN_CRITIC_ENABLED and not reviewing:
-        return None
-    lead = planner_kind or (state.get("agents", {}).get("planner") or {}).get("kind") or ""
-    if not lead:
-        lead = (cfg.resolve_role_spec("planner") or {}).get("kind") or ""
-    if reviewing and cp_info.get("model"):
-        kind = cp_info.get("provider") or ""
-        model_lbl = cp_info.get("model") or ""
-        cross_provider = cp_info.get("cross_provider")
-    else:
-        chosen = choose_model(lead)
-        if chosen:
-            kind = chosen.get("kind") or ""
-            model_lbl = chosen.get("name") or ""
-            cross_provider = bool(lead and kind and kind != lead) if (lead and kind) else None
-        else:
-            _, configured, eff_lbl, _ = cfg.resolve_model_setting("PLAN_CRITIC_MODEL")
-            kind = ""
-            model_lbl = eff_lbl if configured else "Unavailable"
-            cross_provider = None
-
-    repo_path = Path(repo)
-    paths = Paths(repo_path)
-    candidates = []
-    seen_ids = set()
-    if cp and isinstance(cp.get("plan_critique"), dict):
-        candidates.append((cp.get("id"), cp["plan_critique"], True))
-        seen_ids.add(cp.get("id"))
-    for entry in reversed(state.get("checkpoints") or []):
-        if not isinstance(entry, dict) or not isinstance(entry.get("plan_critique"), dict):
-            continue
-        cid = entry.get("id")
-        if cid in seen_ids:
-            continue
-        seen_ids.add(cid)
-        candidates.append((cid, entry["plan_critique"], False))
-
-    turns = 0
-    latest = None
-    for cid, info, is_active in candidates:
-        outcome = info.get("outcome") or ""
-        verdict = info.get("verdict") or ""
-        if outcome == "skipped" or (not outcome and not verdict):
-            continue
-        turns += 1
-        if latest is None and cid is not None:
-            cfile = paths.cp(int(cid)) / "plan-critique.md"
-            latest = {
-                "checkpoint": int(cid),
-                "outcome": outcome or ("revising" if is_active and verdict == "CHALLENGE" else ""),
-                "verdict": verdict,
-                "model": info.get("model") or "",
-                "provider": info.get("provider") or "",
-                "cross_provider": info.get("cross_provider"),
-                "trigger_reasons": list(info.get("trigger_reasons") or []),
-                "summary": info.get("summary") or "",
-                "error": info.get("error") or "",
-                "objections": list(info.get("objections") or []),
-                "duration_sec": info.get("duration_sec"),
-                "file": rel(cfile, repo_path) if cfile.is_file() else "",
-            }
-
-    activity = f"reviewing checkpoint c{int(cp['id']):02d}" if reviewing and cp.get("id") is not None else "idle"
-    mins = int(max(0.0, time.time() - float(cp.get("stage_started") or time.time())) / 60) if reviewing else 0
-    return {
-        "label": "plan-critic",
-        "name": "",
-        "role": "plan_critic",
-        "team": None,
-        "kind": kind,
-        "model": model_lbl,
-        "approach": "",
-        "swarm_slot": "",
-        "activity": activity,
-        "min": mins,
-        "turns": turns,
-        "turns_since_reset": 0,
-        "held": None,
-        "headless": True,
-        "readonly": True,
-        "cross_provider": cross_provider,
-        "active_reasons": list(cp_info.get("trigger_reasons") or []) if reviewing else [],
-        "active_checkpoint": cp.get("id") if reviewing else None,
-        "latest_critique": latest,
-    }
 
 
 def _ask(loop, cp, model):

@@ -551,7 +551,7 @@ function savedView(repo = SEL) {
   return VALID_VIEWS.has(v) ? v : "overview";
 }
 let VIEW = savedView(SEL);
-const nice = {coder: "Coder", bugs: "Bug reviewer", science: "Science reviewer", planner: "Planner", plan_critic: "Plan Critic", reporter: "Reporter", explorer: "Explorer", synthesizer: "Synthesizer"};
+const nice = {coder: "Coder", bugs: "Bug reviewer", science: "Science reviewer", planner: "Planner", reporter: "Reporter", explorer: "Explorer", synthesizer: "Synthesizer"};
 function refactorNow() {
   const c = ST && (ST.running ? ST.state.cleanup?.now : ST.setup?.run?.code_cleanup);
   return c?.mode === "refactor" && !["drain", "complete"].includes(c.stage) ? c : null;

@@ -2,7 +2,6 @@
 // ── overview: running dashboard ──
 const whoIs = (label) => {
   if (!label || label === "planner") return refactorNow() ? "The lead architect" : "The planner";
-  if (label === "plan-critic") return "Plan Critic";
   if (label === "reporter") return "The reporter";
   const [t, r] = label.split("-");
   if (r && /^s\d+$/i.test(r)) return `${swarmSlotName(r)} (${teamName(t)})`;

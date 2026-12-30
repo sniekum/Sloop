@@ -1,7 +1,8 @@
 // The Explorer tab: where the project stands by its scientific objective, milestones, claims, and experiments.
 // Data comes from /api/record (files only, so it works when no loop is running); decisions go through the loop.
 
-let xpOutlineBusy = "", xpTrail = [], xpClaimMs = "all", xpClaimSort = "recent", xpDecisionLimit = 30;
+let xpOutlineBusy = "", xpTrail = [], xpClaimMs = "all", xpClaimSort = "recent", xpDecisionLimit = 30, xpPlanOpen = true;
+const isPlanPage = (sel) => !!sel && !["research", "experiments", "records", "hypotheses"].includes(sel) && !sel.startsWith("q:") && !sel.startsWith("part:");
 const qTitle = q => answerFor(q).title || q.question;
 const partLink = c => `<button class="link" data-xpart="${esc(c.id)}">${esc(c.id)} · ${esc(c.name)}</button>`;
 // A page change starts at the top. A refresh, an explicit evidence target, and a return have
@@ -150,10 +151,10 @@ async function loadExplorer(force = false) {
     if (xpPendingForce !== null && SEL && VIEW === "explorer") return loadExplorer(xpPendingForce);
   }
 }
-function openMilestone(id) { startReading(); xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
+function openMilestone(id) { startReading(); xpPlanOpen = true; xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
 let xpFocus = null, xpExpFocus = null, xpHypFocus = null, xpTopicFocus = null, xpFindingFocus = null;
-function openClaim(id) { startReading(); xpFocus = id; if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
-function openFinding(id) { startReading(); xpFindingFocus = id; if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
+function openClaim(id) { startReading(); xpPlanOpen = true; xpFocus = id; if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
+function openFinding(id) { startReading(); xpPlanOpen = true; xpFindingFocus = id; if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
 function openTopic(id) {
   xpTopicFocus = id || null;
   const q = XP?.questions?.find(q => !q.suspended && q.topics.includes(id));
@@ -168,7 +169,7 @@ function openExperiment(id) {
 }
 function openHypothesis(id, eid) { startReading(); xpSel = "hypotheses"; xpHypFocus = id ? {id, eid} : null; store.set("xp:" + SEL, xpSel); setView("explorer"); }
 function resetExplorer() {
-  xpStart = false; xpTrail = [];
+  xpStart = false; xpTrail = []; xpPlanOpen = true;
   xpFocus = xpExpFocus = xpHypFocus = xpTopicFocus = xpFindingFocus = null;
   XP = null; xpSig = ""; xpRepo = null; $("#explorer").innerHTML = ""; }
 
@@ -214,6 +215,7 @@ function renderExplorer() {
   const research = xpSel === "research" || !!selectedQuestion || !!part;
   const browsing = ["records", "hypotheses"].includes(xpSel);
   const plan = !research && !browsing && xpSel !== "experiments";
+  const planExpanded = plan && xpPlanOpen;
   if (focus || xpClaimScope !== xpSel) {
     xpClaimScope = xpSel; xpClaimMs = "all"; xpClaimStatus = "all"; xpClaimQuery = "";
   }
@@ -254,8 +256,8 @@ function renderExplorer() {
     </div>`;
   box.innerHTML = `<div class="xp"><nav class="xlist" aria-label="Research Record"><div class="xlist-nav">
       <button class="xi xprimary${research ? " sel" : ""}" data-xsel="research"><span class="xt">Research</span><span class="xs">Questions and answers</span></button>
-      <button class="xi xprimary" aria-expanded="${plan}" data-xsel="plan"><span class="xt">Plan</span><span class="xs">Goals, progress and decisions</span></button>
-      ${plan ? `<div class="xplan">      <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
+      <button class="xi xprimary${plan && !planExpanded ? " sel" : ""}" aria-expanded="${planExpanded}" data-xsel="plan"><span class="xt">Plan</span><span class="xs">Goals, progress and decisions</span></button>
+      ${planExpanded ? `<div class="xplan">      <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
       ${showCapsNav ? `<button class="xi${xpSel === "capabilities" ? " sel" : ""}" data-xsel="capabilities"><span class="xt">Technical capabilities</span><span class="xs">${liveCaps.length ? `${liveCaps.length} ${liveCaps.length === 1 ? "piece" : "pieces"} · ${capsDone} validated` : "Optional · not outlined yet"}</span></button>` : ""}
       ${!ids.length && !SNAP ? `<button class="xi${xpSel === "milestones" ? " sel" : ""}" data-xsel="milestones"><span class="xt">Milestones</span><span class="xs">Optional · none yet</span></button>` : ""}
       ${!ids.length ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Claims</span></button>` : `<details class="xlist-ms${ids.includes(xpSel) ? " has-sel" : ""}" id="xp-ms-group" data-repo="${esc(SEL)}"${msOpen ? " open" : ""}><summary><span class="xt">Milestones</span><span class="xs">${esc(msMeta)}</span></summary><div class="xlist-ms-items">${XP.milestones.map(msItem).join("")}</div></details>`}
@@ -1507,6 +1509,7 @@ document.addEventListener("click", async (e) => {
   if (d.fullGroup) return openExperiment(d.fullGroup);
   if (d.moreDecisions !== undefined) { xpDecisionLimit += 30; renderExplorer(); return; }
   if (d.xdecision !== undefined) {
+    xpPlanOpen = true;
     xpSel = "decisions";
     xpDecisionLimit = Math.max(xpDecisionLimit, XP.decisions.length + (XP.steering || []).length);
     renderExplorer();
@@ -1553,7 +1556,19 @@ document.addEventListener("click", async (e) => {
   if (d.work || d.src) return showInline(b);
   if (d.xms) return openMilestone(d.xms);
   if (d.xclaim) return openClaim(d.xclaim);
-  if (d.xsel) { xpSel = d.xsel; store.set("xp:" + SEL, xpSel); renderExplorer(); $("#explorer .xdetail").scrollTop = 0; return; }
+  if (d.xsel) {
+    if (d.xsel === "plan" && b.closest(".xlist")) {
+      if (isPlanPage(xpSel)) {
+        xpPlanOpen = !xpPlanOpen;
+        renderExplorer();
+        return;
+      }
+      xpPlanOpen = true;
+    } else if (isPlanPage(d.xsel)) {
+      xpPlanOpen = true;
+    }
+    xpSel = d.xsel; store.set("xp:" + SEL, xpSel); renderExplorer(); $("#explorer .xdetail").scrollTop = 0; return;
+  }
   if (d.challenge) {
     const why = await ask({title: "Challenge this claim?", body: `<p>It's marked <strong>contested</strong> at the next checkpoint, and the planner is told why, so the teams can work out what would settle it.</p><p>What makes you doubt it?</p>`, input: "", ok: "Challenge"});
     if (why === null || !why.trim()) return;

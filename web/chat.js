@@ -35,10 +35,7 @@ function chatLooking() {
     return `the File Explorer, ${c.title}${c.lines ? ` (${c.lines})` : ""}`;
   }
   if (VIEW === "code") return "the File Explorer";
-  if (VIEW === "agents") {
-    const a = selAgent();
-    return a === "plan-critic" ? "the Agents tab, Plan Critic" : `the Agents tab, ${whoIs(a)}'s terminal`;
-  }
+  if (VIEW === "agents") return `the Agents tab, ${whoIs(selAgent())}'s terminal`;
   return "Command Center: requests, teams, planner steering, project instructions and the research feed";
 }
 

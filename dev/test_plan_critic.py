@@ -297,43 +297,6 @@ class CriticTests(unittest.TestCase):
         self.assertEqual(len(self.loop.pending_record()), 1)
         self.assertEqual(len(self.loop.st["proposals"]), 1)
 
-    def test_agent_info_reflects_live_and_latest_critique(self):
-        # Idle before any critique
-        self.loop.st["checkpoint"] = None
-        info = critic.agent_info(self.loop.repo, self.loop.st, planner_kind="agy")
-        self.assertIsNotNone(info)
-        self.assertEqual(info["label"], "plan-critic")
-        self.assertEqual(info["role"], "plan_critic")
-        self.assertTrue(info["readonly"])
-        self.assertEqual(info["activity"], "idle")
-        self.assertEqual(info["turns"], 0)
-        self.assertIsNone(info["latest_critique"])
-
-        # Reviewing an active checkpoint
-        active = {"id": 3, "stage": "plan_critique", "stage_started": 0,
-                  "plan_critique": {"trigger_reasons": ["entering confirmation"]}}
-        live = critic.agent_info(self.loop.repo, self.loop.st, planner_kind="agy", active_cp=active)
-        self.assertEqual(live["activity"], "reviewing checkpoint c03")
-        self.assertEqual(live["active_reasons"], ["entering confirmation"])
-
-        # Completed critique with saved plan-critique.md
-        (self.d / "plan-critique.md").write_text("Looks solid.\nPLAN_VERDICT: APPROVE\n")
-        self.loop.st["checkpoints"].append({
-            "id": 3,
-            "plan_critique": {"outcome": "approved", "verdict": "APPROVE", "model": "GPT-6.3-Astra (High)",
-                              "provider": "codex", "cross_provider": True, "trigger_reasons": ["initial plan"],
-                              "summary": "Looks solid.", "duration_sec": 12.4},
-        })
-        done = critic.agent_info(self.loop.repo, self.loop.st, planner_kind="agy")
-        self.assertEqual(done["turns"], 1)
-        self.assertEqual(done["latest_critique"]["checkpoint"], 3)
-        self.assertEqual(done["latest_critique"]["outcome"], "approved")
-        self.assertTrue(done["latest_critique"]["file"].endswith("c03/plan-critique.md"))
-
-        # Hidden when disabled and not actively running
-        with patch.object(cfg, "PLAN_CRITIC_ENABLED", False):
-            self.assertIsNone(critic.agent_info(self.loop.repo, self.loop.st, planner_kind="agy"))
-
 
 if __name__ == "__main__":
     unittest.main()

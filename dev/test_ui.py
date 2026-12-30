@@ -1745,25 +1745,16 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     heads = pg.locator("#alist h3").all_inner_texts()
     am_texts = pg.locator("#alist .ag .am").all_inner_texts()
     check(pg.locator('.ag[data-agent="reporter"]').count() == 0
-          and pg.locator('.ag[data-agent="plan-critic"]').count() == 1
+          and pg.locator('.ag[data-agent="plan-critic"]').count() == 0
           and heads.count("Planner") == 1
           and any(h.startswith("Team 1") for h in heads)
           and not any("t1" in h.lower() for h in heads),
-          f"the Agents tab hides the background reporter, shows Plan Critic under Planner, and shows Team 1 / Team 2 cleanly ({heads})")
+          f"the Agents tab hides the background reporter and headless Plan Critic, and shows Team 1 / Team 2 cleanly ({heads})")
     check("Gemini 4 Neon (XHigh)" in am_texts and "GPT-6.3-Astra (High)" in am_texts
           and "Gemini 4 Neon (High)" in am_texts and "Claude Opus (XHigh)" in am_texts
           and "Gemini 4 Neon (XHigh)" in pg.locator("#tact").inner_text()
           and "turn" in pg.locator("#tact").inner_text(),
           f"the Agents tab lists the active model and quiet turn age for every agent ({am_texts}, header={pg.locator('#tact').inner_text()!r})")
-    pg.click('.ag[data-agent="plan-critic"]')
-    pg.wait_for_selector("#agent-ro:not([hidden])", timeout=5000)
-    ro_txt = pg.locator("#agent-ro").inner_text()
-    check(pg.locator("#tname").inner_text() == "Plan Critic"
-          and pg.is_hidden("#tframe")
-          and ("Latest critique" in ro_txt or "No plan critiques yet" in ro_txt),
-          f"clicking Plan Critic shows its read-only review panel without opening a dead terminal ({pg.locator('#tname').inner_text()!r}, ro={ro_txt[:120]!r})")
-    pg.click('.ag[data-agent="planner"]')
-    pg.wait_for_selector("#tframe:not([hidden])", timeout=5000)
     pg.screenshot(path=str(out / "agents.png"))
     pg.click("#tab-slides")
     # the print view: every slide, diagrams drawn, then the print dialog
@@ -2366,7 +2357,8 @@ def code_checks(pg, app: App, toy: Path, out: Path) -> None:
 
     # 2. Jump from Explorer -> Claim ("View code") highlights linked files, commits, and reverse backlinks
     pg.click("#tab-explorer")
-    pg.click('[data-xsel="plan"]')
+    if pg.locator('.xprimary[data-xsel="plan"]').get_attribute("aria-expanded") != "true":
+        pg.click('.xprimary[data-xsel="plan"]')
     pg.wait_for_selector("[data-xsel='M1']", timeout=10000)
     pg.click("[data-xsel='M1']")
     if pg.locator('[data-open="claims:M1"]').get_attribute("open") is None:
@@ -2632,7 +2624,8 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector("#health-bar", state="hidden", timeout=10000)
     # Switch to Explorer to verify Capabilities, M4, and pending changes
     pg.click("#tab-explorer")
-    pg.click('[data-xsel="plan"]')
+    if pg.locator('.xprimary[data-xsel="plan"]').get_attribute("aria-expanded") != "true":
+        pg.click('.xprimary[data-xsel="plan"]')
     pg.wait_for_selector("#explorer:not([hidden]) .xi[data-xsel='M4']", timeout=10000)
     pg.click("#explorer .xi[data-xsel='capabilities']")
     pg.wait_for_selector("#explorer .cap-card[data-cap='C1']", timeout=5000)
@@ -3395,7 +3388,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
 
     # Verify milestone "When done" trigger button was removed from Explorer
     pg.click("#tab-explorer")
-    pg.click('[data-xsel="plan"]')
+    if pg.locator('.xprimary[data-xsel="plan"]').get_attribute("aria-expanded") != "true":
+        pg.click('.xprimary[data-xsel="plan"]')
     pg.click('[data-xsel="M2"]')
     pg.wait_for_selector(".xh .mid:text('M2')", timeout=5000)
     check(pg.locator(".ms-trig, [data-mstrig]").count() == 0,
@@ -3813,6 +3807,19 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click("#xp-ms-group > summary")
     check(pg.locator("#xp-ms-group[open]").count() == 1 and pg.locator('[data-xsel="M2"]').is_visible(),
           "clicking Milestones again expands the milestone list")
+    pg.click('.xprimary[data-xsel="plan"]')
+    check(pg.locator('.xprimary[data-xsel="plan"]').get_attribute("aria-expanded") == "false"
+          and pg.locator(".xplan").count() == 0
+          and "Scientific objective" in pg.locator(".xdetail h2.xh").inner_text(),
+          "clicking Plan while expanded collapses the Plan sublist while keeping the current page open")
+    pg.evaluate("renderExplorer()")
+    check(pg.locator(".xplan").count() == 0,
+          "collapsed Plan state persists across re-renders")
+    pg.click('.xprimary[data-xsel="plan"]')
+    check(pg.locator('.xprimary[data-xsel="plan"]').get_attribute("aria-expanded") == "true"
+          and pg.locator(".xplan").count() == 1
+          and pg.locator('.xi.sel[data-xsel="goals"]').count() == 1,
+          "clicking Plan again expands the Plan sublist without losing the selected page")
     pg.click('[data-xsel="decisions"]')
     check(pg.locator(".decisions li").count() >= 2, "your decisions are listed")
     pg.click('[data-xsel="experiments"]')
