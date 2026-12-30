@@ -1,11 +1,14 @@
 # your own settings (start from herdr_loop_config.example.py)
 herdr_loop_config.py
-# personal notes for Claude Code
+# personal notes and internal working plans/reviews
 CLAUDE.local.md
-HANDOFF.md
-REDESIGN_PLAN.md
-SLIDES_PLAN.md
-SLIDES_HANDOFF.md
+AGENTS.local.md
+/HANDOFF.md
+/*_HANDOFF.md
+/*_PLAN.md
+/*_PROPOSAL.md
+/*_REVIEW*.md
+/*_RECOMMENDATIONS.md
 __pycache__/
 *.pyc
 .DS_Store
