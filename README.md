@@ -670,7 +670,7 @@ App state defaults to `~/.local/state/herdr-loop/` or `$XDG_STATE_HOME/herdr-loo
 
 ### Development
 
-See [CLAUDE.md](CLAUDE.md) for the code layout. The controller and app support Python 3.9 and later. The desktop window uses pywebview. The test harness under `dev/fake-herdr/` simulates herdr and agent CLIs.
+See [AGENTS.md](AGENTS.md) for development invariants and testing. The controller and app support Python 3.9 and later. The desktop window uses pywebview. The test harness under `dev/fake-herdr/` simulates herdr and agent CLIs.
 
 ```sh
 python3 -m unittest discover -s dev -p 'test_*.py'

@@ -8,8 +8,8 @@
 
 Every action should have **one obvious home**. Duplicating controls across tabs, cards, or menus creates visual noise and forces the user to wonder whether two buttons do slightly different things.
 
-- **Agent management lives in the `Agents` tab — nowhere else.** `Reset context`, `Restart process`, terminal access, and typing holds belong in the selected agent's header in `Agents`. On `Command Center`, the `Teams` card is strictly a live status overview: clicking an agent row jumps to that agent in `Agents`, with zero hover button clusters. Show only research-loop agents (Planner and Teams) in `Agents` — keep the background slide Reporter out of `Agents` since you steer slides in the `Slides` tab.
-- **Model selection lives where its scope belongs.** Single-surface tools (**Project Brief**, **Research Advisor**, **Record Editor**, **Visualization**, **Milestones Plain Words** writer/reviewer, and **Overview Slides** writer/reviewer) place a compact paired `[Model | Effort]` dropdown inline right on that surface. Shared multi-team loop agent roles (**Planner**, **Coder**, **Bug / code reviewer**, **Science reviewer**) live together in **Settings**, since each role applies across every team and run.
+- **Agent management lives in the `Agents` tab — nowhere else.** `Reset context`, `Restart process`, terminal access, and typing holds belong in the selected agent's header in `Agents`. On `Command Center`, the `Teams` card is strictly a live status overview: clicking an agent row jumps to that agent in `Agents`, with zero hover button clusters. Show only research-loop agents (Planner, Plan Critic, and Teams) in `Agents` — keep the background slide Reporter out of `Agents` since you steer slides in the `Slides` tab.
+- **Model selection lives where its scope belongs.** Single-surface tools (**Project Brief**, **Research Advisor**, **Record Editor**, **Visualization**, **Research Record** plain-language writer/reviewer, and **Overview Slides** writer/reviewer) place a compact paired `[Model | Effort]` dropdown inline right on that surface. Shared loop agent roles (**Planner**, **Plan Critic**, **Coder**, **Bug / code reviewer**, **Science reviewer**) live together in **Settings**, since each role applies across every team and run.
 - **Scheduling lives in `Schedule`.** Don't duplicate scheduling forms, milestone `When done` buttons, or describe scheduling as a job of `Direct the Planner`.
 - **Code and storage cleanups start in `File Explorer`.** Its *Clean up the code…* button opens the cleanup's options (a cleanup Sloop suggests in `Requests` opens the same dialog), and *Clean up storage…* opens Project Storage (a disk alert's *Inspect* opens the same dialog).
 - **Code & diff inspection lives in `File Explorer` — nowhere else.** Non-image file links, commit links, and "View code" buttons on claims, experiments, and steps open directly in the `File Explorer` tab (with relevant files and line ranges highlighted) rather than cramped text modals.
@@ -34,7 +34,7 @@ Default UI should be **calm, typographic, and borderless**. Pills, colored borde
   - Do not put `Step done` pills on ordinary steps.
   - Do not repeat green `Bug reviewer: OK` / `Science reviewer: OK` on every step. Only display reviewer verdicts when a reviewer did **not** say OK (`asked for changes`, `off track`, `skipped`, `Single-reviewed`), so problems jump out immediately while scanning.
   - Style routine metadata (`Team 1`, `M1`, `2 new steps`, `read-only`) as plain quiet text or links — not bordered boxes or pills.
-- **No decorative badges or accent stripes.** Avoid `live` pills, tab counts (`Agents (7)`), redundant `pre-registered` badges when a `Predicted` column is already visible, and colored accent bars on non-alert cards. Reserve yellow highlights and colored borders for genuine alerts, open requests, warnings, and scientific status distinctions in the Explorer.
+- **No decorative badges or accent stripes.** Avoid `live` pills, tab counts (`Agents (7)`), redundant `pre-registered` badges when a `Predicted` column is already visible, and colored accent bars on non-alert cards. Reserve yellow highlights and colored borders for genuine alerts, open requests, warnings, and scientific status distinctions in the Research Record.
 
 ---
 
@@ -47,10 +47,10 @@ The interface is for a researcher steering science, not debugging the loop's int
   - Prefer *Command Center*, *Project Brief*, *Direct the Planner*, *Project instructions*, *Schedule*, *assignment/work*, and human team labels (*Team 1*, *Team 2* rather than `t1`, `t2`).
   - Avoid leaking internal words like *directive*, *sub-goal*, *standing orders*, or IDs like `new directive D003` into primary labels.
 - **Cut redundant granularity.** Don't offer overlapping options in menus (e.g., `directive_done` is redundant once `step_done` and `next_checkpoint` exist).
-- **Make routine actions one-click.** Only open a confirmation or input modal when an action is destructive (`Stop now`, `Roll back`, `Restart process`, `Remove rule`) or genuinely requires text (`Custom watchpoint…`). Routine actions like *Schedule → Run checkpoint after current steps* should execute in one click with a toast.
-- **One look for each kind of control.** Every action in a bar (a tab's toolbar, a panel's header or footer, an agent's header) is a small bordered button (`button.tool`), all the same size, so nothing in a toolbar looks like a link while its neighbor looks like a button. Quiet text buttons are only for small actions on one item inside the content: an item's *Ask*, *Show more*, a rule's *Edit* or *Pause*, `×`. The window's header keeps its two groups: the run's controls as buttons, the app's utilities (*Search*, *Settings*, *Export snapshot*, *Show in Finder*) as text.
+- **Make routine actions one-click.** Only open a confirmation or input modal when an action is destructive (`Stop`, `Roll back`, `Restart process`, `Retire instruction`) or genuinely requires text (`Custom watchpoint…`). Routine actions like *Schedule → Run checkpoint after current steps* should execute in one click with a toast.
+- **One look for each kind of control.** Every action in a bar (a tab's toolbar, a panel's header or footer, an agent's header) is a small bordered button (`button.tool`), all the same size, so nothing in a toolbar looks like a link while its neighbor looks like a button. Quiet text buttons are only for small actions on one item inside the content: an item's *Ask*, *Show more*, an instruction's *Revise* or *Retire*, `×`. The window's header keeps its two groups: the run's controls as buttons, the app's utilities (*Search*, *Settings*, *Export snapshot*, *Show in Finder*) as text.
 - **Name an action by what it does.** When two buttons do similar work, the labels say how they differ (*Update 3 changed* next to *Rewrite all from scratch*, not *Update* next to *Rewrite all*).
-- **Tuck secondary/rare tools away by default.** Keep the three latest events visible in Research Feed. Put reports and rollback inside expandable checkpoint entries. Keep paused rules and retracted claims collapsed.
+- **Tuck secondary/rare tools away by default.** Keep the three latest events visible in Research Feed. Put reports and rollback inside expandable checkpoint entries. Keep retracted claims and secondary record browsers collapsed.
 
 ---
 
@@ -58,12 +58,13 @@ The interface is for a researcher steering science, not debugging the loop's int
 
 Never force the user to parse raw logs, flattened text walls, or mechanical counters to figure out what is going on.
 
-- **Lead with candid synthesis (`Project Brief`).** Replace dry mechanical counts (*"6 steps · 1 checkpoint"*) with an independent, read-only synthesis structured as:
-  1. **Current status**: a 1–2 sentence takeaway that states the conclusion (visible even when collapsed)
-  2. **Recent progress** (the results behind it: plain, concrete bullets grounded in running examples, with caveats inline)
-  3. **Sticking points & tensions** (bottlenecks, **overruled reviewer concerns**, and multi-round engineering/audit churn — audited independently from recent reviews, not just the planner's narrative)
-  4. **Coming next** (what each team does now and next, and looming decisions)
-  - An always-visible **Big picture** holds only the slow-changing context (the scientific goal and how the current milestone serves it). **Say each thing once:** the lead is the only summary, and no section restates another or the Teams panel.
+- **Lead with candid synthesis (`Current Status` + `Project Brief`).** Replace dry mechanical counts (*"6 steps · 1 checkpoint"*) with an independently refreshed **Current Status** summary directly above **Project Brief**, structured around:
+  1. **Big picture**: always-visible slow-changing context (the scientific goal and active milestone context)
+  2. **Strategic assessment**: independent recommendation on what the evidence suggests next, its strongest downside/stopping condition, and an optional editable Planner draft (never auto-sent)
+  3. **Recent progress**: the results behind it — plain, concrete bullets grounded in running examples, with caveats inline
+  4. **Sticking points & tensions**: bottlenecks, **overruled reviewer concerns**, and multi-round engineering/audit churn — audited independently from recent reviews, not just the planner's narrative
+  5. **Coming next**: what each team does now and next, and looming decisions
+  - **Say each thing once:** no section restates another or the Teams panel.
   - Each part is its own panel with a gentle tint (Current status blue, Recent progress green, Sticking points amber, the rest neutral), so a long brief is easy to scan. The tints belong to the sections and never change with what's in them, so they aren't alerts.
   - Auto-refresh in the background after checkpoints, always display clearly **which model** generated it, and let the user switch concrete models inline right beside `Refresh`.
 - **Give Planner and Advisor one shared drawer beside any tab.**
@@ -96,7 +97,7 @@ Keep each surface's role unmistakable:
 
 - **Lead with the concept; keep the precise wording one click away without dropdown clutter.** The record is written by agents, for precision. Where a person reads it, show first the plain version a newcomer could answer basic questions from (what it says, why it matters, what backs it), checked by a second model, and offer a single `Plain | Original` toggle on the page rather than repeating per-item *In the team's words* disclosures everywhere. Never repeat status pill labels (`Supported`, `Met`, `Established`) at the start of reasons, and never let the plain version replace the record itself.
 - **Avoid unnecessary jargon, and make every technical term effortlessly hoverable.** Prefer plain language whenever it is just as accurate; when technical terms are needed, surface instant 0 ms hover popovers (backed by `OBJECTIVE.md` `## Terms` > auto-harvested Project Brief & explained terms in `.herdr-loop/glossary.json` > built-in ML/research core terms) plus an on-demand **Explain** pill when highlighting (or Alt/Option-clicking) any unfamiliar term or phrase, which caches the explanation for instant future hovers. Use the same instant hover popover (`data-tip`) for provenance badges and status glyphs instead of slow native `title` tooltips.
-- **Make scientific rigor visible where it matters** (in Explorer & Experiments): Predict → Observe → Explain comparisons, meaningful provenance badges (`pre-registered`, `independently reviewed`, `replicated` — with instant hover definitions), quiet checklist glyphs (never `"no mark yet"` pills), and direct Code/Visualization links.
+- **Make scientific rigor visible where it matters** (in Research Record & Experiments): Predict → Observe → Explain comparisons, meaningful provenance badges (`pre-registered`, `independently reviewed`, `replicated` — with instant hover definitions), quiet checklist glyphs (never `"no mark yet"` pills), and direct Code/Visualization links.
 - **Fail closed on safety & oversight.** Never silently auto-approve crashed/missing reviews; surface diagnostics and require an explicit human choice if proceeding single-reviewed.
 - **Structure human questions for fast, calibrated decisions:** clear crux, concrete options with trade-offs, and an explicit recommendation (rendered as clickable option cards).
 
