@@ -8,7 +8,7 @@ from unittest.mock import patch
 from sloop import briefing, browser, slides_feed as slides, visual_review as visual, viz
 
 REVIEWER = {"name": "tester", "kind": "codex", "ok": True}
-PASS = {"pass": True, "clarity": 5, "narrative": 5, "summary": "OK"}
+PASS = {"pass": True, "accurate": True, "clarity": 5, "narrative": 5, "summary": "OK"}
 SLIDE = '<section class="slide"><h2>A test</h2><p>Two terms $x^2$ and $y^2$</p></section>'
 
 

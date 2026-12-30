@@ -18,14 +18,15 @@ function setHtml(el, html) { if (el.dataset.sig !== html) { el.dataset.sig = htm
 let BR = null, brSig = "", brRepo = null, brLastT = 0, brLoading = false, brPendingForce = false, brPoll = null;
 async function loadBriefing(force = false) {
   if (!SEL) return;
-  if (brLoading) { if (force) brPendingForce = true; return; }
+  // Coalesce background updates too. null means none, false means recheck the signature.
+  if (brLoading) { brPendingForce = !!(brPendingForce || force); return; }
   brLoading = true;
-  brPendingForce = false;
+  brPendingForce = null;
   clearTimeout(brPoll);
   try {
     const want = SEL, seq0 = typeof modelSaveSeq !== "undefined" ? modelSaveSeq : 0;
     if (brRepo !== SEL) { brRepo = SEL; brSig = ""; brLastT = 0; force = true; }
-    const r = await get(`/api/briefing?repo=${encodeURIComponent(want)}`);
+    const r = await readSelected(`/api/briefing?repo=${encodeURIComponent(want)}`);
     if (want !== SEL || !r) return;
     if (typeof modelSaveSeq !== "undefined" && modelSaveSeq !== seq0 && MODEL_CAT && MODEL_CAT.values) {
       if ("BRIEFING_MODEL" in MODEL_CAT.values) r.model_configured = MODEL_CAT.values.BRIEFING_MODEL;
@@ -45,7 +46,7 @@ async function loadBriefing(force = false) {
     if ((r.busy || r.status_busy) && VIEW === "overview") brPoll = setTimeout(() => loadBriefing(false), 1500);
   } catch (e) {} finally {
     brLoading = false;
-    if (brPendingForce && SEL && VIEW === "overview") { brPendingForce = false; loadBriefing(true); }
+    if (brPendingForce !== null && SEL && ["overview","explorer"].includes(VIEW)) return loadBriefing(brPendingForce);
   }
 }
 function resetBriefing() {
@@ -69,14 +70,16 @@ function briefKind(title) {
     : /sticking/.test(t) ? "stuck" : /coming next|next steps|what.s next/.test(t) ? "next" : "other";
 }
 function bigPicCols(bp, ctx) {   // [{label, html}] from the brief's "**Label:** text" paragraphs, or null if they aren't
-  const cols = [];
+  const cols = [], mentioned = new Set();
+  const focus = /^current (milestones?|focus)\b/i;
+  if (ctx.waiting_checkin) return contextCols(ctx);
   for (const para of String(bp || "").split(/\n\s*\n|\n(?=\*\*Current (?:milestones?|focus)\b)/i).map(x => x.trim()).filter(Boolean)) {
     const m = /^\*\*([^*:]+):?\*\*:?\s*([\s\S]*)$/.exec(para);
     if (!m) return null;
     if (/^(current subgoal|subgoal progress|current work)\b/i.test(m[1])) continue;   // older briefs put the teams' work here
     const label = m[1].trim(), html = md(m[2]);
     // Earlier Briefs requested a separate column for each team's milestone.
-    const focus = /^current (milestones?|focus)\b/i;
+    if (focus.test(label)) for (const id of m[2].match(/\bM\d+\b/g) || []) mentioned.add(id);
     const prior = focus.test(label) && cols.find(c => focus.test(c.label));
     if (prior) {
       prior.label = "Current focus";
@@ -85,6 +88,14 @@ function bigPicCols(bp, ctx) {   // [{label, html}] from the brief's "**Label:**
   }
   if (cols.length && !cols.some(c => /^(scientific )?goal$/i.test(c.label)) && ctx.question)
     cols.unshift({label: "Scientific goal", html: md(/[.!?…]$/.test(ctx.question) ? ctx.question : ctx.question + ".")});
+  const current = cols.find(c => focus.test(c.label));
+  if (current && mentioned.size && Array.isArray(ctx.assigned)) {
+    const active = ctx.milestones || [];
+    if (!active.some(m => mentioned.has(m.id))) return contextCols(ctx);
+    const extra = active.filter(m => ctx.assigned.includes(m.id) && !mentioned.has(m.id));
+    if (extra.length) current.html += `<p>Also active · ${extra.map(m =>
+      `<button class="link" data-xms="${esc(m.id)}">${esc([m.id,m.title].filter(Boolean).join(" · "))}</button>`).join(", ")}</p>`;
+  }
   return cols.length ? cols : null;
 }
 function contextCols(ctx) {   // the Big picture from the record, until the brief's model writes it
@@ -115,20 +126,21 @@ function bigPicHtml(cols, note = "") {
   return briefSecHtml("big", "Big picture", inner + note);
 }
 function statusPanelHtml(lead) {
-  const s = BR.status || {}, t = s.t || (lead && BR.brief?.t);
-  const when = t ? new Date(t * 1000) : null;
-  const stamp = when ? `<time title="${esc(when.toLocaleString())}">${esc(when.toDateString() === new Date().toDateString() ? clock(t) : when.toLocaleDateString())}</time>` : "";
-  const action = SNAP ? "" : BR.status_busy ? `<span role="status">Updating…</span>`
-    : `<button type="button" data-status-refresh title="Refresh current status" aria-label="Refresh current status"${BR.busy || !BR.model_ok ? " disabled" : ""}>↻</button>`;
+  const s = BR.status || {};
   const inactive = !SNAP && ST && (!ST.running || ST.state?.paused || ST.state?.waiting_checkin);
   const label = inactive ? (!ST.running ? "Stopped" : ST.state?.waiting_checkin ? "Waiting for your next task" : "Paused") : "";
   const state = !ST?.running ? "stopped" : inactive ? "paused" : "running";
   const fallback = !SNAP && ST && (inactive || s.controller) && s.controller !== state;
+  const t = fallback ? BR.reviewed_t : s.text ? s.t : lead ? BR.brief?.t : BR.digest_t;
+  const when = t ? new Date(t * 1000) : null;
+  const stamp = when ? `<time title="${esc(when.toLocaleString())}">${esc(when.toDateString() === new Date().toDateString() ? clock(t) : when.toLocaleDateString())}</time>` : "";
+  const action = SNAP ? "" : BR.status_busy ? `<span role="status">Updating…</span>`
+    : `<button type="button" data-status-refresh title="Refresh current status" aria-label="Refresh current status"${BR.busy || !BR.model_ok ? " disabled" : ""}>↻</button>`;
   const text = fallback ? BR.reviewed_update || label : s.text || lead;
   const summary = text ? `<div class="prose br-md br-lead">${md(text)}</div>`
     : `<p class="br-dig">${esc(teamText(BR.latest_digest || "No status yet."))}</p>`;
   return `<section class="br-now" aria-labelledby="status-title">
-    <div class="br-now-head"><h2 class="br-title" id="status-title">Current Status</h2>${label && label !== text ? esc(label) : ""}${fallback ? "" : stamp}${action}</div>
+    <div class="br-now-head"><h2 class="br-title" id="status-title">Current Status</h2>${label && label !== text ? esc(label) : ""}${stamp}${action}</div>
     ${summary}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
 }
 function updateStatusPanel() {
@@ -140,17 +152,19 @@ function updateStatusPanel() {
 }
 function assessmentHtml() {
   const a = BR?.assessment, note = BR?.review_note;
-  const alert = note ? `<div class="br-md"><span class="hint">Science review · Step ${esc(note.step)}</span>
+  const alert = note ? `<div class="br-md"><span class="hint">Review · Step ${esc(note.step)}</span>
     ${md(note.text)}</div>` : "";
   const state = BR?.reassessing ? "Reassessing…" : BR?.advice_error && !BR?.busy
     ? "Advice couldn't be refreshed. Refresh the brief to try again." : "";
   if (!a?.text && !alert && !state) return "";
-  const [lead, ...rest] = (a?.text || "").split(/\n\s*\n/);
+  const text = a?.text || "";
+  // Keep the challenge, next action and source links visible together. Fold older, longer essays.
+  const [lead, ...rest] = text.split(/\s+/).length > 155 ? text.split(/\n\s*\n/) : [text];
   const coverage = a?.coverage || {};
   const where = [coverage.step && "Step " + coverage.step, coverage.checkpoint != null && "Checkpoint " + coverage.checkpoint,
     a?.model !== BR.brief?.model && a?.model, a?.t && Math.abs(a.t - (BR.brief?.t || 0)) > 2 && ago(a.t)].filter(Boolean).join(" · ");
   const actions = SNAP || !lead ? "" : `<div class="advice-acts">
-    ${a.draft && ST?.running ? '<button type="button" class="tool" data-advice-edit>Edit in Planner</button>' : ""}
+    ${a.draft && a.token && ST?.running ? '<button type="button" class="tool" data-advice-edit>Edit in Planner</button>' : ""}
     <button type="button" class="link" data-advice-discuss>Discuss with Advisor</button></div>`;
   return `<div class="br-assessment" id="assessment" role="region" aria-label="Strategic assessment" tabindex="-1">
     <div class="br-assess-head"><h3 class="br-h">Strategic assessment</h3><span class="hint">${esc(where)}</span></div>
@@ -167,9 +181,10 @@ function adviceLink(ref) {
 function syncAdviceLinks(root = document) {
   const a = BR?.assessment, c = a?.coverage;
   const related = new Set();
+  const addressed = (c?.addressed || []).filter(id => c.requests?.includes(id));
   if (a?.text && c) {
-    for (const m of a.text.matchAll(/\]\(#([\w.:-]+)\)/g)) related.add(m[1]);
-    for (const id of c.requests || []) related.add("request:" + id);
+    for (const m of a.text.matchAll(/\]\(#([\w.:-]+)\)/g)) if (!m[1].startsWith("request:")) related.add(m[1]);
+    for (const id of addressed) related.add("request:" + id);
     if (c.checkin) related.add("checkin");
     if (c.checkpoint != null) related.add(`cp:${c.run}:${c.checkpoint}`);
     for (const e of c.events || []) {
@@ -179,11 +194,11 @@ function syncAdviceLinks(root = document) {
   }
   for (const el of root.querySelectorAll("[data-advice-link]")) {
     const key = el.dataset.adviceLink;
-    el.hidden = !related.has(key) || (key.startsWith("request:") && c.requests.length === 1);
+    el.hidden = !related.has(key) || (key.startsWith("request:") && addressed.length === 1);
   }
   for (const el of root.querySelectorAll("[data-advice-choice]")) {
     const choice = el.dataset.adviceChoice;
-    const show = related.has(choice) && (choice === "checkin" || c.requests.length === 1);
+    const show = related.has(choice) && (choice === "checkin" || addressed.length === 1);
     el.hidden = !show;
     const [lead, ...why] = show ? a.text.split(/\n\s*\n/) : [];
     setHtml(el, show ? `<strong>Independent advice</strong>${md(lead)}
@@ -200,13 +215,13 @@ document.addEventListener("click", async e => {
     const current = await get(`/api/briefing?repo=${encodeURIComponent(repo)}`).catch(() => null);
     if (repo !== SEL) return;
     if (!current?.assessment?.text || current.assessment.t !== shown.t || current.assessment.decision !== shown.decision ||
-        current.assessment.revision !== shown.revision) {
+        current.assessment.revision !== shown.revision || current.assessment.token !== shown.token) {
       toast("The advice needs a fresh check. Review the latest brief first."); loadBriefing(true); return;
     }
   }
   if (btn.hasAttribute("data-advice-edit")) {
     if ($("#msg")?.value.trim()) { setDrawer("planner"); toast("Your unsent message is still here."); return; }
-    fillPlannerComposer(shown.draft);
+    fillPlannerComposer(shown.draft, shown.token);
   } else if (btn.hasAttribute("data-advice-discuss")) {
     if ($("#chat-text")?.value.trim()) { setDrawer("advisor"); toast("Your unsent question is still here."); return; }
     askAbout({kind:"other", label:"the strategic assessment",
@@ -693,6 +708,8 @@ function renderDash(s) {
       <div class="thead"><strong>${esc(teamName(t.id))}</strong><span class="ws">${esc(teamText(title))}</span>
         <span class="team-state"><span class="dot ${status.cls}"></span>${esc(status.text)}</span></div>
       ${purpose && purpose !== title ? `<div class="team-purpose">${esc(teamText(purpose))}</div>` : ""}
+      ${t.replan_after_wait ? `<div class="note">Finishing the original job. The planner will reconsider the assignment after review.
+        ${typeof t.replan_after_wait === "string" ? esc(t.replan_after_wait) : ""}</div>` : ""}
       ${adviceLink("team:" + t.id)}${swarmBlock}${(t.assessments || []).map(x => `<div class="note">${esc(teamText(x))}</div>`).join("")}
       <div class="team-meta"><span class="tstep">${esc(meta)}</span>${wake}</div>
       ${log || target || job?.paths?.length ? `<details class="team-job"${open.has(t.id) ? " open" : ""}><summary>Job details</summary>
@@ -763,6 +780,10 @@ function renderRequests(s) {
       ${i.screen ? `<details class="more"${opts.length ? "" : " open"}><summary>What its terminal shows</summary><pre class="rev-tail">${esc(i.screen)}</pre></details>` : ""}
       <div class="row end"><button class="${opts.length ? "quiet" : "primary"}" data-term="${esc(b)}">Open its terminal</button></div>`]);
   }
+  for (const [tid, reason] of Object.entries(s.checkout_blocks || {}))
+    want.push(["checkout:" + tid, `<div class="rhead"><mark>${esc(teamName(tid))} couldn’t start</mark></div>
+      <p>${esc(reason)}</p><p class="hint">Sloop kept the working copy. Check the folder before assigning this team again.</p>
+      <div class="row end"><button type="button" class="primary" data-open-storage="1">Inspect storage</button></div>`]);
   for (const t of s.teams.filter(t => t.error))
     want.push(["e:" + t.id, `<div class="rhead"><mark>${esc(teamName(t.id))} stopped because of an error</mark>${checkpointNote(t.id, "error")}</div>
       <p>${esc(teamText(t.error))}</p><p class="hint">Check its agents' terminals, then resume.</p>
@@ -925,13 +946,16 @@ function resetProjectInstructions() {
   if (stopped) { stopped.innerHTML = ""; stopped.hidden = true; delete stopped.dataset.sig; }
 }
 
-function fillPlannerComposer(prefill = "") {
+function fillPlannerComposer(prefill = "", token = "") {
   const msg = $("#msg");
   if (SNAP) return;
   if (!ST?.running) return toast("Start or resume the run to direct the planner.");
   setDrawer("planner");
   const cur = msg.value;
   if (prefill && (!cur.trim() || cur === lastInstPrefill)) {
+    if (token) adviceDrafts.set(SEL, {token});
+    else adviceDrafts.delete(SEL);
+    showDraftNotice();
     msg.value = prefill;
     lastInstPrefill = prefill;
     sizeComposer();

@@ -55,7 +55,11 @@ class HistoryTests(unittest.TestCase):
         p = self.p
         team = p.root / "teams" / "t2"
         root = team / cfg.LOOP
-        save_json(p.state, {"run_id": "r"})
+        for args in (("init", "-q", "-b", "main"), ("-c", "user.name=Test", "-c", "user.email=t@example.org",
+                     "commit", "-qm", "init", "--allow-empty"), ("worktree", "add", "-qb", "loop/r-t2", str(team))):
+            subprocess.run(["git", *args], cwd=p.repo, check=True)
+        save_json(p.state, dict(run_id="r", branch="main", teams={"t2": dict(
+            active=False, workdir=f"{cfg.LOOP}/teams/t2", branch="loop/r-t2")}))
         (root / "steps/0003").mkdir(parents=True)
         (root / "steps/0003/review-science.md").write_text("MUST FIX: new issue\nVERDICT: CHANGES")
         pack(root / "archive/steps-0001-0001.tar.gz",
@@ -1313,6 +1317,34 @@ class SkillTests(unittest.TestCase):
             for entry in json.loads(encoded)["active_bank"]:
                 self.assertEqual(entry["exception"], self.warning["exception"])
 
+    def test_role_budgets_assignment_changes_and_blind_swarm(self):
+        self.mode("auto")
+        many = [dict(self.warning, id=f"C{i}", trigger=f"Built-in shuffle {i}", audience="coder") for i in range(16)]
+        guidance = dict(self.warning, scope="project", id="Guide", audience="planner", action="Choose the right sample.")
+        self.apply(1, [*many, guidance, dict(guidance, id="Wrong", mode="confirmation"),
+                       dict(self.warning, id="Pivot", scope="M2", trigger="Coldroom calibration")])
+        loop = self.loop
+        loop.team("t1")["title"] = "Built-in shuffle"
+        self.p.notebook.write_text("## Human constraints\nDo not open reserve.\n## Current assignment\n"
+                                   "Study coldroom calibration.\n## Notes\n" + "history " * 1400)
+        ctx = skills.planner_context(loop)
+        self.assertIn("Choose the right sample.", "\n".join(skills.planner_guidance(loop, ctx)))
+        self.assertNotIn("Guide", ctx["shortlist"])
+        self.assertNotIn("Wrong", ctx["planner_shortlist"])
+        self.assertIn("Pivot", ctx["shortlist"])
+        self.assertNotIn("Pivot", skills.planner_context(loop, tid="t1")["shortlist"])
+        self.p.notebook.write_text("## Current assignment\nInspect the models.\n## Notes\nColdroom calibration.")
+        self.assertNotIn("Pivot", skills.planner_context(loop)["shortlist"])
+
+    def test_idea_packet_keeps_human_limits_outside_clipped_history(self):
+        self.p.notebook.write_text("## Human constraints\nDo not open reserve.\n## Notes\n" + "history " * 1400)
+        sw = dict(id="sw-a", round=1, goal="Compare", dev_eval="Checks", held_out="No sealed access")
+        brief = self.loop.swarm_idea_brief("t1", sw)
+        self.assertEqual(brief.count("Do not open reserve."), 1)
+        self.assertIn("No sealed access", brief)
+        self.assertNotIn("Verify nuisance", brief)
+        self.assertLess(len(brief), 6000)
+
     def test_shortlist_accounts_for_peers_and_clears_revoked_catalog(self):
         self.mode("auto")
         many = [dict(self.warning, id=f"SK-{i:02d}", trigger=f"shuffled permutations {i}") for i in range(18)]
@@ -1531,6 +1563,9 @@ class SkillTests(unittest.TestCase):
                           "primary_metric": "acc", "metric_direction": "max",
                           "metrics": {"acc": 0.931, "latency_ms": 19}}) + "\n"
         )
+        # A feasible score earns a recommendation only after both independent reviews.
+        self.p.feed.write_text(json.dumps(event(123, verdict="OK", finalized=True, results=[
+            "base", "cand-A", "cand-B", "cand-C", "cand-B-sup", "cand-B-fix"])) + "\n")
         exps = {e["id"]: e for e in rec_mod.experiments_view(self.p.repo)}
         self.assertFalse(exps["untyped-1"]["best_feasible"])
         self.assertFalse(exps["untyped-2"]["best_feasible"])

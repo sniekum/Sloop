@@ -11,6 +11,7 @@ from pathlib import Path
 from . import config as cfg, strategy
 from .cards import _checkpoint_comparisons
 from .cleanup import is_cleanup
+from .evidence import EvidenceSnapshot
 from .herdr import StopLoop
 from .jobs import resolve_cross_provider_reviewer
 from .prompts import NoAskBlocked, rules_dir
@@ -70,7 +71,45 @@ def triggers(loop, cp):
 
 def _clip(text, limit):
     data = text.encode()
-    return text if len(data) <= limit else data[:limit].decode(errors="ignore") + " […]"
+    return text if len(data) <= limit else data[:max(0, limit - 6)].decode(errors="ignore") + " […]"
+
+
+def _drafts(streams):
+    """Allocate space to each decision before allowing any long section to use the remainder."""
+    share = 7200 // max(1, len(streams))
+    for slug, _, body in streams:
+        if len(body.encode()) <= share:
+            brief = body
+        else:
+            fields = [(k, heading_body(body, k)) for k in (
+                "Objective", "Hypotheses & test", "Constraints", "Out of scope", "Done when", "Guidance",
+                "Mode", "Kind", "Milestone", "Why")]
+            fields = [(k, text) for k, text in fields if text]
+            left = share - sum(len(k) + 3 for k, _ in fields)
+            brief = "\n".join(f"{k}: {_clip(text, left // len(fields))}" for k, text in fields)
+            brief = brief or _clip(body, share)
+        yield "Draft " + _clip(slug, 80) + "\n" + brief
+
+
+def _challenges(loop, teams, snapshot):
+    """Prefer unresolved reviewer objections, then prediction misses and other contrary observations."""
+    for tid in teams:
+        steps = set(loop.team(tid).get("cp_steps") or [])
+        best = (0, 0, "")
+        for e in snapshot.events:
+            if (e.get("kind") != "step" or e.get("team") != tid or e.get("step") not in steps
+                    or e.get("run") != loop.st.get("run_id")):
+                continue
+            concerns = {k: v for k, v in (e.get("objections") or {}).items()
+                        if k not in (e.get("corrections") or {}) and v}
+            risk = concerns.get("science") or concerns.get("bugs")
+            miss = e.get("failed_prediction")
+            note = risk or miss or e.get("science_note")
+            if note:
+                best = max(best, (3 if risk else 2 if miss else 1, e["step"],
+                                  str(e.get("summary") if note is True else note)))
+        if best[0]:
+            yield f"{tid} step {best[1]}, check this concern: " + _clip(best[2], 2000 // len(teams))
 
 
 def packet(loop, cp):
@@ -78,8 +117,12 @@ def packet(loop, cp):
     k, p = cp["id"], loop.p
     d = p.cp(k)
     teams = [cfg.LEAD] if k == 0 else loop.active_teams()
+    streams = parse_plan(cp["validated_plan"])
+    snapshot = EvidenceSnapshot(p, state=loop.st)
     lines = [read_text(rules_dir() / "plan-critic.md") or read_text(cfg.BASE_DIR / "rules/plan-critic.md"),
-             strategy.context(p, loop.st, audience="critic"),
+             "\n## Proposed work (see the full " + rel(p.plan, loop.repo) + " for details)",
+             *_drafts(streams), *_challenges(loop, teams, snapshot),
+             strategy.context(p, loop.st, audience="critic", snapshot=snapshot),
              "\n## Evidence (excerpts, with paths relative to the project)",
              "Reasons: " + ", ".join(cp["plan_critique"]["trigger_reasons"])]
 
@@ -87,7 +130,6 @@ def packet(loop, cp):
         lines.append(f"\n### {rel(path, loop.repo)}\n{_clip(text, size)}")
 
     report = read_text(d / "planner.md")
-    streams = parse_plan(cp["validated_plan"])
     add(d / "planner.md", section(report, "For the human") or report, 1400)
     add(d / "planner.md", section(report, "For the team"), 700)
     lines.append("Proposed edits: " + _clip("\n".join(c["line"] for c in cp.get("draft_edits", [])), 1400))
@@ -115,13 +157,9 @@ def packet(loop, cp):
                 text = read_text(path)
                 add(path, str(cp.get("assessments", {}).get(f"{tid}.{role}", "")) + " " +
                     (section(text, "For the human") or text), share // 3)
-    summaries, comparisons = _checkpoint_comparisons(loop, teams)
+    summaries, comparisons = _checkpoint_comparisons(loop, teams, snapshot=snapshot)
     lines.append("Recent comparisons and observations:\n" +
                  _clip("\n".join(comparisons + list(summaries.values())[-4:]), 1600))
-    header = "\n".join(lines)
-    room = max(1800, 24500 - len(header.encode()) - len(streams) * 100)
-    for slug, _, body in streams:
-        add(p.plan, f"Draft {slug}\n{body}", room // len(streams))
     return _clip("\n".join(lines), 24500)
 
 

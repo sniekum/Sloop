@@ -114,7 +114,7 @@ class ExplorationTests(unittest.TestCase):
         self.assertIn("repeated builds", self.loop.st["checkpoint"]["reason"])
 
     def test_progress_is_not_measured_by_row_count(self):
-        self.p.results.write_text('{"id":"smoke","team":"t1","metrics":{"tests":400}}\n')
+        self.p.results.write_text('{"id":"smoke","team":"t1","step":1,"metrics":{"tests":400}}\n')
         row = self.review(1, "PREPARATION")
         self.assertEqual(row["results"], ["smoke"])
         self.assertEqual(row["prep_streak"], 1)

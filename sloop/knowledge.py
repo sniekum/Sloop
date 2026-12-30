@@ -20,7 +20,6 @@ from .record import (
     claims_provenance,
     finding_status,
     result_lineage_head,
-    result_supersession,
 )
 from .util import Paths, clip_words, jsonl_dicts, load_json, read_text, save_json
 
@@ -38,13 +37,10 @@ def _sha(text: str) -> str:
     return hashlib.sha1(" ".join(str(text or "").split()).encode("utf-8")).hexdigest()[:12]
 
 
-def _load_results_index(p: Paths):
-    rows = [r for r in jsonl_dicts(p.results) if r.get("id") is not None]
-    counts = Counter(str(r["id"]) for r in rows)
-    dup_ids = {rid for rid, n in counts.items() if n > 1}
-    results = {str(r["id"]): r for r in rows}
-    sup = result_supersession(rows)
-    return results, sup, dup_ids
+def _load_results_index(p: Paths, snapshot=None):
+    from .evidence import EvidenceSnapshot
+    view = snapshot or EvidenceSnapshot(p)
+    return view.results, view.sup, view.duplicates
 
 
 def load_entries(p: Paths) -> dict:
@@ -58,6 +54,10 @@ def load_entries(p: Paths) -> dict:
     return out
 
 
+def encode_entries(entries):
+    return "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries.values())
+
+
 def save_entries(p: Paths, entries: dict) -> None:
     p.record.mkdir(exist_ok=True)
     if p.record.is_symlink() or p.knowledge.is_symlink():
@@ -65,7 +65,7 @@ def save_entries(p: Paths, entries: dict) -> None:
     tmp = p.knowledge.with_suffix(".tmp")
     if tmp.is_symlink():
         raise ValueError("unexpected link at knowledge staging file")
-    tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries.values()))
+    tmp.write_text(encode_entries(entries))
     tmp.replace(p.knowledge)
 
 
@@ -154,6 +154,7 @@ def compute_pins(entry: dict, claims: dict, findings: dict, results: dict, sup: 
                     pin_results[rid] = {
                         "lineage_head": result_lineage_head(rid, sup),
                         "mode": mode,
+                        **({"signature": sup["signature"](rid)} if "signature" in sup else {}),
                     }
 
     return {"findings": pin_findings, "claims": pin_claims, "results": pin_results}
@@ -220,6 +221,8 @@ def evaluate_entry(entry: dict, claims: dict, findings: dict, results: dict, sup
             reasons.append(f"Result `{rid}` is {status}.")
         elif status == "current" and (results[rid].get("mode") or "unknown") != pr.get("mode", "unknown"):
             reasons.append(f"Result `{rid}` changed research mode.")
+        elif pr.get("signature") and "signature" in sup and pr["signature"] != sup["signature"](rid):
+            reasons.append(f"Result `{rid}` or its review changed.")
         live_head = result_lineage_head(rid, sup)
         pinned_head = str(pr.get("lineage_head") or rid)
         if live_head != pinned_head:
@@ -293,10 +296,10 @@ def evaluate_entry(entry: dict, claims: dict, findings: dict, results: dict, sup
 
 
 def knowledge_view(repo: Path, *, claims: dict = None, findings: dict = None,
-                   results: dict = None, sup: dict = None, dup_ids: set = None) -> list:
+                   results: dict = None, sup: dict = None, dup_ids: set = None, entries=None) -> list:
     """Evaluated active topic syntheses for Explorer, search, snapshots, and planner index."""
     p = Paths(Path(repo))
-    entries = load_entries(p)
+    entries = load_entries(p) if entries is None else entries
     if not entries:
         return []
     if claims is None:
@@ -375,7 +378,7 @@ def _edit_problem(edit: dict, existing: dict, claims: dict, findings: dict) -> s
     return ""
 
 
-def apply_proposal(loop, path: Path, k: int) -> dict:
+def apply_proposal(loop, path: Path, k: int, *, publish=None) -> dict:
     """Validate and publish optional `knowledge-proposal.json` against the applied record at checkpoint `k`."""
     p = loop.p
     if not loop.record_on() or not path.is_file() or path.is_symlink():
@@ -471,11 +474,15 @@ def apply_proposal(loop, path: Path, k: int) -> dict:
                 applied.update(changes)
             except ValueError as exc:
                 skipped["questions"] = str(exc)
-        if applied:
-            save_entries(p, entries)
         if applied or skipped:
-            p.cp(k).mkdir(parents=True, exist_ok=True)
-            save_json(p.cp(k) / "knowledge-applied.json", {"applied": applied, "skipped": skipped})
+            receipt = {"applied": applied, "skipped": skipped}
+            if publish is not None:
+                publish(entries if applied else None, receipt)
+            else:
+                if applied:
+                    save_entries(p, entries)
+                p.cp(k).mkdir(parents=True, exist_ok=True)
+                save_json(p.cp(k) / "knowledge-applied.json", receipt)
         for key, reason in skipped.items():
             loop.ev(f"Skipped topic synthesis {key} ({reason})")
         return {"applied": applied, "skipped": skipped}
@@ -484,15 +491,17 @@ def apply_proposal(loop, path: Path, k: int) -> dict:
         return {"error": str(exc)}
 
 
-def supported_sources(p):
+def supported_sources(p, *, snapshot=None):
     """Applied claims and a content stamp for local methods that depend on them."""
     from .record import unsettled_results
     from .summary_util import stable_hash
-    results, lineage, dup = _load_results_index(p)
+    from .evidence import EvidenceSnapshot
+    snapshot = snapshot or EvidenceSnapshot(p)
+    results, lineage, dup = _load_results_index(p, snapshot)
     challenged = {x.get("claim") for x in load_json(p.pending, {}).get("events", [])
                   if x.get("status") in ("contested", "retracted", "refuted")}
     out = {}
-    claims = jsonl_dicts(p.claims)
+    claims = snapshot.claims
     counts = Counter(c.get("id") for c in claims)
     for c in claims:
         cid = c.get("id")

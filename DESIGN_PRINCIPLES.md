@@ -44,7 +44,7 @@ The interface is for a researcher steering science, not debugging the loop's int
 
 - **Keep the header clean.** Show project name, high-level status (`Running`, `Paused`, `Waiting for you`, `Review outage`), and primary controls (`Pause` · `Resume` · `Schedule` · `Stop` + `Search` · `Settings` · `Show in Finder`). The run's controls stay in place when the run is paused or stopped, greyed out when they can't act, so the header doesn't shift; `Resume` continues a paused or stopped run. Never clutter the header with internal trivia like `Plan P026, last checkpoint c25, checkpoints every 5 steps`.
 - **Use plain human concepts, never internal loop jargon.**
-  - Prefer *Command Center*, *Project Brief*, *Direct the Planner*, *Standing Rules*, *Schedule*, *assignment/work*, and human team labels (*Team 1*, *Team 2* rather than `t1`, `t2`).
+  - Prefer *Command Center*, *Project Brief*, *Direct the Planner*, *Project instructions*, *Schedule*, *assignment/work*, and human team labels (*Team 1*, *Team 2* rather than `t1`, `t2`).
   - Avoid leaking internal words like *directive*, *sub-goal*, *standing orders*, or IDs like `new directive D003` into primary labels.
 - **Cut redundant granularity.** Don't offer overlapping options in menus (e.g., `directive_done` is redundant once `step_done` and `next_checkpoint` exist).
 - **Make routine actions one-click.** Only open a confirmation or input modal when an action is destructive (`Stop now`, `Roll back`, `Restart process`, `Remove rule`) or genuinely requires text (`Custom watchpoint…`). Routine actions like *Schedule → Run checkpoint after current steps* should execute in one click with a toast.
@@ -71,10 +71,7 @@ Never force the user to parse raw logs, flattened text walls, or mechanical coun
   - Keep the private transcript and action receipts above the composer. Signal unread replies on the Planner button and preserve the reader’s place when they scroll up.
   - Leave requests, completed-task handoffs, watchpoints and run health in Command Center above Current Status. Project Brief follows Current Status directly.
   - Instruct the planner to keep routine steering replies brief (2–4 lines, no boilerplate headers).
-- **Keep `Standing Rules` (`NOTES.md`) structured and selectively editable.**
-  - Never flatten rules into one paragraph or render raw Markdown syntax (`**`, `` ` ``).
-  - Render each rule as an individual Markdown card (bold title + collapsible body for long rules) with per-rule **Edit**, **Pause / Resume** (paused rules are removed from `NOTES.md` so agents cannot see them), and **Remove (`×`)**.
-  - Auto-split pasted bullet lists into separate rules, and provide an **Edit Markdown** view for bulk reorganization.
+- **Maintain lasting constraints in Project instructions.** Route Add, Revise and Retire through the Planner. Show the exact saved wording from `## Human constraints` in `NOTEBOOK.md`, with the scope of each instruction (Always or Confirmation only). Honor existing `NOTES.md` in older projects.
 - **Keep pending instructions in Agents.** Group identical one-off messages together, allow withdrawal per recipient and hide the section when the queue is empty.
 
 ---

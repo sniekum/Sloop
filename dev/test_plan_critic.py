@@ -89,6 +89,30 @@ class CriticTests(unittest.TestCase):
         self.ask.assert_called_once()
         self.turn.assert_not_called()
 
+    def test_long_plans_do_not_hide_other_teams_or_controls(self):
+        self.cp["plan_critique"] = {"trigger_reasons":["scheduled"]}
+        self.cp["draft_edits"] = [dict(do="claim_evidence", line="x" * 6000)]
+        self.p.notebook.write_text("## Human constraints\nStay within budget.\n## Current assignment\n" + "a " * 8000)
+        self.report.write_text("## For the human\n" + "Planning. " * 500)
+        streams = []
+        for i in range(1, 9):
+            tid = f"t{i}"
+            if i > 1:
+                self.loop.add_team(tid)
+            self.loop.team(tid).update(active=True, workstream=f"ws{i}", cp_steps=[i])
+            self.loop.feed_add(dict(kind="step", step=i, team=tid, finalized=True, status="STEP_DONE",
+                                    summary="x"*2000, verdicts={"bugs":"OK","science":"CHANGES"},
+                                    objections={"science":[f"Flaw-{i} " + "extra " * 500]}))
+            streams.append(f"## Workstream: ws{i}\n### Objective\nGoal-{i} " + "背景 " * 2000 +
+                           f"\n### Hypotheses & test\nTest-{i}\n### Out of scope\nLimit-{i}\n"
+                           f"### Constraints\nBoundary-{i}\n### Done when\nStop-{i}\n")
+        self.cp.update(validated_plan="\n".join(streams))
+        packet = critic.packet(self.loop, self.cp)
+        self.assertLessEqual(len(packet.encode()), 24500)
+        for i in range(1, 9):
+            for thing in ("Goal", "Test", "Limit", "Boundary", "Flaw", "Stop"):
+                self.assertIn(f"{thing}-{i}", packet)
+
     def test_fail_open(self):
         for text, err in [("", "timed out"), ("PLAN_VERDICT: UNKNOWN", ""),
                           ("PLAN_VERDICT: APPROVE\nPLAN_VERDICT: CHALLENGE", ""),

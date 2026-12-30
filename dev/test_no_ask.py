@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sloop import config as cfg
 from sloop.cli import archive_previous
 from sloop.loop import Loop
-from sloop.prompts import NoAskBlocked, marker_lines
+from sloop.prompts import NO_ASK, NoAskBlocked, marker_lines
 from sloop.util import load_json
 from test_workflow import _make_loop
 
@@ -92,6 +92,32 @@ class NoAskTests(unittest.TestCase):
         with patch.object(cfg, "HEADLESS_REVIEWERS", True), patch("sloop.loop.run_headless_turn", side_effect=run):
             self.assertEqual(self.loop.resolve_human(reviewer, self.card, self.out, "VERDICT",
                                                      "NEEDS_HUMAN", "", "OK"), ("CHANGES", "Missing measurement"))
+
+    def test_review_followups_keep_headless_mode_and_context(self):
+        loop = self.loop
+        a = loop.agent_of("t1", "science")
+        card, out = self.p.root / "science.task.md", self.p.root / "science.md"
+        card.write_text("Review the step.")
+        out.write_text("VERDICT: NEEDS_HUMAN: Use the adjusted values?\n")
+        replies = []
+        def run(agent, spec, prompt):
+            self.assertIn(card.name, prompt)
+            self.assertIn(out.name, prompt)
+            self.assertIn("prefer the raw values", prompt)
+            replies.append(prompt)
+            out.write_text("incomplete\n" if len(replies) == 1 else "VERDICT: CHANGES: Correct the table\n")
+        with patch.object(cfg, "HEADLESS_REVIEWERS", False), \
+                patch.object(loop, "wait_for_human", return_value="prefer the raw values"), \
+                patch.object(loop, "followup", side_effect=AssertionError("no interactive reviewer")), \
+                patch.object(loop, "_headless_review", side_effect=run):
+            v, d, _ = loop.review_turn(a, card, None, out, "VERDICT", "step", "step", force_headless=True)
+            self.assertEqual(loop.resolve_human(a, card, out, "VERDICT", v, d, "OK"), ("CHANGES", "Correct the table"))
+            self.assertEqual(len(replies), 2)
+            self.switch()
+            out.write_text("VERDICT: NEEDS_HUMAN: Recheck?")
+            with patch.object(loop, "wait_for_human", return_value=NO_ASK), \
+                    patch.object(loop, "_headless_review", side_effect=lambda *args: out.write_text("VERDICT: OK")):
+                self.assertEqual(loop.resolve_human(a, card, out, "VERDICT", "NEEDS_HUMAN", "", ""), ("OK", ""))
 
     def test_repeated_question_cannot_pass_review(self):
         self.switch()

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from . import guards, plan_critic, skills, strategy
+from . import guards, history, plan_critic, record_apply, rollback, skills, strategy, team_checkout
 from .cleanup import (
     SIZES as CLEANUP_SIZES,
     cited_files,
@@ -22,7 +22,7 @@ from .cleanup import (
 from .gitops import dirty, fetch_team_branch, git, git_head, git_ok, is_git, is_worktree
 from .herdr import HerdrError, StopLoop
 from .prompts import NO_ASK, NoAskBlocked
-from .record import directive_fields, parse_milestones, plan_milestone
+from .record import directive_changes, directive_fields, parse_milestones, plan_milestone
 from .storage import (
     check_volume_free,
     cleanup_retired_teams,
@@ -32,7 +32,10 @@ from .storage import (
     storage_scan,
 )
 from .swarm import parse_swarm_spec, queue_authorized_swarm
-from .util import Agent, jsonl_dicts, load_json, first_line_of, mtime, new_health, parse_plan, read_marker, read_text, rel, save_json, section, strip_markers, team_name
+from .util import (
+    Agent, clip_words, first_line_of, heading_body, jsonl_dicts, load_json, mtime, new_health, parse_plan,
+    read_marker, read_text, rel, save_json, section, strip_markers, team_name,
+)
 
 
 def _reviewer_reset_due(ast: dict, boundary: bool) -> bool:
@@ -126,17 +129,22 @@ class CheckpointsMixin:
         self.ev("Code cleanup cancelled; ending after the current step.")
         return "Cancelling the code cleanup. Team 1 will wrap up its current step, then a checkpoint will end the cleanup so you can start a new one."
 
+    def _queue_checkpoint(self, reason, **extra):
+        """Caller holds the state lock and saves this together with the triggering transition."""
+        self.st["deferred_checkpoint"] = None
+        cp = self.st.get("checkpoint")
+        if cp:
+            if reason not in cp["reason"]:
+                cp["reason"] += "; " + reason
+            cp.update(extra)
+        else:
+            self.st["checkpoint"] = {"id": len(self.st["checkpoints"]), "reason": reason, "stage": "merge",
+                                     "at": time.time(), **extra}
+        return self.st["checkpoint"]
+
     def request_checkpoint(self, reason: str, **extra) -> None:
         with self.lock:
-            self.st["deferred_checkpoint"] = None
-            cp = self.st.get("checkpoint")
-            if cp:
-                if reason not in cp["reason"]:
-                    cp["reason"] += "; " + reason
-                cp.update(extra)
-            else:
-                self.st["checkpoint"] = {"id": len(self.st["checkpoints"]), "reason": reason, "stage": "merge",
-                                         "at": time.time(), **extra}
+            self._queue_checkpoint(reason, **extra)
             self.save()
         self.ev(f"checkpoint requested: {reason}")
 
@@ -197,10 +205,8 @@ class CheckpointsMixin:
         # Guard errors must stop the checkpoint before any branch is merged or its work accepted.
         rules = guards.load(self.repo)
         if rules:
-            for tid in self.st["teams"]:
+            for tid in self.active_teams():
                 t, wd = self.team(tid), self.team_dir(tid)
-                if not t.get("active") and not (wd / ".git").exists():
-                    continue
                 guards.check(self.repo, wd, rules, t.get("phase_head") if wd == self.repo else None)
                 if wd != self.repo:
                     # A fallback clone may not know the main checkout's latest commits.
@@ -210,9 +216,7 @@ class CheckpointsMixin:
         if not self.can_parallel():
             cp["merge_notes"] = notes
             return
-        for tid in sorted(self.st["teams"]):
-            if (self.st.get("code_cleanup") or {}).get("mode") == "refactor" and not self.team(tid).get("active"):
-                continue
+        for tid in sorted(self.active_teams()):
             if self.team(tid).get("workdir", ".") == "." or not (self.team_dir(tid) / ".git").exists():
                 continue
             t, wd = self.team(tid), self.team_dir(tid)
@@ -466,12 +470,54 @@ class CheckpointsMixin:
             if prob:
                 raise NoAskBlocked(f"Invalid milestone assignment ({prob}). Resume to retry planning.")
 
+    def _pending_direction(self, tid, proposal):
+        t = self.team(tid)
+        if not proposal:
+            return "Reconsider this team's assignment before continuing."
+        slug, name, body = proposal
+        if body is None:
+            return ""
+        original = read_text(self.p.directives / f"{t.get('directive')}-{tid}.md")
+        try:
+            changed = directive_changes(original or read_text(self.loop_dir(tid) / "DIRECTIVE.md"), body)
+        except ValueError:
+            changed = ["legacy instructions"]
+        if slug != t["workstream"]:
+            changed.insert(0, "workstream")
+        if not changed:
+            return ""
+        objective = " ".join(heading_body(body, "Objective").replace("**", "").split())
+        summary = " · ".join(x for x in (plan_milestone(body), objective or name) if x)
+        return clip_words("Changed " + ", ".join(changed) + " · " + summary, 400)
+
+    def _prepare_assignments(self, assigned):
+        # Save the checkpoint under the same lock as cleanup's final check. Once saved, the
+        # checkpoint itself reserves the folders through publication of the new active set.
+        with self.lock, team_checkout.checkout_lock(self.repo):
+            self.st["checkout_blocks"] = {}
+            self.save()
+        for tid in list(assigned):
+            if tid not in self.st["teams"] or f"{tid}.coder" not in self.st["agents"]:
+                self.add_team(tid)
+            if not self.is_isolated(tid) or assigned[tid][2] is None:
+                continue
+            try:
+                if not self.team(tid).get("active") and team_checkout.protected(dict(self.st, checkpoint=None), tid):
+                    raise RuntimeError("This folder is reserved for unfinished work")
+                self.ensure_clone(tid)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                if self.team(tid).get("active") or tid == cfg.LEAD:
+                    raise  # preserve the checkpoint and any live owner for resume
+                self.st["checkout_blocks"][tid] = str(exc)
+                self.ev(f"{team_name(tid)} could not start. Kept its working copy. {exc}")
+                del assigned[tid]
+
     def cp_apply(self, k: int) -> None:
         cp = self.st["checkpoint"]
         v = cp.get("plan_value", "CONTINUE")
         ws = []
         checking = v == "CHECK_IN"
-        if plan_critic.stale(self, cp):
+        if not (self.p.cp(k) / "record-staged.json").exists() and plan_critic.stale(self, cp):
             return
         if v == "CONTINUE" and not cp.get("keep_assignments"):
             plan = read_text(self.p.plan)
@@ -482,11 +528,10 @@ class CheckpointsMixin:
                 directive_fields(body)  # Validate even on resume directly into apply.
         self.done_now = []
         before_ids = cp.get("milestone_ids", sorted(m["id"] for m in self.milestones()))
-        cp.pop("record_revision", None)  # applying approved edits changes the record itself
         applied = self.apply_record(k)
         # A held edit can change the assignment rules at this barrier.
         after_ids = sorted(m["id"] for m in self.milestones())
-        if ((v != "CHECK_IN" and bool(before_ids) != bool(after_ids))
+        if (self.goal_edit_ids() or (v != "CHECK_IN" and bool(before_ids) != bool(after_ids))
                 or (v == "COMPLETE" and before_ids != after_ids)
                 or (ws and self.record_on() and self.plan_milestones_problem(plan, pending=False))):
             plan_critic.restart_planning(self, cp)
@@ -507,7 +552,8 @@ class CheckpointsMixin:
         cl = self.st.get("code_cleanup")
         ending = bool(cl and cl.get("status") == "running" and cl.get("cp") != k)
         waiting = {tid: self.team(tid) for tid in self.active_teams()
-                   if any(self.team(tid).get(key) for key in ("wait", "wait_result", "wait_review_wake"))}
+                   if any(self.team(tid).get(key) for key in ("wait", "wait_result", "wait_review_wake",
+                                                            "pending_collection", "collection_issue"))}
         starting = bool(cl and cl.get("status") == "queued" and cl.get("planned_at") == k and v != "COMPLETE"
                         and not cp.get("keep_assignments") and cfg.LEAD not in waiting)
         assigned = {}
@@ -536,12 +582,15 @@ class CheckpointsMixin:
             # Keep a job's original directive through collection and review. Do not give the
             # same workstream to a second team while its first owner still has a live job.
             for tid, t in waiting.items():
-                proposal = assigned.get(tid)
-                if not proposal or proposal[0] != t["workstream"] or (
-                        proposal[2] is not None and directive_fields(proposal[2])[:2] !=
-                        (t.get("mode", "exploration"), t.get("directive_kind", ""))):
-                    t["replan_after_wait"] = True
+                proposed = assigned.get(tid)
+                direction = self._pending_direction(tid, proposed)
+                if direction:
+                    t["replan_after_wait"] = direction
                     self.ev(f"{tid}: keeping the launch directive until the job result is reviewed")
+                elif proposed and proposed[2] is not None:
+                    # An explicit return to the launch plan cancels an earlier replacement.
+                    # A failed plan or a checkpoint that simply kept assignments does not.
+                    t.pop("replan_after_wait", None)
                 assigned[tid] = (t["workstream"], t["title"], None)
             if any(w[0] == t["workstream"] and owner != tid
                    for tid, t in waiting.items() for owner, w in assigned.items()):
@@ -550,10 +599,13 @@ class CheckpointsMixin:
                             for tid in self.active_teams()}
                 starting = False
                 for t in waiting.values():
-                    t["replan_after_wait"] = True
+                    t.setdefault("replan_after_wait", "Reassign work after the job finishes.")
+        if waiting and v == "COMPLETE":
+            v, checking = "CHECK_IN", True
         if checking:
             # Preserve job ownership, never fall through to "keep current assignments".
             assigned = {tid: (t["workstream"], t["title"], None) for tid, t in waiting.items()}
+        self._prepare_assignments(assigned)
         digest = strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")).strip()
         old_milestones = {self.team(tid).get("milestone") for tid in self.active_teams()}
         label = f"D{k + 1:03d}"
@@ -573,8 +625,6 @@ class CheckpointsMixin:
                     self.ev(f"{tid}: assignment changed. Kept swarm candidates and state at {dest}")
         summary = {tid: (w[0], first_line_of(w[2] or "", "Objective")) for tid, w in assigned.items()}
         for tid, (slug, name, body) in sorted(assigned.items()):
-            if tid not in self.st["teams"] or f"{tid}.coder" not in self.st["agents"]:
-                self.add_team(tid)
             t = self.team(tid)
             changed = t.get("workstream") != slug
             was_completed = bool(t.get("directive_completed"))
@@ -584,10 +634,6 @@ class CheckpointsMixin:
             ms_changed = bool(old_ms and new_ms and new_ms != old_ms)
             no_ms_switch = changed and not old_ms and not new_ms
             rot = bool(t.get("rot_flag"))
-            if self.is_isolated(tid) and not t.get("active") and (self.team_dir(tid) / ".git").exists():
-                note = self.sync_clone(tid)
-                if note:
-                    self.ev(note)
             if body is not None:
                 mode, dkind, body = directive_fields(body)
                 others = [f"- `{s}` ({team_name(o)}): {obj or 'see PLAN.md'}" for o, (s, obj) in sorted(summary.items())
@@ -600,8 +646,6 @@ class CheckpointsMixin:
                              "says otherwise.\n" + "\n".join(others) + "\n")
                 if starting and tid == cfg.LEAD:
                     text += cleanup_directive(cl, now, base, self.rules.get("cleanup", ""), cited_files(self.repo))
-                if self.is_isolated(tid):
-                    self.ensure_clone(tid)
                 self.loop_dir(tid).mkdir(parents=True, exist_ok=True)
                 (self.loop_dir(tid) / "DIRECTIVE.md").write_text(text)
                 (self.p.directives / f"{label}-{tid}.md").write_text(text)
@@ -615,7 +659,7 @@ class CheckpointsMixin:
                     t["wait_review_wake"] = None
                 if body is not None:
                     t.update(directive=label, new_directive=True, milestone=new_ms, mode=mode, directive_kind=dkind,
-                             directive_registrations={}, origin_registrations={},
+                             directive_registrations={}, origin_registrations={}, dispatch_registrations={},
                              independent_continuation=_independent_continuation(body))
                     queue_authorized_swarm(self, tid, name, body, cp=cp, label=f"checkpoint c{k:02d}")
                     skills.assign(t, memory)
@@ -730,28 +774,28 @@ class CheckpointsMixin:
             if v == "COMPLETE":
                 self.st["phase"] = "done"
             # Still inside the barrier. No team can enter another turn here.
+            cp_entry["event_id"] = self.queue_publication({
+                           "kind": "checkpoint", "id": k, "reason": cp["reason"], "plan": v, "tag": tag, "commit": commit,
+                           "strategy_progress": strategy.progress_key(self.p),
+                           "teams": {tid: {"workstream": w[0], "milestone": self.team(tid).get("milestone"),
+                                           "mode": self.team(tid).get("mode", "exploration"),
+                                           "directive": self.team(tid).get("directive"), "new_directive": w[2] is not None}
+                                     for tid, w in sorted(assigned.items())},
+                           "merge_notes": cp.get("merge_notes") or [],
+                           **({"plan_critique": cp["plan_critique"]} if cp.get("plan_critique") else {}),
+                           **({"assessments": cp.get("assessments")} if cp.get("assessments") else {}),
+                           "digest": strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")),
+                           "outcomes": load_json(self.p.cp(k) / "record-applied.json", {}).get("outcomes", []),
+                           "record": [c.get("line") or c["do"].replace("_", " ") for c in applied]})
             self.fire_event("next_checkpoint")
+            if not cp.get("planner_only"):
+                self.request_briefing(f"checkpoint c{k:02d}", slides=cfg.SLIDES_AFTER_CHECKPOINT and self.record_on())
+            elif cp.get("applied_goals") or cp.get("handoff") or v == "CHECK_IN" or not cp.get("keep_assignments"):
+                self.request_advice(f"plan changed c{k:02d}")
             self.save()
         for rtid, rsw in retired_swarms:
             self._close_swarm_agents(rtid, rsw)
-        self.feed_add({"kind": "checkpoint", "id": k, "reason": cp["reason"], "plan": v, "tag": tag,
-                       "strategy_progress": strategy.progress_key(self.p),
-                       "teams": {tid: {"workstream": w[0], "milestone": self.team(tid).get("milestone"),
-                                       "mode": self.team(tid).get("mode", "exploration"),
-                                       "directive": self.team(tid).get("directive"), "new_directive": w[2] is not None}
-                                 for tid, w in sorted(assigned.items())},
-                       "merge_notes": cp.get("merge_notes") or [],
-                       **({"plan_critique": cp["plan_critique"]} if cp.get("plan_critique") else {}),
-                       **({"assessments": cp.get("assessments")} if cp.get("assessments") else {}),
-                       "digest": strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")),
-                       "outcomes": load_json(self.p.cp(k) / "record-applied.json", {}).get("outcomes", []),
-                       "record": [c.get("line") or c["do"].replace("_", " ") for c in applied]})
-        if not cp.get("planner_only"):
-            if cfg.SLIDES_AFTER_CHECKPOINT and self.record_on():
-                self.request_slides(f"checkpoint c{k:02d}", after_plain=True)
-            self.request_briefing(f"checkpoint c{k:02d}")
-        elif cp.get("goal_edits") or cp.get("handoff") or v == "CHECK_IN" or not cp.get("keep_assignments"):
-            self.request_advice(f"plan changed c{k:02d}")
+        self.flush_steps(recover=True)
         for tid in self.active_teams():
             if self.stop_req.is_set() or self.st.get("paused"):
                 break
@@ -788,8 +832,13 @@ class CheckpointsMixin:
     def rollback_preview(self, k, *, parked=False):
         target = next((c for c in self.st["checkpoints"] if c["id"] == k), {})
         tag = target.get("tag")
-        if not tag:
-            raise ValueError("No tagged checkpoint to restore.")
+        if not tag or not target.get("commit"):
+            raise ValueError("No verified tagged checkpoint to restore.")
+        history.Timeline(jsonl_dicts(self.p.feed)).target(self.st["run_id"], target)
+        if self.st.get("unpublished_steps"):
+            raise ValueError("Wait for pending Feed writes before rolling back.")
+        if self.st.get("branch") and git(self.repo, "symbolic-ref", "--short", "HEAD") != self.st["branch"]:
+            raise ValueError("The current checkout no longer belongs to this run.")
         try:
             sha = git(self.repo, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
         except RuntimeError as exc:
@@ -800,9 +849,12 @@ class CheckpointsMixin:
         jobs = []
         for tid, team in self.st["teams"].items():
             wd = self.team_dir(tid)
-            if self.is_isolated(tid) and (wd / ".git").exists():
+            if team.get("pending_collection") or team.get("collection_issue"):
+                raise ValueError("Finish collecting interrupted results before rolling back.")
+            if self.is_isolated(tid) and team.get("active"):
+                team_checkout.identity(self.repo, tid, self.st, time.monotonic() + 5)
                 work[tid] = wd
-            wait = team.get("wait") or (team.get("wait_review_wake") or {}).get("wait")
+            wait = team.get("wait") or team.get("wait_result") or (team.get("wait_review_wake") or {}).get("wait")
             if wait:
                 jobs.append(dict(team=tid, directive=team.get("directive"), wait=wait))
             if team.get("swarm"):
@@ -811,7 +863,7 @@ class CheckpointsMixin:
             if (parked or self.all_parked()) and git(wd, "status", "--porcelain", "--", ".", f":(exclude){cfg.LOOP}"):
                 raise ValueError(f"{name} has uncommitted changes. Save them before rolling back.")
         decisions = [d for d in jsonl_dicts(self.p.decisions) if d.get("t", 0) > target.get("at", 0)]
-        decisions.extend(e for e in self.pending_record() if e.get("by") == "human")
+        decisions.extend(e for e in record_apply.pending(self.p) if e.get("by") == "human")
         return sha, work, jobs, decisions
 
     def do_rollback(self, cp: dict) -> None:
@@ -820,29 +872,57 @@ class CheckpointsMixin:
             sha, work, jobs, decisions = self.rollback_preview(k, parked=True)
         except (ValueError, RuntimeError) as exc:
             raise NoAskBlocked(f"Rollback did not run. {exc}") from exc
-        stamp = f"hl-{self.st['run_id']}-abandoned-{time.time_ns()}"
-        heads = {key: git(wd, "rev-parse", "HEAD") for key, wd in work.items()}
-        # Save all heads and prefetch the target before moving a single checkout.
-        for key, wd in work.items():
-            name = stamp if key == "main" else f"{stamp}-{key}"
-            if wd == self.repo or is_worktree(wd):
-                git(self.repo, "tag", name, heads[key])
-            else:
-                git(self.repo, "fetch", "--quiet", str(wd), f"HEAD:refs/tags/{name}")
-                git(wd, "fetch", "--quiet", str(self.repo), sha)
+        target = next(c for c in self.st["checkpoints"] if c["id"] == k)
+        if cp.get("rollback_sha", sha) != sha or cp.get("rollback_event", target.get("event_id")) != target.get("event_id"):
+            raise NoAskBlocked("The checkpoint changed after the rollback preview.")
         recovery = self.p.cp(cp.get("id", len(self.st["checkpoints"]))) / "displaced.json"
-        recovery.parent.mkdir(parents=True, exist_ok=True)
-        save_json(recovery, dict(decisions=decisions, jobs=jobs, heads=heads, target=sha, tag=stamp))
+        current = {key: git(wd, "rev-parse", "HEAD") for key, wd in work.items()}
+        if cp.get("rollback_attempt"):
+            saved = load_json(recovery, {})
+            if (saved.get("tag") != cp["rollback_attempt"] or saved.get("target") != sha
+                    or set(saved.get("heads", {})) != set(work)
+                    or any(h not in (sha, saved["heads"][key]) for key, h in current.items())):
+                raise NoAskBlocked("The interrupted rollback no longer matches the saved recovery information.")
+            decisions, jobs = saved["decisions"], saved["jobs"]
+        else:
+            stamp = f"hl-{self.st['run_id']}-abandoned-{time.time_ns()}"
+            for key, wd in work.items():
+                name = stamp if key == "main" else f"{stamp}-{key}"
+                if wd == self.repo or is_worktree(wd):
+                    git(self.repo, "tag", name, current[key])
+                else:
+                    git(self.repo, "fetch", "--quiet", str(wd), f"HEAD:refs/tags/{name}")
+                    git(wd, "fetch", "--quiet", str(self.repo), sha)
+            saved = dict(decisions=decisions, jobs=jobs, heads=current, target=sha, tag=stamp,
+                         held=record_apply.pending(self.p), retained=rollback.retain(self, target))
+            recovery.parent.mkdir(parents=True, exist_ok=True)
+            save_json(recovery, saved)
+            cp["rollback_attempt"] = stamp
+            self.save()
+        stamp = saved["tag"]
+        for key, head in saved["heads"].items():
+            name = stamp if key == "main" else f"{stamp}-{key}"
+            if git(self.repo, "rev-parse", "--verify", f"refs/tags/{name}") != head:
+                raise NoAskBlocked("An abandoned-work recovery tag changed. No further files were moved.")
+        if self.rollback_preview(k, parked=True)[0] != sha:
+            raise NoAskBlocked("Rollback target changed before restoring files.")
         moved = []
         try:
             for key, wd in reversed(list(work.items())):
-                git(wd, "reset", "--keep", sha)
-                moved.append(key)
+                if git_head(wd) != current[key]:
+                    raise RuntimeError("A checkout changed while preparing rollback")
+                if current[key] != sha:
+                    git(wd, "reset", "--keep", sha)
+                    moved.append(key)
         except RuntimeError:
             for key in reversed(moved):
-                git(work[key], "reset", "--keep", heads[key])
+                git(work[key], "reset", "--keep", current[key])
             raise
         with self.lock:
+            timeline = history.Timeline(jsonl_dicts(self.p.feed))
+            cutoff = timeline.target(self.st["run_id"], target)
+            held = record_apply.pending(self.p)
+            save_json(self.p.pending, {"events": [e for e in held if e not in saved["held"]]})
             self.st.setdefault("detached_jobs", []).extend(jobs)
             for prop in self.st.get("proposals", []):
                 if prop.get("status") == "pending":
@@ -858,28 +938,35 @@ class CheckpointsMixin:
             skills.invalidate_catalogs(self.p)
             self.st["skill_version"] = next((c.get("skill_version", "") for c in self.st["checkpoints"]
                                               if c["id"] == k), "")
-            for t in self.st["teams"].values():
+            latest = {e["team"]: e["step"] for n, e in timeline.current if n <= cutoff and e.get("kind") == "step"
+                      and e.get("run") == self.st["run_id"] and e.get("team") and e.get("step")}
+            for tid, t in self.st["teams"].items():
                 t.pop("skill_selection", None)
                 for key in ("step_mode", "step_directive_kind", "build_last_step", "build_last_directive",
                             "build_steps_in_directive", "build_directive_streak", "build_rechecks", "build_pending",
-                            "step_directive", "launch_step", "assignment", "replan_after_wait",
+                            "step_directive", "launch_step", "assignment", "replan_after_wait", "step_results",
+                            "directive_registrations", "origin_registrations", "dispatch_registrations",
+                            "result_batch", "results_prefix",
                             "science_unresolved_directive", "science_unresolved_step"):
                     t.pop(key, None)
                 t.update(assessment_flags={}, pending_swarm=None, swarm=None, phase="coder", mode="exploration", directive_kind="", wait=None, wait_result=None, wait_review_wake=None,
                          prep_streak=0, prep_reason="", review_wake_step=False, phase_head=None,
                          cp_steps=[], cp_modes={}, cp_kinds={}, integrate=[], local_replans_since_cp=0,
                          handoff_floor=max(int(t.get("handoff_floor") or 0), int(t.get("last_step") or 0)))
-            save_json(self.p.pending, {"events": []})
+                t["last_step"] = latest.get(tid)
+            self.queue_publication({"kind": "rollback", "to": k, "to_event": target.get("event_id"),
+                           "retained": saved["retained"], "kept_under": stamp, "jobs": len(jobs),
+                           "displaced": len(decisions), "recovery": rel(recovery, self.repo)})
             cp.update(stage="merge", stage_started=time.time())
             self.save()
-        self.feed_add({"kind": "rollback", "to": k, "kept_under": stamp, "jobs": len(jobs),
-                       "displaced": len(decisions), "recovery": rel(recovery, self.repo)})
+        self.flush_steps(recover=True)
         self.alert(f"rolled back to c{k:02d}; the abandoned work is kept under tags {stamp}*. Re-planning.", False)
 
     def archive_old(self) -> None:
         def pack(items: list, dest: Path, base: Path) -> None:
             if dest.exists():
-                dest = dest.with_name(dest.name.replace(".tar.gz", f"-{int(time.time())}.tar.gz"))
+                suffix = "--" if "--" in dest.name else ".tar.gz"
+                dest = dest.with_name(dest.name.replace(suffix, f"-{time.time_ns()}{suffix}", 1))
             dest.parent.mkdir(parents=True, exist_ok=True)
             with tarfile.open(dest, "w:gz") as tf:
                 for it in items:
@@ -892,25 +979,44 @@ class CheckpointsMixin:
             self.ev(f"archived {len(items)} item(s) into {rel(dest, self.repo)}")
 
         keep = max(cfg.KEEP_STEPS_LIVE, 2 * self.N)
+        protected = set()
+        for team in self.st["teams"].values():
+            wake = (team.get("wait_review_wake") or {}).get("wait")
+            for owner in (team, team.get("wait"), team.get("wait_result"), wake):
+                if owner:
+                    protected.add(owner.get("step"))
+            if team.get("step"):
+                protected.add(team.get("launch_step"))
         cutoff = time.time() - cfg.ARCHIVE_INBOX_AFTER_DAYS * 86400
-        for tid in sorted(self.st["teams"]):
-            ld = self.loop_dir(tid)
+        for ld in dict.fromkeys([self.p.root, *(self.loop_dir(tid) for tid in self.active_teams())]):
+            if ld.is_symlink() or any((ld / name).is_symlink() for name in ("steps", "archive", "inbox")):
+                continue
             try:
                 steps = sorted(int(x.name) for x in (ld / "steps").iterdir()
-                               if x.is_dir() and x.name.isdigit()) if (ld / "steps").exists() else []
-                old = steps[:-keep] if len(steps) > keep else []
+                               if not x.is_symlink() and x.is_dir() and re.fullmatch(r"[0-9]{4,12}", x.name)
+                               and x.name == f"{int(x.name):04d}") if (ld / "steps").exists() else []
+                old = [n for n in steps[:-keep] if n not in protected]
                 if old:
                     pack([ld / "steps" / f"{n:04d}" for n in old], ld / "archive" / f"steps-{old[0]:04d}-{old[-1]:04d}.tar.gz", ld)
-                cps = sorted(x for x in (ld / "checkpoints").iterdir() if x.is_dir()) if (ld / "checkpoints").exists() else []
-                if len(cps) > cfg.KEEP_CHECKPOINTS_LIVE:
-                    oldc = cps[:-cfg.KEEP_CHECKPOINTS_LIVE]
-                    pack(oldc, ld / "archive" / f"checkpoints-{oldc[0].name}-{oldc[-1].name}.tar.gz", ld)
+                folder = ld / "checkpoints"
+                if folder.is_dir() and not folder.is_symlink():
+                    cps = sorted((x for x in folder.iterdir() if re.fullmatch(r"c[0-9]{1,12}", x.name)
+                                  and not x.is_symlink() and x.is_dir()), key=lambda x: int(x.name[1:]))
+                    current = (self.st.get("checkpoint") or {}).get("id")
+                    last = (self.st.get("checkpoints") or [{}])[-1].get("id")
+                    oldc = [x for x in cps[:-max(1, cfg.KEEP_CHECKPOINTS_LIVE)] if int(x.name[1:]) not in (current, last)]
+                    if oldc:
+                        run = self.st["run_id"]
+                        if not re.fullmatch(r"[\w.-]+", run):
+                            raise OSError("invalid run ID")
+                        stem = f"checkpoints-{oldc[0].name}-{oldc[-1].name}--{run}.tar.gz"
+                        pack(oldc, ld / "archive" / stem, ld)
                 inbox = ld / "inbox"
-                olda = [f for f in inbox.iterdir() if mtime(f) < cutoff] if inbox.exists() else []
+                olda = [f for f in inbox.iterdir() if not f.is_symlink() and mtime(f) < cutoff] if inbox.exists() else []
                 if olda:
                     pack(olda, ld / "archive" / f"inbox-{time.strftime('%Y%m%d')}.tar.gz", ld)
             except OSError as e:
-                self.ev(f"archiving skipped for {tid}: {e}")
+                self.ev(f"archiving skipped for {ld}: {e}")
 
     def check_disk_guard(self) -> bool:
         """Auto-pause the loop if volume free space drops below cfg.DISK_PAUSE_FREE_GB. Returns True if paused."""

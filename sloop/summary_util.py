@@ -9,7 +9,33 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import re
 from pathlib import Path
+
+
+def summary_sentence(text, limit=280):
+    """Find one intact sentence in a human report. Keep tool output and partial clauses in the original."""
+    fenced = False
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if line.startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if fenced or not line or line.startswith(("#", ">", "|", "@@", "diff ", "+", "---")):
+            continue
+        line = re.sub(r"^(?:[-*] |\d+[.] )", "", line).replace("**", "").strip()
+        line = re.sub(r"^(?:Headline|What this step (?:is|was) for|Result|Outcome):\s*", "", line, flags=re.I)
+        line = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)
+        line = re.sub(r"\b(?:Team )?t(\d+)(?:-(?:coder|bugs|science))?\b", r"Team \1", line, flags=re.I)
+        line = line.replace("`", "")
+        match = re.match(r".+?[.?!](?:[”’'\"])?(?=\s|$)", line)
+        if not match:
+            continue
+        sentence = match[0]
+        if (len(sentence) <= limit and len(sentence.split()) >= 2
+                and not re.search(r"[…|_{}]|\.\.\.|\S+/(?:[a-zA-Z]|\.)|^[-+@#]", sentence)):
+            return sentence
+    return ""
 
 
 def stable_hash(obj) -> str:

@@ -384,7 +384,7 @@ def _slides_review_passes(r: dict, has_cold_read: bool = False, lint_failures: i
     try:
         if lint_failures > 0:
             return False
-        if not bool(r.get("pass")) or r.get("accurate") is False:
+        if r.get("pass") is not True or r.get("accurate") is not True:
             return False
         if int(r.get("clarity") or 0) < SLIDES_PASS or int(r.get("narrative") or 0) < SLIDES_PASS:
             return False
@@ -664,7 +664,7 @@ def review_slides_deck(
             })
     passed = _slides_review_passes(parsed, has_cold_read=bool(cold_read), lint_failures=lint_fails)
     summary = " ".join(str(parsed.get("summary") or "").split())[:500]
-    if not passed and lint_fails and bool(parsed.get("pass")):
+    if not passed and lint_fails and parsed.get("pass") is True:
         summary = (summary + f" ({lint_fails} blocking automatic check{'s' if lint_fails != 1 else ''} remaining.)").strip()
     rev = {
         "pass": passed,

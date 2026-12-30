@@ -9,8 +9,8 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 
 from . import research_sources, skill_retrieval, skill_tools
-from .history import extract_trials, reviewed_history
-from .record import ResultLinks, result_supersession, step_directive_kind, step_mode
+from .history import extract_trials
+from .record import ResultLinks, step_directive_kind, step_mode
 from .util import Paths, clip_words, jsonl_dicts, load_json, mtime, read_text, save_json, section, state_dir
 
 LEARNING_MODES = ("auto", "inspect", "pilot")
@@ -157,30 +157,31 @@ def _normalize_swarm_event(e: dict, sw_results: dict) -> dict:
 
 class _Evidence(dict):
     """Resolve optional scientific dependencies once per read of the bank."""
-    def __init__(self, p):
+    def __init__(self, p, snapshot=None):
         super().__init__()
         self.p = p
+        self.snapshot = snapshot
         self.pins = None
 
     def claim_pin(self, cid):
         if self.pins is None:
             from .knowledge import supported_sources
-            self.pins = {k: v[2] for k, v in supported_sources(self.p).items()}
+            self.pins = {k: v[2] for k, v in supported_sources(self.p, snapshot=self.snapshot).items()}
         return self.pins.get(cid)
 
 
-def evidence(p):
-    rows, _ = reviewed_history(p)
+def evidence(p, *, snapshot=None):
+    from .evidence import EvidenceSnapshot
+    snapshot = snapshot or EvidenceSnapshot(p)
+    rows, registry, status = snapshot.events, snapshot.rows, snapshot.status
     sw_results = {}
-    registry = jsonl_dicts(p.results)
-    status = result_supersession(registry)["status"]
     for r in registry:
         if status(r.get("id")) != "current":
             continue
         if r.get("id") and r.get("swarm"):
             key = tuple(r.get(k) for k in ("run", "team", "swarm", "swarm_round", "swarm_slot"))
             sw_results.setdefault(key, []).append(str(r["id"]))
-    out = _Evidence(p)
+    out = _Evidence(p, snapshot)
     for e in rows:
         if not e.get("run"):
             continue
@@ -476,7 +477,8 @@ def _facts(p, rows, priority=(), offers=None):
     sharing learning.py's trial extractor and joining offered skills + exploration_progress."""
     values = list(rows.items())
     trials = extract_trials(p, rows)
-    links = ResultLinks(p, jsonl_dicts(p.results))
+    snapshot = getattr(rows, "snapshot", None)
+    links = ResultLinks(p, snapshot.rows if snapshot else jsonl_dicts(p.results), snapshot=snapshot)
     offers_by_src = _all_offers(p) if offers is None else offers
     selected = dict(values[-8:])
     for source in priority:
@@ -494,7 +496,8 @@ def _facts(p, rows, priority=(), offers=None):
             if key in rows and len(selected) < 20:
                 selected[key] = rows[key]
     for src, e in selected.items():
-        step_trials = [trials[k] for k in links.preview(e, 3) if k in trials]
+        # A disputed measurement can teach a warning. It cannot justify a strategy.
+        step_trials = [trials[k] for k in links.preview(e, 3, include_disputed=True) if k in trials]
         objections = [x for v in (e.get("objections") or {}).values() for x in v]
         fact = {
             "source": src, "scope": e.get("workstream"), "directive": e.get("directive"),
@@ -655,7 +658,7 @@ def planner_context(loop, tid=None, *, allow_swarm_planner=False):
                **_overview(p, st, bank, rows, spec))
     if tid:
         ctx["active_scopes"] = sorted(active_scopes({tid: loop.team(tid)}))
-    ctx["shortlist"] = skill_retrieval.shortlist(loop, ctx, tid, tier)
+    ctx["shortlist"], ctx["planner_shortlist"] = skill_retrieval.shortlists(loop, ctx, tid, tier, audience)
     return ctx
 
 
@@ -664,7 +667,7 @@ def planner_guidance(loop, context=None, tid=None, *, allow_swarm_planner=False)
     if not ctx:
         return []
     scopes = active_scopes({tid: loop.team(tid)}) if tid else ctx["active_scopes"]
-    candidates = [ctx["eligible"][k] for k in ctx["shortlist"]]
+    candidates = [ctx["eligible"][k] for k in ctx["planner_shortlist"]]
     candidates = [e for e in candidates if audience(e) in ("planner", "both")
                   and (tier(e) == "project" or e["scope"] in scopes)]
     lines = ["", "## Private planning guidance",

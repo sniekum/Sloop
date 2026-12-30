@@ -18,6 +18,18 @@ SLIDE = '<section class="slide"><h2>Published</h2></section>'
 
 
 class GenerationTests(unittest.TestCase):
+    def test_review_decisions_require_json_booleans(self):
+        from sloop import plain, slides as deck
+        valid = dict(clarity=5, narrative=5, answerable=5, accuracy=5, comparability=5, accurate=True)
+        for check in (plain._passes, deck._slides_review_passes, viz._viz_review_passes):
+            with self.subTest(check=check):
+                self.assertTrue(check({**valid, "pass": True}))
+                for value in ("false", "true", "no", 1, 0, [True], None, False):
+                    self.assertFalse(check({**valid, "pass": value}))
+                if check != viz._viz_review_passes:
+                    self.assertFalse(check({**valid, "pass": True, "accurate": "false"}))
+                    self.assertFalse(check({k: v for k, v in {**valid, "pass": True}.items() if k != "accurate"}))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

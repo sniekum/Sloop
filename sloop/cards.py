@@ -19,7 +19,7 @@ from .slides import format_slides_review_feedback
 from .slides_lint import format_lint_feedback, lint_repo_deck
 from .slides_story import format_fit_feedback, inputs_file, load_storyline, story_file, storyline_file
 from .storage import disk_notice_for_agent, repo_prior_work
-from .util import Agent, clip_words, jsonl_dicts, mtime, objective_file, read_marker, read_text, section, strip_markers, team_name
+from .util import Agent, clip_words, heading_body, jsonl_dicts, mtime, objective_file, read_marker, read_text, section, strip_markers, team_name
 
 
 _INLINE_NOTES_MAX = 1600
@@ -118,16 +118,17 @@ def _checkpoint_steps(loop, a, tid, team, summaries=None):
     return ", ".join(describe(n) for n in team.get("cp_steps") or []) or "none"
 
 
-def _checkpoint_comparisons(loop, teams):
-    from .history import published
+def _checkpoint_comparisons(loop, teams, *, snapshot=None):
+    from .evidence import EvidenceSnapshot
     wanted = {(tid, n) for tid in teams for n in loop.team(tid).get("cp_steps") or []}
     if not wanted:
         return {}, []
-    events = [e for e in published(loop.p) if e.get("kind") == "step" and e.get("run") == loop.st.get("run_id")
+    snapshot = snapshot or EvidenceSnapshot(loop.p, state=loop.st)
+    events = [e for e in snapshot.events if e.get("kind") == "step" and e.get("run") == loop.st.get("run_id")
               and (e.get("team"), e.get("step")) in wanted]
     summaries = {(e["team"], e["step"]): clip_words(e.get("summary") or e.get("status") or "", 85)
                  for e in events}
-    links = ResultLinks(loop.p, jsonl_dicts(loop.p.results))
+    links = ResultLinks(loop.p, snapshot.rows, snapshot=snapshot)
     expanded, covered = [], set()
     choices = [e for e in reversed(events) if e.get("objections") or len(e.get("results") or []) >= 2]
     while choices and len(expanded) < 3:
@@ -185,6 +186,18 @@ def _recent_valid_team_steps(loop, tid: str) -> tuple:
             continue
         out.append(e)
     return out, start > 0
+
+
+def _returning_job(loop, tid):
+    t = loop.team(tid)
+    if not t.get("launch_step"):
+        return []
+    text = read_text(loop.loop_dir(tid) / "DIRECTIVE.md")
+    question = clip_words(heading_body(text, "Objective"), 450)
+    return [f"**Returning job from step {t['launch_step']}** · {t.get('step_directive')} {t.get('milestone') or ''}",
+            "Collect and review this job under its launch instructions. "
+            "Do not repeat the launch or start a replacement from a newer plan.",
+            *(["> " + question] if question else []), ""]
 
 
 def _prior_measurement(loop, tid):
@@ -532,8 +545,10 @@ class CardsMixin:
                     parts.append("There are uncommitted changes. Check staged, unstaged and untracked files.")
                 parts.append("Check git status and preserve unrelated edits.")
             mark = t.get("results_mark") or 0
-            count = len(self.results_since(a.team, mark))
-            parts += [f"Check `{cfg.RESULTS_FILE}` from line {mark + 1} (team results found: {count}), artifacts and active jobs.",
+            file = t.get("step_results") or cfg.RESULTS_FILE
+            first = 0 if t.get("step_results") else mark
+            count = sum(1 for r in jsonl_dicts(a.cwd / file)[first:] if r.get("id") and r.get("team", a.team) == a.team)
+            parts += [f"Check `{file}` from line {first + 1} (possible team results found: {count}, unverified), artifacts and active jobs.",
                       "Verify what is complete. Do only the remaining work for this same step. Do not duplicate "
                       "commits, results or job launches. If work is complete, only finish the report."]
         else:
@@ -547,6 +562,7 @@ class CardsMixin:
         ld = self.loop_dir(tid)
         L = self.header(a, f"Task card: CODER ({team_name(tid)}), step {n}", fresh)
         L[2:2] = [_mode_banner(t), ""]
+        L += _returning_job(self, tid)
         if exploration.active(t, self.st.get("code_cleanup")):
             L[3:3] = exploration.notice(t)
         if self.st.get("deferred_checkpoint") and t.get("independent_continuation"):
@@ -596,7 +612,6 @@ class CardsMixin:
                 L += [f"**Review objections on launch step {wr.get('objection_step', wr.get('step', '?'))}** ({roles_txt}): "
                       "the job finished while reviews were running. Read the reviews below and address every MUST FIX "
                       "alongside the finished results.", ""]
-            t["wait_result"] = None
         wrw = t.get("wait_review_wake")
         if wrw:
             jw = wrw.get("wait") or t.get("wait") or {}
@@ -659,7 +674,7 @@ class CardsMixin:
               f"Step {n}: advance your directive's question within scope. Commit your work. Report unsuccessful "
               "trials honestly. Yield WAITING for long jobs.",
               *_mode_rules(self, "coder", mode),
-              f"Append completed results to `{cfg.RESULTS_FILE}` with unique id, team ID `{tid}`, step {n}, "
+              f"Append completed results only to `{t.get('step_results') or cfg.RESULTS_FILE}` with unique id, team ID `{tid}`, step {n}, "
               f'`"mode": "{mode}"`, commit, command, seed and key metrics (optional `"hypothesis_ids": ["H1", "H2"]` '
               'when a run tests competing hypotheses). '
               + {"confirmation": "Use one row per registered trial and link the registration and manifest.",
@@ -696,6 +711,7 @@ class CardsMixin:
         light = exploration.active(t, self.st.get("code_cleanup"))
         L = self.header(a, f"Task card: {cfg.ROLE_TITLE[role]} ({team_name(tid)}), step {n}", fresh, brief_review=light)
         L[2:2] = [_mode_banner(t), ""]
+        L += _returning_job(self, tid)
         if role == "science":
             if self.record_on():
                 L.append("For CLAIM_NEW, check for a same-scope duplicate. Attach decisive evidence to the existing "
@@ -739,6 +755,9 @@ class CardsMixin:
                  "`VERDICT: CHANGES` if termination is unconfirmed."]
                 if t.get("wait_dropped") else []),
               *self.record_lines(a), *_mode_rules(self, role, _step_mode(t))]
+        batch = t.get("result_batch") or {}
+        if batch.get("step") == n:
+            L.append("Verified results for this step: " + (", ".join(batch["verified"]) or "none"))
         if t.get("mode_warnings"):
             warnings = t["mode_warnings"]
             L.append(f"Check result attribution ({len(warnings)} warnings). " + ", ".join(warnings[:5]))
@@ -867,6 +886,9 @@ class CardsMixin:
               f"Why now: {cp['reason']}.", "", "### The teams"]
         for tid in teams:
             t = self.team(tid)
+            if tid in cp.get("after_wait", {}):
+                L.append(f"- {team_name(tid)} completed the original job. Replan from the result and latest human "
+                         f"instructions before assigning more work. Earlier proposed change: {cp['after_wait'][tid]}")
             reviews = "no new research since last review" if cp.get("planner_only") else ", ".join(f"`{self.R(a, self.cp_dir(tid, k) / f'review-{r}.md')}`" for r in cfg.REVIEW_ROLES)
             steps = _checkpoint_steps(self, a, tid, t, summaries)
             for flag in t.get("assessment_flags", {}).values():
@@ -920,7 +942,8 @@ class CardsMixin:
                  "coder–reviewer disagreements directly and reserve human check-ins for closed/deadlocked strategic forks."]
                 if not self.p.no_ask and getattr(cfg, "AUTONOMY_MODE", "high") == "high" else []),
               "- **Delegate questions, not checklists:** frame each workstream around a scientific question, competing "
-              "predictions, boundaries, and the observation that changes the decision.",
+              "predictions, boundaries, and the observation that changes the decision. For a meaningful test, put "
+              "one short contrasting prediction in `### Hypotheses & test`.",
               f"- {cap} The first workstream goes to Team 1 (ID `t1`). Keep a workstream's name to let its "
               "team continue; drop it to end it. Parallelize only genuinely independent, substantial work.",
               *(["- " + _CONTINUATION_RULE] if cfg.DEFER_ROUTINE_CHECKPOINT else []),
@@ -1341,10 +1364,14 @@ class CardsMixin:
         """A common snapshot without sibling proposals, model identities or Planner assignments."""
         directive = read_text(self.loop_dir(tid) / "DIRECTIVE.md")
         directive = re.sub(r"(?ims)^###\s+Swarm\b.*?(?=^#{1,3}\s|\Z)", "", directive)
-        parts = [("Objective", sw["goal"]), ("Team task", directive[:6000]),
+        notebook = read_text(self.p.notebook)
+        constraints = section(notebook, "Human constraints")
+        history = re.sub(r"(?ims)^## +Human constraints[^\n]*\n.*?(?=^## +|\Z)", "", notebook)
+        parts = [("Objective", sw["goal"]), ("Human constraints", constraints),
+                 ("Team task", directive[:6000]),
                  ("Development checks", sw["dev_eval"][:3000]), ("Off limits", sw["held_out"][:3000]),
                  ("Standing instructions", read_text(self.p.notes)[:3000]),
-                 ("Recent progress", read_text(self.p.notebook)[-5000:])]
+                 ("Recent progress", history[-5000:])]
         if sw["round"] > 1:
             prev = self.swarm_dir(sw["id"]) / f"r{sw['round'] - 1}"
             last = sw["history"][-1]["explorers"].values()

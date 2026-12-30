@@ -63,7 +63,8 @@ def telemetry_summary(repo: Path, run_id: str = None) -> dict:
     raw = jsonl_dicts(p.telemetry)
     if run_id:
         raw = [r for r in raw if r.get("run") in (run_id, None)]
-    by_kind = {"coding": 0.0, "review": 0.0, "wait": 0.0, "checkpoint": 0.0, "background": 0.0}
+    by_kind = {"coding": 0.0, "review": 0.0, "wait": 0.0, "checkpoint": 0.0, "background": 0.0,
+               "report_wait": 0.0}
     wall_spans = []
     headless_reviews = 0
     total_reviews = 0
@@ -75,7 +76,7 @@ def telemetry_summary(repo: Path, run_id: str = None) -> dict:
         dur = float(t1 - t0)
         if kind in by_kind:
             by_kind[kind] += dur
-        if kind != "wait":
+        if kind not in ("wait", "report_wait"):
             wall_spans.append((t0, t1))
         if kind == "review":
             total_reviews += 1
@@ -146,7 +147,7 @@ class ControlMixin:
             yield {"msg": f"{a.label} is thinking..."}
         if a.role == "planner" and not q:
             self.write_status_md()
-        before = section(read_text(self.p.notebook), "Human constraints")
+        notebook = read_text(self.p.notebook)
         self.turn(a, card, lambda f: self.message_card(a, mid, text, reply, actions, f, q),
                   lambda: True if reply.exists() else None,
                   f"Please write your reply to `{self.R(a, reply)}` now.", "message from the human",
@@ -211,8 +212,13 @@ class ControlMixin:
                 if self.st.get("swarm_auth") is grant:
                     self.st["swarm_auth"] = None
                     self.save()
-        if a.role == "planner" and section(read_text(self.p.notebook), "Human constraints") != before:
-            done.append("Updated human constraints in the planner notebook")
+        if a.role == "planner":
+            after = read_text(self.p.notebook)
+            constraints = section(after, "Human constraints") != section(notebook, "Human constraints")
+            if constraints:
+                done.append("Updated human constraints in the planner notebook")
+            if constraints or section(after, "Current assignment") != section(notebook, "Current assignment"):
+                self.request_advice("Updated project instructions")
         with self.lock:
             saved = True
             try:
@@ -544,6 +550,7 @@ class ControlMixin:
                               "plain": directive_plain(self.p.root, t.get("directive"), tid).get("title"),
                               "phase": t["phase"], "step": t.get("step") or t.get("last_step"),
                               "steps_since_cp": t.get("steps_since_cp", 0), "wait": w,
+                              "replan_after_wait": t.get("replan_after_wait"),
                               "wait_log": self.wait_log_info(tid, w) if w else None,
                               "error": t.get("error"), "parked": bool(self.parked.get(tid)),
                               "swarm": self.swarm_status(tid),
@@ -577,6 +584,7 @@ class ControlMixin:
                                "revising": (cp.get("plan_critique") or {}).get("verdict") == "CHALLENGE"} if cp else None,
                 "every": self.N, "planner": (pl.activity, int((time.time() - pl.since) / 60)), "teams": teams,
                 "detached_jobs": st.get("detached_jobs", []),
+                "checkout_blocks": dict(st.get("checkout_blocks", {})),
                 "swarm_auth": dict(st["swarm_auth"]) if isinstance(st.get("swarm_auth"), dict) else None,
                 "pending": [{k: q[k] for k in ("id", "agent", "reason", "question")} for q in st["pending"]],
                 "review_errors": list(st.get("review_errors", [])),
@@ -593,9 +601,11 @@ class ControlMixin:
         out = []
         last = self.st["checkpoints"][-1] if self.st["checkpoints"] else None
         if last:
-            digest = clean(section(read_text(self.p.cp(last["id"]) / "planner.md"), "For the human"))
-            if digest:
-                out.append({"title": f"Planner, at checkpoint c{last['id']:02d}", "text": digest})
+            from .checkpoint_reports import reports
+            saved = reports(self.p, self.st).get("planner", {})
+            origin = " (archived excerpt)" if saved.get("archived") else ""
+            out.append({"title": f"Planner, at checkpoint c{last['id']:02d}{origin}",
+                        "text": saved.get("excerpt") or "Planner summary unavailable."})
         for tid in self.active_teams():
             t = self.team(tid)
             n = t.get("last_step")
@@ -669,6 +679,8 @@ class ControlMixin:
                             "last": (self.st.get("cleanups") or [None])[-1]}
             s["slides"] = {
                 "busy": self.deck_busy, "stage": self.deck_stage, "reviewer": self.deck_reviewer,
+                "waiting_summaries": any(not self.deck_ready(r) for r in self.st.get("deck_requests", [])),
+                "summary_fallback": (self.st.get("plain_fallback") or {}).get("reason", ""),
                 "queued": len(self.st.get("deck_requests", [])),
                 "requests": [r["request"] for r in self.st.get("deck_requests", []) if r.get("request")],
                 **({k: self.deck_progress[k] for k in ("pct", "started_at", "round", "two_stage", "has_reviewer", "cold_on", "steps", "step_idx", "step_total") if k in self.deck_progress} if self.deck_busy and self.deck_progress else {}),
@@ -805,8 +817,15 @@ class ControlMixin:
                 else:
                     yield from self.converse(self.agents["planner"], text)
             elif cmd == "steer":
-                if len(args) != 2 or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", args[0]) or not args[1].strip():
+                if len(args) not in (2, 3) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", args[0]) or not args[1].strip():
                     raise ValueError("Missing planner message or invalid client ID.")
+                if len(args) == 3:
+                    from .briefing import require_current_draft
+                    try:
+                        require_current_draft(self.repo, args[2])
+                    except ValueError as exc:
+                        yield dict(ok=False, msg=str(exc), stale_advice=True)
+                        return
                 yield from self.converse(self.agents["planner"], args[1], client_id=args[0])
             elif cmd == "msg":
                 if len(args) < 2:
@@ -931,6 +950,9 @@ class ControlMixin:
                     raise ValueError("The run has changed. Select a checkpoint from the current run.")
                 if not any(c["id"] == k and c.get("tag") for c in self.st["checkpoints"]):
                     raise ValueError(f"no tagged checkpoint c{k:02d}")
+                target = next(c for c in self.st["checkpoints"] if c["id"] == k)
+                if len(args) > 2 and args[2] != (target.get("event_id") or ""):
+                    raise ValueError("The selected checkpoint has changed. Refresh the Feed.")
                 cp = self.st.get("checkpoint")
                 if cp and cp.get("stage") not in ("merge", "rollback"):
                     raise ValueError("a checkpoint is in progress; try again when it's done")
@@ -945,7 +967,7 @@ class ControlMixin:
                                         *tasks]))
                     return
                 self.request_checkpoint(f"the human requested rollback to checkpoint c{k:02d}", stage="rollback",
-                                        rollback_to=k)
+                                        rollback_to=k, rollback_event=target.get("event_id"), rollback_sha=sha)
                 yield ok(f"Rolling back to c{k:02d} once the teams finish their current steps, then re-planning.")
             elif cmd == "cancel-swarm":
                 self.clear_swarm_auth("Cancelled by user", args[0])

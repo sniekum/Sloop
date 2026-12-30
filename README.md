@@ -144,14 +144,14 @@ Start here after a long run. Check **Requests**, read **Current Status**, then u
 |---|---|
 | **Requests** | Questions, terminal prompts, review outages, milestone proposals, fired triggers, team errors, and cleanup suggestions. |
 | **Current Status** | A short update above the brief. It refreshes every 15 minutes while the loop runs. Click **↻** beside the timestamp to refresh only this text. Change **Current status refresh interval (minutes)** in Settings or set it to 0 for manual updates. |
-| **Project Brief** | An independent recommendation, the goal, recent progress and sticking points. Expand **Reasoning and evidence** to see what might change the recommendation. |
+| **Project Brief** | An independent assessment of the strongest evidence, what remains uncertain, and what to try next. Longer assessments put the details under **Reasoning and evidence**. |
 | **Teams** | See each team’s assignment, what it aims to learn, and what it’s doing now. Click an agent to open its terminal. Expand **Job details** to inspect a monitored job. **Run statistics** shows timing and review counts. |
 | **Research Feed** | Read the latest three events. Select **Checkpoints** to inspect reviews, plans, and rollback options. |
 | **Run health** | Look for review gaps, long turns, stalled checkpoints, repeated preparation, and storage warnings. If a request is holding up a checkpoint, the request itself says so. Click **Waiting for you** in the header to jump to Requests. |
 
 The Project Brief is a read-only synthesis. Sloop gives the writer a shortlist of evidence, including counterexamples, corrected results, and disagreements. The writer weighs the original question and standard of proof against the adopted plan at every research checkpoint, including check-ins. Significant new reviews, corrections and scientific requests can trigger a shorter reassessment between checkpoints. Both use the Brief model and count toward its usage. Switch off automatic updates in Settings to use **Refresh** manually. Current Status has its own timer.
 
-**Discuss with Advisor** attaches the assessment to a follow-up. When the writer suggests a change, **Edit in Planner** opens the draft for you to review and send. Advice never starts a task or changes the plan by itself. Check the linked measurements before making a decision that depends on a number.
+**Discuss with Advisor** attaches the assessment to a follow-up. When the writer suggests a change, **Edit in Planner** opens the draft for you to review and send. Advice never starts a task or changes the plan by itself. If the evidence or instructions behind the recommendation change, Sloop withdraws the recommendation even with automatic updates off. Your edits stay in Planner. Check the reason before choosing **Keep as my own draft** and sending it yourself.
 
 **Responding to a request**
 
@@ -167,6 +167,8 @@ Use **Schedule → Custom watchpoint…** for an action tied to a condition, suc
 Click **Planner** beside **Advisor** on any tab. Both use the right side of the window. Switch between them without losing either draft. Drag the divider to change their shared width and double-click it to reset. With the divider focused, use the arrow keys to resize or Enter to reset.
 
 **Planner messages can change the work.** For example, “Have Team 2 check whether the speedup survives a fixed batch size. Keep Team 1 on accuracy.” The transcript shows replies and the actions taken or queued. A blue dot indicates an unread reply. Enter sends, Shift+Enter inserts a line, and ↑ in an empty box recalls an earlier message. Scroll up for history or use **Latest** to return to the newest reply.
+
+If you change direction during a background job, **Teams** shows the proposed change. The original assignment still governs collection and review. Once the result is reviewed, the planner reconsiders the next step using the latest instructions and evidence.
 
 Use **Project instructions** for constraints that should survive a new assignment. **Add instruction…**, **Revise**, and **Retire** let you ask the planner to maintain them. Check **Read exact wording** for what the planner saved under `## Human constraints` in `NOTEBOOK.md`. **Always** applies across both modes. **Confirmation only** applies during formal validation. Find one-off messages under **Agents → Pending instructions**.
 
@@ -188,10 +190,10 @@ Sloop requests read-only access for Advisor calls. On macOS with `sandbox-exec`,
 
 ### Research Feed
 
-The feed starts with the three most recent events. Choose **Show more** to browse earlier events, newest first. Select **Filter** to narrow the feed by team, entry type, or milestone. The **new** badge counts matching feed entries since you last opened the project or marked the feed as read, including entries beyond the preview. **Mark all as read** clears the badge and the dots beside new entries.
+The feed starts with the three most recent events. Choose **Show more** to expand the preview, then **Show older** and **Show newer** to move through the full history. Search can take you directly to an old step or checkpoint. Select **Filter** to narrow the feed by team, entry type, or milestone. The **new** badge counts matching feed entries since you last opened the project or marked the feed as read, including entries beyond the preview. **Mark all as read** clears the badge and the dots beside new entries.
 
 - Each step shows the team's summary and any review warnings. Open **Step details** for the assignment, predictions, measurements, review objections, commits, and proposed record changes. Follow a commit or **View step code** into File Explorer.
-- Select **Checkpoints** to see checkpoints and rollbacks. Expand a checkpoint for the planner’s decision, reviewer verdicts, Plan Critic objections, assignments, merge notes, and record changes. For the current run’s 20 most recent checkpoints, Sloop also links available reports and offers rollback to tagged checkpoints. Select **Checkpoints** again to return to recent events.
+- Select **Checkpoints** to see checkpoints and rollbacks. Expand a checkpoint for the planner’s decision, reviewer verdicts, Plan Critic objections, assignments, merge notes, and record changes. For the current run’s 20 most recent checkpoints, Sloop also links available reports and offers rollback where the checkpoint, run and Git tag still agree. **Rolled back** marks earlier work outside the current history. Select **Checkpoints** again to return to recent events.
 - Swarm rounds, questions, answers, and decisions have their own entries.
 - When evaluating a prediction, distinguish the expectation in the assignment at launch, the prediction the coder reported with the result, and the planner’s later explanation. Only the first is known to have been in that assignment before the step.
 
@@ -258,8 +260,9 @@ Only the science reviewer can mark a claim supported or refuted, and it cannot c
 
 1. Open **Research Record → Experiments**. Use **Key evidence** for cited or designated results, or filter by milestone, hypothesis, team, mode, kind, registration or search text. When only some runs match, choose **Show full comparison** to inspect the others. **Back** restores your filters.
 2. A reviewed writeup explains the question, the outcome and what it means. While a summary is missing, Sloop can show the original step headline when the published step covers exactly those runs and all remain current. Choose **Explain in plain language** for just that experiment or group. Expand **Run details and original evidence** for the predictions, measurements, linked claims, commit and files. A group from a single step can contain different tests. Check the data split, units, and workload before comparing values.
-3. Switch to **Table**, sort by a metric, and select two runs to see the differences, including **B − A** for shared numeric metrics. The comparison uses recorded data and requires no model call.
-4. Follow the evidence back to the code, or ask the Advisor about an unexpected difference.
+3. For experiments with a shared comparison group, measure, direction and conditions, Sloop distinguishes the best eligible result that passed both reviews from the highest observed score. Check stronger disputed or unreviewed runs alongside the matched baseline. A development result stays exploratory even when both reviewers agree.
+4. Switch to **Table**, sort by a metric, and select two runs to see the differences, including **B − A** for shared numeric metrics. The comparison uses recorded data and requires no model call.
+5. Follow the evidence back to the code, or ask the Advisor about an unexpected difference.
 
 **Plain-language summaries** are separate from the source record. Automatic updates prioritize changed entries and cover up to 20 recent or key experiment groups per refresh. The summary reviewer checks clarity and fidelity to the source, with a revision pass for flagged text. Use the controls in Experiments to summarize older groups or individual runs. The record toolbar also lets you update changed text, rewrite a milestone or the whole record, choose the writer and reviewer, or cancel generation. Check original wording for exact qualifications.
 
@@ -381,7 +384,13 @@ Press **⌘K** or **Ctrl+K** to search the record, reviewed experiments, decisio
 
 **Export snapshot** saves a read-only HTML file that opens offline. It includes Current Status, the brief and feed, the Research Record, slides, saved visualizations, and available previews of linked evidence. Commit messages and filenames can appear. The snapshot omits live agents, steering and Advisor conversations, Agent Skills, File Explorer, code diffs, search, and the app’s access token.
 
-Review the export before sharing. Reports, decisions, figures, and evidence previews can contain sensitive project information. Anyone with the file can read and redistribute it.
+The snapshot includes public entries from the most recent 500 feed events. It excludes pending edits and their file previews. Review the export before sharing. Reports, decisions, figures, and evidence previews can contain sensitive project information. Anyone with the file can read and redistribute it.
+
+### Checking a team’s saved work
+
+Use **File Explorer → Clean up storage…** to see why Sloop retained a team folder. A small ignored file can be the only copy of a measurement. Sloop checks ownership, merged commits, shared files, saved results and archives before removing a checkout. If it cannot prove a folder is safe to reuse, it keeps the folder and identifies the blocked team. Inspect and preserve unique work before clearing that slot.
+
+The controller verifies each step’s results in the project registry before publishing their IDs. In a shared checkout, write new measurements to the step’s own `results.jsonl` as directed on the task card. If collection fails, fix the reported file or storage problem and retry the team to resume the transfer. To check historical references without changing anything, run `python3 herdr_loop.py audit-results --repo /path/to/project`. An ID in a report is a lead for investigation. Restoring a missing measurement requires the original evidence.
 
 ### Settings and models
 
@@ -453,6 +462,8 @@ The **Plan Critic** reviews proposed strategy in a separate read-only call. A **
 
 **Context over time.** Compaction condenses a conversation. A reset starts fresh. Coders and reviewers normally wait for a directive boundary or workstream change once a reset is due, subject to a higher safety limit. A coder whose tool cannot compact can reset at the ordinary threshold. The planner normally tries compaction every eight full checkpoints and becomes due for a reset after sixteen. A complete change of milestones can then trigger the reset, with a hard limit of thirty-two checkpoints. Local replans do not advance those counts. The notebook, assignments, step reports, review objections, and eligible lessons help fresh sessions recover.
 
+If a checkpoint stops during a record update, fix the reported file or Git problem and resume. Sloop keeps the prepared changes and checks each destination before retrying. Preserve any conflicting edits separately so you can reconcile them after recovery.
+
 ### Independent plan review
 
 The **Plan Critic** is on by default. It checks the draft against the human’s instructions, prior predictions, recent comparisons, team reviews, and proposed record edits. Its job is to catch a decision worth changing, such as a missing baseline, a confounded comparison, premature confirmation, or an expensive experiment a cheaper test could settle.
@@ -490,7 +501,7 @@ test
 confirmation
 ```
 
-Save hypotheses, predictions, and thresholds before observation. Check data custody and exposure, retain full reproducibility information, and obtain independent verification. Changing the method returns the work to development. Background jobs keep their launch mode and assignment through a wait, a checkpoint, or a restart.
+Save hypotheses, predictions, and thresholds before observation. For a local registration, put a line such as `REGISTRATION: protocol/reg-1.json` in an earlier report under the same directive, or in the directive before dispatch. Use the same project-relative path in the result. A file first captured after a background job starts, including older launch-only records, has unverified timing. Check data custody and exposure, retain full reproducibility information, and obtain independent verification. Changing the method returns the work to development. Background jobs keep their launch mode and assignment through a wait, a checkpoint, or a restart.
 
 Use `[confirmation]` at the start of a milestone title or a **Done when** criterion to require at least one independently supported claim backed by qualifying confirmation evidence for closure. Reviewers still assess the scientific fit of each criterion. A legacy result without a known mode cannot satisfy that check.
 
@@ -504,7 +515,7 @@ The default limit is three teams. Team 1 normally works on the run branch in you
 
 Untracked directories matching `SHARE_INTO_TEAMS`, such as `data`, `models`, and virtual environments, can be linked into other checkouts. A change through a shared link can affect other teams. Review [protected paths](#protecting-files-and-data) before launching work.
 
-At a checkpoint, Sloop merges team work onto the run branch. Local edits can delay integration. Merge conflicts can become an assignment for Team 1. **Roll back** previews affected decisions and jobs and checks the working tree before restoring a checkpoint tagged `hl-<run>-cNN`. Sloop preserves displaced commits under Git tags. Inspect `displaced.json` in the rollback checkpoint directory for earlier decisions. Recheck external jobs and any data already exposed.
+At a checkpoint, Sloop merges team work onto the run branch. Local edits can delay integration. Merge conflicts can become an assignment for Team 1. **Roll back** previews affected decisions and jobs and checks the working tree before restoring a checkpoint tagged `hl-<run>-cNN`. Sloop preserves displaced commits under Git tags. Inspect `displaced.json` in the rollback checkpoint directory for earlier decisions. The Feed preserves recorded exposures and known defects across rollback. Reusing a recorded split cannot qualify it as untouched. Recheck external jobs and any exposure that wasn’t recorded.
 
 ### Swarms
 

@@ -20,7 +20,8 @@ from .glossary import glossary_view
 from .render_assets import IMAGE_TYPES, inline_katex_css, project_image
 from .slides import slides_view, split_slides
 from .util import loop_key
-from .viz import render_viz_frame_html, viz_item_view, viz_list_view
+from .viz import render_viz_frame_html, viz_data_catalog, viz_item_view, viz_list_view
+from .evidence import EvidenceSnapshot
 
 HERE = Path(__file__).resolve().parent.parent
 LOCK = threading.RLock()
@@ -90,6 +91,31 @@ def _snap_strings(obj):
             yield from _snap_strings(v)
 
 
+def _published_feed(repo, *, snapshot=None):
+    """Keep the snapshot independent of the live cache. Never export a draft or a dropped edit."""
+    feed = feed_view(repo, limit=500, snapshot=snapshot)
+    included = []
+    for source in feed["entries"]:
+        e = dict(source)
+        kind = e.get("kind")
+        if kind == "rollback":
+            e.pop("retained", None)  # internal exposure identifiers and challenged IDs
+        if kind == "proposal":
+            continue  # the applied decision and checkpoint already carry its public outcome
+        if kind in ("proposal_decided", "human_change") and not any(
+                r.get("outcome") == "applied" for r in e.get("receipts", [])):
+            continue
+        if kind == "step":
+            for key in ("record", "record_ids", "receipts", "objections"):
+                e.pop(key, None)
+        if kind == "checkpoint" and e.get("outcomes"):
+            e["outcomes"] = [r for r in e["outcomes"] if r.get("outcome") == "applied"]
+            e["record"] = [r["line"] for r in e["outcomes"] if r.get("line")]
+        included.append(e)
+    return dict(feed, entries=included, truncated=feed["more"], more=False, history_size=feed["total"],
+                matching=len(included), total=len(included))
+
+
 def snapshot_data(repo: Path) -> tuple:
     """What a snapshot's page reads (see web/snapshot.js), without this computer's paths, and what it holds."""
     subs = []
@@ -97,10 +123,8 @@ def snapshot_data(repo: Path) -> tuple:
         subs += [(p + "/", ""), (p, repo.name)]
     home = str(Path.home())
     subs += [(home + "/", "~/"), (home, "~")]
-    feed = feed_view(repo, limit=500)
-    # The live timeline can show pending edits. Published snapshots cannot.
-    feed["entries"] = [{k: v for k, v in e.items() if k not in ("record", "objections")}
-                       if e.get("kind") == "step" else e for e in feed["entries"]]
+    snapshot = EvidenceSnapshot(repo)
+    feed = _published_feed(repo, snapshot=snapshot)
     s0 = slides_view(repo, 0)
     slides = {str(s0["v"]): s0}
     for x in s0.get("versions") or []:
@@ -111,33 +135,44 @@ def snapshot_data(repo: Path) -> tuple:
         s.pop("prev_format", None)
         s["busy"] = None
         s["last_error"] = ""
-    viz, items, frames = viz_list_view(repo, set()), {}, {}
+    catalog = viz_data_catalog(repo, snapshot=snapshot)
+    index = {e["id"]: e for e in catalog["experiments"]}
+    viz, items, frames = viz_list_view(repo, set(), catalog=catalog), {}, {}
     viz.pop("catalog", None)
     for it in viz.get("items") or []:
         try:
-            d0 = viz_item_view(repo, it["id"], 0, set())
+            d0 = viz_item_view(repo, it["id"], 0, set(), index=index)
             views = {str(d0["v"]): d0}
             for x in d0.get("versions") or []:
                 if str(x["v"]) not in views:
-                    views[str(x["v"])] = viz_item_view(repo, it["id"], x["v"], set())
+                    views[str(x["v"])] = viz_item_view(repo, it["id"], x["v"], set(), index=index)
             for d in views.values():
-                d.update(busy=False, stale=False)
+                d.update(busy=False)
                 for theme in ("light", "dark") if d.get("has_spec") or d.get("has_html") else ():
                     doc = render_viz_frame_html(repo, it["id"], d["v"], theme)[1]  # its policy names the app's Plotly
                     frames[f"{it['id']}|{d['v']}|{theme}"] = doc.replace(" /vendor/plotly-cartesian.min.js;", ";")
         except FileNotFoundError:
             continue
-        it.update(busy=False, stale=False)
+        it.update(busy=False)
         items[it["id"]] = {"latest": d0["v"], "v": views}
     viz["items"] = [it for it in viz.get("items") or [] if it["id"] in items]
-    rec = record_payload(repo)
+    rec = record_payload(repo, applied_only=True, snapshot=snapshot)
+    for e in rec.get("experiments", []):
+        e.pop("review_concerns", None)
+    for h in rec.get("hypotheses", []):
+        for e in h.get("experiments", []):
+            e.pop("objections", None)
     for q in rec.get("questions", []):
         q["objections"] = {}  # Keep raw reviewer comments private, as in the exported feed.
     if rec.get("plain"):
-        rec["plain"].update(busy=None, stale=0, last_error="")  # nothing is being written in a snapshot
-    brief = dict(briefing_view(repo, 0.0), busy=False, status_busy=False, reassessing=False)
+        rec["plain"].update(busy=None, last_error="")
+    brief = dict(briefing_view(repo, 0.0, snapshot=snapshot), busy=False, status_busy=False, reassessing=False)
+    brief.pop("review_note", None)
     if brief.get("assessment"):
         brief["assessment"].pop("draft", None)
+        brief["assessment"].pop("token", None)
+        (brief["assessment"].get("coverage") or {}).pop("inputs", None)
+    brief["horizon"] = [h for h in brief.get("horizon", []) if h.get("src") != "NOTEBOOK"]
     data = _snap_scrub({"record": rec, "feed": feed, "briefing": brief,
                         "glossary": glossary_view(repo),
                         "slides": slides, "slidesLatest": s0["v"], "viz": viz, "vizItems": items, "frames": frames}, subs)
@@ -153,9 +188,6 @@ def snapshot_data(repo: Path) -> tuple:
             refs.add(str(e["ref"]))
     for c in (rec.get("claims") or {}).values():
         for e in c.get("evidence") or []:
-            evidence(e)
-    for e in rec.get("pending") or []:
-        if e.get("do") == "claim_evidence":
             evidence(e)
     for x in rec.get("experiments") or []:
         refs.update(str(a["path"]) for a in x.get("artifacts") or [] if a.get("path"))
@@ -221,7 +253,8 @@ def snapshot_data(repo: Path) -> tuple:
     data.update(name=repo.name, repo=repo.name, taken=time.time(), tabs=tabs, previews=previews, files=files,
                 feedKinds={k: list(v) for k, v in cfg.FEED_KINDS.items()})
     summary = {"name": repo.name, "brief": bool((data["briefing"].get("brief") or {}).get("text")),
-               "feed": len(feed["entries"]), "capabilities": len(rec.get("capabilities") or []),
+               "feed": len(feed["entries"]), "feed_truncated": feed["truncated"],
+               "capabilities": len(rec.get("capabilities") or []),
                "milestones": len(rec.get("milestones") or []),
                "findings": len(rec.get("findings") or {}), "claims": len(rec.get("claims") or {}),
                "experiments": len(rec.get("experiments") or []),

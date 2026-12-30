@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import re
 import tarfile
@@ -63,21 +64,71 @@ def event_key(e):
     return (e.get("run"), e.get("team"), e.get("step"))
 
 
-def published(p: Paths, events=None) -> list:
+def result_ids(event):
+    """Older Feed entries embedded run previews. Use their IDs for joins, never their copied values."""
+    for item in event.get("results") or []:
+        key = item.get("id") if isinstance(item, dict) else item
+        if key:
+            yield str(key)
+
+
+class Timeline:
+    """Resolve recorded rollbacks once. A broken marker cannot authorize erasing any history."""
+
+    def __init__(self, rows):
+        self.current, self.displaced, self.warnings = [], set(), {}
+        self.refs, seen = [], Counter()
+        for i, e in enumerate(rows):
+            kind, run = e.get("kind"), e.get("run")
+            # Old feeds predate publication IDs. Distinguish repeated step numbers after a rollback
+            # and keep the same anchors when later events arrive or unrelated history is imported.
+            identity = e.get("event_id") or [e.get(k) for k in (
+                "t", "team", "step", "id", "swarm_id", "round", "agent", "eid", "to")]
+            key = hashlib.sha256(json.dumps([run, kind, identity]).encode()).hexdigest()[:24]
+            seen[key] += 1
+            self.refs.append(key if seen[key] == 1 else f"{key}-{seen[key]}")
+            if kind in ("step", "checkpoint", "swarm"):
+                self.current.append((i, e))
+            elif kind == "rollback":
+                target = e.get("to")
+                matches = [j for j, c in self.current if c.get("kind") == "checkpoint" and
+                           c.get("run") == run and c.get("id") == target and
+                           (not e.get("to_event") or e["to_event"] == c.get("event_id"))]
+                if len(matches) != 1:
+                    self.warnings[run] = (f"Rollback marker for checkpoint {target} is missing or ambiguous. "
+                                          "History is preserved. Check the feed before relying on this run.")
+                    continue
+                cut = {n for n, row in self.current if row.get("run") == run and n > matches[0]}
+                self.displaced.update(cut)
+                self.current = [(n, row) for n, row in self.current if n not in cut]
+
+    def target(self, run, entry):
+        if run in self.warnings:
+            raise ValueError(self.warnings[run])
+        matches = [(n, e) for n, e in self.current if e.get("run") == run and
+                   e.get("kind") == "checkpoint" and e.get("id") == entry.get("id")]
+        if len(matches) != 1:
+            raise ValueError("Checkpoint is missing, ambiguous or displaced by a rollback.")
+        n, event = matches[0]
+        # Older checkpoints predate event IDs. They still require a unique marker in this run.
+        if (not run or entry.get("event_id") != event.get("event_id")
+                or (event.get("tag") or entry.get("event_id")) and entry.get("tag") != event.get("tag")
+                or event.get("commit") and entry.get("commit") != event["commit"]):
+            raise ValueError("The checkpoint event does not match the saved run, tag or commit.")
+        return n
+
+
+def published(p: Paths, events=None, *, timeline=None, state=None) -> list:
     """Chronological eligible events (steps, checkpoints, and finalized swarms). Keep feed ordinal for navigation."""
-    rows = jsonl_dicts(p.feed) if events is None else [dict(e) for e in events]
-    state = load_json(p.state, {})
-    history, covered, seen = [], set(), set()
-    for i, e in enumerate(rows):
-        kind, run = e.get("kind"), e.get("run")
-        if kind == "rollback":
-            target = next((j for j, c in reversed(history) if c.get("kind") == "checkpoint"
-                           and c.get("run") == run and c.get("id") == e.get("to")), -1)
-            history = [(j, c) for j, c in history if c.get("run") != run or j <= target]
-        elif kind in ("step", "checkpoint", "swarm"):
-            history.append((i, e))
+    if timeline is None:
+        timeline = Timeline(jsonl_dicts(p.feed) if events is None else events)
+    state = load_json(p.state, {}) if state is None else state
+    covered, seen = set(), set()
     out = []
-    for i, e in reversed(history):
+    for i, row in reversed(timeline.current):
+        e = dict(row)
+        if e.get("run") in timeline.warnings:
+            e["timeline_warning"] = timeline.warnings[e.get("run")]
         run, team, n = event_key(e)
         if e["kind"] == "checkpoint":
             covered.add(run)
@@ -100,7 +151,9 @@ def published(p: Paths, events=None) -> list:
                 continue
             seen.add(event_key(e))
         e.pop("record", None)
-        e["n"] = i
+        if "results" in e:
+            e["results"] = list(result_ids(row))
+        e["n"], e["event_ref"] = i, timeline.refs[i]
         out.append(e)
     return out[::-1]
 
@@ -239,22 +292,22 @@ def import_reviews(repo: Path) -> dict:
         return {"ok": True, "processed": processed, "skipped": skipped, "more": more}
 
 
-def _unique_slots(p):
+def _unique_slots(p, events=None):
     slots = {}
-    for e in jsonl_dicts(p.feed):
+    for e in (jsonl_dicts(p.feed) if events is None else events):
         if e.get("kind") == "step":
             k = (e.get("team"), e.get("step"))
             slots[k] = e.get("run") if k not in slots else None
     return slots
 
 
-def reviewed_history(p: Paths) -> tuple:
+def reviewed_history(p: Paths, *, events=None, timeline=None, state=None) -> tuple:
     """Join excerpts only to finalized slots. Never infer a run from recency."""
-    rows = published(p)
+    rows = [e for e in published(p, events, timeline=timeline, state=state) if not e.get("timeline_warning")]
     steps = {event_key(e): e for e in rows if e["kind"] == "step" and e.get("run")}
     candidates, fixes = {}, {}
     cache = load_json(_cache(p), {})
-    slots = _unique_slots(p) if cache else {}
+    slots = _unique_slots(p, events) if cache else {}
     for rel, source in cache.items():
         if not isinstance(source, dict) or not source.get("stamp"):
             continue
@@ -299,19 +352,22 @@ def extract_trials(p, rows: dict) -> dict:
         regular = p.results.resolve() == p.repo.resolve() / p.results.relative_to(p.repo)
     except (OSError, ValueError):
         regular = False
-    registry = jsonl_dicts(p.results) if regular else []
-    sup = result_supersession(registry)
+    snapshot = getattr(rows, "snapshot", None) if regular else None
+    registry = snapshot.rows if snapshot else jsonl_dicts(p.results) if regular else []
+    sup = snapshot.sup if snapshot else result_supersession(registry)
     results = {r["id"]: r for r in registry if isinstance(r.get("id"), str) and r["id"] in linked}
     trials = {}
     for key in linked:
         state = sup["status"](key)
-        r = (results.get(key) or {}) if state in ("current", "corrected") else {}
+        r = (results.get(key) or {}) if state in ("current", "corrected", "disputed") else {}
         trial = {
             k: clip_words(r[k] if isinstance(r[k], str) else json.dumps(r[k], ensure_ascii=False, separators=(",", ":")), 260)
             for k in ("hypothesis", "expected", "metrics", "notes", "corrects_id", "step") if k in r
         }
         if not r:
             trial["unavailable"] = True
+        if state == "disputed":
+            trial["disputed"] = True
         if state == "corrected":
             successor = sup["superseded_by"][key]
             trial["superseded_by"] = successor if successor in linked else "unreviewed correction"

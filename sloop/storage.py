@@ -14,13 +14,13 @@ import time
 from pathlib import Path
 
 from . import config as cfg
-from .gitops import dirty, git, git_head, git_ok, is_git, is_worktree
+from . import team_checkout
+from .gitops import git, git_head, is_git, is_worktree
 from .util import Paths, load_json, loop_key, rel, save_json, state_dir
 
 _SCAN_LOCK = threading.Lock()
 _SCAN_CACHE: dict = {}  # resolved repo path -> {"t": float, "data": dict}
 _CACHE_TTL_SEC = 120.0
-_CLEAN_UNTRACKED_LIMIT = 50 * 1024 * 1024  # 50 MB: auto-clean retired worktree only if untracked outputs <= this
 _GB = 1024 ** 3
 _MB = 1024 ** 2
 
@@ -210,87 +210,22 @@ def _abandoned_rollback_tags(repo: Path) -> list:
     return [t.strip() for t in txt.splitlines() if t.strip()]
 
 
-def _team_untracked_bytes(wd: Path, deadline: float) -> int:
-    """Measure untracked non-symlink working files in `wd` (excluding `.herdr-loop/`)."""
-    if not is_git(wd):
-        return 0
-    try:
-        p = subprocess.run(
-            ["git", "status", "--porcelain", "-z", "-uall"],
-            cwd=wd, capture_output=True, timeout=5,
-        )
-        if p.returncode != 0:
-            return 0
-    except (OSError, subprocess.SubprocessError):
-        return 0
-    total = 0
-    seen: set = set()
-    for entry in p.stdout.split(b"\x00"):
-        if not entry.startswith(b"?? "):
-            continue
-        relp = entry[3:].decode("utf-8", "replace")
-        if not relp or relp == cfg.LOOP or relp.startswith(cfg.LOOP + "/"):
-            continue
-        fp = wd / relp
-        if fp.is_symlink():
-            continue
-        sz, _ = _scan_tree_bytes(fp, seen, deadline)
-        total += sz
-    return total
-
-
 def inspect_retired_teams(repo: Path, active_teams: set = None, main_branch: str = None,
                           pending_integrate: set = None, deadline: float = None) -> list:
-    """Inspect `.herdr-loop/teams/<tid>` directories for inactive teams and check whether each is safe to remove."""
-    teams_dir = Paths(repo).root / "teams"
-    if not teams_dir.is_dir():
+    """A size estimate is never evidence of a safe checkout."""
+    base = Paths(repo).root / "teams"
+    if base.parent.is_symlink() or base.is_symlink() or not base.is_dir():
         return []
-    st = load_json(Paths(repo).state, {})
-    if st.get("research_sessions"):
-        return []  # all research worktrees are parked for a refactor
-    if active_teams is None:
-        active_teams = {tid for tid, v in (st.get("teams") or {}).items() if isinstance(v, dict) and v.get("active")}
-        if main_branch is None:
-            main_branch = st.get("branch")
-        if pending_integrate is None:
-            lead = (st.get("teams") or {}).get(cfg.LEAD) or {}
-            pending_integrate = set(lead.get("integrate") or [])
-    pending_integrate = set(pending_integrate or ())
-    dl = deadline or (time.monotonic() + 3.0)
+    dl = deadline or time.monotonic() + 3
     out = []
-    for wd in sorted(teams_dir.iterdir()):
-        if not wd.is_dir():
+    for wd in sorted(base.iterdir()):
+        if not re.fullmatch(r"t[1-9]\d*", wd.name):
             continue
-        tid = wd.name
-        if tid in active_teams:
-            continue
-        seen: set = set()
-        sz, _ = _scan_tree_bytes(wd, seen, dl)
-        untracked_b = _team_untracked_bytes(wd, dl)
-        reasons = []
-        if tid in pending_integrate:
-            reasons.append("has unmerged conflict pending integration")
-        elif is_git(wd) and dirty(wd, untracked=False):
-            reasons.append("has uncommitted edits to tracked files")
-        if is_git(repo) and is_git(wd) and main_branch and main_branch != "HEAD":
-            head = git_head(wd)
-            if head:
-                try:
-                    ahead = int(git(repo, "rev-list", "--count", f"{main_branch}..{head}") or "0")
-                    if ahead > 0:
-                        reasons.append(f"{ahead} unmerged commit(s)")
-                except (RuntimeError, ValueError):
-                    pass
-        if untracked_b > _CLEAN_UNTRACKED_LIMIT:
-            reasons.append(f"{fmt_bytes(untracked_b)} of untracked files")
-        out.append({
-            "team": tid,
-            "path": rel(wd, repo),
-            "bytes": sz,
-            "untracked_bytes": untracked_b,
-            "clean_safe": not reasons,
-            "reason": "; ".join(reasons),
-        })
+        info = team_checkout.retired(repo, wd.name, active_teams or (), pending_integrate or (), main_branch, dl)
+        if info:
+            if not info["signature"] and time.monotonic() < dl:
+                info["bytes"] = _scan_tree_bytes(wd, set(), dl)[0]
+            out.append(info)
     return out
 
 
@@ -301,7 +236,11 @@ def _archive_team_metadata(repo: Path, tid: str, wd: Path) -> None:
         raise OSError("unexpected link in team archive path")
     if not root.exists():
         return
-    items = [root / n for n in ("steps", "checkpoints", "inbox", "DIRECTIVE.md") if (root / n).exists()]
+    items = [root / n for n in team_checkout.RECORDS if (root / n).exists()
+             and (n not in cfg.SHARED_FILES or not (p.root / n).is_file()
+                  or not filecmp.cmp(root / n, p.root / n, shallow=False))]
+    if p.archive.is_symlink():
+        raise OSError("unexpected link at archive destination")
     prior = root / "archive"
     if not items and not prior.exists():
         return
@@ -338,43 +277,43 @@ def _archive_team_metadata(repo: Path, tid: str, wd: Path) -> None:
 
 
 def _remove_checkout(repo: Path, wd: Path) -> None:
-    if is_git(repo) and is_worktree(wd):
-        try:
-            git(repo, "worktree", "remove", "--force", str(wd))
-        except RuntimeError:
-            shutil.rmtree(wd, ignore_errors=True)
-        try:
-            subprocess.run(["git", "worktree", "prune"], cwd=repo, capture_output=True, timeout=5)
-        except (OSError, subprocess.SubprocessError):
-            pass
+    """Called only under the checkout lock after a second, successful ownership and inventory scan."""
+    if is_worktree(wd):
+        git(repo, "worktree", "remove", "--force", str(wd))
     else:
-        shutil.rmtree(wd, ignore_errors=True)
+        shutil.rmtree(wd)  # verified independent fallback clone
 
 
 def cleanup_retired_teams(repo: Path, active_teams: set = None, main_branch: str = None,
-                          pending_integrate: set = None, force_dirty: bool = False) -> dict:
-    """Remove retired team worktrees (safe merged ones by default; all retired if `force_dirty=True`)."""
-    retired = inspect_retired_teams(repo, active_teams=active_teams, main_branch=main_branch,
-                                    pending_integrate=pending_integrate)
+                          pending_integrate: set = None, force_dirty: bool = False, *, approved=None) -> dict:
+    """Archive outside the lock. Only discard unique files when the user approved that exact inventory."""
+    retired = inspect_retired_teams(repo, active_teams, main_branch, pending_integrate)
     removed, skipped, freed = [], [], 0
     for item in retired:
-        if not item["clean_safe"] and not force_dirty:
-            skipped.append(item)
-            continue
+        tid = item["team"]
+        if not item["clean_safe"]:
+            if not (force_dirty and item["can_discard"]):
+                skipped.append(item)
+                continue
+            if not isinstance(approved, dict) or approved.get(tid) != item["signature"]:
+                skipped.append(dict(item, reason="Review the current files in Storage before deleting"))
+                continue
         wd = repo / item["path"]
         try:
-            _archive_team_metadata(repo, item["team"], wd)
-        except (OSError, tarfile.TarError, EOFError) as exc:
-            reason = f"could not preserve team history: {exc}"
-            cfg.log.warning("Keeping %s: %s", wd, reason)
-            skipped.append(dict(item, reason=reason))
+            _archive_team_metadata(repo, tid, wd)
+            with team_checkout.checkout_lock(repo):
+                check = team_checkout.retired(repo, tid, active_teams or (), pending_integrate or (), main_branch)
+                if not check or check["signature"] != item["signature"]:
+                    raise RuntimeError("Checkout or ownership changed during cleanup")
+                _remove_checkout(repo, wd)
+                if wd.exists():
+                    raise RuntimeError("Folder still exists")
+        except (OSError, RuntimeError, tarfile.TarError, EOFError) as exc:
+            cfg.log.warning("Keeping %s: %s", wd, exc)
+            skipped.append(dict(item, reason=str(exc)))
             continue
-        _remove_checkout(repo, wd)
-        if not wd.exists():
-            removed.append(item["team"])
-            freed += item["bytes"]
-        else:
-            skipped.append(dict(item, reason="couldn't remove folder"))
+        removed.append(tid)
+        freed += item["bytes"]
     with _SCAN_LOCK:
         _SCAN_CACHE.pop(str(repo.resolve()), None)
     return {"removed": removed, "skipped": skipped, "freed_bytes": freed}
@@ -716,8 +655,7 @@ def storage_scan(repo: Path, force: bool = False, active_teams: set = None,
 
     # Compute exact reclaimable bytes per safe Sloop cleanup action
     safe_retired_b = sum(r["bytes"] for r in retired if r["clean_safe"])
-    all_retired_b = sum(r["bytes"] for r in retired)
-    dirty_retired = [r for r in retired if not r["clean_safe"]]
+    dirty_retired = [r for r in retired if r.get("can_discard")]
 
     arch_files = sorted(p.archive.iterdir(), key=lambda x: x.stat().st_mtime if x.exists() else 0) if p.archive.is_dir() else []
     old_arch_items = arch_files[:-5] if len(arch_files) > 5 else []
@@ -794,9 +732,9 @@ def storage_scan(repo: Path, force: bool = False, active_teams: set = None,
     if dirty_retired:
         cleanables.insert(1, {
             "action": "retired_teams_all",
-            "label": "Finished teams' working copies that hold files of their own",
+            "label": "Delete finished teams’ unique files, including any experiment outputs",
             "detail": "; ".join(f"{r['team']} ({r['reason']})" for r in dirty_retired),
-            "bytes": all_retired_b - safe_retired_b,
+            "bytes": sum(r["bytes"] for r in dirty_retired),
             "count": len(dirty_retired),
             "danger": True,
         })
@@ -926,7 +864,7 @@ def storage_clean_many(repo: Path, picks: list, active_teams: set = None,
     for pk in picks:
         try:
             f, m = _clean_action(repo, str(pk.get("action") or ""), active_teams, main_branch, pending_integrate,
-                                 pk.get("keep"))
+                                 pk.get("keep"), pk.get("approved"))
         except ValueError as e:
             errors.append(str(e))
             continue
@@ -938,7 +876,7 @@ def storage_clean_many(repo: Path, picks: list, active_teams: set = None,
             "storage": storage_scan(repo, force=True, active_teams=active_teams)}
 
 
-def _clean_action(repo: Path, action: str, active_teams, main_branch, pending_integrate, keep) -> tuple:
+def _clean_action(repo: Path, action: str, active_teams, main_branch, pending_integrate, keep, approved=None) -> tuple:
     """(bytes freed, message) for one cleanup action. `keep`: how many of the newest archives or slide versions stay."""
     p = Paths(repo)
     freed = 0
@@ -946,7 +884,7 @@ def _clean_action(repo: Path, action: str, active_teams, main_branch, pending_in
     if action in ("retired_teams", "retired_teams_all"):
         res = cleanup_retired_teams(
             repo, active_teams=active_teams, main_branch=main_branch,
-            pending_integrate=pending_integrate, force_dirty=(action == "retired_teams_all"),
+            pending_integrate=pending_integrate, force_dirty=(action == "retired_teams_all"), approved=approved,
         )
         freed = res["freed_bytes"]
         if res["removed"]:

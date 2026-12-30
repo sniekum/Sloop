@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from . import knowledge
+from . import comparisons, knowledge
 from .record import parse_milestones, parse_capabilities, record_view
 from .summary_util import stable_hash
 from .util import Paths, jsonl_dicts, load_json, read_text
@@ -134,7 +134,7 @@ def _fallback(topics):
                           legacy=True) for i, t in enumerate(topics) if not t["suspended"]}
 
 
-def attach(p, rv, entries=None):
+def attach(p, rv, entries=None, *, events=None):
     """Join evidence once. Warnings come from the live record, independently of any cached prose."""
     raw = outline(entries if entries is not None else knowledge.load_entries(p))
     rv["has_outline"] = bool(raw)
@@ -148,7 +148,8 @@ def attach(p, rv, entries=None):
     results = {e["id"]: e for e in rv["experiments"]}
     suspended = knowledge.suspended_ids(p)
     objections = {}
-    events, _ = reviewed_history(p)
+    if events is None:
+        events, _ = reviewed_history(p)
     for event in events:
         if event.get("kind") == "step" and event.get("objections"):
             for i in event.get("results") or []:
@@ -221,7 +222,12 @@ def attach(p, rv, entries=None):
                 if status != "corrected":
                     alerts.append({"missing": "A cited measurement is missing.",
                                    "withdrawn": "A cited measurement was withdrawn.",
-                                   "ambiguous": "Two or more measurements share a cited ID."}[status])
+                                   "ambiguous": "Two or more measurements share a cited ID.",
+                                   "registration_changed": "A cited registration changed after it was recorded.",
+                                   "registration_missing": "A cited registration is missing.",
+                                   "disputed": "A reviewer challenged a cited measurement.",
+                                   "rolled_back": "The team rolled back a cited measurement."}.get(
+                                       status, "Check this measurement before relying on the answer."))
                 elif results.get(results[i].get("lineage_head"), {}).get("evidence_status") != "current":
                     alerts.append("The replacement measurement needs checking.")
             if i in results and not row["suspended"]:
@@ -243,6 +249,46 @@ def attach(p, rv, entries=None):
             q["alerts"].append("A related question has an evidence concern.")
         measured = [r for r in [q, *children] if r["experiments"] and not r["suspended"]]
         q["dev_only"] = bool(measured) and all(c["dev_only"] for c in measured)
+    groups = _comparisons(results)
+    for cap in caps.values():
+        related = [q for q in rv["questions"] if q["id"] in cap["questions"] and not q.get("earlier")]
+        comparison = _part_comparison(related, results, groups)
+        if comparison:
+            cap["comparison"] = comparison
+        else:
+            cap.pop("comparison", None)
+
+
+def _comparisons(results):
+    groups = {}
+    for row in results.values():
+        key = row.get("group_key") or ""
+        if key.startswith("cg:"):
+            groups.setdefault(key, []).append(row)
+    return groups
+
+
+def _part_comparison(related, results, groups):
+    """A highlighted comparison needs a reviewed pair. Include outstanding challenges alongside it."""
+    related.sort(key=lambda q: not q.get("work"))
+    seen = set()
+    for field in ("key_results", "direct", "experiments"):
+        for q in related:
+            for rid in q[field]:
+                source = results.get(rid, {})
+                key = source.get("group_key")
+                if key in seen or key not in groups or not comparisons.cleared(source):
+                    continue
+                seen.add(key)
+                sample = comparisons.select(groups[key], 4)
+                if (len(sample) < 2 or not sample[0]["best_feasible"] or sample[1].get("eligible") != "baseline"
+                        or (sample[0].get("baseline_id") and sample[0]["baseline_id"] != sample[1]["id"])
+                        or not comparisons.cleared(sample[1])):
+                    continue
+                return [r["id"] for r in sample[:2]] + [
+                    r["id"] for r in sample[2:] if r.get("review_status") == "disputed"
+                    or (r.get("highest_observed") and not comparisons.cleared(r))]
+    return []
 
 
 def _pick(row, fields):
@@ -250,12 +296,15 @@ def _pick(row, fields):
 
 
 def _part_sources(rv, material):
+    results = {r["id"]: r for r in rv.get("experiments", [])}
     for c in rv.get("capabilities", []):
         if c.get("status") == "dropped":
             continue
         related = [material[k] for k in c.get("questions", []) if k in material]
         src = dict(part=_pick(c, "id name status idea approach success_bar"),
                    branches=[_digest(item) for item in related[:5]], source_hash=stable_hash(related))
+        if c.get("comparison"):
+            src["comparison"] = [comparisons.compact_arm(results[i]) for i in c["comparison"] if i in results]
         yield ("part:" + c["id"], "research", src, c["name"])
 
 
@@ -272,20 +321,29 @@ def sources(rv):
                       for cid in t.get("pins_checked", []))}
     hyps = {h["id"]: h for h in rv["hypotheses"]}
     exps = {e["id"]: e for e in rv["experiments"]}
+    comparisons_by_group = _comparisons(exps)
     material = {}
     for q in rows:
         cs = [_pick(rv["claims"].get(i, {}), "id status statement history evidence pending") for i in q["claims"]]
         hs = [_pick(hyps.get(i, {}), "id status statement next_test transitions") for i in q["hypotheses"]]
         ts = [_pick(topics.get(i, {}), "topic takeaway limits state contrasts_with") for i in q["topics"]]
-        es = [_pick(exps.get(i, {}), "id evidence_status mode metrics raw_metrics notes superseded_by is_baseline")
-              for i in q["experiments"]]
+        # Explicit comparison groups can supply the missing control or challenge. A step alone cannot.
+        linked = {i: exps[i] for i in q["experiments"] if i in exps}
+        for group in dict.fromkeys(e.get("group_key") for e in linked.values()):
+            for arm in comparisons_by_group.get(group, []):
+                linked.setdefault(arm["id"], arm)
+        es = list(linked.values())
         work = [_pick(rv["subgoals"][i], "title summary objective") for i in q["work"]]
         priority = set(q.get("key_results", []))
         # Historical objections have their own prompt section. A fixed defect in an older
         # step is not itself contrary evidence and should not displace a direct comparison.
         contrary = {e.get("ref") for c in cs if c.get("status") in ("refuted", "contested", "retracted")
                     or c.get("pending") for e in c.get("evidence", []) if e.get("kind") == "result"}
-        es.sort(key=lambda e: (e.get("id") not in priority, e.get("id") not in contrary))
+        sample = comparisons.select(es, 6, priority=priority | contrary)
+        evidence = [{key: e.get(key) for key in (
+            "id", "metrics", "raw_metrics", "notes", "review_status", "review_concerns", "evidence_status",
+            "mode", "group_key", "is_baseline", "arm", "superseded_by", "corrects_id", "registration_state",
+            "highest_observed", "best_feasible", "feasible")} for e in es]
         cs.sort(key=lambda c: (c.get("status") == "supported" and not c.get("pending"),
                                not any(x.get("ref") in priority for x in c.get("evidence", []))))
         material[q["id"]] = dict(question=q["question"], issues=q["issues"], dev_only=q["dev_only"],
@@ -296,11 +354,10 @@ def sources(rv):
             hypotheses=[dict(_pick(h, "statement status next_test"),
                              recent=[_pick(t, "status prediction observation interpretation") for t in h.get("transitions", [])[-2:]])
                         for h in hs[:4]], syntheses=ts[:4],
-            runs=[dict(_pick(e, "id mode evidence_status"), measures=str(e.get("metrics") or e.get("raw_metrics") or "")[:200],
-                       note=str(e.get("notes") or "")[:180]) for e in es[:6]],
+            runs=[comparisons.compact_arm(e) for e in sample], omitted=len(es)-len(sample),
             review_concerns=list(dict.fromkeys(str(v)[:450] for v in q["objections"].values()))[-5:],
             planned=work,
-            source_hash=stable_hash([{k: v for k, v in q.items() if k not in ("alerts", "capabilities", "direct", "key_results")}, cs, hs, ts, es, work, objectives]))
+            source_hash=stable_hash([{k: v for k, v in q.items() if k not in ("alerts", "capabilities", "direct", "key_results")}, cs, hs, ts, evidence, work, objectives]))
     for q in rows:
         if not q["parent"]:
             children = [material[c["id"]] for c in rows if c["parent"] == q["id"] and not c["suspended"]]
@@ -323,7 +380,7 @@ def _digest(item):
                 claims=[_pick(c, "statement status") for c in item["claims"][:2]],
                 explanations=[_pick(h, "statement status") for h in item["hypotheses"][:1]],
                 synthesis=item["syntheses"][:1], subquestions=item.get("children", [])[:2],
-                example=item["runs"][:1], planned=item["planned"][:1])
+                example=item["runs"][:2], planned=item["planned"][:1])
 
 
 def reviewed(repo, rv):

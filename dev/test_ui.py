@@ -410,6 +410,9 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             print("  (this version has no content renderer; skipped its checks)")
         if pg.locator("#learn-invite").count():
             history_invitation_checks(pg, app, out)
+        long_history_checks(pg, app, fresh.parent / "long-history", out)
+        narrow_record_checks(pg, app, fresh.parent / "many-goals", out)
+        system_part_checks(pg, app, fresh.parent / "comparisons", out)
         task_record_checks(pg, app, fresh.parent / "one-goal")
         initialize_checks(pg, app, fresh.parent / "saved-first", out)
         if pg.locator("#recent").count():
@@ -823,6 +826,194 @@ def initialize_checks(pg, app, repo, out):
           "missing labels" in (repo / ".herdr-loop/KICKOFF.md").read_text() and
           json.loads(state.read_text())["branch"] == branch,
           "Start launches the controller once with the requested cadence and note, on the existing project branch")
+
+
+def long_history_checks(pg, app, repo, out):
+    make_repo(repo, {"research/OBJECTIVE.md":"# Goal\nCheck a treatment on development data.\n"})
+    state = repo / ".herdr-loop"
+    state.mkdir(exist_ok=True)
+    rows = [dict(run="first", step=i, t=i, team="t1" if i % 2 else "t2", kind="step", finalized=True,
+                 summary=f"Tested treatment {i}.", verdicts={"science":"OK","bugs":"OK"}) for i in range(1, 651)]
+    rows[0].update(summary="Tried an early shortcut.", verdicts={"science":"CHANGES","bugs":"OK"},
+                   objections={"science":["The cinnamon baseline was omitted."]})
+    rows[-1].update(record=["CLAIM_NEW: pending: Private draft"], results=["final"])
+    (state / "feed.jsonl").write_text("".join(json.dumps(e)+"\n" for e in rows))
+    (state / "steering.jsonl").write_text('{"prompt":"Private steering"}\n')
+    (state / "results.jsonl").write_text(json.dumps(dict(id="final", step=650, run="first",
+        team="t2", mode="exploration", split="dev", metrics={"accuracy":.70})) + "\n")
+    repo = Path(app.post("/api/projects/add", {"path":str(repo)})["path"])
+    pg.evaluate("() => refreshAll()")
+    pg.click(f'button.proj[data-proj="{repo}"]')
+    pg.click("#tab-overview")
+    pg.wait_for_function("FD?.matching === 650 && !fdLoading")
+    check(pg.locator("#feed .fe").count() == 3, "Long histories still start with three entries")
+    pg.click("#feed-more")
+    pg.click("#feed-more")
+    pg.wait_for_selector("[data-feed-newer]")
+    check(pg.locator("#feed .fe.step").first.get_attribute("data-step-key") == "t2:590",
+          "Older moves one page without a repeated boundary")
+    pg.click("[data-feed-newer]")
+    pg.wait_for_selector('[data-step-key="t2:650"]')
+    pg.click("#feed-filter")
+    pg.select_option("#f-team", "t2")
+    pg.wait_for_function("FD?.matching === 325")
+    pg.click("#tab-explorer")
+    if not pg.is_visible("#chat"):
+        pg.click("#chat-toggle")
+    pg.locator('.xprimary[data-xsel="plan"]').press("Enter")
+    pg.locator('[data-xsel="milestones"]').press("Enter")
+    check("Milestones" in pg.inner_text(".xdetail") and pg.is_visible('[data-xsel="experiments"]'),
+          "Projects without milestones can still add them and browse experiments beside Advisor")
+    pg.click("#chat-close")
+    pg.click("#search-btn")
+    pg.fill("#search-q", "cinnamon")
+    pg.locator('#search-res button.s-hit[data-stab="feed"]').first.click()
+    pg.wait_for_selector('#feed [data-step-key="t1:1"] details[open]')
+    check("cinnamon" in pg.inner_text('#feed [data-step-key="t1:1"]') and
+          pg.evaluate("document.activeElement.dataset.stepKey") == "t1:1",
+          "Search opens the exact objection beyond 500 events, even after filtering")
+    pg.click("#feed-less")
+    pg.wait_for_function("!fdLoading && document.querySelectorAll('#feed .fe').length===3")
+    check(pg.locator('#feed [data-step-key="t2:650"]').count() == 1, "Latest returns to the live preview")
+    saved = app.post("/api/snapshot", {"repo":str(repo),"op":"save"})
+    dest = app.tmp / "home" / "Downloads" / saved["name"]
+    sp = pg.context.browser.new_page()
+    try:
+        sp.goto(dest.as_uri())
+        sp.wait_for_selector("#feed .fe")
+        check("latest 500" in sp.inner_text("#feed") and "Private" not in sp.inner_text("#feed"),
+              "Long snapshots disclose the export window and omit private edits")
+        sp.click("#feed-more")
+        sp.click("#feed-more")
+        sp.wait_for_selector("#feed [data-feed-newer]")
+        check(sp.locator("#feed .fe").count() == 60, "Shared history can also page backward and forward")
+    finally:
+        sp.close()
+
+
+
+def narrow_record_checks(pg, app, repo, out):
+    old = pg.viewport_size
+    pg.set_viewport_size({"width":1280, "height":830})
+    make_repo(repo, {"research/OBJECTIVE.md":"# Objective\nFind a faster method.\n",
+                     "research/MILESTONES.md":"".join(
+                         f"## M{i}: Measure approach {i}\n- Status: active\n- Objective: Test it.\n" for i in range(1,26))})
+    history = repo / ".herdr-loop"
+    history.mkdir(exist_ok=True)
+    events, runs = [], []
+    for step in range(1,8):
+        data = dict(step=step, t=step, run="a", team="t1", milestone="M1", mode="exploration")
+        ids = [f"run-{step}-a", f"run-{step}-b"]
+        events.append(dict(data, kind="step", results=ids, finalized=True, verdicts=dict(bugs="OK",science="OK"),
+                           summary="A simpler rule matched the full model on shorter sentences.\n\nThe change concerned word order."))
+        runs.extend(dict(data, id=rid, metrics={"accuracy":.6}, notes="sample") for rid in ids)
+    for filename, data in (("feed",events), ("results",runs)):
+        (history / (filename + ".jsonl")).write_text("".join(json.dumps(e)+"\n" for e in data))
+    repo = Path(app.post("/api/projects/add", {"path":str(repo)})["path"])
+    pg.evaluate("() => refreshAll()")
+    pg.click(f'button.proj[data-proj="{repo}"]')
+    pg.click("#tab-explorer")
+    pg.click('[data-xsel="experiments"]')
+    pg.wait_for_selector("#exp-q")
+    if not pg.is_visible("#chat"):
+        pg.click("#chat-toggle")
+    pg.wait_for_selector("#chat:not([hidden]) .drawer-grip")
+    grip = pg.locator("#chat .drawer-grip")
+    grip.press("Enter")
+    pg.wait_for_function("document.querySelector('#chat').clientWidth >= 398")
+    pg.evaluate("document.fonts.ready")
+    layout = pg.evaluate("""() => {
+      const pane = document.querySelector(".xdetail");
+      const row = [...document.querySelectorAll(".xprimary")].map(el => el.offsetTop);
+      return [pane.clientWidth, pane.scrollWidth, new Set(row).size, [...pane.querySelectorAll(".exp-group")].filter(
+        e => e.getBoundingClientRect().bottom<=innerHeight).length];
+    }""")
+    check(layout[0] >= 600 and layout[0] == layout[1] and layout[2] == 1 and layout[3] >= 3,
+          f"Advisor leaves one row of navigation and space for three comparisons ({layout})")
+    pg.screenshot(path=str(out/"narrow-record.png"))
+    toggle = pg.locator('[data-exp-toggle="exp-filters"]')
+    check(not pg.is_visible("#exp-mode") and pg.is_visible("#exp-q") and pg.is_visible('[data-expf="key"]'),
+          "Search and Key evidence stay in reach on a narrow record")
+    toggle.press("Enter")
+    pg.focus("#exp-mode")
+    pg.select_option("#exp-mode", "exploration")
+    pg.wait_for_function('document.getElementById("exp-mode").value === "exploration"')
+    check(pg.evaluate("document.activeElement.id") == "exp-mode", "Filter selection keeps keyboard focus")
+    toggle.press("Space")
+    check(pg.is_hidden("#exp-mode") and "exploration" in pg.inner_text(".exp-applied"),
+          "Applied filters remain visible when controls fold away")
+    pg.fill("#exp-q", "run-4-a")
+    pg.click("[data-full-group]")
+    pg.wait_for_selector('[data-exp="run-4-a"]')
+    pg.locator("[data-xback]").press("Enter")
+    check(pg.input_value("#exp-q") == "run-4-a" and pg.evaluate("!!document.activeElement.dataset.fullGroup"),
+          "Returning from a result restores filters and keyboard position")
+    grip.press("End")
+    pg.wait_for_function("document.querySelector('.xdetail').clientWidth < 510")
+    pg.locator('.xprimary[data-xsel="plan"]').press("Enter")
+    pg.locator('[data-xsel="M25"]').press("Enter")
+    check("M25" in pg.inner_text(".xdetail .xh") and
+          pg.evaluate("document.querySelector('.xdetail').scrollWidth <= document.querySelector('.xdetail').clientWidth"),
+          "A long Plan remains reachable at the widest drawer setting")
+    grip.press("Enter")
+    pg.click("#chat-close")
+    pg.locator('[data-xsel="experiments"]').press("Enter")
+    check(pg.is_visible("#exp-mode") and pg.input_value("#exp-q") == "run-4-a",
+          "The wide record restores the filter controls without losing the search")
+    pg.set_viewport_size(old)
+
+
+
+def system_part_checks(pg, app, repo, out):
+    make_repo(repo, {"research/OBJECTIVE.md":"# Objective\nMeasure how much word order matters.\n",
+                     "research/CAPABILITIES.md":"## C1: Compare methods\n- Status: partial\n- Idea: Test both methods.\n",
+                     "research/knowledge.jsonl":json.dumps(dict(id="change", order=1, parent="",
+                         capabilities=["C1"], question="Does order matter?", experiments=["candidate"],
+                         key_results=["candidate"])) + "\n"})
+    history = repo / ".herdr-loop"
+    history.mkdir(exist_ok=True)
+    events, rows = [], []
+    for step, (rid, value) in enumerate([("baseline",.30), ("candidate",.85), ("disputed",.95), ("new",.99)], 1):
+        data = dict(run="a", team="t1", step=step, t=step, mode="exploration")
+        rows.append(dict(data, id=rid, metrics={"accuracy":value}, arm=rid.title(), comparison_group="similarity",
+                         is_baseline=rid=="baseline", metric_direction="max", primary_metric="accuracy", split="practice"))
+        if rid != "new":
+            events.append(dict(data, kind="step", finalized=True, results=[rid],
+                               verdicts=dict(bugs="OK", science="CHANGES" if rid == "disputed" else "OK"),
+                               objections={"science":["The comparator is missing."]} if rid == "disputed" else {},
+                               summary="## Summary\n- t1-coder tested word order."))
+    for name, data in (("feed", events), ("results", rows)):
+        (history / (name + ".jsonl")).write_text("".join(json.dumps(e)+"\n" for e in data))
+    repo = Path(app.post("/api/projects/add", {"path":str(repo)})["path"])
+    pg.evaluate("() => refreshAll()")
+    pg.click(f'button.proj[data-proj="{repo}"]')
+    pg.click("#tab-explorer")
+    pg.click('.q-row[data-xpart="C1"]')
+    review = pg.locator(".part-comparison")
+    check("Compare methods" in pg.inner_text(".research h2") and "Development" in review.inner_text()
+          and "development data" in pg.inner_text(".q-lead") and
+          all(t in review.inner_text() for t in ("0.85", "0.3", "Challenged in review", "0.95", "Awaiting review", "0.99")),
+          "System part shows a reviewed pair alongside its stronger disputed and unreviewed alternatives")
+    pg.screenshot(path=str(out/"system-part.png"))
+    review.locator('[data-xexp="disputed"]').click()
+    pg.wait_for_selector('[data-exp="disputed"]')
+    check("comparator is missing" in pg.inner_text('[data-exp="disputed"]'),
+          "A reader can open the strongest review objection from the part")
+    pg.click("[data-xback]")
+    check(review.is_visible() and pg.evaluate("document.activeElement.dataset.xexp") == "disputed",
+          "The return path stays on the same comparison")
+    fallback = pg.evaluate("""() => {
+      const before = BR, previous = ST;
+      try {
+        BR = {brief:{t:3650000}, status:{text:"A recent update."}, reviewed_update:"The earlier model lost.", reviewed_t:1200};
+        ST = {running:true};
+        const first = statusPanelHtml("Brief lead.");
+        ST = {running:false};
+        const second = statusPanelHtml("Brief lead.");
+        return [!first.includes("<time"),second.includes(new Date(1200000).toLocaleString()),second.includes("earlier model lost")];
+      } finally { BR = before; ST = previous; }
+    }""")
+    check(all(fallback), "Status never borrows the Brief’s date or shows running text after a stop")
 
 
 def task_record_checks(pg, app, repo):
@@ -2750,7 +2941,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
       try {
         box.innerHTML = '<div data-advice-choice="checkin"></div><div data-advice-choice="request:q1"></div>'
           + '<div data-advice-choice="request:q2"></div>' + adviceLink("request:q1");
-        BR.assessment = {...saved, coverage:{checkin:true,requests:["q1"]}};
+        BR.assessment = {...saved, coverage:{checkin:true,requests:["q1","q2"],addressed:["q1"]}};
         syncAdviceLinks(box);
         const shown = [...box.children].map(el => !el.hidden && el.textContent.includes("Check the baseline"));
         BR.assessment = {};
@@ -2760,8 +2951,17 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     }""")
     check(choice == [[True, True, False, False], True],
           "Only the relevant decision and check-in show the advice, and both clear when it expires")
+    check("memorization" in pg.inner_text("#assessment") and not pg.locator("#assessment summary").count(),
+          "A short assessment includes the main alternative without an extra click")
+    pg.evaluate(r"""() => {
+      window.shortAdvice = BR.assessment;
+      BR.assessment = {...BR.assessment, text: BR.assessment.text + "\n\n" + "Additional detail. ".repeat(90)};
+      renderBriefing();
+    }""")
+    check("Additional detail" not in pg.inner_text("#assessment"), "Longer legacy reasoning starts folded")
     pg.click("#assessment summary")
-    check("memorization" in pg.inner_text("#assessment"), "The reasoning expands in place")
+    check("Additional detail" in pg.inner_text("#assessment"), "Longer legacy reasoning expands in place")
+    pg.evaluate("() => { BR.assessment = window.shortAdvice; delete window.shortAdvice; renderBriefing(); }")
     pg.click("[data-advice-edit]")
     pg.wait_for_function("() => document.querySelector('#msg').value.includes('smaller benchmark')")
     pg.fill("#msg", "Keep my draft")
@@ -2769,6 +2969,14 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("[data-advice-edit]")
     pg.wait_for_selector("#composer")
     check(pg.input_value("#msg") == "Keep my draft", "Editing advice preserves an unsent Planner message")
+    pg.evaluate("() => adviceDrafts.get(SEL).token = 'superseded'")
+    pg.click("#send")
+    pg.wait_for_selector("#draft-notice button")
+    check("replaced" in pg.inner_text("#draft-notice") and pg.input_value("#msg") == "Keep my draft",
+          "Controller refuses a superseded recommendation and preserves edits")
+    pg.click("#draft-notice button")
+    check(pg.is_hidden("#draft-notice") and pg.input_value("#msg") == "Keep my draft",
+          "Keeping the edited advice as a personal draft does not send it")
     pg.fill("#msg", "")
     pg.click("#planner-close")
     pg.click("[data-advice-discuss]")
@@ -2878,9 +3086,14 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and all(t in merged[1]["html"] for t in ["One.", "Two."]), "Earlier briefs keep both milestones under one heading")
     legacy_up, fb = legacy["big"], legacy["fb"]
     at_leg = [legacy_up.find(x) for x in ("Scientific goal", "Current milestone")]
-    check(-1 not in at_leg and at_leg == sorted(at_leg) and "sets a bar" in legacy_up and "Recent progress" in legacy["heads"]
+    check(-1 not in at_leg and at_leg == sorted(at_leg) and "sets a bar" in legacy_up
+          and "Also active" in legacy_up and "M2" in legacy_up and "Recent progress" in legacy["heads"]
           and not any(x in legacy_up for x in ("Check leakage", "seed 1", "seed 2")),
           f"older briefs gain the Scientific goal, and lose the teams' paragraphs ({legacy!r})")
+    reassigned = pg.evaluate("""() => bigPicCols("**Current milestone:** [M3](#M3) needs a test.",
+        {assigned:["M1"], milestones:[{id:"M1", title:"Current assignment"}]})""")
+    check("M3" not in str(reassigned) and "Current assignment" in str(reassigned),
+          "An obsolete assignment gives way to the work now underway")
     at = [fb.find(x) for x in ("Scientific goal", "Current focus")]
     check(-1 not in at and at == sorted(at) and "M1" in fb and "M2" in fb and "Refresh" in fb and "subgoal" not in fb.lower(),
           f"until the brief's model writes it, the record fallback gives the goal and the milestone ({fb!r})")
@@ -3614,6 +3827,33 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           and "exp-1" not in first.inner_text() and "exp-2" not in first.inner_text(),
           "Raw predictions, metric names and experiment IDs stay behind the details control")
     pg.screenshot(path=str(out / "experiment-writeups.png"))
+    pg.wait_for_function("() => !xpLoading")
+    refresh = pg.evaluate("""async () => {
+      const original = get, first = XP;
+      let calls = 0, release;
+      const delayed = new Promise(r => { release = r; });
+      get = async url => {
+        if (!url.startsWith("/api/record?")) return original(url);
+        const seq = ++calls;
+        if (seq === 1) await delayed;
+        return {...first, refreshSequence:seq};
+      };
+      try {
+        const started = loadExplorer();
+        loadExplorer(); loadExplorer();
+        const input = $("#exp-q");
+        input.focus(); input.value = xpExpQuery = "exp";
+        input.setSelectionRange(1,2);
+        release(); await started;
+        const updated = $("#exp-q");
+        return [calls, XP.refreshSequence, updated.value, updated === document.activeElement,
+                updated.selectionStart, updated.selectionEnd];
+      } finally {
+        get = original; XP = first; xpExpQuery = ""; renderExplorer();
+      }
+    }""")
+    check(refresh == [2, 2, "exp", True, 1, 2],
+          f"Updates arriving during a slow read fetch the latest record once and retain the selection ({refresh})")
     pg.evaluate("""() => {
       window.beforeFilter = XP;
       XP = {...XP, experiments:XP.experiments.slice(0,2).map((e,i) => ({...e,group_key:"cg:example",
@@ -4092,6 +4332,13 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         !entryHtml({...e,n:-1}).includes("data-rollback") &&
         !entryHtml({...e,run:"past"}).includes("data-cp-report");
     }"""), "Old or superseded checkpoints with reused IDs cannot access current rollback or report controls")
+    check(pg.evaluate("""() => {
+      const cp = FD.entries.find(e => e.kind === "checkpoint" && liveCheckpoint(e)?.tag);
+      return [cp, {kind:"step", team:"t1", step:2, results:["r"]}, {kind:"swarm", team:"t1"}].every(e => {
+        const html = entryHtml({...e, rolled_back:true});
+        return html.includes("Rolled back") && !/data-rollback|data-advice-link|data-cp-report|View step code/.test(html);
+      });
+    }"""), "Displaced history is labeled and cannot borrow current actions or evidence")
     pg.click("#feed-checkpoints")
     pg.wait_for_selector('#feed-checkpoints[aria-pressed="false"]')
     check(pg.input_value("#f-kind") == "" and pg.locator("#feed .fe").count() == 3,

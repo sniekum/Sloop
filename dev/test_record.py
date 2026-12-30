@@ -354,9 +354,9 @@ def unit(code: Path) -> None:
             "t": time.time()}))
         ctx = BRF._briefing_context(br_repo)
         bv = BRF.briefing_view(br_repo)
-        check([m["id"] for m in ctx["milestones"]] == ["M2", "M3"] and ctx["done"] == ["M1"] and ctx["total"] == 4
+        check([m["id"] for m in ctx["milestones"]] == ["M2"] and ctx["done"] == ["M1"] and ctx["total"] == 4
               and "work" not in ctx and "loss" in ctx["question"],
-              f"the Big picture context gives the objective and the milestones in play, not each team's work ({ctx})")
+              f"Big picture includes the objective and assigned active milestones only ({ctx})")
         check(bv["brief"]["text"].startswith("M2 is half done.") and bv["brief"]["headline"] == "M2 is half done.",
               f"a brief saved with notes ahead of its lead shows its real lead ({bv['brief']})")
     with tempfile.TemporaryDirectory() as gtd:
@@ -864,9 +864,11 @@ def unit(code: Path) -> None:
         check(pw1["has_prior_work"] and pw1["needs_backfill"] and "CLAUDE.md" in pw1["agent_docs"]
               and "results" in pw1["result_dirs"] and pw1["commits"] == 2,
               f"repo with prior commits, CLAUDE.md, and results/ is flagged for backfill ({pw1})")
-        # Create a retired clean worktree t2 and a retired dirty worktree t3 (>50 MB skipped, clean one auto-removed)
+        # Register a retired, clean working copy with the previous run.
         t2_wd = stmp / ".herdr-loop" / "teams" / "t2"
         H.git(stmp, "worktree", "add", "--quiet", "-b", "loop/test-t2", str(t2_wd), "main")
+        H.save_json(stmp / ".herdr-loop/state.json", dict(run_id="test", branch="main", teams={
+            "t2": dict(active=False, workdir=".herdr-loop/teams/t2", branch="loop/test-t2")}))
         (t2_wd / ".herdr-loop" / "steps" / "0001").mkdir(parents=True)
         (t2_wd / ".herdr-loop" / "steps" / "0001" / "coder.md").write_text("step 1 report\n")
         # Create uncompressed archived run + 8 slide versions + rotated log
@@ -1048,11 +1050,11 @@ def unit(code: Path) -> None:
             self.repo, self.lock, self.events = repo, threading.RLock(), []
             self.st = {"branch": "main", "teams": {
                 "t1": {"workdir": ".", "integrate": []},
-                "t2": {"workdir": f"{H.LOOP}/teams/t2", "branch": "loop/r-t2", "workstream": "ws"}}}
+                "t2": {"active": True, "workdir": f"{H.LOOP}/teams/t2", "branch": "loop/r-t2", "workstream": "ws"}}}
 
         def ev(self, msg):
             self.events.append(msg)
-    for name in ("can_parallel", "team", "team_dir", "sync_clone"):
+    for name in ("can_parallel", "team", "team_dir", "sync_clone", "active_teams"):
         setattr(FakeMerge, name, getattr(H.Loop, name))
 
     def merge_case(tmp: Path, setup):
@@ -1577,7 +1579,7 @@ def unit(code: Path) -> None:
             "evidence_kind", "record_problem", "projected_record_state", "milestone_done_problem",
             "unfinished_milestones", "check_record", "team", "team_dir", "is_isolated", "loop_dir", "step_dir",
             "agent_of",
-            "active_teams", "set_team_phase", "step_feed", "flush_steps", "results_since", "R", "header", "directive_label",
+            "active_teams", "set_team_phase", "step_feed", "flush_steps", "_report_followup", "results_since", "R", "header", "directive_label",
             "record_lines", "record_part", "rule_lines", "orders_block", "write_block", "coder_card",
             "review_card", "phase_review", "cp_planner", "plan_milestones_problem", "check_plan_milestones",
         ):
@@ -2745,7 +2747,7 @@ def unit(code: Path) -> None:
             "record_on", "milestones", "capabilities", "goal_edit_ids", "pending_record",
             "team", "team_dir", "is_isolated", "loop_dir", "step_dir", "cp_dir",
             "agent_of", "active_teams", "R", "header", "directive_label", "record_lines", "record_part",
-            "rule_lines", "orders_block", "write_block", "coder_card", "turn", "cp_apply", "cp_planner",
+            "rule_lines", "orders_block", "write_block", "coder_card", "turn", "_prepare_assignments", "cp_apply", "queue_publication", "flush_steps", "cp_planner",
             "plan_milestones_problem", "local_replan_team", "local_replan_card", "new_team_state", "add_team", "role_spec",
             "reminder", "last_tag", "code_base", "request_about", "compact_supported", "_coder_compaction_healthy",
         ):

@@ -606,6 +606,10 @@ if (
             "Reflects recorded runs in the active milestone only."
         )
         ytype = "log" if is_ref else "linear"
+        registry = Path(".herdr-loop/results.jsonl")
+        rows = [json.loads(line) for line in registry.read_text().splitlines() if line.strip()] if registry.is_file() else []
+        # The original two synthetic M1 measurements predate per-row milestone tags.
+        reported = [r["id"] for r in rows if r.get("id") and (r.get("milestone") or "M1") == "M1"]
         extract_code = (
             "import json\n"
             "from pathlib import Path\n"
@@ -615,6 +619,7 @@ if (
             "    for line in rf.read_text().splitlines():\n"
             "        if not line.strip(): continue\n"
             "        d = json.loads(line)\n"
+            "        if not d.get('id') or (d.get('milestone') or 'M1') != 'M1': continue\n"
             "        m = d.get('metrics') or {}\n"
             "        val = m.get('acc') if isinstance(m, dict) else None\n"
             "        if val is None and isinstance(m, dict):\n"
@@ -643,11 +648,11 @@ if (
                 "series": [
                     {
                         "name": "Held-out accuracy",
-                        "experiments": ["exp-1"],
+                        "experiments": reported,
                         "files": [".herdr-loop/results.jsonl"],
                         "milestone": "M1",
                         "date": "2026-12-18",
-                        "n": 2,
+                        "n": len(reported),
                         "comparable_group": "m1-eval",
                         "note": "Recorded M1 runs under the same evaluation protocol",
                     }

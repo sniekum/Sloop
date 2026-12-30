@@ -1,17 +1,15 @@
 """Opt-in recovery of skipped additions. Never execute, extract or replay a proposal."""
 from __future__ import annotations
 
-import gzip
 import json
-import re
 import tarfile
 import zlib
 
-from . import history, skills
+from . import checkpoint_reports, history, skills
 from .util import Paths, load_json, save_json
 
 _LIMIT = 128000
-_ARCHIVE = re.compile(r"checkpoints-c(\d+)-c(\d+)\.tar\.gz")
+_ARCHIVE = checkpoint_reports._RANGE
 
 
 def _read(p, checkpoints):
@@ -27,27 +25,22 @@ def _read(p, checkpoints):
     if archive.is_symlink():
         return files
     wanted = {f"checkpoints/c{k:02d}/skills-proposal.json": k for k in checkpoints if k not in files}
+    run = load_json(p.state, {}).get("run_id")
     for path in sorted(archive.glob("checkpoints-*.tar.gz")):
         match = _ARCHIVE.fullmatch(path.name)
         if (not wanted or not match or path.is_symlink() or not path.is_file()
                 or path.stat().st_size > history._MAX_BYTES):
             continue
-        lo, hi = map(int, match.groups())
+        if match[3] and match[3] != run:
+            continue
+        lo, hi = int(match[1]), int(match[2])
         if not any(lo <= k <= hi for k in wanted.values()):
             continue
         try:
-            with gzip.open(path, "rb") as stream, tarfile.open(fileobj=history._Budget(stream), mode="r|") as tf:
-                for i, m in enumerate(tf):
-                    if i >= 3000:
-                        break
-                    k = wanted.get(m.name)
-                    if k is None or not lo <= k <= hi:
-                        continue
-                    if k in files or not m.isfile() or m.issparse() or not 0 < m.size <= _LIMIT:
-                        files[k] = b""
-                        continue
-                    with tf.extractfile(m) as f:
-                        files[k] = f.read(_LIMIT + 1)
+            names = {name: k for name, k in wanted.items() if lo <= k <= hi}
+            for name, raw in checkpoint_reports.members(path, names, _LIMIT).items():
+                k = names[name]
+                files[k] = b"" if k in files else raw
         except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error):
             continue
     return files

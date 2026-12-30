@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from . import config as cfg, strategy
+from .evidence import EvidenceSnapshot
 from .feed import briefing_since
 from .glossary import extract_briefing_terms, merge_glossary_terms
 from .jobs import (
@@ -23,7 +24,8 @@ from .jobs import (
     sandbox_readonly_cmd as _guarded,
 )
 from .prompts import load_rules
-from .record import parse_milestones
+from .record import parse_capabilities, parse_milestones
+from .summary_util import summary_sentence
 from .util import Paths, clip_words, communicate_generation, jsonl_dicts, load_json, read_text, save_json, section
 
 BRIEFING_PROMPT = """# Project Brief (read-only synthesis)
@@ -33,8 +35,8 @@ You are writing the concise **Project Brief** for the researcher overseeing this
 
 Read the project's current state from disk:
 - `research/OBJECTIVE.md` (or `research/GOALS.md`), `research/CAPABILITIES.md` (when present), `research/MILESTONES.md` (when present), `research/CLAIMS.md`, and `.herdr-loop/slides/story.md` (when present)
-- `.herdr-loop/NOTEBOOK.md`, `.herdr-loop/PLAN.md`, `.herdr-loop/STATUS.md`, `.herdr-loop/feed.jsonl`
-- Recent step reports and **both** bug and science reviews under `.herdr-loop/steps/` and `.herdr-loop/checkpoints/`
+- Use the applied assignment and constraints supplied below. Skip private notes, steering, skills and draft plans.
+- Use finalized reports and both independent reviews for the supplied events. Skip in-flight work and pending edits.
 
 Synthesize what actually happened recently (roughly the last 24 hours or last 2–3 checkpoints) into a candid,
 executive-grade briefing the researcher can take in within a minute. **Say each thing once:** the lead is the only
@@ -55,7 +57,7 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
      `**Current focus:**` paragraph that names the relevant milestones and explains how the work fits together.
      Leave unassigned goals in the plan. Never call a future or blocked milestone current.
    If there are no active milestones, use `**Current focus:**` from the current
-   assignment in NOTEBOOK.md and active directives. Omit milestone numbers and links. For optimization,
+   assignment and active directives. Omit milestone numbers and links. For optimization,
    compare the best feasible candidate with its baseline, including trade-offs, or say none qualifies.
    Say nothing here about what the teams did recently or will do next: the sections below cover that, and Sloop shows
    each team's current work beside the brief.
@@ -67,7 +69,8 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
    holding back a milestone or slowing progress: unresolved scientific gates, **any overruled reviewer concerns or planner–reviewer
    disagreements** you find in recent reviews, and multi-round engineering/audit churn.
 5. `### Strategic assessment` — form your own judgment before comparing it with the adopted plan.
-   Follow the decision guidance below. Always include this section, including at a check-in.
+   Follow the decision guidance below. Reserve the decisive comparison and your recommendation for this
+   section. Describe actual activity in Current status and leave instructions to the Planner draft.
 6. Optionally, if the brief or recent project work uses domain-specific technical terms or jargon that aren't everyday
    English (skip ordinary words), append a compact fenced ```` ```glossary ```` JSON array at the very end (stripped
    before display and merged into Sloop's hover glossary):
@@ -330,51 +333,43 @@ def _controller_pid(repo):
     return pid if isinstance(pid, int) and _pid_alive(pid) else None
 
 
-def _revision(repo, *, full=False, background=False):
-    """Append-only routine progress can coexist with a dated summary. Corrections invalidate it."""
-    p = Paths(repo)
-    state = load_json(p.state, {})
-    rows = jsonl_dicts(p.results)
-    from .record import result_supersession
-    lineage = result_supersession(rows)
-    linked = {rid for h in jsonl_dicts(p.hypotheses) for tr in h.get("transitions", [])
-              for rid in tr.get("evidence_ids", [])}
-    linked.update(e.get("ref") for c in jsonl_dicts(p.claims) for e in c.get("evidence", []) if e.get("kind") == "result")
-    material = [r for r in rows if r.get("id") in linked or r.get("id") in lineage["corrects"]
-                or lineage["status"](r.get("id")) != "current"]
-    feed = jsonl_dicts(p.feed)
-    rollback = [e.get("t") for e in feed if e.get("kind") == "rollback"]
-    parts = [state.get("run_id"), None if background else (state.get("checkpoints") or [{}])[-1].get("id"),
-             rollback, read_text(p.hypotheses), read_text(p.claims), material]
-    parts.extend([read_text(p.objective),
-                  [(x.get("claim"), x.get("status")) for x in load_json(p.pending, {}).get("events", [])
-                   if x.get("status") in ("contested", "retracted", "refuted")]])
-    if not full:
-        parts.append(_controller_pid(repo))
-        latest = next((e for e in reversed(feed) if e.get("kind") in ("step", "checkpoint", "proposal_decided")), {})
-        parts.extend([state.get("phase"), state.get("paused"), state.get("waiting_checkin"),
-                      [(x.get("id"), x.get("status"), x.get("decided")) for x in state.get("proposals", [])],
-                      latest, read_text(p.decisions)])
+def _revision(repo, *, full=False, background=False, snapshot=None):
+    """Pin material facts once per read. An unrelated new step alone does not expire the full Brief."""
+    view = snapshot or EvidenceSnapshot(repo)
+    p, state, feed = view.p, view.state, view.feed
+    refs = view.linked | view.changes
     if full:
-        question_results = {rid for q in jsonl_dicts(p.knowledge) for rid in q.get("experiments", [])}
-        if question_results:
-            parts.append([r for r in rows if r.get("id") in question_results])
-        parts.extend(read_text(path) for path in (p.knowledge, p.knowledge_state, p.findings, p.capabilities, p.milestones))
+        refs.update(rid for q in view.entries.values() for rid in q.get("experiments", []))
+    rollback = [e for e in feed if e.get("kind") == "rollback"]
+    parts = [state.get("run_id"), None if background else (state.get("checkpoints") or [{}])[-1].get("id"),
+             rollback, view.hypotheses, view.claims, {rid: view.signature(rid) for rid in refs},
+             read_text(p.objective), [(x.get("claim"), x.get("status")) for x in view.pending
+                                     if x.get("status") in ("contested", "retracted", "refuted")]]
+    if full:
+        parts.append(view.entries)
+        parts.extend(read_text(path) for path in (p.knowledge_state, p.findings, p.milestones))
+        parts.append([[c[k] for k in ("id", "name", "status", "idea", "success_bar", "milestones")]
+                      for c in parse_capabilities(read_text(p.capabilities))])
+    else:
+        latest = next((e for e in reversed(feed) if e.get("kind") in ("step", "checkpoint", "proposal_decided")), {})
+        parts.extend([_controller_pid(repo), state.get("phase"), state.get("paused"), state.get("waiting_checkin"),
+                      [(x.get("id"), x.get("status"), x.get("decided")) for x in state.get("proposals", [])],
+                      latest, [x for x in view.decisions if strategy.substantive(x)],
+                      section(view.notebook, "Current assignment"), section(view.notebook, "Human constraints")])
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
 
-def _grounding(repo):
+def _grounding(repo, *, snapshot=None):
     from .advisor_context import public_reviews
-    from .history import published
     from .record import ResultLinks
-    p = Paths(repo)
-    events = published(p)
-    reviews = public_reviews(p, load_json(p.state, {}), events)
-    links = ResultLinks(p, jsonl_dicts(p.results))
-    updates = [dict(tr, hypothesis=h.get("id")) for h in jsonl_dicts(p.hypotheses)
+    snapshot = snapshot or EvidenceSnapshot(repo)
+    p, events = snapshot.p, snapshot.events
+    reviews = public_reviews(p, snapshot.state, events)
+    links = ResultLinks(p, snapshot.rows, snapshot=snapshot)
+    updates = [dict(tr, hypothesis=h.get("id")) for h in snapshot.hypotheses
                for tr in h.get("transitions", []) if not tr.get("retrospective")]
     updates.sort(key=lambda tr: tr.get("t") or 0, reverse=True)
-    comparisons = []
+    comparisons, observations = [], None
     seen = set()
     for tr in updates:
         if tr["hypothesis"] in seen or not (tr.get("evidence_ids") or tr.get("observation") or tr.get("status") != "active"):
@@ -383,10 +378,17 @@ def _grounding(repo):
             break
         seen.add(tr["hypothesis"])
         arms = []
-        for rid in (tr.get("evidence_ids") or [])[:5]:
+        ids = tr.get("evidence_ids") or []
+        if len(ids) > 5:
+            from .comparisons import select
+            from .record import experiments_view
+            if observations is None:
+                observations = {r["id"]: r for r in experiments_view(repo, snapshot=snapshot)}
+            ids = [r["id"] for r in select([observations.get(i, {"id": i}) for i in ids], 5)]
+        for rid in ids:
             r = links.rows.get(rid, {})
             current = links.status(rid)
-            arm = dict(id=rid, state=current)
+            arm = dict(id=rid, state=current, review=snapshot.reviews.get(rid, "awaiting"))
             if current == "current":
                 arm.update(name=clip_words(str(r.get("arm") or r.get("method") or rid), 80), value=clip_words(str(r.get("metrics")), 160),
                            unit=r.get("units") or r.get("unit"), mode=r.get("mode"), split=r.get("split"))
@@ -401,10 +403,11 @@ def _grounding(repo):
     cited = {rid for e in events if e.get("kind") == "step" for rid in e.get("results") or []}
     cited.update(links.citations)
     cited.update(links.support)
-    sources = [r.get("metrics") for k, r in links.rows.items() if k in cited and links.status(k) == "current"]
+    sources = [r.get("metrics") for k, r in links.rows.items() if k in cited
+               and links.status(k) in ("current", "disputed") and k in snapshot.owners]
     sources += [e.get("summary") or e.get("digest") for e in events[-20:]
                 if e.get("kind") in ("step", "checkpoint") and all(links.status(k) == "current" for k in e.get("results") or [])]
-    sources += [read_text(repo / f)[:4000] for f in reviews]
+    sources += [read_text(repo / f)[:4000] if f.startswith(cfg.LOOP + "/") else f for f in reviews]
     return context, json.dumps(sources, ensure_ascii=False)
 
 
@@ -455,8 +458,9 @@ def generate_status(repo: Path, trigger: str = "manual", model_override: str = "
                 chosen, _, name, _ = resolve_briefing_model(model_override)
                 if not chosen or not chosen.get("ok"):
                     raise ValueError(f"Project Brief model '{name}' is unavailable.")
-                revision = _revision(repo)
-                context, sources = _grounding(repo)
+                view = EvidenceSnapshot(repo)
+                revision = _revision(repo, snapshot=view)
+                context, sources = _grounding(repo, snapshot=view)
                 text, _, err = run_readonly_turn(chosen, STATUS_PROMPT + context, repo, env=env, on_proc=on_proc,
                                                 is_stopped=is_stopped, what="Current status")
                 if is_stopped and is_stopped():
@@ -479,25 +483,23 @@ def generate_status(repo: Path, trigger: str = "manual", model_override: str = "
             busy.unlink(missing_ok=True)
 
 
-def _reviewed_fallback(repo):
-    from .history import published
-    from .record import result_supersession
-    p = Paths(repo)
-    run = load_json(p.state, {}).get("run_id")
-    status = result_supersession(jsonl_dicts(p.results))["status"]
-    for event in reversed(published(p)):
+def _reviewed_fallback(repo, *, snapshot=None):
+    view = snapshot or EvidenceSnapshot(repo)
+    run, status = view.state.get("run_id"), view.status
+    for event in reversed(view.events):
         if event.get("kind") != "step" or event.get("run") != run:
             continue
         if (event.get("summary") and event.get("results") and all(status(r) == "current" for r in event["results"])
                 and all(event.get("verdicts", {}).get(role) == "OK" for role in cfg.REVIEW_ROLES)):
-            return "Last reviewed step · " + clip_words(event["summary"], 280)
-    return "No current reviewed result is available."
+            sentence = summary_sentence(event["summary"]) or "The latest measurements passed both step reviews."
+            return {"text": "Last reviewed step · " + sentence, "t": event.get("t")}
+    return {"text": "No current reviewed result is available."}
 
 
-def _current_status(repo: Path, brief: dict, fallback=None) -> dict:
+def _current_status(repo: Path, brief: dict, fallback=None, *, snapshot=None) -> dict:
     """A full brief supersedes older status text, including an earlier refresh that finished late."""
     status = load_json(Paths(repo).root / "briefing-status.json", {})
-    rev = _revision(repo)
+    rev = _revision(repo, snapshot=snapshot)
     if status.get("revision") and status["revision"] != rev:
         status = {"stale": True}
     published = brief.get("t", 0) if brief and brief.get("text") else 0
@@ -511,7 +513,7 @@ def _current_status(repo: Path, brief: dict, fallback=None) -> dict:
         current["headline"] = _extract_headline(current["text"])
     if not current and (((brief or {}).get("status_revision") or rev) != rev
                         or (status.get("stale") and not published)):
-        current["text"] = fallback or _reviewed_fallback(repo)
+        current.update(fallback or _reviewed_fallback(repo, snapshot=snapshot))
     if status.get("error_t", 0) > published:
         current["error"] = status.get("error")
     return current
@@ -548,23 +550,24 @@ def _write_brief(repo, trigger, model_override, env, on_proc, is_stopped, focuse
     busy_f = briefing_busy_file(repo)
     prev = load_json(bf, {}) or {}
 
-    feed = jsonl_dicts(p.feed)
-    events = strategy.published(p, feed)
+    snapshot = EvidenceSnapshot(p)
+    events = snapshot.events
     steps = [e for e in events if e.get("kind") == "step"]
     cps = [e for e in events if e.get("kind") == "checkpoint"]
     latest_cp = f"c{int(cps[-1]['id']):02d}" if cps else None
-    decision, coverage, _, requests = strategy.decision(p, feed)
     rules = load_rules()
-    revision = _revision(repo, full=True)
-    status_revision = _revision(repo)
-    background_revision = _revision(repo, full=True, background=True)
-    context, sources = _grounding(repo)
+    revision = _revision(repo, full=True, snapshot=snapshot)
+    status_revision = _revision(repo, snapshot=snapshot)
+    background_revision = _revision(repo, full=True, background=True, snapshot=snapshot)
+    context, sources = _grounding(repo, snapshot=snapshot)
     from .brief_evidence import checked_text, shortlist
-    candidates, anchors, allow_table = shortlist(repo)
+    candidates, anchors, allow_table = shortlist(repo, snapshot=snapshot)
+    selected = [a[5:] for a in anchors if a.startswith("#exp-")]
+    decision, coverage, _, requests = strategy.decision(p, snapshot=snapshot, selected=selected)
     task = ("# Project Brief (read-only decision update)\nRead the scientific record and finalized reviews. "
             "Never change files or take action. Return only the Strategic assessment in plain language."
             if focused else BRIEFING_PROMPT)
-    prompt = (task + "\n" + strategy.ASSESS + strategy.instruction(p, requests) + context + candidates
+    prompt = (task + "\n" + strategy.ASSESS + strategy.instruction(p, requests, snapshot=snapshot) + context + candidates
               + "\n\n## How to write for the researcher\n\n" + rules.get("writing", ""))
     cmd = _guarded(_cli_command(chosen["kind"], chosen.get("args") or [], prompt, repo), repo)
     save_json(busy_f, {"pid": os.getpid(), "t": time.time(), "model": chosen["name"], "trigger": trigger,
@@ -572,9 +575,9 @@ def _write_brief(repo, trigger, model_override, env, on_proc, is_stopped, focuse
     text, err = run_readonly(chosen, cmd, repo, env, on_proc, is_stopped, "Briefing")
     if is_stopped and is_stopped():
         return {}
-    if revision != _revision(repo, full=True):
-        return {"superseded": True}
-    if decision != strategy.decision(p)[0]:
+    current = EvidenceSnapshot(repo)
+    if (revision != _revision(repo, full=True, snapshot=current)
+            or decision != strategy.decision(p, snapshot=current, selected=selected)[0]):
         return {"superseded": True}
 
     if text:
@@ -583,10 +586,11 @@ def _write_brief(repo, trigger, model_override, env, on_proc, is_stopped, focuse
             text = text.replace(f"file://{base}/", "")
         text, new_terms = extract_briefing_terms(_strip_preamble(text))
         text = checked_text(text, anchors, allow_table)
-        text, assessment, issue = strategy.parse(text, sources)
+        text, assessment, issue = strategy.parse(text, sources, coverage=coverage)
         if assessment:
             assessment.update(revision=revision, decision=decision, coverage=coverage,
                               t=time.time(), model=chosen["name"])
+            assessment["token"] = hashlib.sha256(json.dumps(assessment, sort_keys=True).encode()).hexdigest()
         if not assessment and issue:
             old = prev.get("assessment") or {}
             if old.get("decision") == decision and old.get("revision") == revision:
@@ -656,13 +660,16 @@ def _briefing_context(repo: Path) -> dict:
         if not q:
             body = re.sub(r"^\s*#\s+[^\n]*\n+", "", obj_text)
             q = re.split(r"\n\s*\n|\n#", body, maxsplit=1)[0]
-        question = clip_words(" ".join(q.split()), 240)
+        question = " ".join(q.split())
+        if len(question) > 380:
+            question = summary_sentence(q, limit=380) or "Open the scientific objective in the Research Record."
     ms_list = parse_milestones(read_text(p.milestones)) if p.milestones.exists() else []
     prog = load_json(p.progress, {}) or {}
     st = load_json(p.state, {}) or {}
     active = {m["id"] for m in ms_list if m.get("status") == "active"}
-    assigned = {t.get("milestone") for t in (st.get("teams") or {}).values() if t.get("active")}
-    shown = active.intersection(assigned) or active
+    assigned = active.intersection(t.get("milestone") for t in (st.get("teams") or {}).values() if t.get("active"))
+    idle = bool(st.get("waiting_checkin") and not assigned)
+    shown = set() if idle else assigned or active
     milestones = []
     for m in [x for x in ms_list if x["id"] in shown]:
         crit = m.get("done_when") or []
@@ -672,37 +679,44 @@ def _briefing_context(repo: Path) -> dict:
             "id": m["id"],
             "n": ms_list.index(m) + 1,  # where it falls in the project's plan
             "title": m.get("title", ""),
-            "objective": clip_words(m.get("objective") or "", 180),
+            "objective": (m.get("objective") or "") if len(m.get("objective") or "") <= 210 else
+                         summary_sentence(m["objective"], 210),
             "stands": clip_words(m.get("stands") or "", 180),
             "met": met,
             "total": len(crit),
         })
-    return {"question": question,
-            "focus": clip_words(section(read_text(p.notebook), "Current assignment"), 300), "milestones": milestones, "total": len(ms_list),
+    return {"question": question, "waiting_checkin": idle, "assigned": sorted(assigned),
+            "focus": ("Waiting for your next task." if idle else
+                      summary_sentence(section(read_text(p.notebook), "Current assignment"), 300)),
+            "milestones": milestones, "total": len(ms_list),
             "done": [m["id"] for m in ms_list if m.get("status") == "done"]}
 
 
-def validated(repo, feed=None):
+def validated(repo, feed=None, *, snapshot=None):
     """Single freshness check for the UI, snapshots and reporter. Never return a stale draft."""
     p = Paths(repo)
     saved = load_json(briefing_file(repo), {}) or {}
-    revision = _revision(repo, full=True)
+    snapshot = snapshot or EvidenceSnapshot(p, feed=feed)
+    revision = _revision(repo, full=True, snapshot=snapshot)
     stale = bool(saved.get("revision") and saved["revision"] !=
-                 (revision if saved.get("evidence_version") else _revision(repo)))
+                 (revision if saved.get("evidence_version") else _revision(repo, snapshot=snapshot)))
     advice = saved.pop("assessment", None) or {}
     issue = saved.pop("advice_error", "")
-    feed = jsonl_dicts(p.feed) if feed is None else feed
-    stamp, _, recent, _ = strategy.decision(p, feed)
-    if advice.get("decision") != stamp or advice.get("revision") != revision:
+    feed = snapshot.feed
+    selected = (advice.get("coverage") or {}).get("selected", [])
+    stamp, _, recent, _ = strategy.decision(p, snapshot=snapshot, selected=selected)
+    advice_stale = bool(advice and (advice.get("decision") != stamp or advice.get("revision") != revision))
+    if advice_stale:
         advice = {}
     if not advice and not issue:
         issue = saved.get("last_error") or saved.get("error")
     note = None
     if recent and not advice:
         e = recent[-1]
+        issues = [item for review in (e.get("objections") or {}).values() for item in review]
         note = {"step": e["step"], "team": e.get("team"), "text": e.get("science_note")
-                or "New review evidence may change the next decision."}
-    if stale and saved.get("background_revision") != _revision(repo, full=True, background=True):
+                or (clip_words(" ".join(issues), 300) if issues else "New review evidence may change the next decision.")}
+    if stale and saved.get("background_revision") != _revision(repo, full=True, background=True, snapshot=snapshot):
         saved = None
     brief = saved
     # A legacy brief may embed a request which has already been resolved.
@@ -710,27 +724,43 @@ def validated(repo, feed=None):
         newer = {e.get("kind") for e in feed if (e.get("t") or 0) >= brief.get("t", 0)}
         if "rollback" in newer and not brief.get("revision"):
             return None, {}, note, True, issue
-        if "proposal_decided" in newer:
+        if "proposal_decided" in newer or advice_stale:
             # The earlier goals and results still stand. Remove obsolete requests and decision prose.
             text = re.split(r"(?im)^#{1,4} +(?:next steps|coming next|requests|decisions)\b", brief["text"])[0]
             text = "\n".join(line for line in text.splitlines()
                              if not re.search(r"\b(?:approval|approve|awaiting your|pending proposal)\b", line, re.I))
             brief = dict(brief, text=text, headline=_extract_headline(text), status_revision="decision")
-    return brief, advice, note, stale, issue
+    return brief, advice, note, stale or advice_stale, issue
 
 
-def briefing_view(repo: Path, since: float = 0.0) -> dict:
+def require_current_draft(repo, token):
+    """A draft can sit in the composer for hours. Check it again at the point of dispatch."""
+    saved = (load_json(briefing_file(repo), {}) or {}).get("assessment") or {}
+    if not token or saved.get("token") != token or not saved.get("draft"):
+        raise ValueError("The recommendation was replaced. Your edited draft is still here.")
+    snapshot = EvidenceSnapshot(repo)
+    previous = saved.get("coverage") or {}
+    decision, now, _, _ = strategy.decision(snapshot.p, snapshot=snapshot, selected=previous.get("selected", []))
+    if (saved.get("decision") != decision or
+            saved.get("revision") != _revision(repo, full=True, snapshot=snapshot)):
+        changed = [k for k, v in now["inputs"].items() if previous.get("inputs", {}).get(k) != v]
+        reason = ", ".join(changed) or "research record"
+        raise ValueError(f"The recommendation needs review because of changes to the {reason}. "
+                         "Your edited draft is still here.")
+
+
+def briefing_view(repo: Path, since: float = 0.0, *, snapshot=None) -> dict:
     """Full Project Brief payload for Command Center: cached synthesis + live staleness + model info + delta fallback."""
-    delta = briefing_since(repo, since)
-    p = Paths(repo)
-    feed = jsonl_dicts(p.feed)
+    snapshot = snapshot or EvidenceSnapshot(repo)
+    delta = briefing_since(repo, since, snapshot=snapshot)
+    p, feed = snapshot.p, snapshot.events
     steps = [e for e in feed if e.get("kind") == "step"]
     cps = [e for e in feed if e.get("kind") == "checkpoint"]
     latest_cp = f"c{int(cps[-1]['id']):02d}" if cps else None
 
     auto_refresh, configured = read_live_briefing_settings()
     chosen, _, eff_name, models = resolve_briefing_model()
-    brief, assessment, note, stale, advice_error = validated(repo, feed)
+    brief, assessment, note, stale, advice_error = validated(repo, snapshot=snapshot)
     if not isinstance(brief, dict) or not brief.get("text"):
         brief = None
     elif brief.get("text"):  # a brief saved before notes ahead of its lead were dropped
@@ -749,7 +779,7 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
     out = dict(delta)
     if brief and not brief.get("status_revision") and steps and (steps[-1].get("t") or 0) > brief.get("t", 0):
         brief = dict(brief, status_revision="legacy")
-    fallback = _reviewed_fallback(repo) if steps or stale else ""
+    fallback = _reviewed_fallback(repo, snapshot=snapshot) if steps or stale else {}
     out.update({
         "brief": brief,
         "assessment": assessment,
@@ -757,8 +787,10 @@ def briefing_view(repo: Path, since: float = 0.0) -> dict:
         "review_note": note,
         "reassessing": bool(busy.get("focused")),
         "dated": bool(stale and brief),
-        "reviewed_update": fallback,
-        "status": _current_status(repo, brief, fallback) or ({"text": fallback} if stale else {}),
+        "reviewed_update": fallback.get("text", ""),
+        "reviewed_t": fallback.get("t"),
+        "status": _current_status(repo, brief, fallback, snapshot=snapshot) or
+                  (fallback if stale or (not brief and fallback.get("t")) else {}),
         "status_busy": status_busy(repo),
         "busy": bool(busy),
         "busy_model": busy.get("model", "") if busy else "",

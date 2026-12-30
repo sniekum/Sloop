@@ -108,12 +108,13 @@ function stripStatusPrefix(text) {
 
 async function loadExplorer(force = false) {
   if (!SEL) return;
-  if (xpLoading) { if (force) xpPendingForce = true; return; }
+  // Coalesce background updates too. null means none, false means recheck the signature.
+  if (xpLoading) { xpPendingForce = !!(xpPendingForce || force); return; }
   xpLoading = true;
-  xpPendingForce = false;
+  xpPendingForce = null;
   try {
     const want = SEL, seq0 = typeof modelSaveSeq !== "undefined" ? modelSaveSeq : 0;
-    const r = await get("/api/record?repo=" + encodeURIComponent(SEL));
+    const r = await readSelected("/api/record?repo=" + encodeURIComponent(SEL));
     if (want !== SEL || !r || r.ok === false) return;
     if (typeof modelSaveSeq !== "undefined" && modelSaveSeq !== seq0 && r.plain && MODEL_CAT && MODEL_CAT.values) {
       if ("PLAIN_MODEL" in MODEL_CAT.values) r.plain.model_configured = MODEL_CAT.values.PLAIN_MODEL;
@@ -146,7 +147,7 @@ async function loadExplorer(force = false) {
     renderExplorer();
   } catch (e) { } finally {
     xpLoading = false;
-    if (xpPendingForce && SEL && VIEW === "explorer") { xpPendingForce = false; loadExplorer(true); }
+    if (xpPendingForce !== null && SEL && VIEW === "explorer") return loadExplorer(xpPendingForce);
   }
 }
 function openMilestone(id) { startReading(); xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
@@ -217,7 +218,12 @@ function renderExplorer() {
     xpClaimScope = xpSel; xpClaimMs = "all"; xpClaimStatus = "all"; xpClaimQuery = "";
   }
   const detail = box.querySelector(".xdetail");
-  const scroll = !xpStart && detail?.dataset.page === xpSel ? detail.scrollTop : 0;
+  const staying = !xpStart && detail?.dataset.page === xpSel;
+  const scroll = staying ? detail.scrollTop : 0, editing = document.activeElement;
+  const focusKey = box.contains(editing) && ["xsel", "expf", "expv", "expToggle", "expGroup"].find(k => editing.dataset[k]);
+  const selectID = staying && editing?.matches(".exp-controls select") && editing.id;
+  const search = staying && editing?.matches("#exp-q, #claim-q") ?
+    {id: editing.id, start: editing.selectionStart, end: editing.selectionEnd} : null;
   xpStart = false;
   const nav = box.querySelector(".xlist-nav"), navScroll = nav ? nav.scrollTop : 0;
   const un = XP.unlinked || {}, project = XP.project || un;
@@ -237,6 +243,7 @@ function renderExplorer() {
   const P = XP.plain, showUnlinked = ids.length && nUn > 0;
   if (ids.length && xpSel === "unlinked" && !showUnlinked) xpSel = "goals";
   const showPlainBar = (!research && P && P.busy) || ids.includes(xpSel) || xpSel === "unlinked" || xpSel === "records";
+  const planScroll = box.querySelector(".xplan")?.scrollTop || 0;
   const prevMs = box.querySelector("#xp-ms-group");
   const msOpen = prevMs && prevMs.dataset.repo === SEL ? prevMs.open : store.get("xpMsOpen:" + SEL, true);
   if (prevMs && prevMs.dataset.repo === SEL) store.set("xpMsOpen:" + SEL, msOpen);
@@ -245,7 +252,7 @@ function renderExplorer() {
   const footBtns = SNAP ? "" : `<div class="xlist-foot">
       <button type="button" class="tool" data-reedit>Edit record</button>
     </div>`;
-  box.innerHTML = `<div class="xp"><nav class="xlist"><div class="xlist-nav">
+  box.innerHTML = `<div class="xp"><nav class="xlist" aria-label="Research Record"><div class="xlist-nav">
       <button class="xi xprimary${research ? " sel" : ""}" data-xsel="research"><span class="xt">Research</span><span class="xs">Questions and answers</span></button>
       <button class="xi xprimary" aria-expanded="${plan}" data-xsel="plan"><span class="xt">Plan</span><span class="xs">Goals, progress and decisions</span></button>
       ${plan ? `<div class="xplan">      <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
@@ -255,7 +262,7 @@ function renderExplorer() {
       ${showUnlinked ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Not tied to a milestone</span><span class="xs">${nUn ? nUn + " item" + (nUn === 1 ? "" : "s") : "nothing"}</span></button>` : ""}
       <button class="xi${xpSel === "decisions" ? " sel" : ""}" data-xsel="decisions"><span class="xt">Your decisions</span><span class="xs">${XP.decisions.length || "none yet"}</span></button></div>` : ""}
       <button class="xi xprimary${xpSel === "experiments" ? " sel" : ""}" data-xsel="experiments"><span class="xt">Experiments</span><span class="xs">${nExp ? nExp + " run" + (nExp === 1 ? "" : "s") : "none yet"}</span></button>
-      <details class="browse-records" data-open="browse"${browsing || xpOpen.has("browse") ? " open" : ""}><summary>Browse all records</summary>
+      <details class="browse-records" data-open="browse"${browsing || xpOpen.has("browse") ? " open" : ""}><summary>All records</summary>
       <button class="xi${xpSel === "records" ? " sel" : ""}" data-xsel="records"><span class="xt">All claims</span><span class="xs">${Object.keys(XP.claims).length} including withdrawals</span></button>
       <button class="xi${xpSel === "hypotheses" ? " sel" : ""}" data-xsel="hypotheses"><span class="xt">Hypotheses</span><span class="xs">${esc(hypMeta)}</span></button>
       </details>
@@ -263,6 +270,8 @@ function renderExplorer() {
   if (xpSel !== "goals") markTerms(box.querySelector(".xdetail"));
   box.querySelector(".xdetail").scrollTop = scroll;
   box.querySelector(".xlist-nav").scrollTop = navScroll;
+  const planNav = box.querySelector(".xplan");
+  if (planNav) planNav.scrollTop = planScroll;
   const msDet = box.querySelector("#xp-ms-group");
   if (msDet) msDet.ontoggle = () => store.set("xpMsOpen:" + SEL, msDet.open);
   for (const d of box.querySelectorAll("details[data-open]")) {
@@ -274,6 +283,15 @@ function renderExplorer() {
     };
   }
   filterClaims();
+  if (focusKey) {
+    const next = [...box.querySelectorAll("button")].find(b => b.dataset[focusKey] === editing.dataset[focusKey]);
+    next?.focus({preventScroll:true});
+  } else if (selectID) box.querySelector("#" + selectID)?.focus({preventScroll:true});
+  if (search) {
+    const input = box.querySelector("#" + search.id);
+    input?.focus({preventScroll: true});
+    input?.setSelectionRange(search.start, search.end);
+  }
   for (const b of box.querySelectorAll("[data-work],[data-src]")) {
     b.setAttribute("aria-expanded", "false");
     if (xpOpen.has(inlineKey(b))) showInline(b);
@@ -422,10 +440,15 @@ function fmtExpNum(v) {
 const regLabels = {unverified:"Registration timing unverified", missing:"Registration missing", changed:"Registration changed", none:"No registration recorded"};
 function expBadgesHtml(e) {
   const out = [];
-  if (e.evidence_status === "withdrawn" || e.evidence_status === "ambiguous")
-    out.push(`<span class="exp-badge exp-badge-warn">${e.evidence_status === "withdrawn" ? "Withdrawn" : "Duplicate ID"}</span>`);
+  const caution = {withdrawn:"Withdrawn", ambiguous:"Ambiguous ID", disputed:"Review objection",
+    rolled_back:"Rolled back", challenged:"Challenged", previously_exposed:"Previously exposed",
+    registration_changed:"Registration changed", registration_missing:"Registration missing",
+    unverified_owner:"Source uncertain", uncertain_history:"History needs review"}[e.evidence_status];
+  if (caution) out.push(`<span class="exp-badge exp-badge-warn">${caution}</span>`);
   if (e.preregistered) out.push('<span class="exp-badge exp-badge-base">Pre-registered</span>');
-  if (e.best_feasible) out.push(`<span class="exp-badge exp-badge-best" title="Best eligible run within comparison group ${esc(e.comparison_group || "")}">Best feasible</span>`);
+  if (e.best_feasible) out.push(`<span class="exp-badge exp-badge-best" title="Best feasible score with both reviews in ${esc(e.comparison_group || "")}">Best reviewed</span>`);
+  else if (!caution && e.highest_observed && e.review_status === "awaiting")
+    out.push(`<span class="exp-badge exp-badge-warn">Top score awaiting review</span>`);
   else if (e.is_baseline) out.push(`<span class="exp-badge exp-badge-base">Baseline</span>`);
   else if (e.evidence_status === "current" && e.eligible === false && e.comparison_group) out.push(`<span class="exp-badge exp-badge-infeas" title="Does not satisfy comparison group constraints or superseded">Infeasible</span>`);
   if (e.is_correction) out.push(`<span class="exp-badge exp-badge-corr"${e.corrects_id ? ` title="Corrects ${esc(e.corrects_id)}"` : ""}>Correction${e.corrects_id ? ` of ${esc(e.corrects_id)}` : ""}</span>`);
@@ -526,6 +549,13 @@ function expMetricLabel(k) {
   const s = String(k || "").replaceAll("_", " ").trim();
   return s ? s[0].toUpperCase() + s.slice(1) : "";
 }
+function metricValue(e, key) {
+  const value = e.metrics[key];
+  const fmt = typeof value === "boolean" ? (value ? "yes" : "no") : fmtExpNum(value);
+  const unit = e.units?.[key] || (key === e.primary_metric && e.unit) || "";
+  const denom = key === e.primary_metric && e.denominator ? " / " + e.denominator : "";
+  return fmt + denom + (unit ? " " + unit : "");
+}
 function metricStrip(e) {
   const allEntries = Object.entries(e.metrics || {});
   const pairs = allEntries.filter(([, v]) => (typeof v === "number" && Number.isFinite(v)) || typeof v === "boolean");
@@ -536,12 +566,8 @@ function metricStrip(e) {
     return nb - na;
   });
   const shown = pairs.slice(0, 4);
-  const pills = shown.map(([key, value]) => {
-    const fmt = typeof value === "boolean" ? (value ? "yes" : "no") : fmtExpNum(value);
-    const unit = e.units?.[key] || (key === e.primary_metric && e.unit) || "";
-    const denom = key === e.primary_metric && e.denominator ? " / " + e.denominator : "";
-    return `<span class="exp-value"><span class="exp-vk">${esc(expMetricLabel(key))}:</span> <strong>${esc(fmt + denom + (unit ? " " + unit : ""))}</strong></span>`;
-  }).join("");
+  const pills = shown.map(([key]) => `<span class="exp-value"><span class="exp-vk">${esc(expMetricLabel(key))}:</span>
+    <strong>${esc(metricValue(e, key))}</strong></span>`).join("");
   const extra = allEntries.length - shown.length;
   return pills + (extra > 0 ? `<span class="hint exp-more-m">+${extra} more in details</span>` : "");
 }
@@ -556,17 +582,18 @@ function runLabel(e, fallback = true) {
   const cfg = e.config || {};
   const name = [...new Set([e.agent || e.model || cfg.model, e.arm || cfg.arm || e.method || cfg.method,
     e.variant || cfg.variant || e.label, e.is_baseline && "Baseline"].filter(v => typeof v === "string" && v.trim()))];
-  return [name.join(" · ") || (fallback && e.id), e.team && teamName(e.team), e.step && "Step " + e.step,
+  return [name.join(" · ") || e.original_id || (fallback && e.id), e.team && teamName(e.team),
+    e.swarm_slot && `Explorer ${e.swarm_slot}, round ${e.swarm_round}`, e.step && "Step " + e.step,
     when(e.t), e.split, typeof e.outcome === "string" && e.outcome].filter(Boolean).join(" · ");
 }
 function runLine(e) {
   return `<div class="run-line"><button class="link" data-xexp="${esc(e.id)}" title="${esc(e.id)}">${esc(runLabel(e))}</button>
     <span class="hint">${expContext(e)}</span> ${expBadgesHtml(e)} ${slideJump("result:"+e.id)}
-    <div class="exp-values">${metricStrip(e) || esc(clipText(e.hypothesis || e.metrics_text || e.notes, 160))}</div></div>`;
+    <div class="exp-values">${metricStrip(e) || "See the original run for the recorded details."}</div></div>`;
 }
 function experimentStory(key, {single = false, partial = false, individual = false, rows = [], total = 0} = {}) {
   if (partial) {
-    const title = plainOf("expgrp:" + key)?.question || rows[0]?.hypothesis;
+    const title = plainOf("expgrp:" + key)?.question;
     return `<div class="exp-subset">${title ? `<h3 class="exp-plain-q">${esc(title)}</h3>` : ""}
       <span class="hint">${rows.length} of ${total} runs match</span> · <button class="link" data-full-group="${esc(rows[0].id)}">Show full comparison</button>
       ${rows.slice(0,3).map(runLine).join("")}</div>`;
@@ -648,10 +675,28 @@ function experimentsHtml() {
   const cmpHint = xpExpCompare.length === 0 ? "Check any 2 runs to compare"
     : xpExpCompare.length === 1 ? `1 selected (${xpExpCompare[0]}) — check 1 more to compare`
     : `Comparing 2 runs`;
-  const toolbar = `${comparisonBar()}<div class="exp-toolbar">
+  const summary = comparisonBar();
+  const active = [!["all", "key"].includes(xpExpFilter) && ({
+    prereg:"Verified pre-registration", scouting:"Scouting or no question", unlinked:"Not linked to a claim"
+  }[xpExpFilter] || regLabels[xpExpFilter.slice(4)]), xpExpMs, xpExpTeam === "all" ? "" : teamName(xpExpTeam),
+    xpExpHyp, xpExpMode, xpExpKind].filter(v => v && v !== "all");
+  const toggle = (name, label) => `<button type="button" class="link exp-toggle" data-exp-toggle="${name}"
+    aria-expanded="${xpOpen.has(name)}" aria-controls="${name}">${label}</button>`;
+  const toolbar = `<h2 class="xh">Experiments${summary ? toggle("exp-summaries", "Summaries") : ""}</h2>
+  ${summary ? `<div id="exp-summaries" class="exp-extra${xpOpen.has("exp-summaries") ? " show" : ""}">${summary}</div>` : ""}
+  <div class="exp-toolbar">
     <div class="exp-filters">
       <button class="quiet${xpExpFilter === "all" ? " on" : ""}" data-expf="all">All (${all.length})</button>
       <button class="quiet${xpExpFilter === "key" ? " on" : ""}" data-expf="key">Key evidence (${all.filter(e => e.key_evidence).length})</button>
+      ${toggle("exp-filters", "Filters")}
+    </div>
+    <div class="exp-view-seg" role="group" aria-label="Experiment view">
+      <button type="button" class="quiet${xpExpView === "cards" ? " on" : ""}" data-expv="cards">Cards</button>
+      <button type="button" class="quiet${xpExpView === "table" ? " on" : ""}" data-expv="table">Table</button>
+    </div>
+  </div>
+  <div id="exp-filters" class="exp-extra${xpOpen.has("exp-filters") ? " show" : ""}">
+    <div class="exp-filters">
       <button class="quiet${xpExpFilter === "prereg" ? " on" : ""}" data-expf="prereg">Verified pre-registration (${preregN})</button>
       ${Object.entries(regLabels).map(([key,label]) => {
         const n = all.filter(e => e.registration_state === key).length;
@@ -660,22 +705,21 @@ function experimentsHtml() {
       <button class="quiet${xpExpFilter === "scouting" ? " on" : ""}" data-expf="scouting">Scouting or no question</button>
       <button class="quiet${xpExpFilter === "unlinked" ? " on" : ""}" data-expf="unlinked">Not yet linked to a claim (${unlinkedN})</button>
     </div>
-    <div class="exp-view-seg" role="group" aria-label="Experiment view">
-      <button type="button" class="quiet${xpExpView === "cards" ? " on" : ""}" data-expv="cards">Cards</button>
-      <button type="button" class="quiet${xpExpView === "table" ? " on" : ""}" data-expv="table">Table</button>
-    </div>
-  </div>
-  <div class="exp-controls">
+    <div class="exp-controls">
     ${modes.length ? `<select id="exp-mode" aria-label="Filter by mode"><option value="all">All modes</option>${modes.map(m => `<option value="${esc(m)}"${xpExpMode === m ? " selected" : ""}>${esc(m)}</option>`).join("")}</select>` : ""}
     ${mss.length > 1 ? `<select id="exp-ms" aria-label="Filter by milestone"><option value="all">All milestones</option>${mss.map(m => `<option value="${esc(m)}"${xpExpMs === m ? " selected" : ""}>${esc(m)}</option>`).join("")}</select>` : ""}
     ${teams.length > 1 ? `<select id="exp-team" aria-label="Filter by team"><option value="all">All teams</option>${teams.map(t => `<option value="${esc(t)}"${xpExpTeam === t ? " selected" : ""}>${esc(teamName(t))}</option>`).join("")}</select>` : ""}
     ${expChoice("hyp", "hypotheses", [...new Set(all.flatMap(e => e.hypothesis_ids || []))].sort(), xpExpHyp)}
     ${expChoice("kind", "kinds", ["scout","test","build"].filter(k => all.some(e => e.directive_kind === k)), xpExpKind)}
-    <input type="search" id="exp-q" placeholder="Filter experiments…" value="${esc(xpExpQuery)}" aria-label="Filter experiments">
-    <span class="hint exp-cmp-hint">${esc(cmpHint)}</span>
+    </div>
+  </div>
+  ${active.length ? `<div class="exp-applied">${esc(active.join(" · "))} <button type="button" class="link" data-exp-clear>Clear filters</button></div>` : ""}
+  <div class="exp-controls">
+    <input type="search" id="exp-q" placeholder="Search experiments" value="${esc(xpExpQuery)}" aria-label="Filter experiments">
+    <span class="hint exp-cmp-hint" role="status">${esc(cmpHint)}</span>
   </div>`;
   const drawer = expCompareDrawerHtml(all);
-  if (!list.length) return `<h2 class="xh">Experiments</h2>${toolbar}${drawer}<p class="hint">No experiments match this filter yet.</p>`;
+  if (!list.length) return `${toolbar}${drawer}<p class="hint">No experiments match this filter yet.</p>`;
   if (xpExpView === "table") {
     const mcols = numericMetricCols(list);
     const arrow = (col) => xpExpSort.col === col ? (xpExpSort.dir === "asc" ? " ▲" : " ▼") : "";
@@ -686,7 +730,7 @@ function experimentsHtml() {
       const badges = expBadgesHtml(e);
       return `<tr class="${e.superseded_by ? "exp-row-sup" : ""}${checked ? " exp-row-sel" : ""}" data-exp="${esc(e.id)}">
         <td class="exp-td-chk"><input type="checkbox" data-exp-cmp="${esc(e.id)}"${checked ? " checked" : ""} aria-label="Compare ${esc(e.id)}"></td>
-        <td><div class="exp-td-id"><code>${esc(e.id)}</code>${badges ? `<div class="exp-td-badges">${badges}</div>` : ""}</div></td>
+        <td><div class="exp-td-id"><code title="${esc(e.id)}">${esc(e.original_id || e.id)}</code>${badges ? `<div class="exp-td-badges">${badges}</div>` : ""}</div></td>
         <td>${expContext(e) || "—"}</td>
         <td>${e.milestone ? `<button class="link" data-xsel="${esc(e.milestone)}">${esc(e.milestone)}</button>` : "—"}</td>
         <td class="exp-td-num">${esc([e.team && teamName(e.team), e.step && "step " + e.step].filter(Boolean).join(", ") || "—")}</td>
@@ -700,7 +744,7 @@ function experimentsHtml() {
         </td>
       </tr>`;
     }).join("");
-    return `<h2 class="xh">Experiments</h2>${toolbar}${drawer}<div class="exp-table-wrap"><table class="exp-table">
+    return `${toolbar}${drawer}<div class="exp-table-wrap"><table class="exp-table">
       <thead><tr><th class="exp-td-chk">Cmp</th>${thSort("id", "ID")}${thSort("mode", "Mode")}${thSort("milestone", "Milestone")}${thSort("step", "Team / Step")}${thSort("seed", "Seed")}${mcols.map(k => thSort("m:" + k, k)).join("")}<th>Claims</th><th>Actions</th></tr></thead>
       <tbody>${body}</tbody></table></div>`;
   }
@@ -761,9 +805,13 @@ function experimentsHtml() {
         <button type="button" class="quiet" data-viz="experiment" data-vizid="${esc(e.id)}">Visualize</button>
       </div>
       ${!plainOf("exp:"+e.id) && (!single || !plainOf("expgrp:"+groupKey(e))) ?
-        `<div class="exp-values">${metricStrip(e) || esc(clipText(e.hypothesis || e.metrics_text || e.notes, 160))}</div>` : ""}
+        `<div class="exp-values">${mHtml || (single && XP.experiment_reports?.[groupKey(e)] ? "" : "This run has no reviewed summary yet.")}</div>` : ""}
+      ${e.review_status === "disputed" ? `<p class="note bad">${esc(Object.values(e.review_concerns || {}).flat().join(" ") || "An outstanding review objection affects this measurement.")}</p>` : ""}
       ${single ? experimentStory(groupKey(e), {single}) : experimentStory(e.id, {individual:true})}
-      ${adviceLink("exp-" + e.id)}${(e.questions || []).map(id => `<button class="link" data-xquestion="${esc(id)}">${esc(plainOf("q:" + id)?.title || XP.questions.find(q => q.id === id)?.question || id)}</button>`).join(" ")}
+      ${adviceLink("exp-" + e.id)}${(e.questions || []).map(id => {
+        const q = XP.questions.find(q => q.id === id && !q.suspended);
+        return q ? `<button class="link" data-xquestion="${esc(id)}">${esc(qTitle(q))}</button>` : "";
+      }).join(" ")}
       <details class="exp-details" data-open="run:${esc(e.id)}"${xpOpen.has("run:"+e.id) ? " open" : ""}>
       <summary>Run details and original evidence</summary>
       <div class="exp-meta"><code>${esc(e.id)}</code>
@@ -813,12 +861,12 @@ function experimentsHtml() {
        ${kinds.length ? `<span>· ${kinds.join(" / ")}</span>` : ""}
        ${e.milestone ? `<button class="link" data-xsel="${esc(e.milestone)}">${esc(e.milestone)}</button>` : ""}</div>
       ${experimentStory(key, {partial:rows.length !== total, rows, total})}
-      <div class="hint">${counts.join(" · ")}</div>
+      ${counts.length > 1 || rows.length !== total ? `<div class="hint">${counts.join(" · ")}</div>` : ""}
       <button type="button" class="link" data-exp-group="${esc(key)}" aria-expanded="${open}">${open ? "Hide" : "View"} experiments (${rows.length})</button>
       ${remaining ? `<button class="quiet" data-plain="refresh" data-plain-ms="runs:${esc(key)}">Summarize individual runs (${Math.min(remaining,20)})</button>` : ""}
       ${open ? rows.map(card).join("") : ""}</article>`;
   }).join("");
-  return `<h2 class="xh">Experiments</h2>${toolbar}${drawer}${cards}` +
+  return `${toolbar}${drawer}${cards}` +
     (groups.size > xpExpLimit ? `<button type="button" data-exp-more>Show older (${groups.size - xpExpLimit} more)</button>` : "");
 }
 
@@ -1074,6 +1122,7 @@ function detailHtml() {
   const m = XP.milestones.find(x => x.id === xpSel);
   const ps = m.pending.map(c => `<span class="pend">waiting: ${esc(MS_STATUS[c.status] || c.status)}${c.why ? ", " + esc(c.why) : ""}</span>`).join(" ");
   let h = `<h2 class="xh"><span class="mid">${esc(m.id)}</span> ${esc(m.title)} ${pill("ms-" + (m.status || "planned"), MS_STATUS[m.status] || "No status")} ${ps}<span class="xh-acts">${askBtn("milestone", m.id)}</span></h2>${adviceLink(m.id)}`;
+  if (m.evidence_warning) h += `<p class="note bad">${esc(m.evidence_warning)}</p>`;
   if (m.depends_on) h += `<p class="ms-dep">Depends on ${msLinks(m.depends_on)}</p>`;
   if ((m.capabilities || []).length) h += `<p class="ms-dep">Capabilities: ${m.capabilities.map(c => `<button class="link" data-xsel="capabilities">${esc(c.id)}: ${esc(c.name)}</button>`).join(" · ")}</p>`;
   const P = plainOf("ms:" + m.id), reviewed = plainDoubt("ms:" + m.id) === null && P;
@@ -1420,16 +1469,27 @@ document.addEventListener("change", (e) => {
 document.addEventListener("input", (e) => {
   if (e.target && e.target.id === "exp-q") {
     xpExpQuery = e.target.value;
-    const pos = e.target.selectionStart;
     renderExplorer();
-    const inp = $("#exp-q");
-    if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (_) {} }
   }
   if (e.target.id === "claim-q") { xpClaimQuery = e.target.value; filterClaims(); }
 });
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-xback],[data-xpart],[data-full-group],[data-xslide],[data-xdecision],[data-more-decisions],[data-xquestion],[data-organize],[data-exp-more],[data-exp-group],[data-xsel],[data-xms],[data-xclaim],[data-xfinding],[data-xexp],[data-xknowledge],[data-xhyp],[data-topic-ask],[data-topic-op],[data-expf],[data-expv],[data-expsort],[data-exp-cmp-clear],[data-jump-crit],[data-src],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
+  const b = e.target.closest("[data-exp-toggle],[data-exp-clear],[data-xback],[data-xpart],[data-full-group],[data-xslide],[data-xdecision],[data-more-decisions],[data-xquestion],[data-organize],[data-exp-more],[data-exp-group],[data-xsel],[data-xms],[data-xclaim],[data-xfinding],[data-xexp],[data-xknowledge],[data-xhyp],[data-topic-ask],[data-topic-op],[data-expf],[data-expv],[data-expsort],[data-exp-cmp-clear],[data-jump-crit],[data-src],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
   const d = b.dataset;
+  if (d.expToggle) {
+    const panel = document.getElementById(d.expToggle);
+    const open = panel.classList.toggle("show");
+    b.setAttribute("aria-expanded", String(open));
+    if (open) xpOpen.add(d.expToggle); else xpOpen.delete(d.expToggle);
+    return;
+  }
+  if (d.expClear !== undefined) {
+    xpExpKind = xpExpHyp = xpExpMode = xpExpTeam = xpExpMs = "all";
+    if (xpExpFilter !== "key") xpExpFilter = "all";
+    renderExplorer();
+    $("#exp-q")?.focus();
+    return;
+  }
   if (d.xback !== undefined) return readingBack();
   if (d.xslide !== undefined) return openResearchSlide(JSON.parse(d.xslide));
   if (d.organize !== undefined) return organizeQuestions();
@@ -1556,7 +1616,7 @@ function questionRow(q) {
   const a = answerFor(q);
   const n = XP.questions.filter(t => t.parent === q.id && !t.earlier && !t.suspended).length;
   return `<button type="button" class="q-row" data-xquestion="${esc(q.id)}">
-    <span><strong>${esc(a.title || q.question)}</strong>${researchWarning(q)}
+    <span><strong>${esc(qTitle(q))}</strong>${researchWarning(q)}
     ${a.short_answer ? `<span class="q-short">${esc(a.short_answer)}</span>` : ""}</span>
     <span class="q-arrow">${n ? `<span class="hint">${n} related</span>` : ""}<span aria-hidden="true">›</span></span></button>`;
 }
@@ -1691,20 +1751,47 @@ function partsHtml(parts) {
   }).join("");
   return `<h3>How the system works ${slideJump("system")}</h3><div class="q-list">${rows}</div>`;
 }
+function partComparison(c) {
+  const [lead, base, ...rest] = (c.comparison || []).map(id => XP.experiments.find(e => e.id === id));
+  if (!lead || !base) return "";
+  const key = lead.primary_metric;
+  const link = (e, fallback) => {
+    const name = e.arm || e.method || e.agent || fallback;
+    const value = Number.isFinite(e.metrics?.[key]) ? " · " + metricValue(e, key) : "";
+    return `<button class="link" data-xexp="${esc(e.id)}" title="${esc(runLabel(e))}">${esc(name + value)}</button>`;
+  };
+  const scope = [({exploration:"Development", confirmation:"Confirmation"})[lead.mode], lead.split,
+    ["min","lower","minimize","down"].includes(lead.metric_direction) ? "lower is better" : "higher is better"];
+  return `<section class="q-comparison part-comparison">
+    <strong>${esc(expMetricLabel(key))}</strong> <span class="hint">${esc(scope.filter(Boolean).join(" · "))}</span>
+    <div>${link(lead, "Candidate")} vs. ${link(base, "Baseline")}</div>
+    ${rest.filter(Boolean).map(r => `<div class="hint">${r.review_status === "disputed" ? "Challenged in review" : "Awaiting review"} · ${link(r, "Alternative")}</div>`).join("")}
+  </section>`;
+}
 function partHtml(c) {
   const a = plainOf("part:" + c.id) || {};
   const qs = XP.questions.filter(q => !q.suspended && c.questions?.includes(q.id));
   const hasEvidence = qs.some(q => q.claims.length || q.experiments.length);
+  const focus = qs.find(q => !q.earlier && q.work?.length) ||
+    qs.find(q => !q.earlier && q.experiments.some(i => c.comparison?.includes(i))) ||
+    qs.find(q => !q.earlier && q.key_results?.length);
+  const live = qs.filter(q => !q.earlier && q.experiments.length);
+  const limit = qs.find(q => q.alerts?.length && !q.earlier)?.alerts[0] ||
+    a.why_uncertain || (focus && answerFor(focus).why_uncertain) || a.short_answer ||
+    (live.length && live.every(q => q.dev_only) ? "The linked experiments cover only development data." : "");
+  const other = qs.filter(q => q !== focus);
   return `<article class="research"><div class="q-path"><button class="link" data-xquestion="">Research</button></div>
     <h2 class="xh" tabindex="-1">${esc(c.id)} · ${esc(c.name)}</h2>
-    <p class="q-lead">${mdInline(a.short_answer || c.idea || c.approach || "")}</p>
     <div class="hint">${esc(CAP_STATUS[c.status] || "Planned")} · <button class="link" data-xsel="capabilities">View in Plan</button> ${slideJump("part:"+c.id)}</div>
-    ${a.what_we_know ? `<p>${esc(a.what_we_know)}</p>` : ""}
-    ${a.why_uncertain ? `<h3>Limits and open questions</h3><p>${esc(a.why_uncertain)}</p>` : ""}
+    ${limit || c.idea ? `<p class="q-lead">${mdInline(limit || c.idea)}</p>` : ""}
+    ${partComparison(c)}
+    ${a.what_we_know && a.what_we_know !== limit ? `<p>${esc(a.what_we_know)}</p>` : ""}
+    ${XP.plain?.outdated?.includes("part:" + c.id) ? '<p class="hint">This explanation is awaiting review.</p>' : ""}
     ${!hasEvidence ? '<p class="hint">No research evidence is linked to this part yet.</p>' : ""}
-    ${qs.length ? `<h3>Related questions</h3><div class="q-list">${qs.map(questionRow).join("")}</div>` : ""}
+    ${focus ? `<h3>${focus.work?.length ? "Under investigation" : "Question behind the evidence"}</h3><div class="q-list">${questionRow(focus)}</div>` : ""}
+    ${other.length ? `<h3>Related questions</h3><div class="q-list">${other.map(questionRow).join("")}</div>` : ""}
     ${timelineHtml(c)}
-    ${qDrawer("part-method:"+c.id, "Method and success criteria", [c.approach, c.success_bar].filter(Boolean).map(x => `<p>${mdInline(x)}</p>`).join(""))}
+    ${qDrawer("part-method:"+c.id, "Method and success criteria", [c.idea, c.approach, c.success_bar].filter(Boolean).map(x => `<p>${mdInline(x)}</p>`).join(""))}
     </article>`;
 }
 function researchIndex(active, earlier) {
@@ -1737,7 +1824,7 @@ function researchHtml(q) {
   let h = `<article class="research">`;
   if (q) h += `<div class="q-path"><button class="link" data-xquestion="">Research</button>
     ${parent ? `<span>›</span><button class="link" data-xquestion="${esc(parent.id)}">${esc(qTitle(parent))}</button>` : ""}</div>`;
-  const title = q && (a.title || q.question);
+  const title = q && qTitle(q);
   h += `<h2 class="xh" tabindex="-1">${title ? esc(title) : "Research"} ${q ? askBtn("research", q.id) : ""}</h2>${q ? adviceLink("q-" + q.id) : ""}`;
   if (root) {
     const objective = objectiveGist();

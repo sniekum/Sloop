@@ -235,7 +235,7 @@ async function loadViz(force = false) {
   try {
     const repo = SEL;
     const seq0 = typeof modelSaveSeq !== "undefined" ? modelSaveSeq : 0;
-    const r = await get("/api/viz?repo=" + encodeURIComponent(repo));
+    const r = await readSelected("/api/viz?repo=" + encodeURIComponent(repo));
     if (repo !== SEL || !r || r.ok === false) return;
     // If a model change completed while this GET was in flight, never overwrite it with stale server state
     if (typeof modelSaveSeq !== "undefined" && modelSaveSeq !== seq0) {
@@ -293,8 +293,8 @@ async function loadVizDetail(vid, v = 0, force = false) {
   if (!SEL || !vid) return;
   const repo = SEL;
   try {
-    const r = await get(`/api/viz/item?repo=${encodeURIComponent(repo)}&id=${encodeURIComponent(vid)}&v=${encodeURIComponent(v || 0)}`);
-    if (repo !== SEL || vid !== vzSel) return;
+    const r = await readSelected(`/api/viz/item?repo=${encodeURIComponent(repo)}&id=${encodeURIComponent(vid)}&v=${encodeURIComponent(v || 0)}`);
+    if (!r || repo !== SEL || vid !== vzSel) return;
     const sig = vzViewSig(r);
     vzDetail = r;
     if (force || sig !== vzDetailSig) {
@@ -302,6 +302,7 @@ async function loadVizDetail(vid, v = 0, force = false) {
       renderViz({sidebar: true, main: true, background: !force});
     }
   } catch (e) {
+    if (repo !== SEL || vid !== vzSel) return;
     vzDetail = null;
     renderViz({sidebar: true, main: true, background: !force});
   }
@@ -523,7 +524,7 @@ function classifyVizWarnings(warnings) {
     if (!w) continue;
     // Skip internal file-plumbing messages (especially from older saved charts); all files are already listed in Data used.
     if (/^(Extraction read file\(s\) not listed|Reads unlinked file\(s\) not tied)/i.test(w)) continue;
-    if (/\b(retracted|superseded)\b/i.test(w)) severe.push(w);
+    if (/\b(retracted|superseded|check evidence|evidence changed)\b/i.test(w)) severe.push(w);
     else notes.push(w);
   }
   return {severe, notes};
@@ -554,7 +555,7 @@ function vizViewHtml(d) {
   const warnBanner = !d.busy && vzSevereWarns.length
     ? `<div class="vz-warn" role="alert">
         <div class="vz-warn-body">
-          <strong>Includes retracted or superseded data</strong>
+          <strong>Check the evidence</strong>
           <ul>${vzSevereWarns.map(w => `<li>${esc(w)}</li>`).join("")}</ul>
         </div>
         ${SNAP ? "" : `<button type="button" class="quiet" id="vz-warn-edit">Edit sources</button>`}

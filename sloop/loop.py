@@ -14,7 +14,6 @@ import socketserver
 import subprocess
 import sys
 import tarfile
-import tempfile
 import threading
 import time
 import traceback
@@ -22,7 +21,7 @@ from collections import deque
 from pathlib import Path
 
 from . import config as cfg
-from . import exploration, guards, skills, strategy
+from . import collection, exploration, guards, skills, strategy, team_checkout
 from .briefing import generate_briefing, is_briefing_busy, read_live_briefing_settings
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings, rewrite_request_plain
 from .cards import CardsMixin, review_objection_keys
@@ -56,7 +55,8 @@ from .herdr import (
     herdr_check,
     run_headless_turn,
 )
-from .prompts import NO_ASK, NO_ASK_GUIDANCE, NoAskBlocked, load_rules, marker_options, protocol_text, rules_dir, rules_signature
+from .prompts import (NO_ASK, NO_ASK_GUIDANCE, ORDER_FORM, ORDER_PATTERN, NoAskBlocked,
+                      load_rules, marker_options, protocol_text, rules_dir, rules_signature)
 from .record import (
     capabilities_diff,
     capabilities_problem,
@@ -66,7 +66,6 @@ from .record import (
     parse_milestones,
     parse_record_lines,
     directive_fields, step_directive_kind,
-    is_registration_path,
     plan_milestone,
     plan_mode,
     registration_file_hash,
@@ -134,6 +133,7 @@ from .loop_checkpoints import (
 from .loop_control import ControlMixin
 from .loop_record import RecordMixin
 from .loop_slides import SlidesMixin, _DeckCanceled
+from . import reports
 
 
 class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, CheckpointsMixin, ControlMixin):
@@ -172,11 +172,12 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.st.setdefault("review_error_seq", 0)
         self.done_now: list = []           # milestones the current checkpoint marked done (a cleanup's cue)
         self.brief_wake = threading.Event()
-        self.brief_trigger = self.advice_trigger = ""
+        reports.restore(self.st)
+        if self.reports_pending():
+            self.brief_wake.set()
         self.brief_proc = None
         self.status_thread = threading.Thread(target=self.status_worker, daemon=True, name="current-status")
         self.idea_procs = set()
-        self.brief_req_n = self.brief_done_n = 0   # briefing rounds asked for / finished (checkpoint slides wait on them)
         self._last_disk_check = 0.0
         for tid, t in self.st.get("teams", {}).items():
             if "mode" not in t:
@@ -322,7 +323,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 "phase": "coder", "phase_started": time.time(), "phase_head": None, "step": None,
                 "last_step": None, "steps_since_cp": 0, "cp_steps": [], "health": new_health(),
                 "wait": None, "wait_result": None, "coder_status": None, "new_directive": False,
-                "directive_held_back": False, "integrate": [], "results_offset": 0, "error": None,
+                "directive_held_back": False, "integrate": [], "error": None,
                 "swarm": None, "pending_swarm": None, "swarm_handoff": None}
 
     def add_team(self, tid: str) -> None:
@@ -403,6 +404,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         dst.mkdir(parents=True, exist_ok=True)
         for name in cfg.SHARED_FILES:
             s, d = self.p.root / name, dst / name
+            if d.is_symlink():
+                raise RuntimeError(f"Refusing to write a linked team file: {name}")
             if s.exists() and mtime(s) > mtime(d):
                 shutil.copy2(s, d)
 
@@ -411,9 +414,16 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         if not self.is_isolated(tid):
             return
         wd, t, lb = self.team_dir(tid), self.team(tid), self.st["branch"]
-        if not (wd / ".git").exists():
+        if not team_checkout.identity(self.repo, tid, self.st, time.monotonic() + 5, create=True):
             mode, linked = setup_team_checkout(self.repo, wd, lb, t["branch"])
             self.ev(f"{tid}: created its {mode} of the repo" + (f" (linked {', '.join(linked)})" if linked else ""))
+        elif not t.get("active"):
+            check = team_checkout.inspect(self.repo, tid, self.st)
+            if not check["clean_safe"]:
+                raise RuntimeError(check["reason"])
+            note = self.sync_clone(tid)
+            if note:
+                raise RuntimeError(note)
         (wd / cfg.LOOP).mkdir(exist_ok=True)
         self.mirror_shared(tid)
 
@@ -1177,6 +1187,13 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         pauses this review, captures terminal/CLI diagnostics, notifies the human, and waits for
         Retry, Restart agent, or explicit Proceed single-reviewed once (or direct fix of `out`)."""
         headless = bool((cfg.HEADLESS_REVIEWERS or force_headless) and a.role in cfg.REVIEW_ROLES)
+        with self.lock:
+            ast = self.st["agents"][a.id]
+            prior = ast.get("review_invocation", {})
+            report = rel(out, self.repo)
+            if prior.get("report") == report and card.is_file():
+                headless = prior["headless"]
+            ast["review_invocation"] = {"report": report, "headless": headless}
         missing_val = "SKIPPED" if key == "VERDICT" else "UNAVAILABLE"
         resume = scope in ("step", "refactor") and card.is_file()
         while True:
@@ -1437,6 +1454,19 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             self.request_advice("decision answered")
         return f"Sent to {q['agent']} ({q['id']})."
 
+    def _report_followup(self, a, out, prompt):
+        """A one-shot reviewer has no pane or earlier conversation, even if settings changed mid-step."""
+        prior = self.st["agents"].get(a.id, {}).get("review_invocation", {})
+        headless = prior["headless"] if prior.get("report") == rel(out, self.repo) else cfg.HEADLESS_REVIEWERS
+        if not headless or a.role not in cfg.REVIEW_ROLES:
+            return self.followup(a, prompt)
+        with a.lock:
+            a.set("following up (headless)")
+            try:
+                self._headless_review(a, self._task_spec(a), prompt)
+            finally:
+                a.set("idle")
+
     def decide_without_asking(self, a: Agent, card: Path, out: Path, key: str):
         """Require a genuine revised report. A policy switch is never an answer or a verdict."""
         self.ev(f"No-ask: {a.label} is deciding how to proceed.")
@@ -1449,16 +1479,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                       f"Remove the question and rewrite `{self.R(a, out)}`. Its last line must be one of: "
                       f"{marker_options(key, no_ask=True)}")
             sent = time.time()
-            if cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES:
-                spec = self._task_spec(a)
-                with a.lock:
-                    a.set("deciding without questions")
-                    try:
-                        self._headless_review(a, spec, prompt)
-                    finally:
-                        a.set("idle")
-            else:
-                self.followup(a, prompt)
+            self._report_followup(a, out, prompt)
             marker = read_marker(out, key, since=sent)
             if marker and marker[0] != "NEEDS_HUMAN":
                 self.scan_orders(out, a)
@@ -1482,16 +1503,16 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 detail = f"The updated report needs a valid final {key} line."
                 continue
             sent = time.time()
-            self.followup(a, f"The human answered your question: {reply} Continue the task in `{self.R(a, card)}`, "
-                             f"then rewrite `{self.R(a, out)}`. Its last line must be one of: {marker_options(key)}")
+            prompt = (f"The human answered your question: {reply}\nRead the task in `{self.R(a, card)}` and "
+                      f"your existing report in `{self.R(a, out)}`. Continue the task without repeating completed "
+                      f"actions, then rewrite `{self.R(a, out)}`. Its last line must be one of: {marker_options(key)}")
+            self._report_followup(a, out, prompt)
             m = read_marker(out, key, since=sent)
             if not m:
                 # Fail-closed: prompt once more before re-opening the question instead of silently defaulting
                 self.ev(f"{a.label}: no valid marker after your answer; prompting it once more")
                 sent2 = time.time()
-                self.followup(a, f"`{self.R(a, out)}` still has no valid final marker line after the human's answer. "
-                                 f"Finish updating `{self.R(a, out)}` and end its LAST line with exactly one of: "
-                                 f"{marker_options(key)}")
+                self._report_followup(a, out, "The previous update still lacks a valid final marker.\n" + prompt)
                 m = read_marker(out, key, since=sent2)
             if not m:
                 self.ev(f"{a.label}: still no valid marker after your answer; re-opening for you instead of guessing")
@@ -1547,7 +1568,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             return []
         return (["## Standing orders from the human",
                  "If your evidence shows one of these conditions is now met, add a line "
-                 "`ORDER_MET: <id>: YES: <one-line evidence>` just above your marker line. Only when you're confident."]
+                 f"`{ORDER_FORM}` just above your marker line. Only when you're confident."]
                 + [f"- **{o['id']}**: {self.order_text(o)}" for o in conds] + [""])
 
     def scan_orders(self, path: Path, a: Agent) -> None:
@@ -1557,7 +1578,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             return
         lines = read_text(path).strip().splitlines()
         for line in reversed(lines[:-1]):
-            m = re.fullmatch(r"ORDER_MET:\s*(O\d+):\s*YES:\s*(\S.*)", line.strip().replace("`", ""))
+            m = ORDER_PATTERN.fullmatch(line.strip().replace("`", ""))
             if not m:
                 break
             oid, why = m.groups()
@@ -1610,6 +1631,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         if self.check_disk_guard():
             return
         t, a = self.team(tid), self.agent_of(tid, "coder")
+        if t.get("pending_collection"):
+            return self._finish_coder(tid)
         rules = t.get("step_guards") if t.get("step") else None
         if rules is None:
             rules = guards.load(self.repo)
@@ -1621,6 +1644,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 if self.hold_needed(tid) or t.get("directive_completed"):
                     return
                 origin = t.get("wait_result") or t.get("wait") or (t.get("wait_review_wake") or {}).get("wait")
+                if origin and (origin.get("team", tid) != tid or origin.get("run", self.st["run_id"]) != self.st["run_id"]):
+                    raise RuntimeError("This job belongs to a different team or run. Check its ownership before resuming.")
                 t["step_mode"] = origin.get("mode", "unknown") if origin else t.get("mode", "exploration")
                 t["step_directive_kind"] = (origin or t).get("directive_kind") or "unknown"
                 t["step_directive"] = (origin or {}).get("directive", t.get("directive"))
@@ -1629,11 +1654,17 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 t["step"] = self.st["next_step"]
                 t["assignment"] = (origin.get("assignment") if origin else
                                    pin_assignment(self.p, self.st["run_id"], tid, t))
+                # Pin before any agent interaction. A resume or wake must never recapture a later file.
+                t["dispatch_registrations"] = dict((origin or {}).get("dispatch_registrations") or {})
+                if not origin and t["step_mode"] == "confirmation":
+                    path = self.p.directives / f"{t['step_directive']}-{tid}.md"
+                    if not path.is_symlink() and not path.parent.is_symlink():
+                        t["dispatch_registrations"] = self._capture_registrations(tid, read_text(path))
                 self.st["next_step"] += 1
                 t["phase_started"] = time.time()
                 t["phase_head"] = git_head(self.team_dir(tid))
                 t["step_guards"] = rules
-                t["results_mark"] = len(read_text(self.team_dir(tid) / cfg.RESULTS_FILE).splitlines())
+                collection.start(self, tid)
                 dc = self.st.get("deferred_checkpoint")
                 if isinstance(dc, dict) and dc.get("stalled"):
                     ex = dc.setdefault("extra_steps", {})
@@ -1720,8 +1751,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                             f"({prev_wait['kind']} {prev_wait['target']}) after review wake; reviewers asked to verify termination")
         if w and w.get("step") == n:
             w.update(assignment=t.get("assignment"), directive_kind=step_directive_kind(t),
+                     team=tid, run=self.st["run_id"], milestone=t.get("milestone"),
                      mode=t.get("step_mode", "unknown"), directive=t.get("step_directive", t.get("directive")))
         if t.get("step_mode") == "confirmation":
+            if w and w.get("step") == n:
+                w["dispatch_registrations"] = dict(t.get("dispatch_registrations") or {})
             captured = self._capture_registrations(tid, read_text(out), read_text(self.loop_dir(tid) / "DIRECTIVE.md"))
             if captured:
                 if w and w.get("step") == n:
@@ -1736,8 +1770,20 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     self.save()
         guards.check(self.repo, self.team_dir(tid), rules, t.get("phase_head"))
         self.ev(f"{tid} step {n}: coder -> {v} {det}".rstrip())
+        with self.lock:
+            t["pending_collection"] = dict(step=n, status=v, wait=w, wake=was_wait_wake, dropped=dropped_wait)
+            self.save()
+        self._finish_coder(tid)
+
+    def _finish_coder(self, tid: str):
+        t = self.team(tid)
+        done = t["pending_collection"]
+        n, v, w = done["step"], done["status"], done["wait"]
+        was_wait_wake, dropped_wait = done["wake"], done["dropped"]
+        if t.get("step") != n:
+            raise RuntimeError("Pending observation belongs to a different step")
         self.collect_results(tid)
-        self.scan_record(a, out, {"team": tid, "step": n})
+        self.scan_record(self.agent_of(tid, "coder"), self.step_dir(tid, n) / "coder.md", {"team": tid, "step": n})
         with self.lock:
             h = t["health"]
             wd = self.team_dir(tid)
@@ -1749,7 +1795,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     h["no_commit_streak"] = h["no_commit_streak"] + 1 if same else 0
             self.set_team_phase(tid, "review", coder_status=v, wait=w, wait_result=None, wait_review_wake=None,
                                 review_wake_step=was_wait_wake,
-                                wait_dropped=dropped_wait)
+                                wait_dropped=dropped_wait, pending_collection=None)
         if prev_head and new_head and new_head != prev_head:
             big = large_commit_files(wd, prev_head, new_head)
             if big:
@@ -1953,7 +1999,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 t.update(prep_streak=0, prep_reason="")
             t.update(workstream=slug, title=name, mode=mode, directive_kind=dkind, directive=label, new_directive=True, directive_held_back=False,
                      rot_flag=False, directive_completed=False, milestone=new_ms,
-                     directive_registrations={}, origin_registrations={},
+                     directive_registrations={}, origin_registrations={}, dispatch_registrations={},
                      steps_since_cp=0, health=new_health(), error=None, wait_review_wake=None,
                      independent_continuation=_independent_continuation(body),
                      local_replans_since_cp=int(t.get("local_replans_since_cp") or 0) + 1)
@@ -2003,6 +2049,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         wall_t0 = time.time()
         t = self.team(tid)
         n = t["step"]
+        if "results_mark" in t and (t.get("result_batch") or {}).get("step") != n:
+            # An older controller may have stopped after collecting only part of this step.
+            self.collect_results(tid)
+        elif t.get("result_batch"):
+            collection.reviewed_ids(self, tid)
         d = self.step_dir(tid, n)
         exp_headless = bool(cfg.HEADLESS_EXPLORATION_REVIEWS and exploration.active(t, self.st.get("code_cleanup")))
         jobs = []
@@ -2105,9 +2156,9 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             cleaning = cl.get("status") == "running" and cl.get("team") == tid
             if cleaning and t["steps_since_cp"] >= cl.get("steps", 2) and t["steps_since_cp"] < self.N:
                 reasons.append(f"the code cleanup used its {cl.get('steps', 2)} steps")
-            if t.get("replan_after_wait") and not t.get("wait"):
-                t.pop("replan_after_wait")
-                reasons.append(f"{team_name(tid)} has reviewed the deferred job result")
+            replan = t.get("replan_after_wait") if not wait_obj else None
+            if replan:
+                reasons.append("the job result has been reviewed after a change of direction")
             build_due = ""
             if not cleaning and not is_cleanup(t.get("workstream")):
                 confirmed = (t.get("step_mode") == "confirmation" and not wait_obj and
@@ -2140,6 +2191,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     if any(r in lineage["corrects"] or lineage["status"](r) != "current" for r in row["results"]):
                         row["invalidates_evidence"] = True
                 self.st.setdefault("unpublished_steps", []).append(row)
+            if replan:
+                # A restart after saving the reviewed step must see the barrier before dispatch.
+                cp = self._queue_checkpoint(f"{team_name(tid)}: " + "; ".join(reasons))
+                cp.setdefault("after_wait", {})[tid] = t.pop("replan_after_wait")
+                reasons.clear()
             if wake_mode == "completed":
                 wr_done = {"result": "finished", **wait_obj, "review_objections": obj_roles, "objection_step": n}
                 self.set_team_phase(tid, "coder", last_step=n, step=None, wait=None, wait_result=wr_done,
@@ -2261,14 +2317,12 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.set_team_phase(tid, "coder", wait=None, wait_result={"result": result, **w})
 
     def _capture_registrations(self, tid: str, report_text: str, directive_text: str = "") -> dict:
-        """Capture existing confirmation registration files and their SHA-256 hashes before observation."""
+        """Capture explicit registration markers. The caller records which side of dispatch this was."""
         wd = self.team_dir(tid)
         cands = []
         for text in (report_text, directive_text):
             for m in re.finditer(r"^[ \t]*(?:[-*][ \t]+)?\*{0,2}REGISTRATION\*{0,2}:[ \t]*`?([^\s`\n]+)`?", text, re.M | re.I):
                 cands.append(m.group(1).strip(".,;:"))
-            for m in re.finditer(r"[`\"'\s(]([A-Za-z0-9_./-]*?(?:reg|prereg)[A-Za-z0-9_./-]*\.[a-z0-9]{1,6})[`\"'\s),;:]", text, re.I):
-                cands.append(m.group(1))
         out = {}
         for raw in cands:
             norm, sha = registration_file_hash(self.repo, raw, wd=wd)
@@ -2277,105 +2331,16 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         return out
 
     def collect_results(self, tid: str) -> None:
-        """Stamp new coder rows before review. Other teams can append to the lead registry too."""
-        t = self.team(tid)
-        wd = self.team_dir(tid)
-        src = wd / cfg.RESULTS_FILE
-        isolated = self.is_isolated(tid) and cfg.RESULTS_FILE.startswith(cfg.LOOP + "/")
-        mode, step = t.get("step_mode", "unknown"), t.get("step")
-        step_dir = t.get("step_directive", t.get("directive"))
-        launch_regs = t.get("origin_registrations") or {}
-        dir_regs = t.get("directive_registrations") or {}
-        warnings = t["mode_warnings"] = []
+        """Finish publication even after interruption, without asking the coder to repeat the turn."""
         with self.lock:
-            if not src.is_file():
-                return
-            original = src.read_bytes()
-            lines = original.splitlines(keepends=True)
-            mark = t.get("results_mark") or 0
-            offset = t.get("results_offset", 0) if isolated else mark
-            additions = []
-            for i in range(offset, len(lines)):
-                try:
-                    row = json.loads(lines[i])
-                except (ValueError, UnicodeError):
-                    continue
-                if not isinstance(row, dict) or not row.get("id"):
-                    continue
-                # Only this step's writer can own the row. Never re-label an earlier experiment.
-                if not isolated and (row.get("swarm") or row.get("team", tid) != tid):
-                    continue
-                if i >= mark and step:
-                    same_step = row.get("step") in (step, t.get("launch_step") or step)
-                    owned = same_step and row.get("team", tid if isolated else None) == tid
-                    actual = mode if owned else "unknown"
-                    # A diagnostic inside a confirmation turn is still development evidence.
-                    if actual == "confirmation" and row.get("mode") not in (None, "confirmation"):
-                        actual = "exploration" if row["mode"] == "exploration" else "unknown"
-                    if row.get("swarm"):
-                        actual = "exploration"
-                    if not owned or row.get("mode") not in (None, mode):
-                        warnings.append(f"{str(row['id'])[:80]} recorded as {actual} after checking step ownership")
-                    reg_changed = False
-                    if owned and actual == "confirmation" and row.get("registration"):
-                        reg = str(row.get("registration") or "").strip()
-                        if is_registration_path(reg):
-                            norm, cur_sha = registration_file_hash(self.repo, reg, wd=wd)
-                            prior = dir_regs.get(norm) if norm else None
-                            if not cur_sha:
-                                reg_ver = "missing"
-                                warnings.append(f"{str(row['id'])[:80]} cites missing registration file '{reg}'")
-                            elif norm in launch_regs:
-                                reg_ver = "prospective_launch" if launch_regs[norm] == cur_sha else "post_launch_modified"
-                                if reg_ver == "post_launch_modified":
-                                    warnings.append(f"{str(row['id'])[:80]} registration '{norm}' changed after job launch")
-                            elif prior and prior.get("directive") == step_dir and int(prior.get("step") or 0) < int(step):
-                                reg_ver = "prospective_prior_step" if prior.get("sha256") == cur_sha else "post_launch_modified"
-                                if reg_ver == "post_launch_modified":
-                                    warnings.append(f"{str(row['id'])[:80]} registration '{norm}' changed after earlier capture")
-                            elif t.get("launch_step") and launch_regs:
-                                reg_ver = "post_launch_modified"
-                                warnings.append(f"{str(row['id'])[:80]} registration '{norm}' was not captured at job launch")
-                            else:
-                                reg_ver = "same_step_file"
-                            if row.get("registration_verified") != reg_ver or (cur_sha and row.get("registration_sha256") != cur_sha):
-                                row["registration_verified"] = reg_ver
-                                if cur_sha:
-                                    row["registration_sha256"] = cur_sha
-                                reg_changed = True
-                    identity = {}
-                    if owned and not row.get("swarm"):
-                        identity = {"directive_kind": step_directive_kind(t), "run": self.st["run_id"]}
-                    if (reg_changed or row.get("mode") != actual or row.get("team") != tid
-                            or any(row.get(k) != v for k, v in identity.items())):
-                        row.update(identity)
-                        row.update(mode=actual, team=tid)
-                        lines[i] = (json.dumps(row) + "\n").encode()
-                if isolated:
-                    row.setdefault("team", tid)
-                    additions.append(row)
-            if b"".join(lines) != original:
-                # Preserve all untouched lines byte-for-byte, including legacy and concurrent peer rows.
-                with tempfile.NamedTemporaryFile(dir=src.parent, delete=False) as f:
-                    tmp = Path(f.name)
-                    f.writelines(lines)
-                try:
-                    if src.read_bytes() != original:
-                        raise RuntimeError("Experiment registry changed during collection. Resume to retry.")
-                    tmp.chmod(src.stat().st_mode)
-                    tmp.replace(src)
-                finally:
-                    tmp.unlink(missing_ok=True)
-            if isolated and additions:
-                # A stop after append but before save must not publish the same results twice.
-                existing = {(str(r.get("id")), r.get("team"), str(r.get("step")))
-                            for r in jsonl_dicts(self.p.results)}
-                with self.p.results.open("a") as f:
-                    for row in additions:
-                        if (str(row["id"]), tid, str(row.get("step"))) not in existing:
-                            f.write(json.dumps(row) + "\n")
-                t["results_offset"] = len(lines)
+            t = self.team(tid)
+            try:
+                collection.collect(self, tid)
+            except (OSError, RuntimeError, ValueError) as exc:
+                t["collection_issue"] = str(exc)
                 self.save()
+                raise
+            self.save()
 
     def parallel(self, jobs: list) -> list:
         futs = [self.pool.submit(*job) for job in jobs]
@@ -2472,8 +2437,9 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         return out
 
     def main_loop(self) -> None:
-        self.queue_refactor()  # an older run may still be in its single-team cleanup
-        self.sync_threads()
+        if self.st.get("phase") != "done":
+            self.queue_refactor()  # an older run may still be in its single-team cleanup
+            self.sync_threads()
         while True:
             if self.recheck.is_set():
                 self.recheck.clear()
@@ -2482,7 +2448,9 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 except (HerdrError, RuntimeError) as e:
                     self.alert(f"couldn't restart agents: {e}")
             if self.st.get("phase") == "done":
-                if self.record_on() and (self.deck_busy or self.st.get("deck_requests")):
+                if self.stop_req.is_set():
+                    raise StopLoop("stop requested during final reports")
+                if self.reports_pending():
                     time.sleep(1)
                     continue
                 self.ev("run complete (use `run --fresh` to start a new one)")
@@ -2550,9 +2518,10 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             warn = herdr_check()
             if warn:
                 self.ev(f"note: {warn}")
-            self.ev("starting the agents in herdr")
+            self.ev("finishing reports" if self.st.get("phase") == "done" else "starting the agents in herdr")
             try:
-                self.ensure_all_agents()
+                if self.st.get("phase") != "done":
+                    self.ensure_all_agents()
             except (HerdrError, RuntimeError, OSError) as e:
                 self.ev(f">>> couldn't start the agents: {e}")
                 code = 1

@@ -195,7 +195,27 @@ def heading_body(body: str, heading: str) -> str:
 
 # Numeric labels (H2a) and scoped notebook labels (H-CA2n). Suffixes are case-sensitive.
 HYPOTHESIS_ID = r"H(?:-[A-Za-z][A-Za-z_-]{0,15})?\d+[a-zA-Z0-9_-]{0,24}"
-_HYPOTHESIS_REF = re.compile(rf"(?<![\w-]){HYPOTHESIS_ID}(?![\w-])", re.I)
+_PREDICTS = re.compile(rf"(?<![\w-])({HYPOTHESIS_ID})\s+(?:predicts|expects)\s+(.+)", re.I)
+_CONDITIONAL = re.compile(r"(?i)\bif\b.{1,210}?\botherwise\b[\s,:]+.{1,210}$")
+
+
+def _prediction(block):
+    """Recognize the two short forms we teach. Leave other wording available as context."""
+    for line in block.splitlines():
+        match = _CONDITIONAL.search(line)
+        if match and re.search(r"\b(will|would|should|expect)\b", match[0], re.I):
+            return match[0]
+    forecasts = {}
+    for clause in re.split(r"\n+|(?<=[.!?;])\s+", block):
+        match = _PREDICTS.search(clause)
+        if match and len(match[0]) <= 245:
+            outcome = match[2].casefold().strip(" ;,.!")
+            key = match[1][1:]
+            for other, (value, text) in forecasts.items():
+                if key != other and outcome != value:
+                    return text + " " + match[0]
+            forecasts[key] = (outcome, match[0])
+    return ""
 
 
 def pin_assignment(p, run, tid, team):
@@ -209,26 +229,11 @@ def pin_assignment(p, run, tid, team):
     block = test or heading_body(text, "Objective")
     if not block:
         return None
-    # Long unpunctuated preambles must not crowd out the comparison. Use one short excerpt per
-    # distinct hypothesis and leave multi-stage or truncated passages labeled as context.
-    references = list(_HYPOTHESIS_REF.finditer(block))
-    ids = {m[0][1:] for m in references}
-    excerpt = block
-    if len(block) > 500 and references:
-        parts = []
-        for sentence in re.split(r"\n+|(?<=[.!?])\s+", block):
-            match = _HYPOTHESIS_REF.search(sentence)
-            if match:
-                if len(sentence) > 160 and match.start() >= 120:
-                    sentence = sentence[match.start():]
-                parts.append(clip_words(sentence, 160))
-                if len(parts) == 3:
-                    break
-        excerpt = " ".join(parts)
+    prediction = _prediction(test) if test else ""
+    excerpt = prediction or clip_words(block, 500)[:500]
     return dict(run=run, team=tid, step=team["step"], directive=label, mode=team["step_mode"],
                 file=path.name, sha256=hashlib.sha256(text.encode()).hexdigest(),
-                kind="expected" if test and 2 <= len(ids) <= 3 and len(references) <= 3
-                and "…" not in excerpt else "context", excerpt=clip_words(excerpt, 500)[:500])
+                kind="expected" if prediction and "…" not in prediction else "context", excerpt=excerpt)
 
 
 def assignment_source(repo, filename, digest):

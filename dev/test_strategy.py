@@ -60,6 +60,53 @@ class StrategyTests(unittest.TestCase):
             briefing.generate_briefing(self.p.repo, focused=focused)
         return next(a for a in call.call_args.args[1] if "# Project Brief" in a)
 
+    def decision_case(self, candidate, control, caveat, action, reverse):
+        """Give both readers exactly the facts available at the decision, and neither the other's advice."""
+        from sloop import app_advisor
+        self.p.feed.write_text("")
+        for step, (rid, score, note) in enumerate([
+            ("control", control, "Order only"), ("candidate", candidate, caveat),
+            ("challenge", .98, "Different version under review")], 1):
+            with self.p.results.open("a") as f:
+                f.write(json.dumps(dict(id=rid, comparison_group="intervention", primary_metric="score",
+                        metric_direction="max", metrics={"score": score}, is_baseline=rid=="control",
+                        notes=note, mode="exploration", arm=rid, step=step, run=self.run_id, team="t1",
+                        unit="fraction", denominator=100, split="dev")) + "\n")
+            disputed = rid == "challenge"
+            self.emit(kind="step", step=step, team="t1", status="STEP_DONE", finalized=True,
+                      results=[rid], summary=note, verdicts={"bugs":"OK", "science":"CHANGES" if disputed else "OK"},
+                      objections={"science":["Answer key visible"]} if disputed else {})
+        self.emit(kind="checkpoint", id=12, plan="CHECK_IN", digest="Decide whether to keep going.")
+        response = (f"The [candidate](#exp-candidate) scored {candidate} against {control} for the "
+                    f"[control](#exp-control). {caveat} The [higher score](#exp-challenge) leaked the answer.\n\n"
+                    f"**{action}** {reverse}")
+        out = self.write("### Strategic assessment\n" + response, focused=True)
+        advisor = app_advisor.chat_prompt({"msgs":[{"text":"What next?"}, {}]}, True, self.p.repo)
+        for prompt in (out, advisor):
+            for wanted in (str(candidate), str(control), "#exp-candidate", "#exp-control", "#exp-challenge",
+                           caveat, "Answer key visible", "denominator", "fraction", "what would reverse"):
+                self.assertIn(wanted, prompt)
+        self.assertNotIn(action, advisor)
+        self.assertNotIn("private direction", out)
+        rendered = briefing.briefing_view(self.p.repo)["assessment"]["text"]
+        self.assertEqual(rendered, response)
+        self.assertLess(len(rendered.split()), 120)
+
+    def test_manual_failure_does_not_establish_search_failure(self):
+        self.decision_case(.13, .64, "Only hand-built rules were tried.",
+            "Check the test with a known rule, then let the agents search.",
+            "Repair the test first if it cannot reject a broken rule.")
+
+    def test_reason_to_stop(self):
+        self.decision_case(.31, .75, "Independent repeats failed on every exposed set.",
+            "Stop spending fresh examples on this rule.",
+            "Reopen it only if correcting a measurement error reverses the comparison.")
+
+    def test_reason_to_continue(self):
+        self.decision_case(.83, .42, "Only the easiest cases were tested.",
+            "Try harder development cases.",
+            "Switch approaches if the order-only control catches up.")
+
     def test_big_picture_uses_active_assignments_and_never_promotes_planned_work(self):
         p = self.p
         p.milestones.write_text("## M1: First\n- Status: active\n## M2: Second\n- Status: active\n"
@@ -72,6 +119,10 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(focus("M2"), ["M2"])
         self.assertEqual(focus("M1", "M2", "M3"), ["M1", "M2"])
         self.assertEqual(focus(), ["M1", "M2"])
+        save_json(p.state, {"waiting_checkin": True, "teams": {"t1":dict(active=False, milestone="M1")}})
+        ctx = briefing._briefing_context(p.repo)
+        self.assertEqual(ctx["milestones"], [])
+        self.assertIn("next task", ctx["focus"])
         p.milestones.write_text(p.milestones.read_text().replace("active", "done"))
         self.assertEqual(focus("M3", "M4"), [])
 
@@ -246,6 +297,79 @@ class StrategyTests(unittest.TestCase):
         self.assertTrue(plan_critic.stale(self.loop, cp))
         self.assertEqual(cp["stage"], "planner")
         self.assertNotIn("record_revision", cp)
+
+    def test_material_inputs_not_every_notebook_edit(self):
+        self.p.capabilities.write_text("## C1: Search\n- Approach: baseline\n- Status: active\n")
+        self.p.notebook.write_text("## Human constraints\nWork only on dev.\n## Current assignment\nChoose a control.\n"
+                                   "## Notes\nPrivate notebook scratch.")
+        prompt = self.write()
+        self.assertIn("Work only on dev.", prompt)
+        self.assertIn("Choose a control.", prompt)
+        self.assertNotIn("Private notebook scratch.", prompt)
+        with self.p.notebook.open("a") as f:
+            f.write("\nRoutine change.")
+        with self.p.decisions.open("a") as f:
+            f.write('{"kind":"capability_approach","why":"routine"}\n')
+        self.p.capabilities.write_text(self.p.capabilities.read_text().replace("baseline", "simple baseline"))
+        current = lambda: briefing.validated(self.p.repo)[1]
+        self.assertTrue(current())
+        self.p.notebook.write_text(self.p.notebook.read_text().replace("only on dev", "within one hour"))
+        self.assertFalse(current())
+        self.write()
+        self.p.notebook.write_text(self.p.notebook.read_text().replace("Choose a control", "Stop and review"))
+        self.assertFalse(current())
+        self.write()
+        (self.p.repo / "docs/decisions/0054.md").write_text("## Decision\nWait for the user.")
+        self.assertFalse(current())
+        self.write()
+        self.emit(kind="step", step=661, team="t1", status="STEP_DONE", finalized=True,
+                  verdicts=dict(bugs="CHANGES", science="OK"), objections=dict(bugs=["Leaked data"]))
+        self.assertFalse(current())
+        self.assertIn("Leaked data", briefing.briefing_view(self.p.repo)["review_note"]["text"])
+
+    def test_new_constraints_during_generation_and_after_edit(self):
+        self.write()
+        assessment = briefing.validated(self.p.repo)[1]
+        with patch.object(self.loop, "converse", return_value=[{"ok": True}]) as send:
+            self.assertTrue(list(self.loop.handle("steer", ["trial", "My edit", assessment["token"]]))[-1]["ok"])
+            send.assert_called_once_with(self.loop.agents["planner"], "My edit", client_id="trial")
+        def steer(*args):
+            self.p.notebook.write_text("## Human constraints\nStop for now.\n")
+            return FULL, ""
+        with patch.object(briefing, "run_readonly", side_effect=steer):
+            self.assertTrue(briefing.generate_briefing(self.p.repo)["superseded"])
+        self.assertFalse(briefing.validated(self.p.repo)[1])
+        with patch.object(self.loop, "converse", side_effect=AssertionError("sent stale draft")):
+            resp = list(self.loop.handle("steer", ["trial", "My edited instruction", assessment["token"]]))[-1]
+        self.assertFalse(resp["ok"])
+        self.assertIn("constraints", resp["msg"].lower())
+
+    def test_only_supplied_requests_and_explicit_links(self):
+        self.loop.st["pending"] = [dict(id="q"+str(n), question=f"Choice number {n}", scientific=True)
+                                   for n in range(1, 6)]
+        self.loop.save()
+        prompt = self.write()
+        self.assertNotIn("Choice number 4", prompt)
+        coverage = briefing.validated(self.p.repo)[1]["coverage"]
+        self.assertEqual(coverage["requests"], ["q1", "q2", "q3"])
+        self.assertFalse(coverage["addressed"])
+        self.write(FULL.replace("PLANNER:", "ADDRESSES: q2, q5, q99\nPLANNER:"))
+        assessment = briefing.validated(self.p.repo)[1]
+        self.assertEqual(assessment["coverage"]["addressed"], ["q2"])
+        self.assertNotIn("ADDRESSES", assessment["text"])
+
+    def test_review_state_and_uncited_material_comparison(self):
+        self.p.results.write_text('{"id":"score","metrics":{"score":0.65}}\n')
+        self.emit(kind="step", step=661, team="t1", directive="D206", status="STEP_DONE", finalized=True,
+                  verdicts=dict(science="OK", bugs="OK"), results=["score"])
+        self.assertIn("#exp-score", self.write())
+        self.p.results.write_text('{"id":"score","metrics":{"score":0.25}}\n')
+        self.assertFalse(briefing.validated(self.p.repo)[1])
+        self.write()
+        events = [json.loads(line) for line in self.p.feed.read_text().splitlines()]
+        events[-1]["verdicts"]["bugs"] = "MISSING"
+        self.p.feed.write_text("".join(json.dumps(e) + "\n" for e in events))
+        self.assertFalse(briefing.validated(self.p.repo)[1])
 
 
 if __name__ == "__main__":

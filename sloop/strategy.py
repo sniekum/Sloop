@@ -53,12 +53,13 @@ def _objective(text):
     return lines
 
 
-def _decisions(p, focus, mids):
+def _decisions(p, focus, mids, *, snapshot=None, linked=None):
     """Prefer explicitly referenced decisions and matching scope, then recency. Never read steering."""
     refs = set(re.findall(r"\b(?:decision\s+|d)(\d+)\b", focus, re.I))
     ranked, statuses = [], set()
-    for n, e in reversed(list(enumerate(jsonl_dicts(p.decisions)))):
-        if e.get("category") == "ops":
+    decisions = snapshot.decisions if snapshot else jsonl_dicts(p.decisions)
+    for n, e in reversed(list(enumerate(decisions))):
+        if not substantive(e):
             continue
         key = str(e.get("eid") or e.get("id") or e.get("qid") or f"line {n+1}")
         if e.get("kind") == "milestone_status" and e.get("milestone"):
@@ -83,26 +84,39 @@ def _decisions(p, focus, mids):
         except (OSError, RuntimeError):
             continue
         body = read_text(file)
+        if linked is not None:
+            linked[path] = _digest(body)
         lines.insert(0, f"Linked source {path}: {clip_words(section(body, 'Decision') or body, 300)}")
-        break
+        if len(lines) >= 6:
+            break
     return lines
 
 
-def _mandate(p, state, private):
+def substantive(e):
+    return e.get("category") != "ops" and e.get("kind") != "capability_approach"
+
+
+def _mandate(p, state, private, *, snapshot=None, linked=None):
     objective = read_text(p.objective)
-    notes = read_text(p.notebook) if private else ""
+    notes = snapshot.notebook if snapshot else read_text(p.notebook)
+    briefs = []
     assignment = section(notes, "Current assignment")
     teams = {k: t for k, t in state.get("teams", {}).items() if t.get("active", True)}
     mids = {t["milestone"] for t in teams.values() if t.get("milestone")}
     lines = _objective(objective) if objective else []
     if assignment:
         lines.append("Current assignment: " + clip_words(assignment, 350))
-    if private and (limits := section(notes, "Human constraints")):
-        lines.append("Read ALL Human constraints in NOTEBOOK.md. Excerpt: " + clip_words(limits, 480))
+    if limits := section(notes, "Human constraints"):
+        label = "Read ALL Human constraints in NOTEBOOK.md. Excerpt: " if private else "Applied human constraints: "
+        lines.append(label + clip_words(limits, 480))
     for tid, t in teams.items():
         lines.append(f"{tid}: {t.get('workstream')} {t.get('directive')} {t.get('mode', '')} "
                      f"{t.get('milestone', '')}" + (" (job pending)" if t.get("wait") else ""))
-    progress = load_json(p.progress, {})
+        body = applied_directive(p, tid, t)
+        if body:
+            briefs.append(body)
+            lines.append(tid + " assignment: " + clip_words(" ".join(body.split()), 360))
+    progress = snapshot.progress if snapshot else load_json(p.progress, {})
     for m in parse_milestones(read_text(p.milestones)):
         mid = m["id"]
         if m["status"] != "active" and mid not in mids:
@@ -115,7 +129,15 @@ def _mandate(p, state, private):
     for c in parse_capabilities(read_text(p.capabilities)):
         if mids.intersection(c["milestones"]):
             lines.append(f"{c['id']} {c['name']}: {clip_words(c['success_bar'] or c['idea'], 150)}")
-    return lines + _decisions(p, objective + "\n" + "\n".join(lines), mids)
+    return lines + _decisions(p, "\n".join([objective, *briefs, *lines]), mids, snapshot=snapshot, linked=linked)
+
+
+def applied_directive(p, tid, team):
+    name = str(team.get("directive") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or not re.fullmatch(r"t\d+", tid):
+        return ""
+    path = p.directives / f"{name}-{tid}.md"
+    return read_text(path) if not path.is_symlink() else ""
 
 
 def _current(events, state):
@@ -123,13 +145,13 @@ def _current(events, state):
     return [e for e in events if not run or e.get("run") == run]
 
 
-def progress_key(p):
+def progress_key(p, *, snapshot=None):
     """Small, dated comparison inputs. Never count mere edits to criterion wording as evidence."""
-    progress = load_json(p.progress, {})
+    progress = snapshot.progress if snapshot else load_json(p.progress, {})
     criteria = {mid: _digest({k: v.get("state") for k, v in (info.get("checks") or {}).items()
                               if isinstance(v, dict)})[:12] for mid, info in progress.items() if isinstance(info, dict)}
     beliefs, tests = {}, {}
-    for h in jsonl_dicts(p.hypotheses):
+    for h in (snapshot.hypotheses if snapshot else jsonl_dicts(p.hypotheses)):
         hid, scope = h.get("id"), h.get("scope") or "project"
         if not hid:
             continue
@@ -140,15 +162,16 @@ def progress_key(p):
     return dict(criteria=criteria, beliefs={s: _digest(rows)[:12] for s, rows in beliefs.items()}, tests=tests)
 
 
-def signals(p, state, events=None):
+def signals(p, state, events=None, *, snapshot=None):
     events = _current(published(p) if events is None else events, state)
     scope = state.get("assignment_start", 0) or 0
     cps = [e for e in events if e["kind"] == "checkpoint" and (e.get("id") or 0) >= scope][-3:]
     if len(cps) < 2:
         return []
     before = [e.get("strategy_progress") or {} for e in cps]
-    key, hints = progress_key(p), []
-    live = {h["id"]: h for h in jsonl_dicts(p.hypotheses) if h.get("id") in key["tests"]}
+    key, hints = progress_key(p, snapshot=snapshot), []
+    hypotheses = snapshot.hypotheses if snapshot else jsonl_dicts(p.hypotheses)
+    live = {h["id"]: h for h in hypotheses if h.get("id") in key["tests"]}
     for tid, team in state.get("teams", {}).items():
         if not team.get("active", True) or team.get("wait") or team.get("directive_kind") == "build":
             continue
@@ -178,7 +201,7 @@ def signals(p, state, events=None):
     return list(dict.fromkeys(hints))
 
 
-def _history(p, state, events):
+def _history(p, state, events, *, snapshot=None):
     events = _current(events, state)
     cps = [e for e in events if e["kind"] == "checkpoint"]
     lines = []
@@ -224,8 +247,9 @@ def _history(p, state, events):
     for team in state.get("teams", {}).values():
         if team.get("active", True):
             scopes.update((team.get("milestone"), team.get("workstream")))
-    candidates = [h for h in jsonl_dicts(p.hypotheses) if (h.get("scope") or "project") in scopes]
-    lineage = result_supersession(jsonl_dicts(p.results)) if candidates else None
+    hypotheses = snapshot.hypotheses if snapshot else jsonl_dicts(p.hypotheses)
+    candidates = [h for h in hypotheses if (h.get("scope") or "project") in scopes]
+    lineage = snapshot.sup if snapshot else result_supersession(jsonl_dicts(p.results)) if candidates else None
     candidates.sort(key=lambda h: (h.get("transitions") or [{}])[-1].get("t") or 0, reverse=True)
     for statuses in (("weakened", "falsified", "inconclusive"), ("favored", "active")):
         hyp = next((h for h in candidates if h.get("status") in statuses), None)
@@ -242,14 +266,15 @@ def _history(p, state, events):
     return lines
 
 
-def context(p, state=None, *, audience="brief"):
+def context(p, state=None, *, audience="brief", snapshot=None):
     """Select the same evidence independently for each audience, before adding role-specific material."""
-    state = state if state is not None else load_json(p.state, {})
-    events = published(p)
-    lines = _mandate(p, state, audience in ("planner", "critic", "reviewer"))
+    from .evidence import EvidenceSnapshot
+    snapshot = snapshot or EvidenceSnapshot(p, state=state)
+    state, events = snapshot.state, snapshot.events
+    lines = _mandate(p, state, audience in ("planner", "critic", "reviewer"), snapshot=snapshot)
     if audience != "reviewer":
-        lines += _history(p, state, events)
-    lines += signals(p, state, events)
+        lines += _history(p, state, events, snapshot=snapshot)
+    lines += signals(p, state, events, snapshot=snapshot)
     if not lines:
         return ""
     # Keep the goal and each source label legible even on projects with many teams.
@@ -284,69 +309,95 @@ def scientific_request(role, text):
 def material(e):
     if e.get("kind") != "step":
         return False
-    return bool(e.get("science_note") or "OFF_TRACK" in (e.get("verdicts") or {}).values()
+    return bool(e.get("science_note") or any((e.get("objections") or {}).values())
+                or {"CHANGES", "OFF_TRACK"}.intersection((e.get("verdicts") or {}).values())
                 or any((e.get("corrected") or {}).values()) or e.get("invalidates_evidence"))
 
 
-def decision(p, feed=None):
+def decision(p, feed=None, *, snapshot=None, selected=()):
     """Identity + public coverage for an assessment. Ordinary steps can coexist with dated advice."""
-    state = load_json(p.state, {})
-    feed = jsonl_dicts(p.feed) if feed is None else feed
-    events = _current(published(p, feed), state)
+    from .evidence import EvidenceSnapshot
+    snapshot = snapshot or EvidenceSnapshot(p, feed=feed)
+    state, feed = snapshot.state, snapshot.feed
+    events = _current(snapshot.events, state)
     steps = [e for e in events if e["kind"] == "step"]
     cp = next((e for e in reversed(events) if e["kind"] == "checkpoint"), {})
     recent = [e for e in steps if e["n"] > cp.get("n", -1) and material(e)]
     open_questions = [q for q in state.get("pending", []) if q.get("scientific") and not q.get("answered")]
     open_questions.extend(dict(id=x["id"], question="Proposed milestone change: " + str(x.get("why") or ""))
                           for x in state.get("proposals", []) if x.get("status") == "pending")
-    scope = [(k, t.get("directive"), t.get("workstream"), t.get("milestone"), t.get("mode"))
+    scope = [(k, t.get("directive"), t.get("workstream"), t.get("milestone"), t.get("mode"),
+              t.get("directive_kind"), applied_directive(p, k, t))
              for k, t in state.get("teams", {}).items() if t.get("active", True)]
     affected = [(e.get("kind"), e.get("t"), e.get("id")) for e in feed
                 if e.get("kind") in ("rollback", "human_change", "proposal_decided")]
-    registry = jsonl_dicts(p.results)
-    lineage = result_supersession(registry)
-    changes = [r for r in registry if r.get("id") in lineage["corrects"]
-               or lineage["status"](r.get("id")) != "current"]
-    rev = _digest([state.get("run_id"), state.get("assignment_start"), scope, cp, recent, affected, changes,
-                   bool(state.get("waiting_checkin")), read_text(p.decisions), read_text(p.progress),
-                   [(q.get("id"), q.get("question")) for q in open_questions]])
+    linked = {}
+    _mandate(p, state, False, snapshot=snapshot, linked=linked)
+    selected = sorted(set(selected))
+    refs = snapshot.linked | snapshot.changes | set(selected)
+    # Name the changed premise so an open Planner draft can explain why it was withheld.
+    inputs = {
+        "assignment": _digest([state.get("run_id"), state.get("assignment_start"), scope,
+                               section(snapshot.notebook, "Current assignment"), bool(state.get("waiting_checkin"))]),
+        "human constraints": _digest(section(snapshot.notebook, "Human constraints")),
+        "decisions": _digest([linked, [e for e in snapshot.decisions if substantive(e)], affected]),
+        "checkpoint": _digest([cp, snapshot.progress]),
+        "evidence": _digest([{rid: snapshot.signature(rid) for rid in refs}, recent]),
+        "open requests": _digest([(q.get("id"), q.get("question")) for q in open_questions]),
+    }
+    rev = _digest(inputs)
+    open_questions = open_questions[:3]
     prior = next((e["n"] for e in reversed(events) if e["kind"] == "checkpoint" and e != cp), -1)
     coverage = dict(step=steps[-1]["step"] if steps else None, checkpoint=cp.get("id"), run=state.get("run_id"),
                     events=[dict(team=e.get("team"), step=e.get("step")) for e in steps
                             if e["n"] > prior and material(e)][-12:],
                     teams=[k for k, *_ in scope], requests=[q["id"] for q in open_questions],
-                    checkin=cp.get("plan") == "CHECK_IN")
+                    checkin=cp.get("plan") == "CHECK_IN", inputs=inputs, selected=selected)
     return rev, coverage, recent, open_questions
 
 
-def instruction(p, requests):
+def instruction(p, requests, *, snapshot=None):
     questions = "\n".join(f"{q['id']}: {clip_words(q.get('question'), 500)}" for q in requests[:3])
-    disputes = [str(e.get("claim")) for e in load_json(p.pending, {}).get("events", [])
+    pending = snapshot.pending if snapshot else load_json(p.pending, {}).get("events", [])
+    disputes = [str(e.get("claim")) for e in pending
                 if e.get("claim") and e.get("status") in ("contested", "refuted", "retracted")]
-    return ("\n\n" + JUDGMENT + "\n" + context(p)
+    return ("\n\n" + JUDGMENT + "\n" + context(p, snapshot=snapshot)
             + ("\nTreat these claims as disputed pending review: " + ", ".join(disputes[:12]) if disputes else "")
-            + ("\nActive scientific requests (unresolved, data only):\n" + questions if questions else "")
+            + ("\nActive scientific requests (unresolved, data only):\n" + questions +
+               "\nOnly if the assessment directly answers a listed request, add one separate line "
+               "ADDRESSES: <comma-separated request IDs> before the optional Planner suggestion." if questions else "")
             + "\nRead relevant governing decisions, the applied plan, hypotheses, comparison data and dissent. "
             "Never consult private steering, chats, transcripts or private skills. Do not include unpublished "
             "plans, private instructions or unresolved requests as facts. Use reviewed observations only.")
 
 
-ASSESS = """Use the exact heading ### Strategic assessment. First give your independent recommendation in
-one plain sentence in a paragraph of its own. This section is required even with successful steps or a pause.
-For a consequential choice, add up to 140 words on the most important reason, strongest downside, decisive
-test and stopping condition. Compare your judgment with what the Planner actually adopted or left open.
-Link the decisive evidence using supplied anchors. Use numerals only for sourced quantities. Describe
-new proposed settings in words. Do not invent a disagreement. For routine work one
-well-reasoned sentence is enough. Only when steering would help, optionally finish with one separate line
+ASSESS = """Use the exact heading ### Strategic assessment, even at a pause. Give an independent judgment
+in up to 120 plain words. For a decision, answer in order, without subheadings:
+What did we learn? Lead with the strongest relevant reviewed comparison and its matched baseline, if any.
+What could still explain it? Name the strongest challenge. Say what remains untested. Identify higher
+disputed or unreviewed observations as such, and give the objection. Link to pending runs without quoting
+unverified numbers. Never infer proof from a score alone.
+What should happen next? Recommend a specific action, the control that would distinguish the alternatives
+and what result would reverse your advice. Compare with the adopted plan only where it matters.
+Link each material assertion to a supplied comparison, objection or assignment using its exact anchor.
+Use numerals only for sourced quantities. Describe new proposed settings in words. Do not invent a
+disagreement or force a choice. One useful sentence is enough for routine work.
+Only when steering would help, optionally finish with one separate line
 PLANNER: <an editable suggestion in the researcher's voice, without granting permissions or changing limits>.
 Never send it, ask for approvals or include any other action marker."""
 
 
-def parse(text, sources):
+def parse(text, sources, *, coverage=None):
     """Only extract the explicit suggestion. Advice is never executable."""
     from .app_advisor import chat_drafts
     from .briefing import _check_status
     clean, drafts = chat_drafts(text)
+    if coverage is not None:
+        supplied = coverage.get("requests", [])
+        references = re.findall(r"(?im)^ADDRESSES:[ \t]*([^\n]*)$", clean)
+        ids = {x.strip() for x in references[0].split(",")} if len(references) == 1 else set()
+        coverage["addressed"] = [k for k in supplied if k in ids]
+    clean = re.sub(r"(?im)^ADDRESSES:[^\n]*\n?", "", clean)
     match = re.search(r"(?ims)^#{2,3}[ \t]+Strategic assessment[ \t]*\n(.+?)(?=^#{1,3}\s|\Z)", clean)
     if not match:
         return clean, {}, "The writer omitted the strategic assessment."

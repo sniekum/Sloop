@@ -57,6 +57,9 @@ class Evolution(unittest.TestCase):
                 for i, (run, ms, score) in enumerate([("before", "M1", 9), ("now", "M1", 5),
                                                        ("now", "M1", 3), ("now", "M2", 7)])]
         self.p.results.write_text("".join(json.dumps(r)+"\n" for r in rows))
+        self.assertFalse(any(r["best_feasible"] for r in experiments_view(self.p.repo)))
+        self.p.feed.write_text("".join(json.dumps(memory.event(i + 1, run=r["run"], verdict="OK",
+                                     results=[r["id"]], finalized=True)) + "\n" for i, r in enumerate(rows)))
         self.assertEqual([r["id"] for r in experiments_view(self.p.repo) if r["best_feasible"]], ["1"])
 
     def test_experiment_writeups_use_the_installed_rules(self):
@@ -243,14 +246,20 @@ class Evolution(unittest.TestCase):
         self.assertEqual(read_marker(out, "STATUS"), ("WAITING", ""))
 
     def test_watchpoint(self):
+        from sloop.prompts import protocol_text
         loop, out = self.loop, self.p.root / "report"
         oid = loop.add_order(when="loss below target", then="pause")
+        form = "ORDER_MET: O<n>: YES: <one-line evidence>"
+        for role in ("coder", "reviewer", "planner"):
+            self.assertIn(form, protocol_text(loop, role))
+        self.assertIn(form, "\n".join(loop.orders_block()))
         with patch.object(loop, "alert") as alert:
-            for why in ("not yet", "YES: not met", "YES: maybe", "YES: ready\ncomment", "YES: ready?"):
+            for why in ("target reached", "not yet", "YES: not met", "YES: maybe", "YES: ready\ncomment", "YES: ready?"):
                 out.write_text(f"ORDER_MET: {oid}: {why}\nSTATUS: STEP_DONE")
                 loop.scan_orders(out, loop.agent_of("t1", "coder"))
             self.assertFalse(alert.called)
-            out.write_text(f"ORDER_MET: {oid}: YES: loss 0.1\nSTATUS: STEP_DONE")
+            marker = form.replace("O<n>", oid).replace("<one-line evidence>", "loss 0.1")
+            out.write_text(marker + "\nSTATUS: STEP_DONE")
             for _ in range(2):
                 loop.scan_orders(out, loop.agent_of("t1", "coder"))
             alert.assert_called_once()
@@ -424,6 +433,43 @@ class Evolution(unittest.TestCase):
         self.assertEqual(feed_view(self.p.repo, since=2, limit=1, team="t2")["new_count"], 31)
         self.assertEqual(feed_view(self.p.repo, since=66)["new_count"], 0)
 
+    def test_history_pages_and_search_across_runs(self):
+        from sloop import feed, record, brief_evidence
+        p = self.p
+        p.record.mkdir(exist_ok=True)
+        p.objective.write_text("# Goal\nTest\n")
+        rows = [dict(memory.event(i, finalized=True, verdict="OK"), t=i, summary=f"Observed method{i}.")
+                for i in range(1, 651)]
+        rows[2].update(verdicts={"bugs":"OK", "science":"CHANGES"}, objections={"science":["Control incomplete"]})
+        rows.append(dict(rows[2], run="new", summary="Another run.", event_id="0123456789abcdef"))
+        p.feed.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        page = feed.feed_view(p.repo)
+        expected = list(range(650, -1, -1))
+        seen = [e["n"] for e in page["entries"]]
+        self.assertEqual(len(seen), 60)
+        with p.feed.open("a") as f:
+            f.write(json.dumps(dict(rows[-1], step=4, event_id="newest")) + "\n")
+        while page["more"]:
+            page = feed.feed_view(p.repo, before=page["entries"][-1]["event_ref"])
+            self.assertTrue(page["newer"])
+            seen.extend(e["n"] for e in page["entries"])
+            self.assertLessEqual(len(seen), len(rows))
+        self.assertEqual(expected, seen)
+        newer = feed.feed_view(p.repo, after=page["entries"][0]["event_ref"])
+        self.assertEqual(newer["entries"][-1]["n"], page["entries"][0]["n"] + 1)
+        hit = next(x for x in record.search_project(p.repo, "method3.")["hits"] if x["kind"] == "step")
+        self.assertEqual(hit["target"], "event:2")  # legacy ordinal link
+        ref = hit["event_ref"]
+        self.assertIn("#feed-" + ref, brief_evidence.shortlist(p.repo)[1])
+        p.feed.write_text(json.dumps(dict(kind="question", run="x", id=7)) + "\n" + p.feed.read_text())
+        for key in (ref, "event:3"):
+            around = feed.feed_view(p.repo, around=key)
+            found = next(x for x in around["entries"] if x["event_ref"] == ref)
+            self.assertEqual((found["run"], found["n"]), ("r", 3))
+            self.assertEqual(found["objections"]["science"], ["Control incomplete"])
+        self.assertTrue(feed.feed_view(p.repo, around="absent")["cursor_missing"])
+        self.assertTrue(feed.feed_view(p.repo, before=ref, team="t9")["cursor_missing"])
+
     def test_reverse_citations_and_as_of_cutoff(self):
         from sloop import feed, record, skills
         p = self.p
@@ -457,6 +503,28 @@ class Evolution(unittest.TestCase):
         f.write_text("### Objective\nExplore H3")
         self.assertFalse(assignment_source(self.p.repo, a["file"], a["sha256"]))
         self.assertEqual(pin_assignment(self.p, "run", "t1", t)["kind"], "context")
+
+    def test_dispatch_pins_a_contrast_and_never_counts_mentions(self):
+        from sloop.util import pin_assignment
+        t = dict(step=7, step_directive="D001", step_mode="exploration")
+        f = self.p.directives / "D001-t1.md"
+        prediction = "If the signal matters, removing it will halve accuracy. Otherwise accuracy will stay flat."
+        for body, kind in [
+            ("See H1 and H2.", "context"),
+            ("H1 predicts a decline. H1 predicts no change.", "context"),
+            ("H1 predicts no change. H2 predicts no change.", "context"),
+            ("H1 predicts a decline. H2 predicts no change. H1 vs H2 is our key test.", "expected"),
+            (prediction, "expected"),
+            ("setup details " * 1000 + "\nPrediction: " + prediction, "expected"),
+            ("If uncertain, ask. Otherwise proceed.", "context"),
+        ]:
+            with self.subTest(kind=kind, text=body[-60:]):
+                f.write_text("### Hypotheses & test\n" + body)
+                data = pin_assignment(self.p, "run", "t1", t)
+                self.assertEqual(data["kind"], kind)
+                self.assertLessEqual(len(data["excerpt"]), 500)
+                if prediction in body:
+                    self.assertIn(prediction, data["excerpt"])
 
     def test_revision_is_immutable_on_replay(self):
         h = {}
@@ -503,6 +571,9 @@ class Evolution(unittest.TestCase):
         self.assertNotIn("old", text)
         self.assertEqual(unmatched, ["H2a", "H-CA2b"])
         (p.directives / "D001-t1.md").write_text("### Hypotheses & test\nH-CA2n vs H-CA2b")
+        pin = pin_assignment(p, "r", "t1", dict(step=3, step_directive="D001", step_mode="exploration"))
+        self.assertEqual(pin["kind"], "context")
+        (p.directives / "D001-t1.md").write_text("### Hypotheses & test\nH-CA2n predicts a fall. H-CA2b predicts a rise.")
         pin = pin_assignment(p, "r", "t1", dict(step=3, step_directive="D001", step_mode="exploration"))
         self.assertEqual(pin["kind"], "expected")
 
@@ -562,8 +633,32 @@ class Evolution(unittest.TestCase):
         self.assertIn("Shared goal", data["brief"]["text"])
         self.assertNotIn("Approve", data["brief"]["text"])
         self.assertIn("baseline won", data["status"]["text"])
+        self.assertEqual(data["status"]["t"], 2)
+        self.assertEqual(data["reviewed_t"], 2)
         p.pending.write_text('{"events":[{"claim":"c","status":"contested"}]}')
         self.assertNotEqual(briefing._revision(p.repo, full=True), version)
+
+    def test_readable_step_when_writer_has_not_run(self):
+        from sloop import briefing, record
+        from sloop.summary_util import summary_sentence
+        from sloop.util import save_json
+        p = self.p
+        save_json(p.state, {"run_id": "r"})
+        text = ("## For the human\n```\nDo not show this.\n```\n@@ fixture.py\n" +
+                "Broken fragment " * 30 + "\n- **Headline:** t1-coder found a 0.25 gain. Another sentence.")
+        event = memory.event(2, finalized=True, verdict="OK", t=19, results=["r2"], summary=text)
+        p.feed.write_text(json.dumps(event) + "\n")
+        self.assertEqual(summary_sentence(text), "Team 1 found a 0.25 gain.")
+        self.assertFalse(summary_sentence("### Layout\n| a | b |\n+docs/raw.py\nBadly truncated…"))
+        self.assertFalse(summary_sentence("A _raw_token spoils this line."))
+        with patch.object(briefing, "resolve_briefing_model", return_value=(None,"","",[])):
+            status = briefing.briefing_view(p.repo)["status"]
+        self.assertEqual(status["t"], 19)
+        self.assertEqual(status["text"], "Last reviewed step · Team 1 found a 0.25 gain.")
+        rows = [dict(id="r2", team="t1", run="r", step=2, group_key="step:g", evidence_status="current")]
+        report = record.experiment_reports(p, rows, [event])["step:g"]
+        self.assertEqual(report["headline"], summary_sentence(text))
+        self.assertEqual(report["summary"], text)
 
     def test_registration_file_is_distinct_from_prospective_timing(self):
         from sloop import record
@@ -577,7 +672,11 @@ class Evolution(unittest.TestCase):
             p.results.write_text(json.dumps(r)+"\n")
             return record.experiments_view(p.repo)[0]["registration_state"]
         self.assertEqual(state(), "unverified")
+        # Legacy jobs captured the file only after the coder had already launched the experiment.
         r.update(registration_verified="prospective_launch")
+        self.assertEqual(state(), "unverified")
+        self.assertFalse(record.registration_valid(r, p.repo))
+        r.update(registration_verified="prospective_dispatch")
         self.assertEqual(state(), "verified")
         file.write_text("Different prediction")
         self.assertEqual(state(), "changed")

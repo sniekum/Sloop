@@ -18,6 +18,13 @@ const store = {get(k, d) { try { const v = localStorage.getItem(k); return v ===
 const withT = (p) => p + (p.includes("?") ? "&" : "?") + "t=" + encodeURIComponent(TOKEN);
 const SNAP = typeof SNAPSHOT === "undefined" ? null : SNAPSHOT;   // an exported, read-only snapshot (web/snapshot.js)
 async function get(path) { if (SNAP) return snapGet(path); const r = await fetch(withT(path), {cache: "no-store"}); return r.json(); }
+// A project can be closed and selected again before an earlier response arrives.
+let selectionVersion = 0;
+async function readSelected(path) {
+  const version = selectionVersion, repo = SEL;
+  const data = await get(path);
+  return version === selectionVersion && repo === SEL ? data : null;
+}
 async function post(path, body) {
   if (SNAP) return {ok: false, msg: "This is a read-only snapshot."};
   const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-Token": TOKEN}, body: JSON.stringify(body || {})});

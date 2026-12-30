@@ -175,13 +175,15 @@ def story_problems(text: str) -> list:
 
 def story_record_fingerprint(repo: Path) -> dict:
     """Track narrative changes separately from the incremental deck's full change list."""
-    from .record import record_view, result_supersession
+    from .record import record_view
+    from .evidence import EvidenceSnapshot
 
     root = Path(repo)
     rd = root / cfg.RECORD_DIR
     obj = " ".join(read_text(objective_file(rd)).split())
     obj_hash = hashlib.sha1(obj.encode("utf-8")).hexdigest()[:12]
-    rv = record_view(root)
+    snapshot = EvidenceSnapshot(root)
+    rv = record_view(root, applied_only=True, snapshot=snapshot)
     ms = {m["id"]: str(m.get("status") or "planned") for m in (rv.get("milestones") or []) if m.get("id")}
     caps = {
         c["id"]: f"{c.get('status') or 'planned'}:{c.get('name') or ''}"
@@ -207,13 +209,12 @@ def story_record_fingerprint(repo: Path) -> dict:
               if c.get("status") in ("contested", "refuted", "retracted")}
     checks = {m["id"]: [(check or {}).get("state", "open") for check in m.get("checks", [])]
               for m in rv.get("milestones") or []}
-    rows = jsonl_dicts(Paths(root).results) if rids else []
-    sup = result_supersession(rows)
-    cited_results = {str(r.get("id")): r for r in rows if str(r.get("id")) in rids}
+    cited_results = {rid: snapshot.signature(rid) for rid in rids}
     from .questions import reviewed
     guide = reviewed(repo, rv) if rv.get("questions") else {}
     evidence = [issues, checks, {cid: [claims.get(cid, {}).get(k) for k in ("statement", "status", "evidence")]
-                                 for cid in cited}, cited_results, {rid: sup["status"](rid) for rid in rids}]
+                                 for cid in cited}, cited_results,
+                [m["id"] for m in rv.get("milestones", []) if m.get("evidence_warning")]]
     if guide:
         evidence.append(guide)
     return {"objective": obj_hash, "capabilities": caps, "milestones": ms, "findings": fds,
@@ -1221,7 +1222,8 @@ def _build(repo: Path, since: float) -> Path:
     selected_claims = set()
     if guide:
         L += ["## Research questions", "When a slide addresses one of these questions, add its exact ID as the "
-              "optional question string on that storyline slide. This is navigation only. Use this outline for the story. Check the underlying claims and results "
+              "optional question string on that storyline slide. This is navigation only. Keep the same question wording "
+              "and capability names when labeling sections. Use this outline for the story. Check the underlying claims and results "
               "for every comparison and cite their exact IDs. Preserve contrary evidence and the limits of each test.", ""]
         if "research" in guide:
             L.append(guide["research"]["short_answer"])

@@ -1,4 +1,5 @@
 """Offline coverage for research modes across planning, work, review and the record."""
+import json
 import sys
 import tempfile
 import time
@@ -10,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import herdr_loop as H
 from sloop import config as cfg
 from sloop.loop import Loop
-from sloop.record import directive_mode
+from sloop.record import directive_mode, registration_file_hash, registration_valid
 from sloop.util import jsonl_dicts
 from test_workflow import _make_loop
 
@@ -186,6 +187,89 @@ class ResearchModeTests(unittest.TestCase):
         self.assertEqual((step["mode"], step["launch_step"], step["directive"]), ("exploration", 2, "D001"))
         self.assertIsNotNone(loop.st["checkpoint"])
 
+    def test_steering_while_waiting_is_reviewed_once_before_replan(self):
+        loop, team = self.loop, self.team
+        old = ("### Milestone\nM1\n### Kind\nscout\n### Objective\nCompare two dyes.\n"
+               "### Constraints\nUse bench A.\n### Stop\nEnd after 3 trials.")
+        directive = self.p.directives / "D001-t1.md"
+        directive.write_text("# Directive D001 · workstream `ws1`\n_From the planner's plan P001._\n\n"
+                             + old + "\n## Other workstreams running in parallel\n- outdated peers\n")
+        (self.p.root / "DIRECTIVE.md").write_text(directive.read_text())
+        team.update(phase="wait", directive_kind="scout", wait=dict(
+            kind="file", target="done", step=2, since=time.time(), mode="exploration",
+            directive_kind="scout", directive="D001", registrations={"protocol.md":"first"}))
+        self.checkpoint(1)
+        self.p.plan.write_text("## Workstream: ws1\n" + old.replace("M1", "M2").replace("two dyes", "new dyes"))
+        loop.cp_apply(1)
+        self.assertIn("new dyes", loop.status()["teams"][0]["replan_after_wait"])
+        self.assertEqual(team["milestone"], "M1")
+        self.assertEqual((self.p.root / "DIRECTIVE.md").read_text(), directive.read_text())
+        state = H.load_json(self.p.state, {})
+        resumed = Loop(self.p, state, loop.args)
+        self.addCleanup(resumed.pool.shutdown)
+        team = resumed.team("t1")
+        (loop.repo / "done").touch()
+        resumed.phase_wait("t1")
+        resumed.st["next_step"] = 3
+        def collect(a, card, make, out, *args, **kwargs):
+            self.assertIn("two dyes", make(False))
+            self.assertIn("two dyes", make(True))
+            self.assertEqual(team["origin_registrations"], {"protocol.md":"first"})
+            self.p.results.write_text('{"team":"t1","step":2,"id":"returned","mode":"confirmation"}\n')
+            return "STEP_DONE", "", False
+        with patch.object(resumed, "marker_turn", side_effect=collect) as turn, \
+                patch.object(resumed, "parallel", return_value=[("OK", "", False)] * 2), \
+                patch.object(resumed, "fire_event", side_effect=RuntimeError("stop at phase boundary")):
+            resumed.phase_coder("t1")
+            for role in ("bugs", "science"):
+                self.assertIn("two dyes", resumed.review_card("t1", role, 3, False))
+            with self.assertRaisesRegex(RuntimeError, "phase boundary"):
+                resumed.phase_review("t1")
+            resumed.phase_coder("t1")
+            self.assertEqual(turn.call_count, 1)
+        state = H.load_json(self.p.state, {})
+        self.assertIn("new dyes", state["checkpoint"]["after_wait"]["t1"])
+        self.assertIn("new dyes", resumed.planner_card(state["checkpoint"]["id"], False))
+        self.assertEqual(jsonl_dicts(self.p.results)[0]["mode"], "exploration")
+        step = jsonl_dicts(self.p.feed)[-1]
+        self.assertEqual((step["milestone"], step["directive"], step["results"]), ("M1", "D001", ["returned"]))
+
+    def test_wait_comparison_ignores_only_presentation_and_generated_context(self):
+        from sloop.record import directive_changes
+        launch = ("# Directive D001 · workstream `x`\n_Local replan while other teams continue running._\n"
+                  "### Kind\ntest\n### Milestone\nM1\n### Objective\nCompare A to B\n### Stop\nThree samples\n"
+                  "### Constraints\nNo GPUs\n## Other workstreams running in parallel\n- team A")
+        same = ("### Objective\n**Compare A**\n to B\n\n### Kind\ntest\n### Milestone\nM1\n"
+                "### Mode\nexploration\n### Stop\nThree samples\n### Constraints\nNo GPUs")
+        self.assertEqual(directive_changes(launch, same), [])
+        for old, new, key in (("M1","M2","milestone"), ("No GPUs","One GPU","constraints"),
+                              ("Three","Two","stop"), ("A**","C**","objective"), ("test","build","kind"),
+                              ("exploration","confirmation","mode")):
+            self.assertEqual(directive_changes(launch, same.replace(old, new)), [key])
+        team = self.team
+        team.update(phase="wait", directive_kind="test", wait=dict(mode="exploration", directive_kind="test", step=1,
+                     target="done", kind="file", since=time.time(), directive="D001"))
+        (self.p.root / "DIRECTIVE.md").write_text(launch)
+        self.checkpoint(1)
+        self.p.plan.write_text("## Workstream: ws1\n" + same)
+        self.loop.cp_apply(1)
+        self.assertFalse(team.get("replan_after_wait"))
+        # A later, explicit return to the original job also supersedes an intervening replacement.
+        self.checkpoint(2)
+        self.p.plan.write_text("## Workstream: ws1\n" + same.replace("A**", "C**"))
+        self.loop.cp_apply(2)
+        self.assertIn("objective", team["replan_after_wait"])
+        self.assertIn("Compare C to B", team["replan_after_wait"])
+        self.checkpoint(3)
+        self.loop.st["checkpoint"]["keep_assignments"] = True
+        self.loop.cp_apply(3)
+        self.assertIn("objective", team["replan_after_wait"])
+        self.checkpoint(4)
+        self.p.plan.write_text("## Workstream: ws1\n" + same)
+        self.loop.cp_apply(4)
+        self.assertFalse(team.get("replan_after_wait"))
+        self.assertEqual(team["wait"]["step"], 1)
+
     def test_owned_results_and_isolated_collection(self):
         p, loop = self.p, self.loop
         p.results.write_text('{"id":"legacy"}\n{"id":"dev","team":"t1","step":4,"mode":"confirmation"}\n'
@@ -257,6 +341,54 @@ class ResearchModeTests(unittest.TestCase):
         for label in ("[exploration]", "[confirmation]"):
             self.assertIn(label, p.claims_md.read_text())
 
+    def test_file_first_seen_at_wait_is_not_a_prospective_registration(self):
+        from sloop.loop_record import _result_confirmations
+        loop, p = self.loop, self.p
+        self.team.update(mode="confirmation", phase="coder")
+        (p.directives / "D001-t1.md").write_text("### Objective\nCompare rules.\n")
+        def launch(a, card, make, out, *args, **kwargs):
+            out.parent.mkdir(parents=True, exist_ok=True)
+            (loop.repo / "reg.md").write_text("File created during the launch turn.")
+            out.write_text("REGISTRATION: reg.md\nWAIT_FOR: file done\nSTATUS: WAITING\n")
+            return "WAITING", "", False
+        with patch.object(loop, "marker_turn", side_effect=launch):
+            loop.phase_coder("t1")
+        self.team.update(phase="wait", step=None)
+        (loop.repo / "done").touch()
+        loop.phase_wait("t1")
+        def finish(a, card, make, out, *args, **kwargs):
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("Done.\nSTATUS: STEP_DONE\n")
+            p.results.write_text(json.dumps(dict(id="late", team="t1", step=1, mode="confirmation",
+                hypothesis="H", expected="A", registration="reg.md", registration_verified="prospective_dispatch")))
+            return "STEP_DONE", "", False
+        with patch.object(loop, "marker_turn", side_effect=finish):
+            loop.phase_coder("t1")
+        row, = jsonl_dicts(p.results)
+        self.assertFalse(_result_confirmations(p.results, loop.repo))
+        self.assertEqual(row["registration_verified"], "launch_turn_only")
+        self.assertIn("timing", " ".join(self.team["mode_warnings"]))
+        self.assertEqual(H.experiments_view(loop.repo)[0]["registration_state"], "unverified")
+
+    def test_wake_cannot_hide_a_rewritten_prior_prediction(self):
+        loop, p = self.loop, self.p
+        file = loop.repo / "reg.md"
+        file.write_text("Original prediction")
+        _, first = registration_file_hash(loop.repo, file.name)
+        self.team.update(mode="confirmation", step_mode="confirmation", step=5, launch_step=3,
+                         directive_registrations={"reg.md":dict(directive="D001", step=2, sha256=first)})
+        file.write_text("A matching hash at the end of launch is too late.")
+        _, second = registration_file_hash(loop.repo, file.name)
+        self.team["origin_registrations"] = {"reg.md":second}
+        self.assertFalse(loop._capture_registrations("t1", "See `reg.md` for context."))
+        p.results.write_text(json.dumps(dict(id="changed", team="t1", step=3, mode="confirmation",
+            hypothesis="H", expected="A", registration="reg.md")))
+        loop.collect_results("t1")
+        row, = jsonl_dicts(p.results)
+        self.assertEqual(row["registration_verified"], "post_launch_modified")
+        self.assertEqual(H.experiments_view(loop.repo)[0]["registration_state"], "changed")
+        self.assertFalse(registration_valid(row, loop.repo))
+
     def test_confirmation_registration_provenance_and_replication_integrity(self):
         import json
         loop, p = self.loop, self.p
@@ -293,7 +425,8 @@ class ResearchModeTests(unittest.TestCase):
         reg_file.parent.mkdir(parents=True, exist_ok=True)
         reg_file.write_text('{"hypothesis": "h", "threshold": 0.9}\n')
         self.team.update(mode="confirmation", directive="D001", phase="coder", step=None)
-        (p.directives / "D001-t1.md").write_text("### Hypotheses & test\nH1 vs H2")
+        (p.directives / "D001-t1.md").write_text(
+            "### Hypotheses & test\nH1 vs H2\n### Constraints\nREGISTRATION: protocol/reg-1.json\n")
         loop.st["next_step"] = 1
         def launch_coder(a, card, make, out, *args, **kwargs):
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -325,7 +458,7 @@ class ResearchModeTests(unittest.TestCase):
         self.assertEqual(restored.team("t1")["assignment"]["directive"], "D001")
         restored.team("t1")["directive"] = "D001"  # same-directive second seed below
         good_row = [r for r in jsonl_dicts(p.results) if r["id"] == "c-good"][0]
-        self.assertEqual(good_row["registration_verified"], "prospective_launch")
+        self.assertEqual(good_row["registration_verified"], "prospective_dispatch")
         # Independent second seed in the same directive earns prospective_prior_step + replicated.
         restored.team("t1").update(step=None, phase="coder")
         def seed2_coder(a, card, make, out, *args, **kwargs):
@@ -358,6 +491,25 @@ class ResearchModeTests(unittest.TestCase):
         reg_file.write_text('{"hypothesis": "changed after observation", "threshold": 0.5}\n')
         self.assertNotIn("pre-registered", H.claim_badges(claim2, res_map2, repo=loop.repo))
         self.assertIsNotNone(loop.milestone_done_problem("M1", loop.milestones(), {"M1": {"[confirmation] Pass held-out": "met"}}, {"cl2": claim2}))
+
+    def test_protocol_comparison_can_be_used_as_written(self):
+        from sloop.prompts import protocol_text
+        from sloop.record import experiments_view
+        coder = protocol_text(self.loop, "coder")
+        rows = [json.loads(line) for line in coder.splitlines() if line.startswith('{"id":"example-')]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sum(r["is_baseline"] for r in rows), 1)
+        for name in ("comparison_group", "primary_metric", "metric_direction", "dataset", "split", "target", "budget"):
+            self.assertTrue(rows[0][name])
+            self.assertEqual(rows[0][name], rows[1][name])
+        self.p.results.write_text("".join(json.dumps(dict(r, run="one")) + "\n" for r in rows))
+        arms = experiments_view(self.p.repo)
+        self.assertEqual(len({r["group_key"] for r in arms}), 1)
+        self.assertTrue(arms[0]["group_key"].startswith("cg:"))
+        self.assertEqual(sum(r["highest_observed"] for r in arms), 1)
+        self.assertIn("REGISTRATION: protocol/reg-1.json", coder)
+        self.assertIn("before launch", coder.lower())
+        self.assertIn("Prediction: If", protocol_text(self.loop, "planner"))
 
     def test_role_protocols_and_autonomy_coherence(self):
         loop = self.loop

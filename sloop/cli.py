@@ -20,6 +20,7 @@ from .gitops import discover_goal_files, find_repo, git, is_git
 from .loop import Loop
 from .record import has_record, has_record_files, write_record
 from .storage import cleanup_retired_teams, compress_uncompressed_runs
+from .team_checkout import LOCK as CHECKOUT_LOCK
 from .util import Paths, load_json, new_health, notify_os, read_text, rel, save_json, sock_path, state_dir, team_name
 
 CLI_DOC = """\
@@ -46,6 +47,7 @@ Or from a terminal:
     /restart <agent> /respawn <agent> /wake <team> /rollback cNN /log /help
   From another terminal:  python3 herdr_loop.py say "..." | msg <agent> "..." | status | pause | ...
   Historical review:      python3 herdr_loop.py backfill --repo PATH [--model claude:opus@high | --apply]
+  Check experiment links: python3 herdr_loop.py audit-results --repo PATH  (read-only)
   The text panel:         python3 herdr_loop.py panel
   Your phone, through Apple Reminders:   python3 herdr_loop.py phone   (phone setup | phone clear)
                                          (Mac only, with an iPhone on the same iCloud account)
@@ -110,12 +112,18 @@ def archive_previous(p: Paths) -> list:
         # Clean merged retired team checkouts from the previous run before archiving
         try:
             cleanup_retired_teams(p.repo, active_teams=set(), main_branch=old_branch)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"Could not verify old team folders. Keeping them. {exc}", file=sys.stderr)
+        teams_dir = p.root / "teams"
+        if teams_dir.is_dir() and not teams_dir.is_symlink():
+            for d in teams_dir.iterdir():
+                if re.fullmatch(r"t[1-9]\d*", d.name):
+                    print(f"Kept {d} from the previous run. Inspect it in Storage before reusing Team {d.name[1:]}.",
+                          file=sys.stderr)
         dest = p.archive / f"run-{old}"
         dest.mkdir(exist_ok=True)
         keep = {"NOTES.md", "no-ask", "guards.json", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "steering.jsonl", "slides", "storage.json", "storage-config.json",
-                "glossary.json", p.results.name if p.results.parent == p.root else ""}
+                CHECKOUT_LOCK, "glossary.json", p.results.name if p.results.parent == p.root else ""}
         for f in list(p.root.iterdir()):
             if f.name not in keep:
                 shutil.move(str(f), str(dest / f.name))
@@ -265,7 +273,7 @@ def migrate_v2(st: dict) -> dict:
           "last_step": step - 1 if step > 1 else None, "steps_since_cp": max(0, step - 1 - last_cp),
           "cp_steps": list(range(last_cp + 1, step)), "health": new_health(), "wait": st.get("wait"),
           "wait_result": st.get("wait_result"), "coder_status": st.get("coder_status"), "new_directive": False,
-          "integrate": [], "results_offset": 0, "error": None}
+          "integrate": [], "error": None}
     if phase == "wait" and not st.get("wait"):
         t1["phase"] = "coder"
     new["teams"]["t1"] = t1
@@ -322,7 +330,8 @@ def cmd_run(args) -> int:
             print("Upgrading this run's state to v3 (Team 1 takes over your current coder and reviewers).")
             st = migrate_v2(st)
             migrate_files_v2(p, st)
-        if st.get("phase") == "done":
+        from .reports import pending
+        if st.get("phase") == "done" and not pending(st):
             sys.exit("This run is complete. Start a new one with `run --fresh` (the old run is archived).")
         teams = ", ".join(f"{team_name(tid)} ({t.get('workstream')})" for tid, t in sorted(st["teams"].items()) if t.get("active"))
         print(f"\nResuming run {st['run_id']} in {repo}: plan P{st.get('plan_no', 0):03d}, "
@@ -557,6 +566,16 @@ def main() -> int:
         sys.path.insert(0, str(cfg.BASE_DIR))
         import herdr_app
         return herdr_app.main(argv[1:])
+    if cmd == "audit-results":
+        from .result_audit import audit
+        ap = argparse.ArgumentParser(description="Check the full Feed and claims against the project registry. Read-only.")
+        ap.add_argument("--repo", type=Path, default=Path.cwd())
+        try:
+            report = audit(ap.parse_args(argv[1:]).repo.expanduser().resolve())
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
+        print(json.dumps(report, indent=2))
+        return 0
     if cmd == "backfill":
         from . import backfill
         ap = argparse.ArgumentParser(description="Preview retrospective research memory without changing the record.")

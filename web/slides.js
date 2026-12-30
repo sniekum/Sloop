@@ -60,15 +60,16 @@ function exploreSlide(target) {
 }
 async function loadSlides(force = false) {
   if (!SEL) return;
-  if (slLoading) { if (force) slPendingForce = true; return; }
+  // Coalesce background updates too. null means none, false means recheck the signature.
+  if (slLoading) { slPendingForce = !!(slPendingForce || force); return; }
   slLoading = true;
-  slPendingForce = false;
+  slPendingForce = null;
   try {
     const want = SEL, seq0 = typeof modelSaveSeq !== "undefined" ? modelSaveSeq : 0;
     if (slRepo !== SEL) { slRepo = SEL; slVer = 0; slCompare = false; slViewMode = "slides"; slIdx = store.get("slide:" + SEL, 0); force = true; }
     const target = slDestination?.repo === SEL ? slDestination : null;
     if (target) slVer = target.v;
-    const r = await get(`/api/slides?repo=${encodeURIComponent(SEL)}&v=${slVer}`);
+    const r = await readSelected(`/api/slides?repo=${encodeURIComponent(SEL)}&v=${slVer}`);
     if (want !== SEL || !r || r.ok === false) return;
     if (target && target === slDestination) {
       const index = target.id ? slList(r).findIndex(x => x.id === target.id) : target.index;
@@ -87,7 +88,7 @@ async function loadSlides(force = false) {
     slSig = sig; SL = r; renderSlides();
   } catch (e) { } finally {
     slLoading = false;
-    if (slPendingForce && SEL && VIEW === "slides") { slPendingForce = false; loadSlides(true); }
+    if (slPendingForce !== null && SEL && VIEW === "slides") return loadSlides(slPendingForce);
   }
 }
 function resetSlides() { slDestination = null; SL = null; slSig = ""; slRepo = null; slCompare = false; slViewMode = "slides"; $("#slides").innerHTML = ""; }
@@ -297,7 +298,8 @@ function renderSlides() {
     pct: busyObj.pct != null ? busyObj.pct : (stageFallbackPct[busyObj.stage] || 15),
     ariaLabel: "Overview Slides generation progress",
     steps: Array.isArray(busyObj.steps) && busyObj.steps.length ? busyObj.steps : null,
-    detail: busyObj.stage === "queued" ? "Waiting for the reporter to start" : "",
+    detail: busyObj.stage === "queued" ? (live?.waiting_summaries ? "Waiting for research summaries" :
+      "Waiting for the reporter to start") : "",
     startedAt: busyObj.started_at || 0,
   }) : "";
   const genBar = SNAP ? "" : `<div class="slgen${anyBusy ? " slgen-busy" : ""}">
@@ -396,7 +398,8 @@ function renderSlides() {
 
   const target = SL.links?.[s?.id]?.[0] || "research";
   const action = SNAP && !SNAP.tabs.includes("explorer") ? "" : `<button type="button" class="link" data-slresearch="${esc(target)}">Explore in Research ↗</button>`;
-  const dated = cur?.t ? `<span class="hint">Saved ${esc(slWhen(cur.t))}${SL.research_changed ? " · Research has changed since this version" : ""}</span>` : "";
+  const dated = (cur?.t ? `<span class="hint">Saved ${esc(slWhen(cur.t))}${SL.research_changed ? " · Research has changed since this version" : ""}</span>` : "")
+    + (live?.summary_fallback && (loopQueued || loopBusy) ? `<p class="hint">Using the last available summaries. ${esc(live.summary_fallback)}</p>` : "");
   const navBar = slViewMode === "slides"
     ? `<div class="row slnav"><button data-slgo="-1"${slIdx ? "" : " disabled"}>← Previous</button>${navSec}<span class="hint">${slIdx + 1} of ${n}</span><button data-slgo="1"${slIdx < n - 1 ? "" : " disabled"}>Next →</button>${action}</div>`
     : "";

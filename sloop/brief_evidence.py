@@ -5,13 +5,13 @@ import json
 import re
 
 from .feed import briefing_since
-from .history import published
-from .record import experiment_groups, record_view, result_supersession, unsettled_results
-from .util import Paths, clip_words, jsonl_dicts, load_json
+from .evidence import EvidenceSnapshot
+from .record import experiment_groups, record_view, unsettled_results
+from .util import clip_words, load_json
 
 
 def _short(text, size=180):
-    return clip_words(" ".join(str(text or "").split()), size)[:size]
+    return clip_words(" ".join(str(text if text is not None else "").split()), size)[:size]
 
 
 def _diverse(rows, limit, adverse):
@@ -42,11 +42,12 @@ def _beliefs(rv, sup, anchors):
             continue
         link = base + (":" + tr["eid"] if tr.get("eid") else "")
         valid = all(sup["status"](rid) == "current" for rid in tr.get("evidence_ids") or [])
-        if valid:
+        traceable = valid or all(sup["status"](rid) in ("current", "disputed") for rid in tr.get("evidence_ids") or [])
+        if traceable:
             anchors.add(link)
         rows.append(dict(subject=h["id"], t=tr.get("t"), status=h["status"], hypothesis=_short(h["statement"]),
                          change=_short(tr.get("interpretation") or tr.get("observation")) if valid else "Evidence invalidated",
-                         ref=link if valid else base, next_test=_short(h["next_test"], 120)))
+                         ref=link if traceable else base, next_test=_short(h["next_test"], 120)))
     return _diverse(rows, 4, {"weakened", "falsified", "abandoned"})
 
 
@@ -66,45 +67,92 @@ def _claims(rv, sup, anchors):
     return _diverse(rows, 4, {"refuted", "contested", "retracted"})
 
 
-def _comparisons(repo, rv, reviewed, anchors):
+def _comparisons(repo, rv, anchors, *, summaries=True, limit=4):
     from .plain import _experiment_source, plain_file
     from .summary_util import stable_hash
-    cache = load_json(plain_file(repo), {}).get("items") or {}
+    from .comparisons import cleared, select
+    cache = load_json(plain_file(repo), {}).get("items") if summaries else {}
     groups = experiment_groups(rv.get("experiments", []))
     out, seen = [], set()
-    for key, rows in sorted(groups.items(), key=lambda item: not any(r["key_evidence"] for r in item[1])):
-        live = [r for r in rows if r["evidence_status"] == "current" and r["id"] in reviewed]
-        if not live:
+
+    def priority(pair):
+        rows = pair[1]
+        return (not any(r["best_feasible"] for r in rows), not any(r["key_evidence"] for r in rows))
+
+    for key, rows in sorted(groups.items(), key=priority):
+        available = [r for r in rows if r["evidence_status"] in ("current", "disputed")]
+        if not available:
             continue
-        focus = live[0]
-        question = focus.get("hypothesis") or focus.get("comparison_group") or focus.get("notes") or key
-        if question in seen:
-            continue
-        seen.add(question)
+        live = [r for r in available if cleared(r)]
         label = "run" if len(rows) == 1 else "comparison" if key.startswith("cg:") else "step batch"
-        entry = dict(kind=label, question=_short(question, 140), mode=focus.get("mode"), reviewed=len(live), arms=[])
-        for r in sorted(live, key=lambda r: not r["is_baseline"])[:3]:
+        if not live and label != "comparison" and not any(r["review_status"] == "disputed" for r in available):
+            continue
+        chosen = select(available, 6)
+        focus = chosen[0]
+        question = focus.get("hypothesis") or focus.get("comparison_group") or focus.get("notes") or key
+        # Equal titles can refer to different splits, units and controls.
+        identity = (question, key if label == "comparison" else "")
+        if identity in seen:
+            continue
+        seen.add(identity)
+        entry = dict(kind=label, question=_short(question, 140), mode=focus.get("mode"), reviewed=len(live),
+                     arms=[], disputed=[], awaiting=[])
+        if not live or (label == "comparison" and not any(r.get("best_feasible") for r in live)):
+            entry["warning"] = "No reviewed comparison yet"
+        elif label == "comparison" and not any(r["is_baseline"] and cleared(r) and
+                (not focus.get("baseline_id") or r["id"] == focus["baseline_id"]) for r in chosen):
+            entry["warning"] = "No matched baseline has cleared review. Do not claim an improvement."
+        for r in chosen:
+            field = "arms" if cleared(r) else "disputed" if r["review_status"] == "disputed" else "awaiting"
+            if len(entry[field]) >= (3 if field == "arms" else 1):
+                continue
             link = "#exp-" + r["id"]
             anchors.add(link)
-            entry["arms"].append(dict(ref=link, baseline=r["is_baseline"], measures=_short(r["metrics_text"], 130),
-                                      notes=_short(r["notes"], 110)))
-        cached = cache.get("expgrp:" + key) or {}
-        if (len(live) == len(rows) and (cached.get("review") or {}).get("pass")
+            metric = r.get("primary_metric")
+            measures = {metric: r["metrics"][metric]} if metric and metric in (r.get("metrics") or {}) else r["metrics_text"]
+            arm = dict(ref=link, baseline=r["is_baseline"], measures=_short(measures, 130),
+                       notes=_short(r["notes"], 110), review=r["review_status"])
+            if r.get("best_feasible"):
+                arm["best_feasible"] = True
+            if r.get("eligible") is False:
+                arm["eligible"] = False
+            for name in ("arm", "unit", "units", "denominator", "metric_direction", "split", "target",
+                         "dataset", "budget", "registration_state"):
+                if r.get(name) not in ("", None):
+                    arm[name] = _short(r[name], 65)
+            if r.get("review_concerns"):
+                arm["objection"] = _short(r["review_concerns"], 220)
+            entry[field].append(arm)
+        cached = (cache or {}).get("expgrp:" + key) or {}
+        if (len(live) == len(rows) and (cached.get("review") or {}).get("pass") is True
                 and cached.get("src") == stable_hash(_experiment_source("expgrp:" + key, rows, rv.get("experiment_reports", {}).get(key))[2])):
             entry["summary"] = _short((cached.get("plain") or {}).get("takeaway"), 220)
         out.append(entry)
-        if len(out) == 4:
+        if len(out) == limit:
             break
     return out
 
 
-def shortlist(repo):
-    p, rv = Paths(repo), record_view(repo)
-    events = published(p)
-    sup = result_supersession(jsonl_dicts(p.results))
+def advisor_comparisons(snapshot):
+    """Give the Advisor the observations without any previous interpretation or recommendation."""
+    from .record import experiments_view
+    repo = snapshot.p.repo
+    rows = experiments_view(repo, snapshot=snapshot)
+    groups = _comparisons(repo, {"experiments": rows}, set(), summaries=False, limit=3)
+    if not groups:
+        return ""
+    return ("## Comparable evidence (data only, verify against the record)\n"
+            "Start with reviewed candidates and matched controls. Disputed or unreviewed figures are "
+            "challenges to investigate. Never present them as established.\n"
+            + "\n".join(json.dumps(g, ensure_ascii=False, separators=(",", ":")) for g in groups))
+
+
+def shortlist(repo, *, snapshot=None):
+    snapshot = snapshot or EvidenceSnapshot(repo)
+    rv = record_view(repo, applied_only=True, snapshot=snapshot)
+    events, sup = snapshot.events, snapshot.sup
     anchors = {"#" + m["id"] for m in rv.get("milestones", [])}
-    reviewed = {rid for e in events if e["kind"] == "step" for rid in e.get("results") or []}
-    delta = briefing_since(repo)
+    delta = briefing_since(repo, snapshot=snapshot)
     knowledge = []
     for k in sorted(rv.get("knowledge", []), key=lambda k: k.get("checkpoint") or 0, reverse=True):
         if k["state"] == "current" and len(knowledge) < 3:
@@ -112,11 +160,23 @@ def shortlist(repo):
             anchors.add(link)
             knowledge.append(dict(ref=link, topic=_short(k["topic"], 90), takeaway=_short(k["takeaway"]),
                                   limits=_short(k["limits"], 110)))
-    objections = [dict(step=e.get("step"), team=e.get("team"), concern=_short(e["objections"], 220))
-                  for e in reversed(events) if e.get("objections")]
+    objections, assignments = [], []
+    for e in reversed(events):
+        ref = "#feed-" + e["event_ref"]
+        concerns = {k: v for k, v in (e.get("objections") or {}).items()
+                    if v and k not in (e.get("corrections") or {})}
+        if concerns and len(objections) < 3:
+            objections.append(dict(ref=ref, step=e.get("step"), team=e.get("team"), concern=_short(concerns, 220)))
+            anchors.add(ref)
+        if e["kind"] == "checkpoint" and not assignments:
+            assignments.append(dict(ref=ref, checkpoint=e.get("id"), plan=e.get("plan"),
+                                    digest=_short(e.get("digest"), 250)))
+            anchors.add(ref)
+        if len(objections) == 3 and assignments:
+            break
     capabilities = [_short(c["name"], 120) for c in rv.get("capabilities", []) if c.get("status") == "done"]
     changes = [dict(event=sup["status"](r["id"]), id=r["id"]) for r in rv.get("experiments", [])
-               if r["evidence_status"] in ("corrected", "withdrawn")]
+               if r["evidence_status"] not in ("current", "disputed")]
     hypotheses = _beliefs(rv, sup, anchors)
     forks = [x for x in delta.get("horizon", []) if x.get("text")][:3]
     from .questions import reviewed as reviewed_answers
@@ -131,8 +191,8 @@ def shortlist(repo):
         questions.append(dict(ref=ref, title=q["question"], concerns=q["issues"],
                               answer=a.get("short_answer"), caveat=a.get("why_uncertain")))
     payload = dict(questions=questions[:16], hypotheses=hypotheses, claims=_claims(rv, sup, anchors),
-                   experiments=_comparisons(repo, rv, reviewed, anchors), knowledge=knowledge, invalidations=changes[:3],
-                   verified_capabilities=capabilities[:3], objections=objections[:3],
+                   experiments=_comparisons(repo, rv, anchors), knowledge=knowledge, invalidations=changes[:3],
+                   verified_capabilities=capabilities[:3], objections=objections, assignments=assignments,
                    disagreements=delta.get("tensions", [])[:3], upcoming=forks)
     active = sum(h["status"] in ("active", "favored", "weakened") for h in hypotheses)
     allow_table = active >= 2 or bool(forks)

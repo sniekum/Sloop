@@ -9,7 +9,9 @@ from collections import Counter
 from pathlib import Path
 
 from . import config as cfg
+from .comparisons import _mark_best_feasible, basis as comparison_basis
 from .gitops import batch_commit_subjects, commit_paths, discover_goal_files, is_git
+from .summary_util import summary_sentence
 from .util import (
     HYPOTHESIS_ID,
     Paths,
@@ -426,6 +428,28 @@ def directive_fields(body: str) -> tuple:
     return mode, kind, body
 
 
+def directive_changes(launch: str, proposed: str) -> list:
+    """Compare the workstream itself, including custom fields. Ignore Sloop's changing envelope."""
+    def fields(text):
+        text = re.split(r"(?mi)^##\s+Other workstreams running in parallel\s*$", text, maxsplit=1)[0]
+        text = re.sub(r"^# Directive [^\n]+\n(?:_(?:From the planner's plan |Local replan )[^\n]*_\n)?", "", text)
+        _, _, body = directive_fields(text)
+        values = {}
+        field = "instructions"
+        for line in body.splitlines():
+            m = re.match(r"^###\s+(.+?)\s*:?\s*$", line)
+            if m:
+                field = " ".join(m[1].lower().split())
+                continue
+            line = re.sub(r"(?<!\w)\*\*(.+?)\*\*(?!\w)", r"\1", line)
+            words = re.sub(r"^\s*[-*]\s+", "", line).split()
+            if words:
+                values.setdefault(field, []).extend(words)
+        return values
+    a, b = fields(launch), fields(proposed)
+    return sorted(key for key in a.keys() | b.keys() if a.get(key) != b.get(key))
+
+
 def plan_kind(body: str, mode: str = "") -> str:
     return directive_kind(body, mode or directive_mode(body)[0])[0]
 
@@ -814,7 +838,7 @@ def result_supersession(rows) -> dict:
         row = by_id.get(rid)
         if row is None:
             return "missing"
-        if counts[rid] > 1:
+        if counts[rid] > 1 or row.get("collection_conflict"):
             return "ambiguous"
         if row.get("retracted") or str(row.get("status", "")).lower() in ("retracted", "withdrawn"):
             return "withdrawn"
@@ -976,13 +1000,17 @@ def _tampered_registrations(results, repo: Path = None) -> set:
     return bad
 
 
+def registration_precedes_test(r):
+    # Historical "prospective_launch" meant the end of the launch turn, too late to prove timing.
+    return r.get("registration_verified") in ("prospective_dispatch", "prospective_prior_step")
+
+
 def registration_valid(r: dict, repo: Path = None, wd: Path = None, tampered: set = None) -> bool:
     """Check whether a confirmation row's `registration` passes structural and file/prospective checks."""
     reg = str(r.get("registration") or "").strip()
     if not reg:
         return False
-    ver = str(r.get("registration_verified") or "").strip()
-    if (ver not in ("prospective_launch", "prospective_prior_step") or not is_registration_path(reg)
+    if (not registration_precedes_test(r) or not is_registration_path(reg)
             or not (repo or wd) or not r.get("registration_sha256")):
         return False
     norm, cur_sha = registration_file_hash(repo or wd, reg, wd=wd)
@@ -1011,7 +1039,7 @@ def reviewed_ids(claim, field):
             and e.get("ref") in (review.get(field) or []) and e.get("t", float("inf")) <= review.get("t", 0)}
 
 
-def claim_badges(c: dict, results: dict, repo: Path = None, lineage=None) -> list:
+def claim_badges(c: dict, results: dict, repo: Path = None, lineage=None, *, snapshot=None) -> list:
     """Evidence-quality badges:
     - pre-registered: an experiment stated its hypothesis and expected result before running (with valid registration in confirmation)
     - independently reviewed: marked supported by a different agent than the one who proposed it
@@ -1021,10 +1049,14 @@ def claim_badges(c: dict, results: dict, repo: Path = None, lineage=None) -> lis
     sup = lineage or result_supersession(results)
     ev = [e for e in ev if sup["status"](e.get("ref")) == "current"]
     regs = [results[e["ref"]] for e in ev]
-    tampered = _tampered_registrations(results, repo=repo)
     out = []
     external = reviewed_ids(c, "external_registration_ids")
-    if any(_preregistered(r, repo=repo, tampered=tampered, external=r.get("id") in external) for r in regs):
+    if snapshot is None:
+        tampered = _tampered_registrations(results, repo=repo)
+        registered = any(_preregistered(r, repo=repo, tampered=tampered, external=r.get("id") in external) for r in regs)
+    else:
+        registered = any(snapshot.registered(r["id"], external) for r in regs)
+    if registered:
         out.append("pre-registered")
     hist = c.get("history") or []
     proposer = str(hist[0].get("by") or "").strip().lower() if hist else ""
@@ -1124,105 +1156,17 @@ def parse_terms(objective_text: str) -> list:
     return out
 
 
-def _num_val(v):
-    if isinstance(v, bool) or v is None:
-        return None
-    if isinstance(v, (int, float)):
-        return float(v) if (v == v and abs(v) != float("inf")) else None
-    return None
-
-
-def _constraints_ok(metrics: dict, constraints) -> bool:
-    if not isinstance(constraints, dict) or not constraints:
-        return True
-    if not isinstance(metrics, dict):
-        return False
-    for k, bound in constraints.items():
-        val = _num_val(metrics.get(k))
-        if val is None:
-            return False
-        if isinstance(bound, dict):
-            lo = _num_val(bound.get("min"))
-            hi = _num_val(bound.get("max"))
-            if lo is not None and val < lo:
-                return False
-            if hi is not None and val > hi:
-                return False
-    return True
-
-
-_COMPARISON_BASIS = ("run", "mode", "milestone", "comparison_group", "dataset", "split", "target", "budget")
-
-
-def _mark_best_feasible(exps: list) -> None:
-    """Assign `eligible` and `best_feasible` strictly within groups sharing an explicit comparison basis.
-    Never awards a blind Best badge across experiments without a shared `comparison_group`, `primary_metric`,
-    and optimization direction."""
-    groups: dict = {}
-    for e in exps:
-        e["eligible"] = None
-        e["best_feasible"] = False
-        grp = str(e.get("comparison_group") or "").strip()
-        if grp and e.get("_comparison", True):
-            basis = json.dumps([e.get(k) for k in _COMPARISON_BASIS], sort_keys=True)
-            groups.setdefault(basis, []).append(e)
-    for rows in groups.values():
-        if len(rows) < 2:
-            continue
-        pms = {str(r.get("primary_metric") or "").strip() for r in rows if str(r.get("primary_metric") or "").strip()}
-        dirs = {str(r.get("metric_direction") or "").strip().lower() for r in rows if str(r.get("metric_direction") or "").strip()}
-        norm_dirs = {"max" if d in ("max", "higher", "maximize", "up") else "min" if d in ("min", "lower", "minimize", "down") else ""
-                     for d in dirs}
-        norm_dirs.discard("")
-        if len(pms) != 1 or len(norm_dirs) != 1:
-            continue
-        pm = next(iter(pms))
-        direction = next(iter(norm_dirs))
-        # Use a shared group constraint dict if unambiguously declared on one or more rows
-        cdicts = [r.get("constraints") for r in rows if isinstance(r.get("constraints"), dict) and r.get("constraints")]
-        if cdicts and any(c != cdicts[0] for c in cdicts):
-            continue
-        shared_c = cdicts[0] if cdicts else None
-        scored = []
-        for r in rows:
-            if r.get("evidence_status", "current") != "current" or r.get("superseded_by") or r.get("retracted"):
-                r["eligible"] = False
-                continue
-            if r.get("is_baseline"):
-                r["eligible"] = "baseline"
-                continue
-            if r.get("feasible") is False:
-                r["eligible"] = False
-                continue
-            cons = r.get("constraints") if isinstance(r.get("constraints"), dict) and r.get("constraints") else shared_c
-            if cons and not _constraints_ok(r.get("metrics") or {}, cons):
-                r["eligible"] = False
-                continue
-            val = _num_val((r.get("metrics") or {}).get(pm))
-            if val is None:
-                r["eligible"] = False
-                continue
-            r["eligible"] = True
-            scored.append((val, r))
-        if not scored:
-            continue
-        best_val = max(v for v, _ in scored) if direction == "max" else min(v for v, _ in scored)
-        for v, r in scored:
-            if v == best_val:
-                r["best_feasible"] = True
-
-
 class ResultLinks:
     """Exact joins on one registry and applied ledger snapshot. Pass as_of for chronological replay."""
-    def __init__(self, p, results, claims=None, as_of=None):
+    def __init__(self, p, results, claims=None, as_of=None, *, snapshot=None):
         self.rows = {str(r["id"]): r for r in results if r.get("id")}
-        self.status = result_supersession(results)["status"]
+        self.status = snapshot.status if snapshot else result_supersession(results)["status"]
         self.citations, self.support, self.order = {}, set(), {k: i for i, k in enumerate(self.rows)}
 
         def visible(event):
             return as_of is None or (event.get("t") is not None and event["t"] <= as_of)
 
-        ledger = {h["id"]: h for h in jsonl_dicts(p.hypotheses) if h.get("id")}
+        ledger = {h["id"]: h for h in (snapshot.hypotheses if snapshot else jsonl_dicts(p.hypotheses)) if h.get("id")}
         self.aliases = hypothesis_aliases(ledger)
         for h in ledger.values():
             for tr in h.get("transitions", []):
@@ -1233,17 +1177,18 @@ class ResultLinks:
                         self.citations.setdefault(str(rid), []).append(dict(
                             id=norm_hypothesis_id(h["id"]), checkpoint=tr.get("checkpoint"), eid=tr.get("eid"),
                             t=tr.get("t") or 0, run=tr.get("run"), retrospective=bool(tr.get("retrospective"))))
-        for c in claims if claims is not None else jsonl_dicts(p.claims):
+        for c in claims if claims is not None else (snapshot.claims if snapshot else jsonl_dicts(p.claims)):
             reviews = [x for x in c.get("history", []) if visible(x)]
             if (reviews[-1].get("status") if reviews else c.get("status") if as_of is None else "") == "supported":
                 self.support.update(e["ref"] for e in c.get("evidence", [])
                                     if e.get("kind") == "result" and e.get("ref") and visible(e))
 
-    def preview(self, event, limit):
+    def preview(self, event, limit, *, include_disputed=False):
         """Use saved summaries and objections only. Group explicit comparators with the reported arm."""
-        keys = [str(k) for k in event.get("results") or [] if self.status(k) == "current"]
-        keys = [k for k in keys if all(not self.rows[k].get(f) or not event.get(f)
-                                     or self.rows[k][f] == event[f] for f in ("run", "team", "step"))]
+        from .evidence import matches
+        allowed = {"current", "disputed"} if include_disputed else {"current"}
+        keys = [str(k) for k in event.get("results") or [] if self.status(k) in allowed and
+                matches(self.rows[str(k)], event)]
         text = str(event.get("summary") or "") + " " + json.dumps(event.get("objections") or {})
         def rank(k):
             refs = self.citations.get(k)
@@ -1262,31 +1207,17 @@ class ResultLinks:
         return chosen
 
 
-def _group_experiments(p, exps):
-    """Resolve old owners only from unambiguous published evidence. A batch is not a comparison."""
-    from .history import published
-    owners = {}
-    if any(not e.get("run") for e in exps):
-        for event in published(p):
-            if event.get("kind") == "step" and event.get("run"):
-                for rid in event.get("results") or []:
-                    owners.setdefault(str(rid), set()).add((event["run"], event.get("team"), event.get("step")))
-    for e in exps:
-        rid, team, step = e["id"], e.get("team"), e.get("step")
-        runs = owners.get(rid, set())
-        if not e.get("run") and len(runs) == 1:
-            run, source_team, source_step = next(iter(runs))
-            if team == source_team and step == source_step:
-                e["run"] = run
+def _group_experiments(exps):
+    """A batch is not a comparison. Explorers do not belong to the coder's numbered step."""
     _mark_best_feasible(exps)
     for e in exps:
         rid, team, step = e["id"], e.get("team"), e.get("step")
         basis = [e.get(k) for k in ("run", "mode", "milestone")]
         explicit = e.pop("_comparison", False)
         if e.get("run") and explicit:
-            basis = [e.get(k) for k in _COMPARISON_BASIS]
+            basis = comparison_basis(e)
             prefix = "cg:"
-        elif e.get("run") and team and isinstance(step, int) and step > 0:
+        elif e.get("run") and team and not e.get("swarm") and isinstance(step, int) and step > 0:
             basis.extend((team, step))
             prefix = "step:"
         else:
@@ -1306,11 +1237,12 @@ def experiment_groups(experiments):
     return grouped
 
 
-def experiment_reports(p, experiments, feed):
+def experiment_reports(p, experiments, feed, *, events=None):
     """Use a published step as context only for its complete, still-current set of results."""
     from .history import published
-    events = {(e.get("run"), e.get("team"), e.get("step")): e for e in published(p, feed)
-              if e["kind"] == "step" and e.get("run") and e.get("summary") and e.get("results")}
+    events = {(e.get("run"), e.get("team"), e.get("step")): e for e in (published(p, feed) if events is None else events)
+              if e["kind"] == "step" and e.get("run") and e.get("summary") and e.get("results")
+              and not e.get("timeline_warning")}
     reports = {}
     for r in experiments:
         step = events.get((r.get("run"), r.get("team"), r.get("step")))
@@ -1323,35 +1255,20 @@ def experiment_reports(p, experiments, feed):
         event = events.get(next(iter(slots)))
         if not event or {r["id"] for r in rows} != {str(i) for i in event["results"]}:
             continue
-        headline = step_gist(event["summary"])
-        if headline:
-            reports[key] = dict(headline=headline, summary=event["summary"], verdicts=event.get("verdicts", {}))
+        headline = summary_sentence(event["summary"]) or "The team recorded these measurements together."
+        reports[key] = dict(headline=headline, summary=event["summary"], verdicts=event.get("verdicts", {}))
     return reports
 
 
-def registration_state(r, repo, verified, tampered):
-    if verified:
-        return "verified"
-    reg = str(r.get("registration") or "").strip()
-    if not reg:
-        return "none"
-    if not is_registration_path(reg):
-        return "unverified"
-    norm, digest = registration_file_hash(repo, reg)
-    if not digest:
-        return "missing"
-    if norm in tampered or (r.get("registration_sha256") and digest != r["registration_sha256"]):
-        return "changed"
-    return "unverified"
-
-
-def experiments_view(repo: Path, claims: dict = None) -> list:
+def experiments_view(repo: Path, claims: dict = None, *, snapshot=None) -> list:
     """Structured list of experiments from results.jsonl, newest first, with pre-registration & claim links."""
     p = Paths(repo)
-    raw_results = jsonl_dicts(p.results)
+    from .evidence import EvidenceSnapshot
+    snapshot = snapshot or EvidenceSnapshot(p)
+    raw_results = snapshot.rows
     titles = {m["id"]: m["title"] for m in parse_milestones(read_text(p.milestones))}
     if claims is None:
-        claims = {c["id"]: c for c in jsonl_dicts(p.claims) if c.get("id")}
+        claims = {c["id"]: c for c in snapshot.claims if c.get("id")}
     claim_by_res: dict = {}
     for cid, c in claims.items():
         for e in c.get("evidence", []):
@@ -1360,17 +1277,18 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
                     "id": cid, "status": c.get("status"), "milestone": c.get("milestone"),
                     "shows": e.get("shows", ""), "statement": c.get("statement", ""),
                 })
-    links = ResultLinks(p, raw_results, claims.values())
+    links = ResultLinks(p, raw_results, claims.values(), snapshot=snapshot)
     external = {rid for c in claims.values() for rid in reviewed_ids(c, "external_registration_ids")}
-    sup = result_supersession(raw_results)
-    tampered = _tampered_registrations(raw_results, repo=repo)
+    sup = snapshot.sup
     out = []
     for idx, r in enumerate(raw_results):
         rid = str(r.get("id") or f"row-{idx + 1}")
         hyp = str(r.get("hypothesis") or "").strip()
         exp = str(r.get("expected") or "").strip()
-        prereg = sup["status"](rid) == "current" and _preregistered(
-            r, repo=repo, tampered=tampered, external=rid in external)
+        owner = snapshot.owners.get(rid) or {}
+        prereg = snapshot.registered(rid, external)
+        concerns = {k: v for k, v in (owner.get("objections") or {}).items()
+                    if k not in (owner.get("corrections") or {})}
         metrics = r.get("metrics")
         metrics_str = json.dumps(metrics) if isinstance(metrics, (dict, list)) else str(metrics or "")
         arts = []
@@ -1407,10 +1325,14 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "expected": exp,
             "mode": r.get("mode"),
             "directive_kind": step_directive_kind({"directive_kind": r.get("directive_kind")}),
-            "run": r.get("run"),
+            "run": r.get("run") or owner.get("run"),
             "registration": str(r.get("registration") or ""),
-            "registration_state": registration_state(r, repo, prereg, tampered),
-            **{k: r[k] for k in ("agent", "model", "arm", "method", "variant", "unit", "denominator",
+            "registration_state": "verified" if prereg else snapshot.registrations.get(rid, "none"),
+            "review_status": snapshot.reviews.get(rid, "awaiting"),
+            **({"review_concerns": concerns} if concerns else {}),
+            **({"review_step": owner["step"]} if owner.get("step") else {}),
+            **{k: r[k] for k in ("swarm", "swarm_round", "swarm_slot", "original_id",
+                                   "agent", "model", "arm", "method", "variant", "baseline_id", "unit", "denominator",
                                    "outcome", "label", "units") if k in r},
             "t": r.get("t") if isinstance(r.get("t"), (int, float)) else None,
             "registration_verified": str(r.get("registration_verified") or ""),
@@ -1418,7 +1340,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             "comparison_group": str(r.get("comparison_group") or r.get("protocol") or ""),
             "primary_metric": str(r.get("primary_metric") or ""),
             "metric_direction": str(r.get("metric_direction") or r.get("direction") or "").lower(),
-            "is_baseline": bool(r.get("is_baseline") or r.get("baseline") is True),
+            "is_baseline": r.get("is_baseline") is True or r.get("baseline") is True,
             "feasible": r.get("feasible") if isinstance(r.get("feasible"), bool) else None,
             "constraints": r.get("constraints") if isinstance(r.get("constraints"), dict) else None,
             "retracted": bool(r.get("retracted") or str(r.get("status") or "").lower() == "retracted"),
@@ -1437,7 +1359,7 @@ def experiments_view(repo: Path, claims: dict = None) -> list:
             **{k: r.get(k) for k in ("dataset", "split", "target", "budget")},
             "is_correction": bool(cid or CORRECTION_RE.search(rid)),
         })
-    _group_experiments(p, out)
+    _group_experiments(out)
     return list(reversed(out))
 
 
@@ -1490,20 +1412,18 @@ def working_hypotheses(p):
     return "\n\n".join(parts), unmatched
 
 
-def hypotheses_view(repo: Path, experiments: list = None) -> list:
+def hypotheses_view(repo: Path, experiments: list = None, *, snapshot=None) -> list:
     """Structured view of research/hypotheses.jsonl joined with many-to-many linked experiments."""
     p = Paths(repo)
-    raw = [h for h in jsonl_dicts(p.hypotheses) if h.get("id")]
+    from .evidence import EvidenceSnapshot
+    snapshot = snapshot or EvidenceSnapshot(p)
+    raw = [h for h in snapshot.hypotheses if h.get("id")]
     if not raw:
         return []
     if experiments is None:
-        experiments = experiments_view(repo)
-    from .history import published
-    context = {}
-    for event in published(p):
-        if event.get("kind") == "step":
-            for rid in event.get("results") or []:
-                context[rid] = dict(assignment=event.get("assignment"), objections=event.get("objections"))
+        experiments = experiments_view(repo, snapshot=snapshot)
+    context = {rid: dict(assignment=e.get("assignment"), objections=e.get("objections"))
+               for rid, e in snapshot.owners.items() if e["kind"] == "step"}
     exp_by_id = {e["id"]: e for e in experiments}
     exps_by_hyp: dict = {}
     for e in experiments:
@@ -1555,7 +1475,9 @@ def _attach_progress(ms, progress):
     for m in ms:
         pr = progress.get(m["id"]) or {}
         m["stands_at"] = pr.get("stands")
-        m["checks"] = [(pr.get("checks") or {}).get(d) for d in m["done_when"]]
+        checks = pr.get("checks") or {}
+        # Link decoration belongs to the view, never to the applied progress snapshot.
+        m["checks"] = [dict(checks[d]) if checks.get(d) is not None else None for d in m["done_when"]]
 
 
 def milestone_link_issues(p):
@@ -1614,12 +1536,13 @@ def milestone_sources(ms, claims, sup, hypotheses, topics):
                 check["sources"] = links(check.get("why"))
 
 
-def record_view(repo: Path) -> dict:
+def record_view(repo: Path, *, applied_only=False, snapshot=None) -> dict:
     """Everything the app's Explorer shows, from files alone (so it works whether or not a loop is running)."""
     p = Paths(repo)
     if not has_record(repo):
         try:  # a first record from the app, waiting for the running loop's next checkpoint
-            held = any(e.get("do") in ("goals_replace", "milestones_replace") for e in json.loads(p.pending.read_text()).get("events", []))
+            held = not applied_only and any(e.get("do") in ("goals_replace", "milestones_replace")
+                                            for e in json.loads(p.pending.read_text()).get("events", []))
         except (OSError, json.JSONDecodeError, AttributeError):
             held = False
         partial = {"goals": read_text(p.objective) or read_text(p.record / "GOALS.md"),
@@ -1627,23 +1550,22 @@ def record_view(repo: Path) -> dict:
         return {"on": False, "candidates": discover_goal_files(repo), **{k: v for k, v in partial.items() if v}}
     ms = parse_milestones(read_text(p.milestones))
     ids = {m["id"] for m in ms}
-    claims = {c["id"]: dict(c, milestone=c.get("milestone") or "") for c in jsonl_dicts(p.claims) if c.get("id")}
+    from .evidence import EvidenceSnapshot
+    snapshot = snapshot or EvidenceSnapshot(p)
+    claims = {c["id"]: dict(c, milestone=c.get("milestone") or "",
+                             evidence=[dict(e) for e in c.get("evidence", [])]) for c in snapshot.claims if c.get("id")}
     findings = {f["id"]: dict(f, milestone=f.get("milestone") or "") for f in jsonl_dicts(p.findings) if f.get("id")}
-    raw_results = [r for r in jsonl_dicts(p.results) if r.get("id") is not None]
-    result_counts = Counter(str(r["id"]) for r in raw_results)
-    dup_result_ids = {rid for rid, n in result_counts.items() if n > 1}
-    results = {str(r["id"]): r for r in raw_results}
-    res_sup = result_supersession(raw_results)
-    try:
-        pend = json.loads(p.pending.read_text()).get("events", [])
-    except (OSError, json.JSONDecodeError, AttributeError):
-        pend = []
-    try:
-        st = json.loads(p.state.read_text())
-    except (OSError, json.JSONDecodeError):
-        st = {}
-    feed = jsonl_dicts(p.feed)
-    decisions = jsonl_dicts(p.decisions)
+    results, res_sup, dup_result_ids = snapshot.results, snapshot.sup, snapshot.duplicates
+    pend = snapshot.pending
+    challenges = {c.get("claim") for c in pend if c.get("do") == "claim_status"
+                  and c.get("status") in ("contested", "retracted", "refuted")}
+    if applied_only:
+        pend = []  # before projecting new claims, previews, decisions and nested pending changes
+    st = dict(snapshot.state)
+    if applied_only:
+        st.pop("proposals", None)
+    feed = [e for n, e in enumerate(snapshot.feed) if n not in snapshot.timeline.displaced]
+    decisions = [dict(d) for d in snapshot.decisions]
 
     # sub-goals: each team's directive from the planner, tied to the milestone its workstream advances
     subs, order = {}, []
@@ -1737,10 +1659,10 @@ def record_view(repo: Path) -> dict:
 
     for c in claims.values():
         unresolved = unsettled_results(c, res_sup)
-        c["needs_review"] = bool(unresolved)
+        c["needs_review"] = bool(unresolved) or (applied_only and c["id"] in challenges)
         c["corrections"] = pending_corrections(unresolved, res_sup)
         c["evidence_problems"] = [r for r in unresolved if r not in c["corrections"]]
-        c["badges"] = claim_badges(c, results, repo=repo, lineage=res_sup)
+        c["badges"] = claim_badges(c, results, repo=repo, lineage=res_sup, snapshot=snapshot)
         for e in c.get("evidence", []):
             source(e)
         c["pending"] = [brief(x) for x in pend if x.get("claim") == c["id"] and x.get("do") != "claim_new"]
@@ -1755,7 +1677,7 @@ def record_view(repo: Path) -> dict:
         f["criteria"] = sorted({int(x) for x in re.findall(r"\bcriterion\s*(\d+)\b", f.get("why") or "", re.I)})
     new_findings = [dict(brief(x), id=x["finding"], statement=x.get("text"), status="new", pending_new=True)
                     for x in pend if x.get("do") == "finding_set" and x.get("finding") not in findings]
-    _attach_progress(ms, load_json(p.progress, {}))
+    _attach_progress(ms, snapshot.progress)
     caps_text = read_text(p.capabilities)
     caps = parse_capabilities(caps_text)
     for cap in caps:
@@ -1765,6 +1687,8 @@ def record_view(repo: Path) -> dict:
         m["capabilities"] = [{"id": cap["id"], "name": cap["name"], "status": cap.get("status") or "planned"}
                              for cap in caps if m["id"] in (cap.get("milestones") or [])]
         m["claims"] = [c["id"] for c in claims.values() if c["milestone"] == m["id"]]
+        if m["status"] == "done" and any(claims[cid]["needs_review"] for cid in m["claims"]):
+            m["evidence_warning"] = "Some supporting evidence needs review. The original completion decision is preserved."
         m["new_claims"] = [c for c in new_claims if c["milestone"] == m["id"]]
         m["findings"] = [f["id"] for f in findings.values() if f["milestone"] == m["id"]]
         m["new_findings"] = [f for f in new_findings if f["milestone"] == m["id"]]
@@ -1801,10 +1725,11 @@ def record_view(repo: Path) -> dict:
     proposals = [dict(x, diff=milestones_diff(x.get("base", ""), x.get("text", "")))
                  for x in st.get("proposals", []) if x.get("status") == "pending"]
     goals_text = read_text(p.objective) or read_text(p.record / cfg.OLD_OBJECTIVE_FILE)
-    exps = experiments_view(repo, claims)
-    hyps = hypotheses_view(repo, exps)
+    exps = experiments_view(repo, claims, snapshot=snapshot)
+    hyps = hypotheses_view(repo, exps, snapshot=snapshot)
     from .knowledge import knowledge_view
-    topics = knowledge_view(repo, claims=claims, findings=findings, results=results, sup=res_sup, dup_ids=dup_result_ids)
+    topics = knowledge_view(repo, claims=claims, findings=findings, results=results, sup=res_sup,
+                            dup_ids=dup_result_ids, entries=snapshot.entries)
     milestone_sources(ms, claims, res_sup, hyps, topics)
     rv = {
         "on": True, "goals": goals_text, "terms": parse_terms(goals_text),
@@ -1834,9 +1759,9 @@ def record_view(repo: Path) -> dict:
         },
         "run": {"id": st.get("run_id"), "phase": st.get("phase")} if st else None,
     }
-    rv["experiment_reports"] = experiment_reports(p, exps, feed)
+    rv["experiment_reports"] = experiment_reports(p, exps, snapshot.feed, events=snapshot.events)
     from .questions import attach
-    attach(p, rv)
+    attach(p, rv, entries=snapshot.entries, events=snapshot.events)
     rv["focus"] = dict(paused=bool(st.get("paused")), waiting_checkin=bool(st.get("waiting_checkin")),
                        phase=st.get("phase"))
     rv["timeline"] = research_timeline(rv)
@@ -2039,7 +1964,7 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
                     "title": title, "status": dec, "milestone": e.get("milestone"),
                     "run": e.get("run"), "time": e.get("t"), "detail": detail[:4000],
                     "snippet": clip_words(e.get("summary") or e.get("goal") or (c_lines[0] if c_lines else ""), 220),
-                    "tab": "feed", "target": f"event:{e['n']}", "score": sc + 1,
+                    "tab": "feed", "event_ref": e["event_ref"], "target": f"event:{e['n']}", "score": sc + 1,
                 })
             continue
         step = e["kind"] == "step"
@@ -2073,7 +1998,7 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
                          "status": status, "milestone": e.get("milestone"), "run": run, "time": e.get("t"),
                          "detail": detail, "sources": sources, "review": has_review,
                          "snippet": ("…" if pos else "") + clip_words(best[pos:], 220),
-                         "tab": "feed", "target": f"event:{e['n']}", "score": sc})
+                         "tab": "feed", "event_ref": e["event_ref"], "target": f"event:{e['n']}", "score": sc})
 
     sv = slides_view(repo)
     if sv.get("deck"):

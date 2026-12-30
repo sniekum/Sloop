@@ -10,6 +10,9 @@ from .util import mtime, read_text
 
 # Distinct from a human reply and from None (an agent resolved the question in its terminal).
 NO_ASK = object()
+_ORDER = "ORDER_MET: {oid}: YES: {evidence}"
+ORDER_FORM = _ORDER.format(oid="O<n>", evidence="<one-line evidence>")
+ORDER_PATTERN = re.compile(_ORDER.format(oid=r"(O\d+)", evidence=r"(\S.*)").replace(" ", r"\s*"))
 NO_ASK_GUIDANCE = (
     "**No-ask mode is on.** Do not ask the human questions or wait for input, even for strategic choices. "
     "Use your best judgment, choose a defensible path and briefly report the decision and assumptions. "
@@ -17,6 +20,12 @@ NO_ASK_GUIDANCE = (
     "requires permission or unavailable access, defer that action, explain the blocker and continue authorized "
     "work. If nothing is feasible, report that honestly. Never claim completion or pass a review without evidence."
 )
+
+
+_COMPARISON = """```jsonl
+{"id":"example-order","team":"t1","step":17,"mode":"exploration","commit":"abc123","command":"python trial.py order","seed":7,"comparison_group":"order-test","arm":"order","is_baseline":true,"primary_metric":"accuracy","metric_direction":"max","dataset":"names","split":"dev","target":"choice","budget":"100 trials","unit":"fraction","denominator":100,"metrics":{"accuracy":0.60}}
+{"id":"example-model","team":"t1","step":17,"mode":"exploration","commit":"abc123","command":"python trial.py model","seed":7,"comparison_group":"order-test","arm":"model","is_baseline":false,"primary_metric":"accuracy","metric_direction":"max","dataset":"names","split":"dev","target":"choice","budget":"100 trials","unit":"fraction","denominator":100,"metrics":{"accuracy":0.70}}
+```"""
 
 
 class NoAskBlocked(RuntimeError):
@@ -227,7 +236,7 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 {r['everyone']}
 {"- " + NO_ASK_GUIDANCE if no_ask else autonomy_note}
 - The **last line** of the file you write must be exactly one of the marker lines your task card lists.
-{question_rules}- **Standing orders.** Task cards may list standing orders from the human (e.g. "stop when ..."). If your evidence shows an order's condition is now met, add a line `ORDER_MET: O<n>: <one-line evidence>` just above your marker line. Only when you're confident.
+{question_rules}- **Standing orders.** If the evidence meets an active condition on the card, add `{ORDER_FORM}` immediately above your final marker. Use its exact ID. Omit the line if uncertain.
 - The human may also message you directly. Handle it, and still finish your current task card.
 
 ## Writing for the human
@@ -238,8 +247,10 @@ You never message the other agents; everything goes through files in `{cfg.LOOP}
 - **One coherent investigation per step.** Batch cheap related tests within the directive's scope. Both reviewers examine the cumulative diff, evidence and report at the step boundary.
 {r['coder']}
 - Commit your work with clear messages.
-- **Experiments.** Append completed results to `{res}` with a unique ID, team, step, research mode, commit, command, seed and key metrics. Only the coder appends rows after gathering results. Background workers write artifacts and logs. For exploration use one row per experiment or coherent sweep and link the complete trial table.
+- **Experiments.** Append completed results only to the file named on your task card. Sloop collects them into `{res}`. Each needs a unique ID, team, step, research mode, commit, command, seed and key metrics. Only the coder appends rows after gathering results. Background workers write artifacts and logs. For exploration use one row per experiment or coherent sweep and link the complete trial table.
   `{{"id":"dev-17","team":"t1","step":17,"mode":"exploration","commit":"...","command":"...","seed":7,"metrics":{{"score":0.7,"baseline":0.6}},"artifacts":["runs/17/trials.json"],"hypothesis_ids":["H1","H2"],"notes":"Development only"{res_extra}}}`{res_note}
+  For a reported comparison, give each arm its own row with the same group, metric, direction (`max` or `min`), units, denominator, dataset, split, target and budget. Mark the baseline. Example only, replace every value:
+{_COMPARISON}
   Exploration may include informal `hypothesis` and `expected` alongside `metrics` and interpretation in `notes`. Never backfill a prediction after observing results. For confirmation only, use `"mode":"confirmation"` and one row per registered trial. Include `hypothesis`, `expected`, `thresholds`, `registration` (path or ID), `config`, `manifest`, exposure and evaluation references. Link the prediction and observation by ID. Keep immutable observations separate.
 - **Long jobs** (more than a few minutes): start them in the background with output logged to a file, make them create a done-marker file when they finish (for example `... > runs/exp7/train.log 2>&1 && touch runs/exp7/DONE`), and end the step with `STATUS: WAITING` plus a `WAIT_FOR: file <path>` line{wait_cmd} (and optionally `WAIT_LOG: <log-path>` so the dashboard can show live progress). Don't sit in a turn waiting; the loop wakes you when the job finishes.
 - Report: `## For the human` (see Writing for the human: Headline, then incremental bullets) · `## For the team` (Did · Commits · Ran · Results and evidence scope · Decisions · Next){"" if no_ask else ", and only if needed `## Question for the human`"}.

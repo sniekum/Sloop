@@ -258,7 +258,7 @@ document.addEventListener("click", async (e) => {
   if (d.wake && await ask({title: "Stop waiting for the job?", body: "<p>The team's coder gets its next task now, without waiting for the background job to finish.</p>", ok: "Stop waiting"})) return runCmd("wake", [d.wake]);
   if (d.cancel) { const r = await runCmd("cancel", [d.cancel]); if (r.ok) toast("Trigger cancelled"); return; }
   if (d.rollback) {
-    const repo = SEL, args = [d.rollback, d.run];
+    const repo = SEL, args = [d.rollback, d.run, d.eventId || ""];
     if (!ST?.running || d.run !== ST.state.run) return toast("Select a checkpoint from the current run.");
     const preview = await runCmd("rollback-preview", args);
     if (!preview.ok) return tell("Cannot roll back", `<p>${esc(preview.msg)}</p>`);
@@ -343,24 +343,45 @@ $("#stop").onclick = async () => {
   if (ok) { const r = await runCmd("stop"); if (!r.ok) toast(r.msg || "Couldn’t stop the run"); }
 };
 $("#reveal").onclick = () => post("/api/reveal", {repo: SEL});
+// Keep advice provenance with the unsent message, even across edits and project switches.
+const adviceDrafts = new Map();
+function showDraftNotice() {
+  const box = $("#draft-notice"), warning = adviceDrafts.get(SEL)?.warning;
+  box.hidden = !warning;
+  box.textContent = warning || "";
+  if (!warning) return;
+  const own = document.createElement("button");
+  own.type = "button"; own.className = "link"; own.textContent = "Keep as my own draft";
+  own.onclick = () => { adviceDrafts.delete(SEL); showDraftNotice(); $("#msg").focus(); };
+  box.append(" ", own);
+}
 $("#composer").onsubmit = async (ev) => {
   ev.preventDefault();
   const box = $("#msg"), text = box.value.trim(), repo = SEL;
   if (!text || sending.has(repo) || !ST?.running) return;
+  const advice = adviceDrafts.get(repo), original = box.value;
+  if (advice?.warning) return showDraftNotice();
+  adviceDrafts.delete(repo);
   const local = {client_id:crypto.randomUUID(), prompt:text, sent_at:Date.now()/1000};
   sending.set(repo,local);
   box.value = ""; recallIndex = -1; lastInstPrefill = ""; sizeComposer();
   $("#send").disabled = true; setBusy(""); transcript.follow = true; renderTranscript();
   try {
-    const res = ST.state.planner_status ? await runCmd("steer", [local.client_id, text]) : await runCmd("msg", ["planner", text]);
+    const res = advice || ST.state.planner_status
+      ? await runCmd("steer", [local.client_id, text, ...(advice ? [advice.token] : [])])
+      : await runCmd("msg", ["planner", text]);
+    if (res.stale_advice && advice) advice.warning = res.msg;
     if (!res.ok) throw Error(res.msg || "Could not send message.");
     Object.assign(local,{msg_id:res.msg_id,run_id:res.run_id});
     if (SEL === repo) await fetchTranscript();
   } catch (err) {
     const draft = (repo === SEL ? box.value : msgDrafts.get(repo)) || "";
-    const restored = text + (draft ? "\n\n" + draft : "");
+    const restored = original + (draft ? "\n\n" + draft : "");
+    if (advice) adviceDrafts.set(repo, advice);
     if (repo === SEL) {
-      box.value = restored; sizeComposer(); setBusy(err.message || "Couldn't reach the loop.");
+      box.value = restored; sizeComposer(); showDraftNotice();
+      if (advice?.warning) loadBriefing(true);
+      else setBusy(err.message || "Couldn't reach the loop.");
       if ($("#instr").hidden) toast("Message failed. Your draft is in Planner.");
     } else msgDrafts.set(repo,restored);
   } finally {
@@ -368,7 +389,10 @@ $("#composer").onsubmit = async (ev) => {
     if (repo === SEL) { $("#send").disabled = false; renderTranscript(); }
   }
 };
-$("#msg").oninput = () => { recallIndex = -1; sizeComposer(); };
+$("#msg").oninput = () => {
+  if (!$("#msg").value.trim()) { adviceDrafts.delete(SEL); showDraftNotice(); }
+  recallIndex = -1; sizeComposer();
+};
 $("#msg").onkeydown = e => {
   if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter" && !e.shiftKey) {
@@ -1085,17 +1109,7 @@ $("#search-res")?.addEventListener("click", async (e) => {
     if (target.startsWith("file:") && typeof openCode === "function") return openCode({file: target.slice(5)});
     return setView("code");
   }
-  if (tab === "feed" && hit) {
-    if (!hit.review && FD && !fdExpanded && FD.entries.some(e => "event:" + e.n === target && e.run === hit.run)) {
-      fdExpanded = true;
-      renderFeed();
-    }
-    const el = $("#feed")?.querySelector(`[data-event="${CSS.escape(target)}"][data-run="${CSS.escape(hit.run || "")}"]`);
-    if (!el || hit.review) return excerpt();
-    setView("overview");
-    el.classList.add("flash");
-    el.scrollIntoView({block: "center", behavior: "smooth"});
-  }
+  if (tab === "feed" && hit) return openFeedEvent(hit.event_ref || target, hit.run);
 });
 document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !e.altKey) {
@@ -1435,7 +1449,11 @@ function renderStorageModal(d) {
       ${sBits ? `<div class="hint st-sbd">Sloop breakdown: ${esc(sBits)}</div>` : ""}
       ${d.truncated ? `<div class="hint">Note: very large folder tree — scan capped for speed.</div>` : ""}
     </div>
-    <div class="st-sec"><h4>Free up space <span class="hint">(Sloop's own files: never your project's files or experiment outputs)</span></h4><div class="st-list">${cleanHtml}</div>
+    ${(d.retired_teams || []).filter(r => !r.clean_safe).map(r => `<div class="st-row">
+      <span class="st-cl-main"><strong>${esc(teamName(r.team))} working copy kept · ${esc(fmtBytes(r.bytes))}</strong>
+        <span class="hint">${esc(r.reason)}</span></span>
+      <button type="button" class="quiet" data-st-reveal="${esc(r.path)}">Show in Finder</button></div>`).join("")}
+    <div class="st-sec"><h4>Free up space</h4><div class="st-list">${cleanHtml}</div>
       <div class="row end st-go"><span class="hint" id="st-clean-sum"></span><button type="button" class="primary" id="st-clean-go">Delete selected</button></div></div>
     <div class="st-sec"><h4>Largest items in this project</h4>${topHtml}</div>
     <div class="st-budget">
@@ -1500,13 +1518,18 @@ document.addEventListener("click", async (e) => {
     const kinds = new Map(((stData && stData.cleanables) || []).map(c => [c.action, c]));
     const picks = [...document.querySelectorAll("#storage-body [data-st-opt]:checked")].map(cb => {
       const k = stKeep(cb.dataset.stOpt);
+      if (cb.dataset.stOpt === "retired_teams_all") {
+        const approved = Object.fromEntries((stData.retired_teams || []).filter(r => r.can_discard).map(r => [r.team, r.signature]));
+        return {action: cb.dataset.stOpt, approved};
+      }
       return k == null ? {action: cb.dataset.stOpt} : {action: cb.dataset.stOpt, keep: k};
     });
     if (!picks.length) return;
     const items = picks.map(p => `<li>${esc((kinds.get(p.action) || {}).label || p.action)}${p.keep != null ? `, keeping the newest ${p.keep}` : ""}</li>`).join("");
-    const forced = picks.some(p => (kinds.get(p.action) || {}).danger)
-      ? "<p><strong>Retired checkouts with files of their own:</strong> their step reports are archived first, but anything else only in those folders is deleted.</p>" : "";
-    if (!await ask({title: "Delete these for good?", body: `<ul>${items}</ul>${forced}<p>This can't be undone. Your project's own files and experiment outputs aren't touched.</p>`,
+    const forced = picks.some(p => p.action === "retired_teams_all")
+      ? `<p><strong>This deletes unique files and experiment outputs in these folders.</strong> Copy anything you need first.</p>${(stData.retired_teams || []).filter(r => r.can_discard).map(r =>
+        `<p>${esc(teamName(r.team))} · ${esc(fmtBytes(r.untracked_bytes))} · ${esc(r.reason)}</p>`).join("")}` : "";
+    if (!await ask({title: "Delete these for good?", body: `<ul>${items}</ul>${forced}<p>This can't be undone.</p>`,
       ok: "Delete", danger: true})) return;
     b.disabled = true;
     const busy = $("#storage-busy"); busy.className = "busy"; busy.textContent = "Deleting…";
@@ -1587,7 +1610,7 @@ async function exportSnapshot() {
                r.findings && n(r.findings, "finding", "findings"), r.claims && n(r.claims, "claim", "claims"),
                r.experiments && n(r.experiments, "experiment", "experiments")].filter(Boolean);
   const has = [
-    (r.brief || r.feed) && [r.brief && "The Project Brief", r.feed && `the Research Feed (${n(r.feed, "entry", "entries")})`].filter(Boolean).join(" and "),
+    (r.brief || r.feed) && [r.brief && "The Project Brief", r.feed && `the Research Feed (${n(r.feed, "entry", "entries")}${r.feed_truncated ? " from the latest 500 events" : ""})`].filter(Boolean).join(" and "),
     rec.length && `The scientific objective, ${rec.length > 1 ? rec.slice(0, -1).join(", ") + " and " + rec[rec.length - 1] : rec[0]}, with their evidence`,
     r.slides && `The slides (${n(r.slides, "slide", "slides")}${r.versions > 1 ? `, and all ${r.versions} versions` : ""})`,
     r.charts && n(r.charts, "visualization", "visualizations"),
@@ -1598,7 +1621,7 @@ async function exportSnapshot() {
   const ok = await ask({title: `Export a snapshot of ${r.name}?`, wide: true, ok: "Save to Downloads", body: `
     <p>It's one file (${mb}) that opens in any recent web browser, with nothing to install. Whoever opens it can look around but can't change or run anything.</p>
     <p><strong>It includes</strong></p><ul>${has.map(x => `<li>${x}</li>`).join("")}</ul>
-    <p><strong>It leaves out</strong> the agents and their terminals, the Advisor and its conversations, the File Explorer and source code${r.code ? ` (including ${n(r.code, "file", "files")} the record points to)` : ""}, search, and this computer's file paths.</p>
+    <p><strong>It leaves out</strong> pending record edits, private planner messages, the agents and their terminals, the Advisor and its conversations, the File Explorer and source code${r.code ? ` (including ${n(r.code, "file", "files")} the record points to)` : ""}, search, and this computer's file paths.</p>
     ${r.images_left ? `<p>${n(r.images_left, "image was", "images were")} left out because the images together would be too big.</p>` : ""}
     ${r.size > 20e6 ? `<p>That's bigger than many email services accept (often 20 to 25 MB), so you may need to share it another way.</p>` : ""}
     <p class="hint">Anyone who gets the file can read all of this and pass it on. Once it's sent, you can't take it back.</p>`});
@@ -1621,7 +1644,7 @@ async function closeProject(path) {   // off the list and onto Recently closed; 
   if (SEL === path) {
     stashChatForProject(SEL);
     msgDrafts.set(SEL, $("#msg").value);
-    SEL = null; inviteRepo = null;
+    selectionVersion++; SEL = null; inviteRepo = null;
   }
   refreshAll();
 }
@@ -1649,24 +1672,27 @@ function connectEvents(repo) {
   const es = new EventSource(withT("/api/events?repo=" + encodeURIComponent(repo)));
   sseSrc = es;
   es.onopen = () => {
+    if (es !== sseSrc || repo !== SEL) return;
     window.SSE_OK = true;
     if (sseOpened && SEL === repo) refreshProject();
     sseOpened = true;
   };
   es.addEventListener("tick", (ev) => {
+    if (es !== sseSrc || repo !== SEL) return;
     window.SSE_OK = true;
     let fp; try { fp = JSON.parse(ev.data); } catch (e) { return; }
     const first = !Object.keys(ssePrev).length;
     if (!first) {
       if (fp.state !== ssePrev.state) { refreshProject(); refreshAll(); }
-      if (fp.feed !== ssePrev.feed && VIEW === "overview") { loadFeed(); loadBriefing(); }
-      if (fp.briefing !== ssePrev.briefing && ["overview","explorer"].includes(VIEW)) loadBriefing();
-      if (fp.glossary !== ssePrev.glossary) ensureGlossary(SEL, true);
-      if (fp.plain !== ssePrev.plain && VIEW === "explorer") loadExplorer();
-      if (fp.record !== ssePrev.record) { glossRepo = null; ensureGlossary(SEL, true); if (VIEW === "explorer") loadExplorer(); if (VIEW === "overview") loadBriefing(); }
+      const changed = (...keys) => keys.some(k => fp[k] !== ssePrev[k]);
+      if (changed("feed") && VIEW === "overview") loadFeed();
+      if (changed("briefing", "record", "feed") && ["overview", "explorer"].includes(VIEW)) loadBriefing();
+      if (changed("record")) glossRepo = null;
+      if (changed("record", "glossary")) ensureGlossary(SEL, true);
+      if (changed("record", "plain") && VIEW === "explorer") loadExplorer();
       if (fp.slides !== ssePrev.slides && VIEW === "slides") { loadSlides(); refreshProject(); }
       else if (VIEW === "slides" && ["record", "feed", "briefing", "plain", "glossary"].some(k => fp[k] !== ssePrev[k])) loadSlides();
-      if (fp.viz !== ssePrev.viz && VIEW === "viz" && typeof loadViz === "function") loadViz(false);
+      if (changed("record", "viz") && VIEW === "viz" && typeof loadViz === "function") loadViz(false);
       if (fp.memory !== ssePrev.memory && VIEW === "memory") loadMemory(true);
       if ((fp.record !== ssePrev.record || fp.feed !== ssePrev.feed) && VIEW === "code" && typeof loadCodeTree === "function") loadCodeTree(true);
       if (fp.chat !== ssePrev.chat && chOpen) loadChat();
@@ -1674,7 +1700,7 @@ function connectEvents(repo) {
     }
     ssePrev = fp;
   });
-  es.onerror = () => { window.SSE_OK = false; };
+  es.onerror = () => { if (es === sseSrc) window.SSE_OK = false; };
 }
 
 // ── views and refresh ──
@@ -1709,8 +1735,9 @@ function selectProject(p) {
     if (typeof stashChatForProject === "function") stashChatForProject(SEL);
     const oldMsg = $("#msg"); if (oldMsg) msgDrafts.set(SEL, oldMsg.value || "");
   }
-  SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); lastCleanupActive = false; lastCleanupEnded = 0; resetTranscript(); if (typeof resetProjectInstructions === "function") resetProjectInstructions(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
+  selectionVersion++; SEL = p; store.set("sel", p); ST = null; startSig = ""; firstLoad = true; seenQ = new Set(); lastCleanupActive = false; lastCleanupEnded = 0; resetTranscript(); if (typeof resetProjectInstructions === "function") resetProjectInstructions(); $("#reqs").innerHTML = ""; $("#requests").hidden = true; $("#convo").innerHTML = ""; delete $("#convo").dataset.sig;
   const newMsg = $("#msg"); if (newMsg) newMsg.value = msgDrafts.get(p) || "";
+  showDraftNotice();
   $("#start").innerHTML = ""; $("#start").hidden = true; $("#dash").hidden = true; if ($("#steer-wrap")) $("#steer-wrap").hidden = true; setHtml($("#banners"), "");
   const hb = $("#health-bar"); if (hb) { hb.hidden = true; hb.innerHTML = ""; delete hb.dataset.sig; }
   $("#state").textContent = ""; $("#sub").textContent = ""; $("#pname").textContent = p.split("/").pop();
@@ -1773,7 +1800,7 @@ async function refreshProject() {
     do {
       refreshAgain = false;
       const want = SEL;
-      const r = await get("/api/state?repo=" + encodeURIComponent(want)).catch(() => null);
+      const r = await readSelected("/api/state?repo=" + encodeURIComponent(want)).catch(() => null);
       if (want !== SEL) continue;
       if (r?.state || r?.setup) {
         disconnectedRepo = null;
@@ -1794,8 +1821,11 @@ async function refreshAll() {
   store.set("sel", SEL);
   renderSidebar();
   $("#empty").hidden = !!SEL; $("#project").hidden = !SEL; $("#project").style.display = SEL ? "flex" : "none";
+  if (prev !== SEL) selectionVersion++;
   if (SEL && prev !== SEL) {
     ST = null;
+    resetExplorer(); resetBriefing(); resetFeed(); resetSlides(); resetViz(); resetMemory();
+    showDraftNotice();
     resetTranscript();
     $("#convo").innerHTML = "";
     $("#msg").value = msgDrafts.get(SEL) || "";

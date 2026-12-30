@@ -2,7 +2,8 @@
 // .herdr-loop/feed.jsonl (through /api/feed, so it works when no loop is running). Entries since you last looked are
 // marked new; pre-registered experiments show compact Predict -> Observe cards.
 
-let FD = null, fdSig = "", fdRepo = null, fdLimit = 60, fdSeen = 0, fdOpen = new Set(), fdLoading = false, fdAgain = false;
+let FD = null, fdSig = "", fdRepo = null, fdSeen = 0, fdOpen = new Set(), fdLoading = false, fdAgain = false;
+let fdPage = "", fdJump = null;
 const FEED_PREVIEW = 3;
 let fdExpanded = false, fdState = "";
 const STEP_STATUS = {DIRECTIVE_DONE: "Assignment done", WAITING: "Started a background job", NEEDS_HUMAN: "Asked you"};
@@ -20,30 +21,64 @@ const cpName = (k) => "c" + String(k).padStart(2, "0");
 
 async function loadFeed(force = false) {
   if (!SEL) return;
-  if (fdLoading) { if (force) fdAgain = true; return; }   // a filter changed mid-load: load again right after
+  if (fdLoading) { fdAgain = !!(fdAgain || force); return; }
+  fdAgain = null;
   fdLoading = true;
   try {
     const want = SEL;
     if (fdRepo !== SEL) {
-      fdRepo = SEL; fdExpanded = false; fdLimit = 60; fdOpen = new Set();
+      fdRepo = SEL; fdExpanded = false; fdPage = ""; fdOpen = new Set();
       fdSeen = SNAP ? null : store.get("feedSeen:" + SEL, null);
       for (const f of ["#f-team", "#f-ms"]) { $(f).innerHTML = ""; delete $(f).dataset.sig; }
       $("#f-kind").value = ""; showFilters(false); force = true;
     }
     const q = `repo=${encodeURIComponent(SEL)}&team=${encodeURIComponent($("#f-team").value || "")}&kind=${encodeURIComponent($("#f-kind").value)}`
-      + `&milestone=${encodeURIComponent($("#f-ms").value || "")}&limit=${fdLimit}`
+      + `&milestone=${encodeURIComponent($("#f-ms").value || "")}&limit=60${fdPage}`
       + (Number.isFinite(fdSeen) ? "&since=" + fdSeen : "");
-    const r = await get("/api/feed?" + q);
+    const r = await readSelected("/api/feed?" + q);
     if (want !== SEL || fdAgain || !r || !r.entries) return;
-    const newest = r.entries.length ? r.entries[0].t : 0;
+    const newest = r.newest || r.entries[0]?.t || 0;
     if (!Number.isFinite(fdSeen)) fdSeen = newest;
-    if (VIEW === "overview" && !document.hidden && newest) store.set("feedSeen:" + SEL, Math.max(newest, store.get("feedSeen:" + SEL, 0)));
-    const sig = JSON.stringify([r.revision, r.total, r.entries.length, r.entries[0] && r.entries[0].n, fdSeen, q]);
+    if (!fdPage && VIEW === "overview" && !document.hidden && newest) store.set("feedSeen:" + SEL, Math.max(newest, store.get("feedSeen:" + SEL, 0)));
+    const sig = JSON.stringify([r.revision, r.total, r.offset, sigOf(r.entries), fdSeen, q]);
     if (!force && sig === fdSig) return;
     fdSig = sig; FD = r; renderFeed();
-  } catch (e) { } finally { fdLoading = false; if (fdAgain) { fdAgain = false; loadFeed(true); } }
+    if (fdJump) finishFeedJump();
+  } catch (e) {
+    if (fdJump && !fdAgain) { fdJump = null; toast("Couldn’t load that part of the Feed."); }
+  } finally { fdLoading = false; if (fdAgain !== null && SEL && VIEW === "overview") return loadFeed(fdAgain); }
 }
-function resetFeed() { FD = null; fdSig = ""; fdRepo = null; $("#feed").innerHTML = ""; $("#feedsec").hidden = true; }
+function resetFeed() { FD = null; fdSig = ""; fdRepo = null; fdPage = ""; fdJump = null; $("#feed").innerHTML = ""; $("#feedsec").hidden = true; }
+
+function showFeedPage(direction, ref, run) {
+  fdExpanded = true;
+  fdPage = "&" + direction + "=" + encodeURIComponent(ref);
+  fdJump = direction === "around" ? {ref, run} : {};
+  loadFeed(true);
+}
+function openFeedEvent(ref, run) {
+  setView("overview");
+  $("#f-team").value = $("#f-kind").value = $("#f-ms").value = "";
+  showFilters(false);
+  showFeedPage("around", ref, run);
+}
+function finishFeedJump() {
+  const {ref, run} = fdJump;
+  fdJump = null;
+  if (VIEW !== "overview") return;
+  const entry = ref && FD.entries.find(e => e.event_ref === ref || "event:" + e.n === ref);
+  const card = entry && (!run || run === entry.run) && $("#feed").querySelector(`[data-event="event:${entry.n}"]`);
+  if (ref && !card) toast(SNAP ? "This entry isn’t included in the snapshot." : "This Feed entry is unavailable.");
+  if (card) {
+    const details = card.querySelector("details[data-open]");
+    if (details) { details.open = true; fdOpen.add(details.dataset.open); }
+    card.classList.add("flash");
+  }
+  const target = card || $("#feedsec");
+  target.tabIndex = -1;
+  target.focus({preventScroll:true});
+  target.scrollIntoView({block:"start"});
+}
 
 function fillSelect(sel, first, items) {
   const html = `<option value="">${first}</option>` + items.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
@@ -61,7 +96,7 @@ function syncFeedState() {
 }
 function feedRows() {
   const rows = FD.entries;
-  if (!ST?.running || !["", "checkpoints"].includes($("#f-kind").value)) return rows;
+  if (fdPage || !ST?.running || !["", "checkpoints"].includes($("#f-kind").value)) return rows;
   // A saved checkpoint can predate the feed or be saved just before the feed append.
   const missing = (ST.state.checkpoint_list || []).filter(c => c.feed_n === null &&
     !rows.some(e => e.kind === "checkpoint" && e.run === ST.state.run && e.id === c.id));
@@ -98,15 +133,24 @@ function renderFeed() {
     ? "Filter · " + selected.map(el => el.value === $("#f-ms").value ? el.value : el.selectedOptions[0]?.textContent).join(" · ") : "Filter";
   const rows = feedRows(), preview = !filtered && !fdExpanded && rows.length > FEED_PREVIEW;
   const visible = preview ? rows.slice(0, FEED_PREVIEW) : rows;
-  box.innerHTML = visible.length ? visible.map(entryHtml).join("")
+  box.innerHTML = FD.cursor_missing ? '<p class="hint">This entry is no longer in the available history.</p>' :
+    visible.length ? visible.map(entryHtml).join("")
     : `<div class="hint">${FD.total ? "Nothing matches these filters." : "Nothing yet. Each step, checkpoint, question and decision appears here as it happens."}</div>`;
+  if (SNAP) box.insertAdjacentHTML("afterbegin",
+    `<div class="hint">This snapshot includes ${FD.total} public entries${FD.truncated ? " from the latest 500 events" : ""}.</div>`);
+  if (!preview && FD.matching > FD.entries.length && FD.entries.length) {
+    box.insertAdjacentHTML("afterbegin", `<div class="row feed-controls"><span class="hint">${FD.offset+1}–${FD.offset+FD.entries.length} of ${FD.matching}</span>
+      ${FD.newer ? '<button type="button" class="link" data-feed-newer>Show newer</button>' : ""}</div>`);
+  }
+  if (FD.timeline_warning) box.insertAdjacentHTML("afterbegin", `<p class="note">${esc(FD.timeline_warning)}</p>`);
   markTerms(box);
   syncAdviceLinks(box);
   scroller.scrollTop = top;
   const more = $("#feed-more");
-  more.hidden = !preview && (!FD.more || fdLimit >= 500);
+  more.hidden = !preview && (!FD.more || !FD.entries.length);
   more.textContent = preview ? "Show more" : "Show older";
-  $("#feed-less").hidden = filtered || !fdExpanded || rows.length <= FEED_PREVIEW;
+  $("#feed-less").hidden = !fdPage && (filtered || !fdExpanded || rows.length <= FEED_PREVIEW);
+  $("#feed-less").textContent = filtered ? "Back to latest" : "Show latest 3";
   for (const d of box.querySelectorAll("details[data-open]")) d.ontoggle = () => { d.open ? fdOpen.add(d.dataset.open) : fdOpen.delete(d.dataset.open); };
 }
 
@@ -162,6 +206,7 @@ function poeMiniHtml(poe) {
   if (!poe || !poe.length) return "";
   return `<div class="poe-strip">${poe.map(p => `<div class="poe-card">
     <div class="poe-id"><button class="link" data-xexp="${esc(p.id)}"><code>${esc(p.id)}</code></button></div>
+    ${p.review_status === "disputed" ? '<div class="note">A reviewer challenged this measurement.</div>' : ""}
     ${(p.planner_citations || []).map(c => `<button class="link" data-xhyp="${esc(c.id)}" data-revision="${esc(c.eid || "")}">${c.retrospective ? "Retrospective link to" : "Cited by"} ${esc(c.id)}${c.checkpoint != null ? " at c" + esc(c.checkpoint) : ""}</button>`).join(" ")}
     <div class="poe-cols">
       ${p.hypothesis ? `<div><span class="poe-lbl">Working hypothesis</span><div>${esc(p.hypothesis)}</div></div>` : ""}
@@ -210,7 +255,7 @@ function critiqueHtml(info, file = "") {
 
 // Only a matching event in the current controller's checkpoint list can supply live files and actions.
 function liveCheckpoint(e) {
-  if (!ST?.running || ST.state.run !== e.run) return null;
+  if (e.rolled_back || !ST?.running || ST.state.run !== e.run) return null;
   return ST.state.checkpoint_list?.find(c => c.id === e.id && (c.feed_n ?? "saved-" + c.id) === e.n);
 }
 function checkpointData(e, live = liveCheckpoint(e)) {
@@ -286,7 +331,7 @@ function checkpointHtml(e, isNew, key, time) {
         <span class="cp-sum-top">
           <strong class="cp-id">Checkpoint ${esc(id)}</strong>
           ${revs.some(r => ["STUCK","OFF_TRACK","DRIFTING"].includes(r.verdict)) ? '<span class="vpill warn">Review concern</span>' : ""}
-          ${c.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}
+          ${!e.rolled_back && c.plan === "COMPLETE" ? `<span class="spill good">Objective met</span>` : ""}
           <span class="grow"></span>
           ${time}
         </span>
@@ -299,22 +344,25 @@ function checkpointHtml(e, isNew, key, time) {
     <div class="cp-body">
       ${c.reason ? `<span class="cp-reason">${esc(teamText(c.reason))}</span>` : ""}
       ${c.digest ? `<div class="prose cp-digest">${md(c.digest)}</div>` : `<p class="hint cp-empty">No planner summary was recorded for this checkpoint.</p>`}
-      ${adviceLink(`cp:${e.run}:${c.id}`)}
+      ${e.rolled_back ? "" : adviceLink(`cp:${e.run}:${c.id}`)}
       ${actHtml}${critiqueHtml(c.plan_critique, live?.critique_file)}${revHtml}${teamsHtml}${recHtml}${mergeHtml}
       <div class="cp-acts">
         <div class="cp-acts-l">
           ${reportBtn}
           <button type="button" class="quiet" data-ask="checkpoint" data-askid="event:${esc(e.n)}">Ask Advisor</button>
         </div>
-        ${live?.tag && !SNAP ? `<button type="button" class="quiet cp-rb" data-rollback="${esc(id)}" data-run="${esc(e.run)}" title="Git tag: ${esc(c.tag)}">Roll back to here</button>` : ""}
+        ${live?.tag && !SNAP ? (live.rollback_eligible && (live.event_id || "") === (e.event_id || "") ?
+          `<button type="button" class="quiet cp-rb" data-rollback="${esc(id)}" data-run="${esc(e.run)}" data-event-id="${esc(e.event_id || "")}" title="Git tag: ${esc(c.tag)}">Roll back to here</button>` :
+          `<span class="hint">${esc(live.rollback_problem || "Review the checkpoint in the current run.")}</span>`) : ""}
       </div>
     </div>
   </details></article>`;
 }
 
 function entryHtml(e) {
-  const isNew = e.t > fdSeen ? " new" : "", key = "e" + e.n;
-  const time = `<span class="ftime">${esc(fdWhen(e.t))}</span>`;
+  const isNew = e.t > fdSeen ? " new" : "", key = "e" + (e.event_ref || e.n);
+  const time = (e.rolled_back ? '<span class="hint">Rolled back</span>' : "")
+    + `<span class="ftime">${esc(fdWhen(e.t))}</span>`;
   switch (e.kind) {
     case "step": {
       const st = STEP_STATUS[e.status] || "";
@@ -326,7 +374,7 @@ function entryHtml(e) {
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
       const reviews = Object.entries(e.objections || {}).filter(([, items]) => items.length).map(([role, items]) =>
-        `<h4>${esc(nice[role] || role)} review</h4><ul class="flist">${items.map(s => `<li>${esc(s)}</li>`).join("")}</ul>`).join("");
+        `<h4>${esc(nice[role] || role)} review${e.corrections?.[role] ? " · resolved at step " + esc(e.corrections[role]) : ""}</h4><ul class="flist">${items.map(s => `<li>${esc(s)}</li>`).join("")}</ul>`).join("");
       const title = teamText(e.plain || e.workstream || "");
       const meta = [e.mode, progress, st].filter(Boolean);
       const shown = new Set((e.poe || []).map(p => p.id));
@@ -339,16 +387,17 @@ function entryHtml(e) {
           ${com.length ? `<ul class="flist">${com.map(c => { const sha = c.slice(0, 7); return `<li><button class="link" data-preview-commit="${esc(sha)}"><code>${esc(sha)}</code></button> ${esc(c.slice(8))}</li>`; }).join("")}</ul>` : ""}
           ${other.length ? `<ul class="flist">${other.map(r => { const id = typeof r === "string" ? r : r.id; return `<li>Experiment <button class="link" data-xexp="${esc(id)}"><code>${esc(id)}</code></button>${r && r.hypothesis ? ` <span class="hint">hypothesis:</span> ${esc(r.hypothesis)}` : ""}${r && r.metrics ? ` <span class="hint">measured:</span> <code>${esc(typeof r.metrics === "string" ? r.metrics : JSON.stringify(r.metrics))}</code>` : ""}</li>`; }).join("")}</ul>` : ""}
           ${rec.length ? `<ul class="flist">${rec.map((l,i) => `<li>${esc(recordLineText(l))} <span class="hint">(${esc(receiptLabel(e.receipts?.[i]))})</span></li>`).join("")}</ul>` : ""}
-          ${(com.length || res.length) ? `<div style="margin-top:4px"><button type="button" class="quiet" data-code="step" data-codeid="${esc(e.team + ":" + e.step)}">View step code</button></div>` : ""}` : ""
+          ${!e.rolled_back && (com.length || res.length) ? `<div style="margin-top:4px"><button type="button" class="quiet" data-code="step" data-codeid="${esc(e.team + ":" + e.step)}">View step code</button></div>` : ""}` : ""
       ].join("");
       return `<article class="fe step${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-step-key="${esc(e.team)}:${esc(e.step)}">
         <div class="fhead"><strong>Step ${esc(e.step)}</strong><span class="fteam">${esc(teamName(e.team))}</span>
           ${title && e.summary && title !== e.summary ? `<span class="ws">${esc(title)}</span>` : ""}
           ${msChip(e.milestone)}${e.status === "WAITING" ? '<span class="hint">Job launched</span>' : ""}${time}</div>
         ${single || v ? `<div class="f-alert">${v || "Only one review completed"}</div>` : ""}
+        ${e.result_conflicts?.length ? `<div class="f-alert">Unclear ownership or conflicting measurements. Withheld ${esc(e.result_conflicts.join(", "))} from this step’s results.</div>` : ""}
         ${longProse(key, e.summary || title)}
         ${e.science_note ? `<div class="f-science"><strong>Science review</strong> ${md(e.science_note)}</div>` : ""}
-        ${adviceLink(`step:${e.run}:${e.team}:${e.step}`)}
+        ${e.rolled_back ? "" : adviceLink(`step:${e.run}:${e.team}:${e.step}`)}
         ${detail || !SNAP ? det(key + "d", "Step details", `<div class="feed-detail">${detail}${askBtn("step", e.n)}</div>`) : ""}
       </article>`;
     }
@@ -415,7 +464,7 @@ function entryHtml(e) {
       const commitBtn = e.promoted_commit
         ? `<button class="link" data-preview-commit="${esc(e.promoted_commit)}"><code>${esc(e.promoted_commit.slice(0, 7))}</code></button>`
         : "";
-      return `<article class="fe swarm${isNew}" data-swarm-key="${esc(e.swarm_id || "")}:${esc(e.round || 1)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Swarm Round ${esc(e.round || 1)}/${esc(e.max_rounds || 1)}</strong>
+      return `<article class="fe swarm${isNew}" data-event="event:${esc(e.n)}" data-swarm-key="${esc(e.swarm_id || "")}:${esc(e.round || 1)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Swarm Round ${esc(e.round || 1)}/${esc(e.max_rounds || 1)}</strong>
           <span class="ws" title="${esc(e.workstream || "")}">${esc(e.goal || e.workstream || "")}</span>${msChip(e.milestone)}<span class="spill ${decCls}">${esc(decLabel)}</span>${commitBtn}${time}${askBtn("swarm", e.n)}</div>
         ${longProse(key, e.summary)}
         ${tbl}
@@ -436,7 +485,7 @@ $("#feed-clear").onclick = () => {
   $("#f-team").value = $("#f-kind").value = $("#f-ms").value = "";
   filterFeed();
 };
-function filterFeed() { fdExpanded = false; fdLimit = 60; loadFeed(true); }
+function filterFeed() { fdExpanded = false; fdPage = ""; fdJump = null; loadFeed(true); }
 for (const id of ["#f-team", "#f-kind", "#f-ms"]) $(id).onchange = filterFeed;
 $("#feed-checkpoints").onclick = () => {
   showFilters(false);
@@ -448,15 +497,18 @@ $("#feed-more").onclick = () => {
   if (!fdExpanded && !$("#f-kind").value && !$("#f-team").value && !$("#f-ms").value) {
     fdExpanded = true;
     renderFeed();
-  } else { fdLimit = Math.min(500, fdLimit + 60); loadFeed(true); }
+  } else if (FD?.more) showFeedPage("before", FD.entries.at(-1).event_ref);
 };
 $("#feed-less").onclick = () => {
   fdExpanded = false;
-  renderFeed();
+  if (fdPage) filterFeed(); else renderFeed();
   $("#feedsec").scrollIntoView({block:"start"});
 };
-$("#feed-read").onclick = () => { if (FD && FD.entries.length) { fdSeen = Math.max(fdSeen, FD.entries[0].t); store.set("feedSeen:" + SEL, fdSeen); } loadFeed(true); };
+$("#feed-read").onclick = () => { if (FD && FD.entries.length) { fdSeen = Math.max(fdSeen, FD.newest || FD.entries[0].t); store.set("feedSeen:" + SEL, fdSeen); } loadFeed(true); };
 document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-feed-newer]")) return showFeedPage("after", FD.entries[0].event_ref);
+  const ref = e.target.closest("[data-feed-ref]")?.dataset.feedRef;
+  if (ref) return openFeedEvent(ref);
   const o = e.target.closest("[data-slopen]"); if (o) { setView("slides"); return; }
   const b = e.target.closest("[data-fmore]"); if (!b) return;
   const k = b.dataset.fmore; fdOpen.has(k) ? fdOpen.delete(k) : fdOpen.add(k); renderFeed();

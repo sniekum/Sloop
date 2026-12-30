@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import config as cfg
+from . import comparisons, config as cfg
 from .briefing import _cli_command, _guarded, run_readonly, run_readonly_turn
 from .glossary import glossary_view, merge_glossary_terms
 from .jobs import (
@@ -63,7 +63,8 @@ You are rewriting parts of a research project's record so that a smart reader fr
 
 For each piece under "Pieces", write these fields:
 - **research:** `title` (a short question), `short_answer` (answer so far with its limit), `what_we_know`, `why_uncertain` (include contrary evidence and concerns), `whats_next` (only planned work, otherwise empty). Use plain text and distinguish exploratory results from confirmation. For a part, use its name for title.
-  Explain its job and main limit in short_answer, then give an example in what_we_know. Distinguish design from
+  Lead with its current limit and job in short_answer. Use the supplied comparison and baseline in what_we_know
+  when present. Name any disputed or unreviewed challengers separately. Distinguish design from
   demonstrated behavior. Never assume a test passed. Preserve counterexamples, units and denominators.
 - **milestone:** `gist` (<=25 words), `why` (<=45 words), `stands` (aim for <=55 words, cap 75, "" if empty), `checks` (`{"what", "how"}`).
 - **experiment:** Write a concrete `question` (18 words), `takeaway` (what was compared, what happened and the decisive number, 55 words) and `why` (what we learned or cannot conclude, 35 words). Use everyday words and exact units. Separate unrelated tests. Never turn an incomplete sample into a claim about the whole group. Preserve negative results, objections, corrections and limits.\n- **claim:** `gist` (<=25 words), `why` (<=45 words), `evidence` (`{"<i>": "<=30 words>"}`).
@@ -456,36 +457,43 @@ EXPERIMENT_BATCH = 20
 _RUN_FACTS = ("id", "mode", "directive_kind", "hypothesis", "expected", "declared_hypotheses",
               "dataset", "split", "target", "budget", "comparison_group", "primary_metric", "metric_direction",
               "evidence_status", "superseded_by", "corrects_id", "is_baseline", "feasible", "constraints",
-              "preregistered", "seed", "metrics", "raw_metrics", "notes")
+              "preregistered", "seed", "metrics", "raw_metrics", "notes", "arm", "baseline_id", "unit", "units",
+              "denominator", "review_status", "review_concerns", "registration_state", "best_feasible", "highest_observed")
+
+
+def _sample_runs(rows):
+    """Reserve space for the whole comparison before adding longer predictions and notes."""
+    selected = comparisons.select(rows, 10)
+    sample, room = [], 4200
+    for row in selected:
+        arm = comparisons.compact_arm(row)
+        cost = len(json.dumps(arm)) + 2
+        if cost <= room:
+            sample.append(arm)
+            room -= cost
+    by_id = {r["id"]: r for r in selected}
+    for arm in sample:
+        row = by_id[arm["id"]]
+        for k in ("hypothesis", "expected", "feasible", "constraints", "seed", "directive_kind", "notes"):
+            if k not in row or row[k] in (None, "", []):
+                continue
+            value = row[k] if len(str(row[k])) <= 420 else str(row[k])[:420]
+            cost = len(json.dumps({k: value})) - (len(json.dumps({k: arm[k]})) if k in arm else 0)
+            if cost <= room:
+                arm[k] = value
+                room -= cost
+    return sample
 
 
 def _experiment_source(key, rows, report=None):
     """Hash the complete scientific inputs. Bound what the writer sees, including large sweeps."""
     facts = [{k: r[k] for k in _RUN_FACTS if k in r and r[k] not in (None, "", [])} for r in rows]
     facts.sort(key=lambda f: (not f.get("is_baseline"), str(f["id"])))
-    sample, size = [], 0
-    for fact in facts:
-        row = {}
-        for k, v in fact.items():
-            if k not in ("metrics", "raw_metrics"):
-                limit = 420 if k in ("notes", "hypothesis", "expected") else 180
-                row[k] = str(v)[:limit] if len(str(v)) > limit else v
-        metrics = fact.get("metrics")
-        if isinstance(metrics, dict):
-            keys = sorted(metrics, key=lambda k: (k != fact.get("primary_metric"), k))
-            row["metrics"] = {k[:70]: metrics[k] for k in keys[:8] if isinstance(metrics[k], (int, float))}
-            if metrics and not row["metrics"]:
-                row["measures"] = str(metrics)[:360]
-        elif "raw_metrics" in fact:
-            row["measures"] = str(fact["raw_metrics"])[:200]
-        size += len(json.dumps(row))
-        if sample and size > 4200:
-            break
-        sample.append(row)
+    sample = _sample_runs(rows)
     label = ("Single run" if len(rows) == 1 else
              "Comparison" if key.startswith("expgrp:cg:") else "Step batch, no shared comparison assumed")
     source = {"type": label, "total": len(rows), "runs": sample, "omitted": len(rows) - len(sample),
-              "source_hash": _hash(facts), "format": 2}
+              "source_hash": _hash(facts), "format": 3}
     if report:
         source["step_report"] = str(report["summary"])[:1600]
         source["step_reviews"] = report["verdicts"]
@@ -664,8 +672,8 @@ def _passes(r: dict, lint_failures: int = 0) -> bool:
     try:
         if lint_failures > 0:
             return False
-        return bool(r.get("pass")) and int(r.get("answerable") or 0) >= PASS and int(r.get("clarity") or 0) >= PASS \
-            and r.get("accurate") is not False
+        return r.get("pass") is True and int(r.get("answerable") or 0) >= PASS and int(r.get("clarity") or 0) >= PASS \
+            and r.get("accurate") is True
     except (TypeError, ValueError):
         return False
 
@@ -1043,8 +1051,6 @@ def generate_plain(
                     r = r if isinstance(r, dict) else {"pass": False, "notes": "The reviewer didn't return this piece."}
                     lf = (lint_by_key.get(k) or {}).get("failures") or []
                     passed = _passes(r, lint_failures=len(lf))
-                    if by_key[k][1] in ("research", "experiment"):
-                        passed = passed and r.get("pass") is True and r.get("accurate") is True
                     note_txt = str(r.get("notes") or "").strip()
                     if lf and not passed:
                         lf_str = " ".join(lf[:3])

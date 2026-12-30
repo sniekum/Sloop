@@ -8,7 +8,8 @@ from pathlib import Path
 from . import config as cfg
 from .gitops import git, is_git
 from .record import ResultLinks, parse_milestones
-from .history import published
+from .history import Timeline, published, result_ids
+from .summary_util import summary_sentence
 from .util import (
     Paths,
     clip_words,
@@ -30,73 +31,107 @@ _feed_cache: dict = {}
 _cp_list_cache: dict = {}
 
 
-def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", limit: int = 60, *,
-              since: float | None = None) -> dict:
-    """The Research Feed, newest first, from .herdr-loop/feed.jsonl alone (it works with no loop running).
-    Each question carries its answer; steps carry pre-registered experiment POE snippets when present.
-    Filters: a team, a kind of entry (FEED_KINDS), a milestone; checkpoints stay in every filtered view, as dividers."""
-    p = Path(repo) / cfg.LOOP / "feed.jsonl"
-    res_p = Path(repo) / cfg.RESULTS_FILE
-    paths = Paths(repo)
-    key = tuple((mtime(f), f.stat().st_size if f.exists() else 0)
-                for f in (p, res_p, paths.claims, paths.hypotheses))
-    hit = _feed_cache.get(str(p))
-    if not hit or hit[0] != key:
-        rows = jsonl_dicts(p)
-        links = ResultLinks(paths, jsonl_dicts(res_p))
-        eligible = {e["n"] for e in published(paths, rows)}
-        plain = {}  # the planner's title for each directive, in place of the workstream's short name
+def _feed_rows(snapshot):
+    """Pair answers before pagination, without annotating the shared evidence or cached files."""
+    rows, asked = [], {}
+    for n, source in enumerate(snapshot.feed):
+        e = dict(source, n=n, event_ref=snapshot.timeline.refs[n])
+        if n in snapshot.timeline.displaced:
+            e["rolled_back"] = True
+        identity = (e.get("run"), e.get("id"))
+        if e.get("kind") == "question":
+            asked[identity] = e
+        elif e.get("kind") in ("answer", "question_returned"):
+            q = asked.pop(identity, None)
+            if q is not None:
+                q["thread"] = e.get("thread") or []
+                if e["kind"] == "question_returned":
+                    q["returned_to_agent"] = True
+                else:
+                    q["answer"], q["answered_t"] = e.get("answer"), e.get("t")
+                continue
+        rows.append(e)
+    return rows
 
-        def title(d, tid):
-            if (d, tid) not in plain:
-                plain[(d, tid)] = directive_plain(p.parent, d, tid).get("title")
-            return plain[(d, tid)]
-        outcomes = {(e.get("run"), o["eid"]): o for e in rows if e.get("kind") == "checkpoint"
-                    for o in e.get("outcomes", []) if o.get("eid")}
-        for i, e in enumerate(rows):
-            if e.get("record_ids") or e.get("eid"):
-                e["receipts"] = [outcomes.get((e.get("run"), eid), {"outcome": "pending"})
-                                 for eid in e.get("record_ids") or [e.get("eid")]]
-            e["n"] = i
-            if e.get("kind") == "step":
-                if title(e.get("directive"), e.get("team")):
-                    e["plain"] = title(e.get("directive"), e.get("team"))
-                # Attach Predict-Observe-Explain (POE) snippets for linked results
-                poe = []
-                for rid in links.preview(e, 4) if i in eligible else []:
-                    r = links.rows[rid]
-                    if r and (r.get("hypothesis") or r.get("expected") or r.get("metrics")):
-                        m = r.get("metrics")
-                        m_str = json.dumps(m)[:240] if isinstance(m, (dict, list)) else str(m or "")[:240]
-                        poe.append({
-                            "id": str(rid), "mode": r.get("mode"),
-                            "planner_citations": links.citations.get(rid, []),
-                            "hypothesis": str(r.get("hypothesis") or "")[:300],
-                            "expected": str(r.get("expected") or "")[:300],
-                            "metrics": m_str,
-                            "notes": str(r.get("notes") or "")[:300],
-                        })
-                if poe:
-                    e["poe"] = poe
-            elif e.get("kind") == "checkpoint":
-                for tid, w in (e.get("teams") or {}).items():
-                    if isinstance(w, dict) and title(w.get("directive"), tid):
-                        w["plain"] = title(w.get("directive"), tid)
-        asked = {}
-        for e in rows:
-            if e.get("kind") == "question":
-                asked[(e.get("run"), e.get("id"))] = e
-            elif e.get("kind") in ("answer", "question_returned"):
-                q = asked.pop((e.get("run"), e.get("id")), None)
-                if q is not None:
-                    q["thread"] = e.get("thread") or []
-                    if e["kind"] == "question_returned":
-                        q["returned_to_agent"] = True
-                    else:
-                        q["answer"], q["answered_t"] = e.get("answer"), e.get("t")
-                    e["paired"] = True
-        hit = _feed_cache[str(p)] = (key, rows)
-    rows = [e for e in hit[1] if not e.get("paired")]
+
+def _feed_page(rows, limit, before, after, around):
+    """Newest first. Adjacent pages exclude their boundary even after new events arrive."""
+    start, end = 0, min(limit, len(rows))
+    ref = before or after or around
+    if ref:
+        at = next((i for i, e in enumerate(rows) if ref in (e["event_ref"], f"event:{e['n']}")), None)
+        if at is None:
+            return dict(entries=[], more=False, newer=False, cursor_missing=True, offset=0)
+        if after:
+            start, end = max(0, at - limit), at
+        else:
+            start = at + 1 if before else max(0, at - limit // 2)
+            end = min(len(rows), start + limit)
+    return dict(entries=rows[start:end], more=end < len(rows), newer=start > 0, offset=start)
+
+
+def _decorate(entries, snapshot):
+    """Only resolve titles, receipts, reviews and result previews for the requested page."""
+    p = snapshot.p
+    eligible = {e["n"]: e for e in snapshot.events}
+    links = ResultLinks(p, snapshot.rows, snapshot=snapshot)
+    outcomes = {(e.get("run"), o["eid"]): o for e in snapshot.feed if e.get("kind") == "checkpoint"
+                for o in e.get("outcomes", []) if o.get("eid")}
+    titles = {}
+
+    def title(d, tid):
+        if (d, tid) not in titles:
+            titles[(d, tid)] = directive_plain(p.root, d, tid).get("title")
+        return titles[(d, tid)]
+
+    for e in entries:
+        if e.get("record_ids") or e.get("eid"):
+            e["receipts"] = [outcomes.get((e.get("run"), eid), {"outcome": "pending"})
+                             for eid in e.get("record_ids") or [e.get("eid")]]
+        if e.get("kind") == "step":
+            label = title(e.get("directive"), e.get("team"))
+            if label:
+                e["plain"] = label
+            final = eligible.get(e["n"])
+            if not final:
+                continue
+            for key in ("objections", "corrections"):
+                if final.get(key):
+                    e[key] = final[key]
+            poe = []
+            for rid in links.preview(final, 4, include_disputed=True):
+                r = links.rows[rid]
+                if r and (r.get("hypothesis") or r.get("expected") or r.get("metrics")):
+                    m = r.get("metrics")
+                    poe.append(dict(id=str(rid), mode=r.get("mode"), review_status=snapshot.reviews.get(rid),
+                                    planner_citations=links.citations.get(rid, []),
+                                    hypothesis=str(r.get("hypothesis") or "")[:300],
+                                    expected=str(r.get("expected") or "")[:300],
+                                    metrics=(json.dumps(m) if isinstance(m, (dict, list)) else str(m or ""))[:240],
+                                    notes=str(r.get("notes") or "")[:300]))
+            if poe:
+                e["poe"] = poe
+        elif e.get("kind") == "checkpoint" and e.get("teams"):
+            teams = e["teams"] = dict(e["teams"])
+            for tid, w in teams.items():
+                if isinstance(w, dict) and title(w.get("directive"), tid):
+                    teams[tid] = dict(w, plain=title(w.get("directive"), tid))
+
+
+def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", limit: int = 60, *,
+              since: float | None = None, before=None, after=None, around=None, snapshot=None) -> dict:
+    """Return a bounded window of the full Research Feed, anchored by a public event reference."""
+    from .evidence import EvidenceSnapshot
+    paths = Paths(repo)
+    files = (paths.feed, paths.results, paths.claims, paths.hypotheses, paths.root / "recall" / "reviews.json")
+    key = tuple((mtime(f), f.stat().st_size if f.exists() else 0) for f in files)
+    if snapshot is None:
+        # Cache only the raw inputs. Recheck reviews, rollback and registration at every request.
+        hit = _feed_cache.get(str(paths.feed))
+        if not hit or hit[0] != key:
+            hit = _feed_cache[str(paths.feed)] = (key, jsonl_dicts(paths.feed), jsonl_dicts(paths.results))
+        snapshot = EvidenceSnapshot(paths, feed=hit[1], rows=hit[2])
+    rows = _feed_rows(snapshot)
     teams = sorted({e["team"] for e in rows if e.get("team")})
     want = cfg.FEED_KINDS.get(kind, ())
 
@@ -123,9 +158,12 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
             new_count += 1
         if event.get("kind") == "step":
             coverage[(event.get("assignment") or {}).get("kind") or "unknown"] += 1
-    return {"revision": key, "assignment_coverage": coverage, "new_count": new_count,
-            "entries": rows[::-1][:limit], "more": len(rows) > limit, "teams": teams,
-            "milestones": {m["id"]: m["title"] for m in ms}, "total": len(hit[1])}
+    page = _feed_page(rows[::-1], limit, before, after, around)
+    _decorate(page["entries"], snapshot)
+    return dict(page, revision=key, assignment_coverage=coverage, new_count=new_count,
+                newest=rows[-1].get("t") if rows else 0,
+                timeline_warning=" ".join(snapshot.timeline.warnings.values()), teams=teams,
+                milestones={m["id"]: m["title"] for m in ms}, total=len(snapshot.feed), matching=len(rows))
 
 
 def _checkpoint_headline(digest: str, teams: list, record: list, plan: str) -> str:
@@ -167,13 +205,17 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
     feed_p = loop_root / "feed.jsonl"
     ms_p = repo / cfg.RECORD_DIR / "MILESTONES.md"
     cp_sig = tuple(
-        (c.get("id"), c.get("tag"), c.get("plan"), c.get("reason"), c.get("at"), c.get("commit"))
+        (c.get("id"), c.get("tag"), c.get("plan"), c.get("reason"), c.get("at"), c.get("commit"), c.get("event_id"))
         for c in cps
     )
     cp_dir_mtimes = tuple(mtime(loop_root / "checkpoints" / f"c{int(c['id']):02d}") for c in cps)
+    refs = repo / ".git"
+    tag_stamps = ([mtime(refs / "packed-refs")] + [mtime(refs / "refs/tags" / c["tag"]) for c in cps
+                                                  if c.get("tag") and "/" not in c["tag"]])
     key = (
         str(run_id or ""),
         cp_sig,
+        tuple(tag_stamps),
         mtime(feed_p),
         feed_p.stat().st_size if feed_p.exists() else 0,
         mtime(ms_p),
@@ -181,10 +223,11 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
     )
     cache_k = str(repo)
     hit = _cp_list_cache.get(cache_k)
-    if hit and hit[0] == key:
+    if hit and hit[0] == key and refs.is_dir():
         return [dict(x) for x in hit[1]]
 
     rows = jsonl_dicts(feed_p)
+    timeline = Timeline(rows)
     run_cp_feed: dict = {}
     for n, e in enumerate(rows):
         if e.get("kind") == "checkpoint" and e.get("id") is not None:
@@ -206,8 +249,7 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
         if k == "step":
             cur_steps += 1
             cur_commits += len(e.get("commits") or [])
-            for r in (e.get("results") or []):
-                eid = str(r.get("id") if isinstance(r, dict) else r).strip()
+            for eid in result_ids(e):
                 if eid and eid not in seen_exps:
                     seen_exps.add(eid)
                     cur_exps.append(eid)
@@ -227,9 +269,9 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
             cur_steps = cur_commits = cur_swarms = 0
             cur_exps, seen_exps = [], set()
 
-    # Resolve tag -> commit SHA once if any checkpoint has a tag without an explicit commit
+    # A moved or deleted tag invalidates the action even if the historical entry still exists.
     tag_commits: dict = {}
-    need_tags = any(c.get("tag") and not c.get("commit") for c in cps)
+    need_tags = any(c.get("tag") for c in cps)
     if need_tags and is_git(repo):
         try:
             out = git(repo, "for-each-ref", "--format=%(refname:short)\t%(*objectname)\t%(objectname)", "refs/tags")
@@ -333,6 +375,11 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
 
         tag = c.get("tag")
         commit = str(c.get("commit") or (tag_commits.get(tag) if tag else "") or "")
+        try:
+            timeline.target(run_id, c)
+            rollback_problem = "" if commit and tag_commits.get(tag) == commit else "Checkpoint tag missing or changed."
+        except ValueError as exc:
+            rollback_problem = str(exc)
         at = c.get("at") or fe.get("t") or 0
         win = window_by_id.get(cid) or {}
         headline = _checkpoint_headline(digest, teams, record, str(c.get("plan") or ""))
@@ -340,6 +387,8 @@ def checkpoint_list_view(repo: Path, checkpoints: list, run_id: str = "", limit:
         out_list.append({
             "id": cid,
             "feed_n": feed_n,
+            "event_id": c.get("event_id"),
+            "rollback_eligible": not rollback_problem, "rollback_problem": rollback_problem,
             "tag": tag,
             "commit": commit,
             "reason": str(c.get("reason") or ""),
@@ -675,12 +724,12 @@ def question_for_display(original: str, rewritten: str) -> tuple:
     return None, raw
 
 
-def briefing_since(repo: Path, since: float = 0.0) -> dict:
+def briefing_since(repo: Path, since: float = 0.0, *, snapshot=None) -> dict:
     """'Since you last looked' delta briefing: steps, checkpoints, belief shifts (claim status changes),
     planner-reviewer tensions, looming decisions (horizon), and single-reviewed step warnings."""
     p = Paths(repo)
-    feed = jsonl_dicts(p.feed)
-    if any(e.get("kind") == "rollback" for e in feed):
+    feed = snapshot.events if snapshot else jsonl_dicts(p.feed)
+    if not snapshot and any(e.get("kind") == "rollback" for e in feed):
         from .history import published
         feed = published(p, feed)
     if not feed:
@@ -699,7 +748,7 @@ def briefing_since(repo: Path, since: float = 0.0) -> dict:
     # Belief shifts: claims whose history has a transition after `since`
     shifts = []
     if p.claims.exists():
-        for c in jsonl_dicts(p.claims):
+        for c in (snapshot.claims if snapshot else jsonl_dicts(p.claims)):
             hist = c.get("history") or []
             for idx, h in enumerate(hist):
                 if (h.get("t") or 0) > since:
@@ -762,7 +811,7 @@ def briefing_since(repo: Path, since: float = 0.0) -> dict:
         by_ms[mid] = by_ms.get(mid, 0) + 1
     latest_digest = ""
     if cps:
-        latest_digest = clip_words(strip_markers(cps[-1].get("digest") or ""), 320)
+        latest_digest = summary_sentence(strip_markers(cps[-1].get("digest") or ""), 320)
 
     return {
         "has_delta": bool(steps or cps or shifts),
@@ -776,4 +825,5 @@ def briefing_since(repo: Path, since: float = 0.0) -> dict:
         "single_reviewed": single_rev,
         "latest_cp": f"c{int(cps[-1]['id']):02d}" if cps else None,
         "latest_digest": latest_digest,
+        "digest_t": cps[-1].get("t") if latest_digest else None,
     }

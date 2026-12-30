@@ -8,12 +8,12 @@ import secrets
 import time
 from pathlib import Path
 
-from . import config as cfg, knowledge, strategy
+from . import config as cfg, record_apply, strategy
+from .evidence import EvidenceSnapshot
 from .gitops import commit_paths, git, git_ok, is_git
 from .history import corrected_steps, review_excerpts
 from .record import (
     RESEARCH_MODES,
-    _tampered_registrations,
     hypothesis_aliases,
     has_record,
     milestone_edit_problem,
@@ -25,7 +25,7 @@ from .record import (
     parse_capabilities,
     parse_milestones,
     parse_record_lines,
-    _preregistered, step_directive_kind, reviewed_ids, result_supersession, unsettled_results,
+    step_directive_kind, reviewed_ids, result_supersession, unsettled_results,
     rename_objective,
     render_claims_md,
     set_capability_field,
@@ -47,15 +47,10 @@ def _result_modes(path):
     return modes
 
 
-def _result_confirmations(path, repo=None, external=()):
-    """Unambiguous confirmation result IDs whose registration passes validity and integrity checks."""
-    rows = jsonl_dicts(path)
-    tampered = _tampered_registrations(rows, repo=repo)
-    status = result_supersession(rows)["status"]
-    return {
-        str(r["id"]) for r in rows if r.get("id") and status(r["id"]) == "current" and r.get("mode") == "confirmation"
-        and _preregistered(r, repo=repo, tampered=tampered, external=r["id"] in external)
-    }
+def _result_confirmations(path, repo=None, external=(), *, snapshot=None):
+    """Only current, unambiguous, correctly registered confirmation can support closure."""
+    snapshot = snapshot or EvidenceSnapshot(repo or Path(path).parent.parent, rows=jsonl_dicts(path))
+    return {rid for rid in snapshot.results if snapshot.registered(rid, external)}
 
 
 def _confirmation_required(m):
@@ -126,7 +121,7 @@ class RecordMixin:
 
     def hold_record(self, src: str, changes: list) -> None:
         with self.lock:
-            kept = [e for e in self.pending_record() if not (src and e.get("src") == src)]
+            kept = [e for e in record_apply.pending(self.p) if not (src and e.get("src") == src)]
             save_json(self.p.pending, {"events": kept + changes})
 
     def evidence_kind(self, ref: str, cwd: Path):
@@ -189,9 +184,10 @@ class RecordMixin:
             if not c["kind"]:
                 return "evidence must be a result id from the experiment registry, a file path, or a commit"
             if c["kind"] == "result":
+                state = result_supersession(jsonl_dicts(self.p.results))["status"](c["ref"])
+                if state in ("ambiguous", "missing"):
+                    return "use a unique result ID verified in the project registry"
                 modes = _result_modes(self.p.results)
-                if c["ref"] not in modes and a.cwd and (a.cwd / cfg.RESULTS_FILE) != self.p.results:
-                    modes = _result_modes(a.cwd / cfg.RESULTS_FILE)
                 c["mode"] = modes.get(c["ref"], "unknown")
         return None
 
@@ -257,7 +253,8 @@ class RecordMixin:
         contested = sorted(cid for cid, cl in m_claims if cl.get("status") == "contested")
         if contested:
             blockers.append(f"contested claim(s) on {mid}: {', '.join(contested)}")
-        sup = result_supersession(jsonl_dicts(self.p.results))
+        snapshot = EvidenceSnapshot(self.p)
+        sup = snapshot.sup
         supported = [cl for _, cl in m_claims if cl.get("status") == "supported"]
         settled = [cl for cl in supported if not unsettled_results(cl, sup)]
         if supported and not settled:
@@ -268,9 +265,9 @@ class RecordMixin:
                 f"or mark {mid} dropped if no longer pursued"
             )
         if _confirmation_required(m):
-            modes = _result_modes(self.p.results)
+            modes = {rid: r.get("mode") for rid, r in snapshot.results.items()}
             external = {rid for _, cl in m_claims for rid in reviewed_ids(cl, "external_registration_ids")}
-            valid_confs = _result_confirmations(self.p.results, self.repo, external)
+            valid_confs = _result_confirmations(self.p.results, self.repo, external, snapshot=snapshot)
             if not any(_confirmed(cl, modes, valid_confs) for cl in settled):
                 blockers.append("confirmation requires a supported claim with valid registered confirmation evidence "
                                 "attached before independent science review")
@@ -343,12 +340,17 @@ class RecordMixin:
         changes, problems = self.check_record(a, read_text(out), src, where)
         if problems:
             self.ev(f"{a.label}: {len(problems)} record line(s) with problems; asking it to fix them")
-            if not (cfg.HEADLESS_REVIEWERS and a.role in cfg.REVIEW_ROLES):
-                self.followup(a, f"Some record lines in `{self.R(a, out)}` have problems: "
-                              + "; ".join(f"`{line}` ({why})" for line, why in problems)
-                              + ". Fix or remove those lines (formats under \"The project record\" in PROTOCOL.md). Keep "
-                                "the rest of the file as it is, including its last line. Then stop.")
-                changes, problems = self.check_record(a, read_text(out), src, where)
+            card = out.with_suffix(".task.md")
+            prompt = ((f"Read `{self.R(a, card)}` and your report. " if card.is_file() else "")
+                      + f"Some record lines in `{self.R(a, out)}` have problems: "
+                      + "; ".join(f"`{line}` ({why})" for line, why in problems)
+                      + ". Fix or remove those lines (formats under \"The project record\" in PROTOCOL.md). Keep "
+                        "the rest of the file as it is, including its last line. Then stop.")
+            if a.role in cfg.REVIEW_ROLES:
+                self._report_followup(a, out, prompt)
+            else:
+                self.followup(a, prompt)
+            changes, problems = self.check_record(a, read_text(out), src, where)
             for line, why in problems:
                 self.ev(f"{a.label}: dropped a record line ({why}): {line[:160]}")
         if hold:
@@ -512,37 +514,29 @@ class RecordMixin:
             if problem:
                 raise ValueError(problem)
 
-    def apply_record(self, k: int) -> list:
-        with self.lock:
-            changes = sorted(self.pending_record(), key=lambda c: c.get("t", 0))
-        receipt = self.p.cp(k) / "record-applied.json"
-        previous = load_json(receipt, {})
-        if previous.get("run") != self.st.get("run_id"):
-            previous = {}
+    def _record_targets(self, k, changes, previous):
+        """Evaluate the batch once without publishing any partial verdicts."""
         outcomes = {x["eid"]: x for x in previous.get("outcomes", []) if x.get("eid")}
-        changes = [x for x in changes if x.get("eid") not in outcomes]
-        if not self.record_on() and not any(c.get("do") in ("goals_replace", "milestones_replace") for c in changes):
-            return []
-        claims, ms_old, goals_old = self.load_claims(), read_text(self.p.milestones), read_text(self.p.objective)
+        claims = record_apply.read_ledger(self.p.claims)
+        ms_old, goals_old = read_text(self.p.milestones), read_text(self.p.objective)
         caps_old = read_text(self.p.capabilities)
         ms_text, goals, caps_text, decisions, skipped = ms_old, goals_old, caps_old, [], []
-        progress = load_json(self.p.progress, {})
+        progress = record_apply.read_dict(self.p.progress, {})
         progress_old = json.dumps(progress, sort_keys=True)
-        findings = self.load_findings()
+        findings = record_apply.read_ledger(self.p.findings)
         findings_old = json.dumps(findings, sort_keys=True)
-        hypotheses = self.load_hypotheses() if hasattr(self, "load_hypotheses") else {}
+        hypotheses = record_apply.read_ledger(self.p.hypotheses)
         hypotheses_old = json.dumps(hypotheses, sort_keys=True)
         projected = self.projected_record_state(changes) if any(
             c["do"] in ("milestone_status", "milestones_replace") for c in changes) else None
         for c in changes:
-            c.setdefault("eid", secrets.token_hex(6))
             result = dict(eid=c["eid"], line=c.get("line") or c["do"].replace("_", " "), outcome="applied",
                           checkpoint=k, by=c.get("by"))
             outcomes[c["eid"]] = result
             try:
                 RecordMixin.check_closures(self, c, projected)
                 if c.get("do") == "goals_replace":
-                    decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()),
+                    decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()), "eid": c["eid"],
                                       "kind": "goals_changed", "previous": goals, "why": c.get("why", "")})
                     goals = c["text"]
                     continue
@@ -551,12 +545,12 @@ class RecordMixin:
                     if cprob:
                         raise ValueError(f"the capabilities can't be used: {cprob}")
                     caps_text = c.get("text", "")
-                    decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()),
+                    decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()), "eid": c["eid"],
                                       "kind": "capabilities_changed", "why": c.get("why", "")})
                     continue
                 if c.get("do") == "capability_status":
                     caps_text = set_capability_status(caps_text, c["capability"], c["status"])
-                    stamp = {"by": c.get("by", "planner"), "t": c.get("t", time.time())}
+                    stamp = {"by": c.get("by", "planner"), "t": c.get("t", time.time()), "eid": c["eid"]}
                     stamp.update({k: c[k] for k in ("team", "step", "checkpoint") if c.get(k) is not None})
                     decisions.append(dict(stamp, kind="capability_status", capability=c["capability"],
                                           status=c["status"], why=c.get("why", "")))
@@ -564,7 +558,7 @@ class RecordMixin:
                 if c.get("do") == "capability_approach":
                     updated = set_capability_field(caps_text, c["capability"], "Approach", c["text"])
                     if updated != caps_text:
-                        decisions.append(dict(kind="capability_approach", capability=c["capability"], text=c["text"],
+                        decisions.append(dict(kind="capability_approach", eid=c["eid"], capability=c["capability"], text=c["text"],
                                               t=c.get("t", time.time()), checkpoint=k, by=c.get("by", "planner")))
                     caps_text = updated
                     continue
@@ -573,57 +567,67 @@ class RecordMixin:
             except (ValueError, KeyError) as e:
                 result.update(outcome="skipped", reason=str(e))
                 skipped.append(f"{c.get('line') or c.get('do')}: {e}")
-        self.p.record.mkdir(exist_ok=True)
+        def lines(rows):
+            return "".join(json.dumps(item) + "\n" for item in rows)
+        p, targets = self.p, {}
         if changes:
-            self.p.claims.write_text("".join(json.dumps(c) + "\n" for c in claims.values()))
+            targets[p.claims] = lines(claims.values())
         if ms_text != ms_old:
-            if parse_milestones(ms_text):
-                self.p.milestones.write_text(ms_text)
-            else:
-                self.p.milestones.unlink(missing_ok=True)
+            targets[p.milestones] = ms_text if parse_milestones(ms_text) else None
         if goals != goals_old:
-            self.p.objective.write_text(goals)
+            targets[p.objective] = goals
         if caps_text != caps_old:
-            if caps_text.strip():
-                self.p.capabilities.write_text(caps_text.strip() + "\n")
-            elif self.p.capabilities.exists():
-                self.p.capabilities.unlink()
+            targets[p.capabilities] = caps_text.strip() + "\n" if caps_text.strip() else None
         if json.dumps(progress, sort_keys=True) != progress_old:
-            save_json(self.p.progress, progress)
+            targets[p.progress] = json.dumps(progress, indent=2)
         if json.dumps(findings, sort_keys=True) != findings_old:
-            self.p.findings.write_text("".join(json.dumps(f) + "\n" for f in findings.values()))
+            targets[p.findings] = lines(findings.values())
         if json.dumps(hypotheses, sort_keys=True) != hypotheses_old:
-            self.p.hypotheses.write_text("".join(json.dumps(h) + "\n" for h in hypotheses.values()))
-        was = {m["id"]: m.get("status") for m in parse_milestones(ms_old)}
-        newly_done = [m["id"] for m in parse_milestones(ms_text) if m.get("status") == "done" and was.get(m["id"]) != "done"]
-        self.done_now = newly_done
+            targets[p.hypotheses] = lines(hypotheses.values())
         if decisions:
-            with self.p.decisions.open("a") as f:
-                f.writelines(json.dumps(d) + "\n" for d in decisions)
-        deck = read_text(self.p.deck)
-        if deck.strip() and read_text(self.p.record_deck) != deck:
-            self.p.record_deck.parent.mkdir(parents=True, exist_ok=True)
-            self.p.record_deck.write_text(deck)
-            md_deck = self.p.record_deck.with_name("deck.md")
-            if md_deck.exists():
-                md_deck.unlink()
-        story_txt = read_text(story_file(self.repo))
-        rec_story = record_story_file(self.repo)
-        if story_txt.strip() and read_text(rec_story) != story_txt:
-            rec_story.parent.mkdir(parents=True, exist_ok=True)
-            rec_story.write_text(story_txt)
+            old = p.decisions.read_text() if p.decisions.exists() else ""
+            targets[p.decisions] = old + ("\n" if old and not old.endswith("\n") else "") + lines(decisions)
+        deck = read_text(p.deck)
+        if deck.strip() and read_text(p.record_deck) != deck:
+            targets[p.record_deck] = deck
+            targets[p.record_deck.with_name("deck.md")] = None
+        story = read_text(story_file(self.repo))
+        if story.strip() and read_text(record_story_file(self.repo)) != story:
+            targets[record_story_file(self.repo)] = story
         md = render_claims_md(list(claims.values()), parse_milestones(ms_text), list(findings.values()))
-        if read_text(self.p.claims_md) != md:
-            self.p.claims_md.write_text(md)
+        if read_text(p.claims_md) != md:
+            targets[p.claims_md] = md
+        was = {m["id"]: m.get("status") for m in parse_milestones(ms_old)}
+        done = [m["id"] for m in parse_milestones(ms_text) if m.get("status") == "done" and was.get(m["id"]) != "done"]
         applied = previous.get("changes", []) + [c for c in changes if outcomes[c["eid"]]["outcome"] == "applied"]
-        self.p.cp(k).mkdir(parents=True, exist_ok=True)
-        save_json(receipt, dict(run=self.st.get("run_id"), changes=applied, outcomes=list(outcomes.values()),
-                                skipped=previous.get("skipped", []) + skipped))
+        return targets, dict(run=self.st.get("run_id"), changes=applied, outcomes=list(outcomes.values()),
+                             done=done, skipped=previous.get("skipped", []) + skipped)
+
+    def apply_record(self, k: int) -> list:
         with self.lock:
-            save_json(self.p.pending, {"events": [c for c in self.pending_record() if c.get("eid") not in outcomes]})
-        for s in skipped:
-            self.ev(f"record: skipped a change ({s})")
-        knowledge.apply_proposal(self, self.p.cp(k) / "knowledge-proposal.json", k)
+            batch = record_apply.WriteSet(self.p, k, self.st.get("run_id"))
+            held = record_apply.pending(self.p, prepare=True)
+            previous = record_apply.read_dict(batch.receipt, {})
+            if previous and previous.get("run") != self.st.get("run_id"):
+                raise RuntimeError("The record receipt belongs to another run.")
+            seen = {x.get("eid") for x in previous.get("outcomes", [])}
+            changes = sorted((c for c in held if c["eid"] not in seen), key=lambda c: c.get("t", 0))
+            if batch.data is None:
+                if not self.record_on() and not any(c.get("do") in ("goals_replace", "milestones_replace") for c in changes):
+                    return []
+                if previous and not changes:
+                    self.done_now = previous.get("done", [])
+                    return previous.get("changes", [])
+                targets, outcome = self._record_targets(k, [dict(c) for c in changes], previous)
+                batch.prepare(changes, targets, outcome)
+            result = batch.publish(self, held)
+            save_json(batch.receipt, result)
+            handled = {x["eid"] for x in result["outcomes"]}
+            save_json(self.p.pending, {"events": [c for c in record_apply.pending(self.p) if c["eid"] not in handled]})
+            self.done_now = newly_done = result["done"]
+            applied = result["changes"]
+        for reason in result["skipped"][len(previous.get("skipped", [])):]:
+            self.ev(f"record: skipped a change ({reason})")
         if self.commit_record(f"loop: update the project record at checkpoint c{k:02d}"):
             self.ev(f"c{k:02d}: the project record was updated ({len(changes)} change(s)) and committed")
             for tid in self.active_teams():
@@ -635,6 +639,16 @@ class RecordMixin:
             for o in list(self.st["orders"]):
                 if o["active"] and o.get("event") == "milestone_done" and o.get("milestone") == mid:
                     self.fire_order(o["id"], f"{mid} was marked done at checkpoint c{k:02d}")
+        with self.lock:
+            cp = self.st.get("checkpoint") or {}
+            if cp.get("id") == k:
+                # A resumed application sees the output revision, rather than mistaking our own
+                # published decisions for external changes to the planner's input.
+                cp["record_revision"] = strategy.record_revision(self.p)
+                if "goal_edits" in cp:
+                    cp["applied_goals"] = cp.pop("goal_edits")
+                self.save()
+            batch.stage.unlink(missing_ok=True)
         return applied
 
     def commit_record(self, msg: str) -> bool:
@@ -647,8 +661,8 @@ class RecordMixin:
             git(self.repo, "commit", "-q", "-m", msg, "--", cfg.RECORD_DIR)
             return True
         except RuntimeError as e:
-            self.ev(f"couldn't commit the project record: {' '.join(str(e).split())[:200]}")
-            return False
+            raise RuntimeError(f"Could not commit the project record. The checkpoint is saved for retry. "
+                               f"{' '.join(str(e).split())[:200]}") from e
 
     def check_proposal(self, a: Agent, k: int, since: float, *, publish=True, repair=True) -> bool:
         f = self.p.cp(k) / "milestones-proposed.md"
@@ -813,42 +827,56 @@ class RecordMixin:
             cfg.log.error("couldn't write to the feed: %s", e)
 
     def results_since(self, tid: str, mark: int) -> list:
-        out = []
-        for line in read_text(self.team_dir(tid) / cfg.RESULTS_FILE).splitlines()[mark:]:
-            try:
-                r = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(r, dict) and r.get("team", tid) == tid and r.get("id"):
-                out.append(str(r["id"]))
-        return out
+        """Only results with a verified central copy may reach independent review and the Feed."""
+        from .collection import reviewed_ids
+        with self.lock:
+            return reviewed_ids(self, tid)
+
+    def queue_publication(self, event):
+        """Queue a checkpoint or rollback under the same lock as its state transition."""
+        row = dict(event, run=self.st["run_id"], event_id=secrets.token_hex(12), t=time.time())
+        self.st.setdefault("unpublished_steps", []).append(row)
+        return row["event_id"]
 
     def flush_steps(self, recover=False) -> None:
-        """The phase save is the commit point. A restart can replay an interrupted append."""
+        """Recover step, checkpoint and rollback publication from one durable queue."""
+        def identity(row):
+            if row.get("event_id"):
+                return row.get("run"), row["event_id"]
+            return row.get("run"), row.get("team"), row.get("step")
         with self.lock:
             pending = self.st.get("unpublished_steps", [])
             if not pending:
                 return
             seen = set()
-            if recover:
-                seen = {(e.get("run"), e.get("team"), e.get("step")) for e in jsonl_dicts(self.p.feed)
-                        if e.get("kind") == "step" and e.get("finalized")}
             try:
                 with self.p.feed.open("a+b") as f:
+                    if recover:
+                        f.seek(0)
+                        for line in f:
+                            try:
+                                e = json.loads(line)
+                            except (ValueError, UnicodeError):
+                                continue
+                            if isinstance(e, dict) and (e.get("event_id") or
+                                                        (e.get("kind") == "step" and e.get("finalized"))):
+                                seen.add(identity(e))
                     if f.tell():
                         f.seek(-1, os.SEEK_END)
                         if f.read(1) != b"\n":
                             f.write(b"\n")
                     for row in pending:
-                        if (row["run"], row["team"], row["step"]) not in seen:
+                        if identity(row) not in seen:
                             f.write((json.dumps(row) + "\n").encode())
+                            seen.add(identity(row))
                     f.flush()
+                    os.fsync(f.fileno())
             except OSError as exc:
-                cfg.log.warning("Keeping step for feed retry: %s", exc)
+                cfg.log.warning("Keeping unpublished events for feed retry: %s", exc)
                 return
             self.st.pop("unpublished_steps", None)
             self.save()
-            if not self.st.get("code_cleanup") and any(strategy.material(e) for e in pending):
+            if not self.st.get("code_cleanup") and any(e.get("kind") == "step" and strategy.material(e) for e in pending):
                 self.request_advice("new review evidence")
 
     def step_feed(self, tid: str, n: int, verdicts: dict, directive_held_back: bool = False) -> dict:
@@ -886,5 +914,6 @@ class RecordMixin:
                 **({"directive_held_back": True} if directive_held_back else {}),
                 "summary": strip_markers(section(read_text(d / "coder.md"), "For the human")),
                 "commits": commits, "results": self.results_since(tid, t.get("results_mark") or 0),
+                **({"result_conflicts": t["result_batch"]["conflicts"]} if (t.get("result_batch") or {}).get("conflicts") else {}),
                 "record": [c["line"] for c in held], "record_ids": [c.get("eid") for c in held]}
 

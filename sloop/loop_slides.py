@@ -7,7 +7,7 @@ import threading
 import time
 import traceback
 
-from . import config as cfg, slides_update
+from . import config as cfg, reports, slides_update
 from .briefing import generate_briefing, generate_status, is_briefing_busy, read_live_briefing_settings, status_due
 from .herdr import HerdrError, herdr
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings
@@ -78,26 +78,43 @@ class SlidesMixin:
             r = {"t": time.time(), "reason": reason, "request": request.strip()[:4000], "fresh": bool(fresh),
                  "human": bool(human)}
             if after_plain and read_live_plain_settings() and self.record_on():
-                r.update(wait_brief=self.brief_req_n + 1, pid=os.getpid())
+                r.update(wait_brief=self.brief_req_n + 1)
             self.st.setdefault("deck_requests", []).append(r)
             self.save()
         self.deck_wake.set()
 
     def deck_ready(self, r: dict) -> bool:
-        """Whether a queued slides update can start: it isn't waiting for plain words, or they're done, or it has
-        waited SLIDES_PLAIN_WAIT_SEC, or it was queued by an earlier loop process."""
         w = r.get("wait_brief")
-        return (not w or r.get("pid") != os.getpid() or self.brief_done_n >= w
-                or time.time() - float(r.get("t") or 0) >= float(getattr(cfg, "SLIDES_PLAIN_WAIT_SEC", 900)))
+        if not w or self.brief_done_n >= w:
+            return True
+        if "pid" in r:  # legacy in-memory request, migrated by reports.restore on disk
+            return r["pid"] != os.getpid() or time.time() - r["t"] >= cfg.SLIDES_PLAIN_WAIT_SEC
+        return (self.st.get("plain_fallback") or {}).get("revision", 0) >= w
+
+    def take_ready_slides(self):
+        """Manual updates needn't wait, but can't consume a future checkpoint's request."""
+        ready, waiting = [], []
+        for req in self.st.get("deck_requests", []):
+            paused = self.st.get("paused") and self.st.get("phase") != "done"
+            ok = (not paused or req.get("human")) and self.deck_ready(req)
+            (ready if ok else waiting).append(req)
+        self.st["deck_requests"] = waiting
+        return ready
 
     def cancel_generation(self, kind: str) -> str:
         if kind == "plain":
-            self.plain_cancel.set()
+            with self.lock:
+                self.plain_cancel.set()
+                if job := self.st.get("report_pending"):
+                    job["canceled"] = True
+                    self.save()
+            self.brief_wake.set()
             return "Canceling milestone summaries."
         if kind != "slides":
             raise ValueError("Unknown generation type.")
         with self.lock:
             self.st["deck_requests"] = []
+            self.st.pop("deck_in_progress", None)
             target = None
             if self.deck_busy:
                 self.deck_cancel.set()
@@ -112,16 +129,22 @@ class SlidesMixin:
         while not self.exiting.is_set():
             self.deck_wake.wait(5)
             self.deck_wake.clear()
-            reqs_q = self.st.get("deck_requests") or []
-            has_human = any(r.get("human") for r in reqs_q)
-            if self.stop_req.is_set() or not reqs_q or not self.record_on() or (self.st.get("paused") and not has_human):
-                continue
-            if not any(self.deck_ready(r) for r in reqs_q):   # a checkpoint's update waits for the plain words
+            if self.exiting.is_set() or self.stop_req.is_set() or not self.st.get("deck_requests"):
                 continue
             with self.lock:
-                if not self.st.get("deck_requests"):
-                    continue  # canceled while checking readiness
-                reqs, self.st["deck_requests"] = self.st["deck_requests"], []
+                if not self.record_on():
+                    self.ev("No project record is available for slides.")
+                    self.st["deck_requests"] = []
+                    self.save()
+                    continue
+                reqs = self.take_ready_slides()
+                if not reqs:
+                    continue
+                for req in reqs:
+                    if req.get("wait_brief") and req.get("t"):
+                        self.record_interval("report_wait", req["t"], time.time(), revision=req["wait_brief"],
+                                             fallback=self.brief_done_n < req["wait_brief"])
+                self.st["deck_in_progress"] = reqs
                 self.deck_cancel.clear()
                 self.deck_thread = threading.current_thread()
                 self.deck_busy = True
@@ -138,6 +161,8 @@ class SlidesMixin:
                 self.alert(f"the reporter couldn't update the slides: {e}", notify=False)
             finally:
                 with self.lock:
+                    if not self.exiting.is_set():
+                        self.st.pop("deck_in_progress", None)
                     self.deck_busy = False
                     self.deck_thread = self.deck_target = None
                     self.deck_stage = ""
@@ -145,25 +170,39 @@ class SlidesMixin:
                     self.deck_progress = {}
                     self.save()
 
+    @property
+    def brief_req_n(self):
+        return self.st.get("report_revision", 0)
+
+    @property
+    def brief_done_n(self):
+        return self.st.get("plain_completed", 0)
+
+    @property
+    def brief_trigger(self):
+        return (self.st.get("report_pending") or {}).get("reason", "")
+
+    @property
+    def advice_trigger(self):
+        return (self.st.get("advice_pending") or {}).get("reason", "")
+
+    def reports_pending(self):
+        with self.lock:
+            return self.deck_busy or reports.pending(self.st)
+
     def request_advice(self, reason: str) -> None:
-        # Never count a focused update toward the plain-language barrier for slides.
         with self.lock:
-            self.advice_trigger = reason
+            self.st["advice_pending"] = dict(reason=reason, t=time.time())
+            self.save()
         self.brief_wake.set()
 
-    def request_briefing(self, reason: str) -> None:
+    def request_briefing(self, reason: str, *, slides=False) -> None:
         auto, _ = read_live_briefing_settings()
-        if not auto and not read_live_plain_settings():
-            return
+        plain = read_live_plain_settings() and self.record_on()
         with self.lock:
-            self.brief_trigger = reason
-            self.brief_req_n += 1
+            reports.queue(self.st, reason, plain=plain, slides=slides, write=auto or plain)
+            self.save()
         self.brief_wake.set()
-
-    def plain_round_done(self, n: int) -> None:
-        """A briefing round (brief, then plain words) finished or was skipped: release the slides that waited on it."""
-        with self.lock:
-            self.brief_done_n = max(self.brief_done_n, n)
         self.deck_wake.set()
 
     def status_worker(self) -> None:
@@ -180,77 +219,104 @@ class SlidesMixin:
                 self.exiting.wait(60)
 
     def briefing_worker(self) -> None:
-        """Background daemon thread: after checkpoints, refreshes the read-only Project Brief, then the Explorer's
-        plain words (sloop/plain.py) for the parts of the record that changed."""
         while not self.exiting.is_set():
             if not self.brief_wake.wait(1.0):
                 continue
             if self.exiting.wait(0.6):  # combine nearby completions from independent teams
                 return
-            if is_briefing_busy(self.repo):
-                continue
-            with self.lock:
-                if (not self.brief_trigger and self.st.get("checkpoint")
-                        and not any(q.get("scientific") and not q.get("answered")
-                                    for q in self.st.get("pending", []))):
-                    continue  # don't read a half-written plan or duplicate an imminent checkpoint update
-                self.brief_wake.clear()
-                focused = not self.brief_trigger
-                trigger = self.brief_trigger or self.advice_trigger
-                self.brief_trigger = self.advice_trigger = ""
-                n = self.brief_req_n
-            if not trigger:
-                continue
-            try:
-                self.briefing_round(trigger, focused=focused)
-            finally:
-                if not focused:
-                    self.plain_round_done(n)
+            self.refresh_reports()
 
-    def briefing_round(self, trigger: str, *, focused=False) -> None:
-        """A full checkpoint supersedes any queued assessment for earlier steps."""
-        auto, _ = read_live_briefing_settings()
-        if auto:
-            try:
-                res = generate_briefing(
-                    self.repo, trigger=trigger, focused=focused,
-                    on_proc=lambda p: setattr(self, "brief_proc", p),
-                    is_stopped=lambda: self.exiting.is_set(),
-                )
-                if res.get("deferred") or res.get("superseded"):
-                    # A step that finished during a full write still needs the checkpoint narrative.
-                    # A newer checkpoint takes priority. Don't repeat the plain-language pass here.
-                    with self.lock:
-                        if not self.brief_trigger:
-                            if focused:
-                                self.advice_trigger = self.advice_trigger or trigger
-                            else:
-                                self.brief_trigger = trigger
-                            self.brief_wake.set()
+    def _finish_report(self, job, fallback=""):
+        with self.lock:
+            if reports.finish(self.st, job, fallback=fallback):
+                if fallback:
+                    self.ev(f"Using the last available summaries for {job['reason']}. {fallback}")
+                self.save()
+                self.deck_wake.set()
+
+    def refresh_reports(self):
+        """One attempt. Leave busy, interrupted or superseded work queued at its actual stage."""
+        with self.lock:
+            job, advice = self.st.get("report_pending"), self.st.get("advice_pending")
+            if not job and not advice:
+                self.brief_wake.clear()
+                return
+            focused = not job or (job["stage"] == "plain" and bool(advice))
+            task = advice if focused else job
+            if time.time() - task["t"] >= cfg.SLIDES_PLAIN_WAIT_SEC:
+                if focused:
+                    self.ev("Advice refresh timed out. Refresh the Brief to retry.")
+                    self.st.pop("advice_pending")
+                    self.save()
+                else:
+                    self._finish_report(job, "Summary refresh timed out. Refresh Research to retry.")
+                return
+            if self.st.get("unpublished_steps"):
+                self.flush_steps(recover=True)
+                if self.st.get("unpublished_steps"):
                     return
-                elif res.get("error") or res.get("advice_error"):
-                    self.ev(f"Brief update incomplete ({res.get('error') or res.get('advice_error')})")
-                elif res.get("text") or res.get("assessment"):
-                    self.ev(f"{'Strategic assessment' if focused else 'Project Brief'} updated ({trigger})")
-            except Exception as e:
-                self.ev(f"Project Brief skipped ({e})")
-            finally:
-                self.brief_proc = None
-        if focused:
-            return
-        if self.exiting.is_set() or not read_live_plain_settings() or is_plain_busy(self.repo) \
-                or not self.record_on():
-            return
-        self.plain_cancel.clear()
+            if self.st.get("checkpoint") and not (focused and any(
+                    q.get("scientific") and not q.get("answered") for q in self.st.get("pending", []))):
+                return
+        if focused or job["stage"] == "brief":
+            if is_briefing_busy(self.repo) or not self.briefing_round(task["reason"], focused=focused):
+                return
+            with self.lock:
+                if self.st.get("advice_pending") is advice:
+                    self.st.pop("advice_pending", None)
+                if focused or self.st.get("report_pending") is not job:
+                    self.save()
+                    return
+                job["stage"] = "plain"
+                self.save()
+        if not job["plain"]:
+            self._finish_report(job)
+        elif job.get("canceled"):
+            self._finish_report(job, "Summary refresh canceled.")
+        elif not read_live_plain_settings() or not self.record_on():
+            self._finish_report(job, "Automatic summaries are disabled.")
+        elif not is_plain_busy(self.repo):
+            self.refresh_plain(job)
+
+    def briefing_round(self, trigger: str, *, focused=False) -> bool:
+        auto, _ = read_live_briefing_settings()
+        if not auto:
+            return True
         try:
-            res = generate_plain(self.repo, trigger=trigger,
-                                 is_stopped=lambda: self.exiting.is_set() or self.plain_cancel.is_set())
-            if res.get("written") or res.get("error"):
-                self.ev(f"Research Record summaries: {res.get('written', 0)} rewritten"
-                        + (f", {res['sent_back']} sent back by the reviewer" if res.get("sent_back") else "")
-                        + (f" ({res['error'][:120]})" if res.get("error") else ""))
-        except Exception as e:
-            self.ev(f"Plain words skipped ({e})")
+            res = generate_briefing(self.repo, trigger=trigger, focused=focused,
+                                    on_proc=lambda p: setattr(self, "brief_proc", p),
+                                    is_stopped=self.exiting.is_set)
+            if res.get("deferred") or res.get("superseded") or self.exiting.is_set():
+                return False
+            if res.get("error") or res.get("advice_error"):
+                self.ev(f"Brief update incomplete ({res.get('error') or res.get('advice_error')})")
+            elif res.get("text") or res.get("assessment"):
+                self.ev(f"{'Strategic assessment' if focused else 'Project Brief'} updated ({trigger})")
+        except Exception as exc:
+            self.ev(f"Project Brief skipped ({exc})")
+            return not self.exiting.is_set()
+        finally:
+            self.brief_proc = None
+        return True
+
+    def refresh_plain(self, job):
+        with self.lock:
+            if self.st.get("report_pending") is not job or job.get("canceled"):
+                return
+            self.plain_cancel.clear()
+        try:
+            res = generate_plain(self.repo, trigger=job["reason"],
+                                 is_stopped=lambda: self.exiting.is_set() or self.plain_cancel.is_set(),
+                                 keep_job_on_stop=lambda: self.exiting.is_set() and not self.plain_cancel.is_set())
+            if res.get("deferred") or res.get("superseded"):
+                return
+            error = res.get("error") or ("" if res.get("ok") else "The summary pass did not finish.")
+            if res.get("written"):
+                self.ev(f"Research Record summaries: {res['written']} rewritten, {res.get('sent_back', 0)} sent back")
+        except Exception as exc:
+            error = str(exc) or "The writer failed."
+        if not self.exiting.is_set():
+            self._finish_report(job, "Summary refresh canceled." if job.get("canceled") else error[:160])
 
     def update_slides(self, reqs: list) -> None:
         self._check_deck_cancel()

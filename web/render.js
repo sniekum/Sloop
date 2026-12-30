@@ -71,6 +71,12 @@ function fixLinks(root, repo, base) {
     const href = a.getAttribute("href");
     if (/^(https?|mailto):/i.test(href)) { a.setAttribute("target", "_blank"); a.setAttribute("rel", "noopener noreferrer"); continue; }
     a.removeAttribute("href");   // a file in the project (shown as its path) or an anchor: not a navigation away from the app
+    if (/^#feed-[0-9a-f]{24}(-\d+)?$/.test(href)) {
+      a.dataset.feedRef = href.slice(6);
+      a.className = "xlink"; a.title = "Open in Research Feed";
+      a.setAttribute("role", "link"); a.tabIndex = 0;
+      continue;
+    }
     const x = /^#(?:(M\d+)|claim-([\w.-]+)|hyp-([\w.-]+)(?::([\w.:-]+))?|exp-([\w.:-]+)|knowledge-([\w.-]+)|q-([\w.-]+))$/.exec(href);
     if (x) {
       if (x[1]) a.dataset.xms = x[1];

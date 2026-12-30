@@ -45,7 +45,13 @@ function snapFeed(D, q) {   // feed_view's filters (sloop/slides_feed.py), over 
     return !q.milestone || e.milestone === q.milestone;
   };
   const rows = F.entries.filter(keep), limit = Math.max(1, Math.min(+q.limit || 60, 500));
-  return snapCopy({entries: rows.slice(0, limit), more: rows.length > limit, teams: F.teams, milestones: F.milestones, total: F.total});
+  const ref = q.before || q.after || q.around;
+  const at = ref ? rows.findIndex(e => e.event_ref === ref || "event:" + e.n === ref) : 0;
+  const offset = q.before ? at+1 : q.after ? Math.max(0, at-limit) : Math.max(0, at-Math.floor(limit/2));
+  const end = q.after ? at : offset+limit;
+  return snapCopy({entries: at < 0 ? [] : rows.slice(offset, end), more: at >= 0 && end < rows.length,
+    cursor_missing: at < 0, newer: offset > 0, offset, matching: rows.length, truncated: F.truncated, timeline_warning:F.timeline_warning,
+    teams: F.teams, milestones: F.milestones, total: F.total});
 }
 function snapSlides(D, v) {   // a version, with the one before it to compare
   const S = D.slides, cur = S[v] || S[D.slidesLatest], prev = cur.v > 1 ? S[cur.v - 1] : null;

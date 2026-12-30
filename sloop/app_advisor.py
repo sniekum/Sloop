@@ -326,9 +326,14 @@ def chat_prompt(th: dict, first: bool, repo: Path = None, *, terminals=None) -> 
                      + q["about"]["detail"])
     if th.get("mode", "chat") == "chat":
         if repo:
+            from .brief_evidence import advisor_comparisons
+            from .evidence import EvidenceSnapshot
             state = terminals.state if terminals else advisor_context.read_state(repo)
-            parts.append(strategy.context(Paths(repo), state, audience='advisor'))
-            parts.append(advisor_context.activity_prompt(repo, state))
+            snapshot = EvidenceSnapshot(Paths(repo), state=state)
+            parts.append(strategy.context(snapshot.p, state, audience='advisor', snapshot=snapshot))
+            if snapshot.rows:
+                parts.append(advisor_comparisons(snapshot))
+            parts.append(advisor_context.activity_prompt(repo, state, snapshot=snapshot))
             if terminals:
                 parts.append(terminals.instructions())
         req_qid = _thread_request_qid(th)

@@ -7,7 +7,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config as cfg, skills, skill_tools
+from . import config as cfg, checkpoint_reports, skills, skill_tools
 from .util import Paths, clip_words, heading_body, load_json, section, step_gist, strip_markers
 
 _LIMIT = 10000
@@ -122,6 +122,7 @@ def public_reviews(p, state, events):
         for folder in folders:
             paths.extend(str(path.relative_to(p.repo)) for path in (folder / f"{role}.md" for role in _REVIEWS)
                          if _local(path) and path.is_file())
+    paths.extend(checkpoint_reports.archived_context(p, state))
     return paths
 
 
@@ -159,7 +160,7 @@ def _team(p, tid, t, rows, checkpoint, version, lessons):
     return data
 
 
-def _entries(p, state):
+def _entries(p, state, snapshot=None):
     run = state["run_id"]
     cp = state.get("checkpoint")
     previous = state.get("checkpoints") or []
@@ -173,10 +174,12 @@ def _entries(p, state):
              if isinstance(t, dict) and t.get("active") and re.fullmatch(r"t\d+", k)}
     info["active"] = {k: clip_words(t.get("phase"), 30) for k, t in teams.items()}
     yield info
+    for excerpt in checkpoint_reports.archived_context(p, state):
+        yield {"completed_report": excerpt}
     version = state.get("skill_version")
     rows, lessons = {}, {}
     if _local(p.feed) and p.feed.is_file() and _local(p.root / "recall" / "reviews.json"):
-        rows = skills.evidence(p)
+        rows = skills.evidence(p, snapshot=snapshot)
         lessons = skills.published_lessons(p, version, rows)
     for tid, t in teams.items():
         recent = [e for e in rows.values() if e["team"] == tid and e["run"] == run]
@@ -197,12 +200,12 @@ def _entries(p, state):
             yield item
 
 
-def activity_prompt(repo, state):
+def activity_prompt(repo, state, *, snapshot=None):
     text = _GUIDE
     try:
         if not state.get("run_id"):
             return "No saved team activity available. Disregard any earlier snapshots of team activity."
-        for item in _entries(Paths(Path(repo).resolve()), state):
+        for item in _entries(Paths(Path(repo).resolve()), state, snapshot):
             line = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
             if len(text) + len(line) > _LIMIT - 60:
                 return text + "Additional activity omitted for length."

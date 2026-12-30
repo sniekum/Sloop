@@ -23,7 +23,8 @@ from pathlib import Path
 
 from . import config as cfg
 from .prompts import load_rules
-from .record import CORRECTION_RE, experiments_view, parse_milestones
+from .evidence import EvidenceSnapshot
+from .record import experiments_view, parse_milestones
 from .util import Paths, clip_words, communicate_generation, heading_body, jsonl_dicts, load_json, loop_key, objective_file, read_text, save_json, section, state_dir
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
@@ -436,15 +437,16 @@ def inspect_reference(repo: Path, ref: dict) -> tuple:
     return clean, "\n\n".join(ctx_parts)
 
 
-def starter_suggestions(repo: Path) -> list:
+def starter_suggestions(repo: Path, catalog=None) -> list:
     """2-3 grounded one-click starter prompts for an empty or blank Visualization composer."""
     out = []
-    exps = experiments_view(repo)
+    exps = (catalog or viz_data_catalog(repo))["experiments"]
+    exps = [e for e in exps if not _experiment_problem(e)]
     p = Paths(repo)
     ms_list = parse_milestones(read_text(p.milestones)) if p.milestones.exists() else []
     active_ms = [m for m in ms_list if m.get("status") == "active"]
     if exps:
-        names = ", ".join(e["id"] for e in exps[-3:])
+        names = ", ".join(e["id"] for e in exps[:3])
         out.append({
             "label": "Compare experiment metrics",
             "prompt": f"Plot a clean comparison of the measured metrics across our experiments ({names}) against any expected targets or baselines.",
@@ -632,22 +634,14 @@ def normalize_viz_scope(scope=None, ref: dict = None) -> dict:
     return {"mode": mode, "experiments": exps[:40], "files": files[:60]}
 
 
-def viz_data_catalog(repo: Path) -> dict:
+def viz_data_catalog(repo: Path, *, snapshot=None) -> dict:
     """Curated catalog of milestones, experiments (with claim status & superseding), and repo data files."""
     root = Path(repo)
     p = Paths(root)
     ms_list = parse_milestones(read_text(p.milestones)) if p.milestones.exists() else []
-    claims_map = {c["id"]: c for c in jsonl_dicts(p.claims) if isinstance(c, dict) and c.get("id")} if p.claims.exists() else {}
-    exps_raw = experiments_view(root, claims_map)
-
-    # Detect superseded experiments (when a newer correction/addendum corrects an earlier experiment id)
-    superseded_by: dict = {}
-    for e in exps_raw:
-        eid = str(e.get("id") or "")
-        if CORRECTION_RE.search(eid):
-            base = CORRECTION_RE.sub("", eid)
-            if base and base != eid and base not in superseded_by:
-                superseded_by[base] = eid
+    snapshot = snapshot or EvidenceSnapshot(p)
+    claims_map = {c["id"]: c for c in snapshot.claims if c.get("id")}
+    exps_raw = experiments_view(root, claims_map, snapshot=snapshot)
 
     # Build file -> linked experiments/milestones/claim statuses map
     file_links: dict = {}
@@ -690,7 +684,8 @@ def viz_data_catalog(repo: Path) -> dict:
             _link_file(".herdr-loop/results.jsonl", eid=eid, ms=ms, c_statuses=c_stats)
         status = (
             "retracted" if retracted else
-            "superseded" if eid in superseded_by else
+            "superseded" if e.get("superseded_by") else
+            e["evidence_status"] if e["evidence_status"] != "current" else
             "supported" if "supported" in c_stats else
             "contested" if "contested" in c_stats else
             "refuted" if refuted else
@@ -708,7 +703,11 @@ def viz_data_catalog(repo: Path) -> dict:
             "claim_statuses": c_stats,
             "retracted": retracted,
             "is_correction": bool(e.get("is_correction")),
-            "superseded_by": superseded_by.get(eid, ""),
+            "superseded_by": e["superseded_by"],
+            "evidence_status": e["evidence_status"], "review_status": e["review_status"],
+            "signature": snapshot.signature(eid), "best_feasible": e["best_feasible"],
+            "group_key": e["group_key"] if e["group_key"].startswith("cg:") else "",
+            "registered": e["preregistered"], "mode": e["mode"],
             "summary": summary,
             "artifact_files": art_files,
             "files": ([".herdr-loop/results.jsonl"] if p.results.exists() else []) + art_files,
@@ -785,8 +784,8 @@ def viz_data_catalog(repo: Path) -> dict:
     latest_ms = (active_ms[0] if active_ms else (exps_out[0]["milestone"] if exps_out else (ms_list[-1]["id"] if ms_list else "")))
     return {
         "milestones": [{"id": m["id"], "title": m.get("title") or "", "status": m.get("status") or "planned"} for m in ms_list],
-        "experiments": exps_out[:80],
-        "files": files_out[:120],
+        "experiments": exps_out,
+        "files": files_out,
         "active_milestones": active_ms,
         "latest_milestone": latest_ms,
     }
@@ -888,14 +887,14 @@ def _viz_scope_prompt(repo: Path, scope: dict, catalog: dict) -> str:
     exps = catalog.get("experiments") or []
     if exps:
         L.append("\n### Recorded experiments (newest first — check status & milestone before combining)")
-        for e in exps[:18]:
+        for e in sorted(exps, key=lambda row: not row.get("best_feasible"))[:18]:
             flags = []
             if e["milestone"]:
                 flags.append(e["milestone"])
             if e["date"]:
                 flags.append(e["date"])
-            if e["status"] in ("retracted", "superseded", "refuted", "contested"):
-                flags.append(f"DO NOT USE AS CURRENT: {e['status']}" + (f" by {e['superseded_by']}" if e.get("superseded_by") else ""))
+            if issue := _experiment_problem(e):
+                flags.append("DO NOT USE AS CURRENT: " + issue)
             elif e["status"] != "unlinked":
                 flags.append(e["status"])
             arts = f" · files: {', '.join(e['artifact_files'][:3])}" if e["artifact_files"] else ""
@@ -1055,7 +1054,7 @@ def _clean_series_list(raw_series) -> list:
         name = clip_words(str(s.get("name") or s.get("label") or "").strip(), 80)
         if not name:
             continue
-        exps = [str(x).strip() for x in (s.get("experiments") or []) if str(x or "").strip()][:8]
+        exps = list(dict.fromkeys(str(x).strip() for x in (s.get("experiments") or []) if str(x or "").strip()))
         files = [_norm_rel(x) for x in (s.get("files") or []) if _norm_rel(x)][:8]
         n_val = s.get("n")
         try:
@@ -1211,21 +1210,18 @@ def audit_viz_provenance(
         for eid in s["experiments"]:
             if eid not in used_exps:
                 used_exps.append(eid)
-    explicit_exps = set(sc["experiments"])
+    pins, groups = {}, set()
     for eid in used_exps:
         em = exp_map.get(eid)
-        if not em or eid in explicit_exps:
-            continue
-        if em["retracted"]:
-            _warn(
-                f"Uses experiment '{eid}', whose linked claim(s) were retracted.",
-                strict_block=(mode == "strict"),
-            )
-        elif em["superseded_by"]:
-            _warn(
-                f"Uses superseded experiment '{eid}' (newer correction: '{em['superseded_by']}').",
-                strict_block=(mode == "strict"),
-            )
+        issue = _experiment_problem(em)
+        if issue:
+            _warn(f"Check evidence for '{eid}': {issue}.", strict_block=(mode == "strict"))
+        if em:
+            pins[eid] = em.get("signature")
+            if em.get("group_key"):
+                groups.add(em["group_key"])
+    if len(groups) > 1:
+        _warn("These experiments use different comparison conditions.", strict_block=(mode == "strict"))
     for es in enriched_sources:
         if es["retracted"] and es["opened_at_runtime"] and es["path"] not in scope_files and es["path"] not in _REGISTRY_FILES:
             _warn(
@@ -1283,6 +1279,7 @@ def audit_viz_provenance(
         "omitted": omitted,
         "comparability": {"all_comparable": all_comp and not warnings, "caveat": comp_caveat},
         "warnings": warnings,
+        "evidence_pins": pins,
         "strict_failures": strict_fails,
         "integrity": integrity,
         "opened_files": actual_norm,
@@ -1423,7 +1420,7 @@ def viz_models() -> tuple:
 
 def _viz_review_passes(r: dict) -> bool:
     try:
-        if not bool(r.get("pass")):
+        if r.get("pass") is not True:
             return False
         for k in ("accuracy", "clarity", "comparability"):
             if r.get(k) is not None and int(r.get(k) or 0) < VIZ_REVIEW_PASS:
@@ -2028,7 +2025,7 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
             "milestone": milestone,
             "scope": scope,
             "sources": sources,
-            "series": prov["series"],
+            "series": prov["series"], "evidence_pins": prov["evidence_pins"],
             "omitted": prov["omitted"],
             "comparability": prov["comparability"],
             "warnings": prov["warnings"],
@@ -2056,7 +2053,7 @@ def run_viz_job(repo: Path, vid: str, prompt: str, chosen: dict, is_refine: bool
             milestone=milestone,
             scope=scope,
             sources=sources,
-            series=prov["series"],
+            series=prov["series"], evidence_pins=prov["evidence_pins"],
             omitted=prov["omitted"],
             warnings=prov["warnings"],
             integrity=prov["integrity"],
@@ -2119,6 +2116,7 @@ def rerun_viz_data(repo: Path, vid: str, v: int = 0) -> dict:
         )
         ver_meta["sources"] = prov["sources"]
         ver_meta["series"] = prov["series"]
+        ver_meta["evidence_pins"] = prov["evidence_pins"]
         ver_meta["omitted"] = prov["omitted"]
         ver_meta["comparability"] = prov["comparability"]
         ver_meta["warnings"] = prov["warnings"]
@@ -2134,6 +2132,7 @@ def rerun_viz_data(repo: Path, vid: str, v: int = 0) -> dict:
         save_json(vdir / "version.json", ver_meta)
         it["sources"] = prov["sources"]
         it["series"] = prov["series"]
+        it["evidence_pins"] = prov["evidence_pins"]
         it["omitted"] = prov["omitted"]
         it["warnings"] = prov["warnings"]
         it["integrity"] = prov["integrity"]
@@ -2158,12 +2157,49 @@ def delete_viz(repo: Path, vid: str) -> dict:
     return {"ok": True}
 
 
-def viz_list_view(repo: Path, active_runs: set = None) -> dict:
+def _experiment_problem(row):
+    if not row:
+        return "result missing from the registry"
+    if row.get("retracted"):
+        return "linked claims retracted"
+    if row.get("superseded_by"):
+        return "superseded by " + row["superseded_by"]
+    if row.get("evidence_status", "current") != "current":
+        return row["evidence_status"].replace("_", " ")
+    if row.get("status") in ("contested", "refuted", "retracted"):
+        return "linked claim " + row["status"]
+    if row.get("review_status") in ("awaiting", "explorer") and row.get("status") != "supported":
+        return "awaiting both reviews"
+    return ""
+
+
+def _chart_alerts(repo, meta, index=None):
+    """Recheck saved charts on read. A CSV can stay readable after a result was invalidated."""
+    pins = meta.get("evidence_pins") or {}
+    ids = {rid for s in meta.get("series") or [] for rid in s.get("experiments") or []}
+    if not ids:
+        return []
+    if index is None:
+        index = {e["id"]: e for e in viz_data_catalog(repo)["experiments"]}
+    alerts = []
+    for rid in sorted(ids):
+        row = index.get(rid)
+        issue = _experiment_problem(row)
+        if issue:
+            alerts.append(f"Check evidence for '{rid}': {issue}.")
+        elif pins.get(rid) and row.get("signature") != pins[rid]:
+            alerts.append(f"Evidence changed for '{rid}' since this visualization was saved.")
+    return alerts
+
+
+def viz_list_view(repo: Path, active_runs: set = None, *, catalog=None) -> dict:
     """List view for the Visualization tab: saved visuals, staleness flags, model info, and starter prompts."""
     cfg.reload_if_changed()
     active_runs = active_runs or set()
     chosen, configured, eff_name, models = cfg.resolve_model_setting("DATAVIZ_MODEL")
     rev_chosen, rev_configured, rev_eff_name = viz_reviewer_model(chosen["kind"] if chosen and chosen.get("ok") else "")
+    catalog = catalog or viz_data_catalog(repo)
+    index = {e["id"]: e for e in catalog["experiments"]}
     with VIZ_LOCK:
         idx = _load_index(repo)
         changed = False
@@ -2176,7 +2212,8 @@ def viz_list_view(repo: Path, active_runs: set = None) -> dict:
                 if not it.get("versions"):
                     it["error"] = "The app restarted before this visualization finished."
                 changed = True
-            stale = bool(it.get("has_extract")) and not it.get("busy") and sources_stale(repo, it.get("sources"))
+            alerts = _chart_alerts(repo, it, index)
+            stale = bool(alerts) or (bool(it.get("has_extract")) and not it.get("busy") and sources_stale(repo, it.get("sources")))
             items.append({
                 "id": vid,
                 "title": it.get("title") or "Untitled visual",
@@ -2190,8 +2227,8 @@ def viz_list_view(repo: Path, active_runs: set = None) -> dict:
                 "versions": int(it.get("versions") or 0),
                 "has_extract": bool(it.get("has_extract")),
                 "stale": stale,
-                "integrity": it.get("integrity") or ("warning" if it.get("warnings") else "verified"),
-                "warn_count": len(it.get("warnings") or []),
+                "integrity": "warning" if alerts else it.get("integrity") or ("warning" if it.get("warnings") else "verified"),
+                "warn_count": len(set([*(it.get("warnings") or []), *alerts])),
                 "review_flagged": bool(isinstance(it.get("review"), dict) and it["review"].get("pass") is False),
                 "review_summary": str((it.get("review") or {}).get("summary") or "") if isinstance(it.get("review"), dict) else "",
                 "busy": bool(it.get("busy")),
@@ -2211,12 +2248,12 @@ def viz_list_view(repo: Path, active_runs: set = None) -> dict:
         "review_effective": rev_eff_name,
         "review_ok": bool(rev_chosen and rev_chosen.get("ok")),
         "models": [{"name": m["name"], "kind": m["kind"], "ok": m["ok"]} for m in models],
-        "starters": starter_suggestions(repo),
-        "catalog": viz_data_catalog(repo),
+        "starters": starter_suggestions(repo, catalog),
+        "catalog": dict(catalog, experiments=catalog["experiments"][:80], files=catalog["files"][:120]),
     }
 
 
-def viz_item_view(repo: Path, vid: str, v: int = 0, active_runs: set = None) -> dict:
+def viz_item_view(repo: Path, vid: str, v: int = 0, active_runs: set = None, *, index=None) -> dict:
     """Detailed view for one saved visualization (including provenance, extract.py, version list)."""
     active_runs = active_runs or set()
     with VIZ_LOCK:
@@ -2246,6 +2283,10 @@ def viz_item_view(repo: Path, vid: str, v: int = 0, active_runs: set = None) -> 
     warnings = ver_meta.get("warnings") if "warnings" in ver_meta else (item.get("warnings") or [])
     omitted = ver_meta.get("omitted") if "omitted" in ver_meta else (item.get("omitted") or [])
     integrity = ver_meta.get("integrity") or item.get("integrity") or ("warning" if warnings else ("omitted" if omitted else "verified"))
+    alerts = _chart_alerts(repo, ver_meta if "series" in ver_meta else item, index)
+    if alerts:
+        warnings = list(dict.fromkeys([*alerts, *warnings]))
+        stale, integrity = True, "warning"
     return {
         "id": vid,
         "title": ver_meta.get("title") or item.get("title") or "Untitled visual",
@@ -2332,6 +2373,9 @@ def render_viz_frame_html(repo: Path, vid: str, v: int = 0, theme: str = "light"
     spec = load_json(vdir / "spec.json", None)
     data_payload = load_json(vdir / "data.json", None)
     raw_html = read_text(vdir / "view.html")
+    if standalone:
+        alerts = _chart_alerts(repo, ver_meta if "series" in ver_meta else it)
+        ver_meta["warnings"] = list(dict.fromkeys([*alerts, *(ver_meta.get("warnings") or [])]))
     return _viz_frame_document(repo, vid, ver_num, it, ver_meta, spec, data_payload, raw_html,
                                theme=theme, host_base=host_base, standalone=standalone)
 
@@ -2385,7 +2429,7 @@ def _viz_frame_document(repo, vid, ver_num, it, ver_meta, spec, data_payload, ra
             w for w in (ver_meta.get("warnings") or [])
             if not re.match(r"^(?:Extraction read file\(s\) not listed|Reads unlinked file\(s\) not tied)", str(w or ""), re.I)
         ]
-        severe_warns = [w for w in warns if re.search(r"\b(?:retracted|superseded)\b", str(w or ""), re.I)]
+        severe_warns = [w for w in warns if re.search(r"\b(?:retracted|superseded|check evidence|evidence changed)\b", str(w or ""), re.I)]
         note_warns = [w for w in warns if w not in severe_warns]
         omits = ver_meta.get("omitted") or []
         series_list = ver_meta.get("series") or []
@@ -2398,7 +2442,7 @@ def _viz_frame_document(repo, vid, ver_num, it, ver_meta, spec, data_payload, ra
         )
         if severe_warns:
             body_parts.append(
-                '<div class="ex-warn"><strong>Includes retracted or superseded data:</strong> '
+                '<div class="ex-warn"><strong>Check the evidence.</strong> '
                 + " ".join(_html.escape(w) for w in severe_warns) + '</div>'
             )
         if note_warns:

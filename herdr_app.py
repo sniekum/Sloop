@@ -276,7 +276,7 @@ def project_fingerprint(repo: Path) -> dict:
         "briefing": ":".join(sig(f) for f in (rec / "hypotheses.jsonl", rec / "claims.jsonl", rec / "knowledge.jsonl",
                                                repo / H.RESULTS_FILE, root / "feed.jsonl")) + ":".join(sig(root / name) for name in (
             "briefing.json", "briefing.busy", "briefing-status.json", "briefing-status.busy",
-            "knowledge-state.json")),
+            "knowledge-state.json", "NOTEBOOK.md")),
         "glossary": sig(root / "glossary.json"),
         "plain": f"{sig(root / 'plain.json')}:{sig(root / 'plain.busy')}",
         "slides": ":".join(sig(p) for p in (
@@ -880,9 +880,9 @@ _app_snapshot.project_text_preview = project_text_preview
 _app_snapshot.reveal = reveal
 
 
-def record_payload(repo: Path, *, editor=False) -> dict:
+def record_payload(repo: Path, *, editor=False, applied_only=False, snapshot=None) -> dict:
     """The Explorer's record, with its plain-words versions (sloop/plain.py)."""
-    rv = H.record_view(repo)
+    rv = H.record_view(repo, applied_only=applied_only, snapshot=snapshot)
     if rv.get("on") and not editor:
         from sloop.slides import latest_navigation
         rv["slide_nav"] = latest_navigation(repo)
@@ -1506,6 +1506,7 @@ def make_handler(conf: dict):
                     return self._json(H.feed_view(known_project(q.get("repo", "")), q.get("team", ""),
                                                   q.get("kind", ""), q.get("milestone", ""),
                                                   int(q.get("limit") or 60),
+                                                  before=q.get("before"), after=q.get("after"), around=q.get("around"),
                                                   since=float(q["since"]) if q.get("since") else None))
                 if u.path == "/api/file":  # an image in a project, for agent content (see web/render.js)
                     try:

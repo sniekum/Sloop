@@ -839,29 +839,9 @@ class SwarmMixin:
     def _collect_explorer_results(self, tid: str, sw: dict, slot: str, wd: Path, mark: int) -> list:
         """Append any new experiment registry entries from an explorer into the main results.jsonl,
         tagged with swarm metadata so pruned/negative experiments stay auditable."""
-        src = wd / cfg.RESULTS_FILE
-        lines = read_text(src).splitlines()
-        new_lines = [ln for ln in lines[mark:] if ln.strip()]
-        added = []
-        if not new_lines:
-            return added
+        from .collection import explorer_results
         with self.lock:
-            self.p.results.parent.mkdir(parents=True, exist_ok=True)
-            with self.p.results.open("a", encoding="utf-8") as f:
-                for raw in new_lines:
-                    try:
-                        obj = json.loads(raw)
-                        if isinstance(obj, dict):
-                            obj.update(team=tid, run=self.st["run_id"])
-                            obj["mode"] = "exploration"
-                            obj["swarm"] = sw["id"]
-                            obj["swarm_round"] = sw["round"]
-                            obj["swarm_slot"] = slot
-                            f.write(json.dumps(obj) + "\n")
-                            added.append(obj)
-                    except json.JSONDecodeError:
-                        continue
-        return added
+            return explorer_results(self, tid, sw, slot, wd, mark)
 
     def _cleanup_round_worktrees(self, sw: dict, round_no: int = None, keep_branches=()) -> None:
         keep = set(keep_branches or ())
