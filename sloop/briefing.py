@@ -333,6 +333,24 @@ def _controller_pid(repo):
     return pid if isinstance(pid, int) and _pid_alive(pid) else None
 
 
+# Bump when the full Brief's inputs or encoding change. Keep readers for the prior inputs below.
+_EVIDENCE_VERSION = 3
+
+
+def _digest(parts):
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def _disputes(view):
+    return [(x.get("claim"), x.get("status")) for x in view.pending
+            if x.get("status") in ("contested", "retracted", "refuted")]
+
+
+def _evidence_digest(view, facts, *, background=False):
+    checkpoint = (view.state.get("checkpoints") or [{}])[-1].get("id")
+    return _digest([view.state.get("run_id"), None if background else checkpoint, *facts])
+
+
 def _revision(repo, *, full=False, background=False, snapshot=None):
     """Pin material facts once per read. An unrelated new step alone does not expire the full Brief."""
     view = snapshot or EvidenceSnapshot(repo)
@@ -341,10 +359,8 @@ def _revision(repo, *, full=False, background=False, snapshot=None):
     if full:
         refs.update(rid for q in view.entries.values() for rid in q.get("experiments", []))
     rollback = [e for e in feed if e.get("kind") == "rollback"]
-    parts = [state.get("run_id"), None if background else (state.get("checkpoints") or [{}])[-1].get("id"),
-             rollback, view.hypotheses, view.claims, {rid: view.signature(rid) for rid in refs},
-             read_text(p.objective), [(x.get("claim"), x.get("status")) for x in view.pending
-                                     if x.get("status") in ("contested", "retracted", "refuted")]]
+    parts = [rollback, view.hypotheses, view.claims, {rid: view.signature(rid) for rid in refs},
+             read_text(p.objective), _disputes(view)]
     if full:
         parts.append(view.entries)
         parts.extend(read_text(path) for path in (p.knowledge_state, p.findings, p.milestones))
@@ -356,7 +372,50 @@ def _revision(repo, *, full=False, background=False, snapshot=None):
                       [(x.get("id"), x.get("status"), x.get("decided")) for x in state.get("proposals", [])],
                       latest, [x for x in view.decisions if strategy.substantive(x)],
                       section(view.notebook, "Current assignment"), section(view.notebook, "Human constraints")])
-    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+    return _evidence_digest(view, parts, background=background)
+
+
+def _legacy_brief_parts(saved, view):
+    """Reproduce the old writer's ordered rows and raw file text from the same evidence snapshot."""
+    p, lineage = view.p, view.original
+    material = [r for r in view.rows if r.get("id") in view.linked or r.get("id") in lineage["corrects"]
+                or lineage["status"](r.get("id")) != "current"]
+    parts = [[e.get("t") for e in view.feed if e.get("kind") == "rollback"],
+             read_text(p.hypotheses), read_text(p.claims), material]
+    # The later v1 writer introduced separate live status and included question-linked results.
+    if "status_revision" in saved or saved.get("evidence_version") == 2:
+        parts.extend([read_text(p.objective), _disputes(view)])
+        ids = {rid for q in jsonl_dicts(p.knowledge) for rid in q.get("experiments", [])}
+        if ids:
+            parts.append([r for r in view.rows if r.get("id") in ids])
+    if saved.get("evidence_version"):
+        parts.extend(read_text(path) for path in (p.knowledge, p.knowledge_state, p.findings, p.capabilities, p.milestones))
+    return parts
+
+
+def _brief_freshness(saved, view, revision):
+    """Validate the narrative without rewriting it. Recommendations always require the current checks."""
+    previous = saved.get("revision")
+    version = saved.get("evidence_version")
+    if not previous:
+        return "invalid" if version else "current"
+    if previous == revision:
+        return "current"
+    background = saved.get("background_revision")
+    if background and background == _revision(view.p.repo, full=True, background=True, snapshot=view):
+        return "dated"
+    # v0.9.1 changed the digest without changing v2. Try the old format only on a mismatch.
+    if version not in (None, 1, 2):
+        return "invalid"
+    # A pending challenge was invisible to the earliest writers. Never reinstate it by upgrading.
+    if version != 2 and "status_revision" not in saved and _disputes(view):
+        return "invalid"
+    parts = _legacy_brief_parts(saved, view)
+    if previous == _evidence_digest(view, parts):
+        return "current"
+    if background and background == _evidence_digest(view, parts, background=True):
+        return "dated"
+    return "invalid"
 
 
 def _grounding(repo, *, snapshot=None):
@@ -590,7 +649,7 @@ def _write_brief(repo, trigger, model_override, env, on_proc, is_stopped, focuse
         if assessment:
             assessment.update(revision=revision, decision=decision, coverage=coverage,
                               t=time.time(), model=chosen["name"])
-            assessment["token"] = hashlib.sha256(json.dumps(assessment, sort_keys=True).encode()).hexdigest()
+            assessment["token"] = _digest(assessment)
         if not assessment and issue:
             old = prev.get("assessment") or {}
             if old.get("decision") == decision and old.get("revision") == revision:
@@ -611,7 +670,7 @@ def _write_brief(repo, trigger, model_override, env, on_proc, is_stopped, focuse
         data = {
             "text": text,
             "headline": _extract_headline(text),
-            "revision": revision, "evidence_version": 2, "status_revision": status_revision,
+            "revision": revision, "evidence_version": _EVIDENCE_VERSION, "status_revision": status_revision,
             "background_revision": background_revision,
             "assessment": assessment, "advice_error": issue,
             "model": chosen["name"],
@@ -698,8 +757,7 @@ def validated(repo, feed=None, *, snapshot=None):
     saved = load_json(briefing_file(repo), {}) or {}
     snapshot = snapshot or EvidenceSnapshot(p, feed=feed)
     revision = _revision(repo, full=True, snapshot=snapshot)
-    stale = bool(saved.get("revision") and saved["revision"] !=
-                 (revision if saved.get("evidence_version") else _revision(repo, snapshot=snapshot)))
+    freshness = _brief_freshness(saved, snapshot, revision)
     advice = saved.pop("assessment", None) or {}
     issue = saved.pop("advice_error", "")
     feed = snapshot.feed
@@ -716,9 +774,7 @@ def validated(repo, feed=None, *, snapshot=None):
         issues = [item for review in (e.get("objections") or {}).values() for item in review]
         note = {"step": e["step"], "team": e.get("team"), "text": e.get("science_note")
                 or (clip_words(" ".join(issues), 300) if issues else "New review evidence may change the next decision.")}
-    if stale and saved.get("background_revision") != _revision(repo, full=True, background=True, snapshot=snapshot):
-        saved = None
-    brief = saved
+    brief = None if freshness == "invalid" else saved
     # A legacy brief may embed a request which has already been resolved.
     if isinstance(brief, dict) and brief.get("text"):
         newer = {e.get("kind") for e in feed if (e.get("t") or 0) >= brief.get("t", 0)}
@@ -730,7 +786,7 @@ def validated(repo, feed=None, *, snapshot=None):
             text = "\n".join(line for line in text.splitlines()
                              if not re.search(r"\b(?:approval|approve|awaiting your|pending proposal)\b", line, re.I))
             brief = dict(brief, text=text, headline=_extract_headline(text), status_revision="decision")
-    return brief, advice, note, stale or advice_stale, issue
+    return brief, advice, note, freshness != "current" or advice_stale, issue
 
 
 def require_current_draft(repo, token):

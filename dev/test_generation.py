@@ -48,6 +48,95 @@ class GenerationTests(unittest.TestCase):
         shutdown.start()
         self.addCleanup(shutdown.stop)
 
+    def _brief_record(self):
+        p = self.paths
+        save_json(p.state, {"run_id": "r", "checkpoints": [{"id": 7}], "paused": False})
+        p.objective.write_text("Find a better method.\n")
+        p.claims.write_text('{"id":"c","evidence":[{"kind":"result","ref":"a"}]}\n')
+        p.knowledge.write_text('{"id":"speed","experiments":["b"]}\n')
+        p.results.write_text('{"id":"a","score":1}\n{"id":"b","score":2}\n')
+        p.feed.write_text('{"kind":"step","step":1,"run":"r","team":"t1","results":["a","b"],"t":1,'
+                          '"verdicts":{"bugs":"OK","science":"OK"},"finalized":true}\n'
+                          '{"kind":"checkpoint","id":7,"run":"r","t":2}\n')
+        return p
+
+    def test_saved_brief_survives_upgrade_stop_and_resume(self):
+        p = self._brief_record()
+        # Fingerprints from 0dfec30, v0.9, 89cb700, f7eeeb5 and v0.9.1 for the record above.
+        expanded = "fa9590a29491307e7955e0be19245511835e9ca6ba31c9dca025fd2d5f974144"
+        versions = [
+            dict(revision="9b849e6ad9f7ab50ae7662b798e78900e56240bd7be34a8225347a1691c92d9e"),
+            dict(evidence_version=1, revision="1662570a1021141c5bc95fcef432f525a221a068a894673e93a9751849052815"),
+            dict(evidence_version=1, status_revision="old", revision=expanded),
+            dict(evidence_version=2, status_revision="old", revision=expanded,
+                 background_revision="614578ddd38a3ad2705f05b0b9899de09496ced8e3055940f81c2f778dcd7d30"),
+            dict(evidence_version=2, status_revision="old",
+                 revision="d16ce6d63540d7c149ea46ff2163f73e2577df14c8275c7f1140cda23da64009",
+                 background_revision="08d96b2c0d86768639948ff6bbeb0c0d9003c4ca939f431b0962bdf3491d73fc"),
+        ]
+        bf = briefing.briefing_file(p.repo)
+        text = "A lead.\n\n### Big picture\nThe second method helped."
+        with p.results.open("a") as f:
+            f.write('{"id":"unrelated"}\n')
+        with patch.object(briefing, "resolve_briefing_model", return_value=(MODEL, "", "", [])), \
+                patch.object(briefing, "run_readonly") as writer:
+            for fields in versions:
+                save_json(bf, dict(text=text, t=3, checkpoint="c07", **fields))
+                before = bf.read_bytes()
+                for pid, paused in ((None, False), (500, True), (501, False)):
+                    save_json(p.state, dict(run_id="r", checkpoints=[{"id": 7}], paused=paused))
+                    with self.subTest(fields=fields, pid=pid), patch.object(briefing, "_controller_pid", return_value=pid):
+                        view = briefing.briefing_view(p.repo)
+                        self.assertIsNotNone(view["brief"])
+                        self.assertEqual((view["brief"]["text"], view["brief"]["t"]), (text, 3))
+                        self.assertFalse(view["busy"] or view["dated"])
+                        self.assertEqual(bf.read_bytes(), before)
+                save_json(p.pending, {"events": [{"claim": "c", "status": "contested"}]})
+                self.assertIsNone(briefing.validated(p.repo)[0])
+                save_json(p.pending, {})
+            writer.assert_not_called()
+
+    def test_new_brief_rechecks_review_evidence_without_a_legacy_fallback(self):
+        p = self._brief_record()
+        with patch.object(briefing, "resolve_briefing_model", return_value=(MODEL, "", "", [])), \
+                patch.object(briefing, "run_readonly", return_value=("A lead.\n\n### Big picture\nThe method worked.", "")):
+            saved = briefing.generate_briefing(p.repo)
+        self.assertEqual(saved["evidence_version"], 3)
+        self.assertEqual(briefing.validated(p.repo)[0]["text"], saved["text"])
+        p.feed.write_text(p.feed.read_text().replace('"science":"OK"', '"science":"CHANGES"'))
+        with patch.object(briefing, "_legacy_brief_parts", side_effect=AssertionError("unexpected legacy check")):
+            self.assertIsNone(briefing.validated(p.repo)[0])
+
+    def test_legacy_brief_still_requires_its_evidence_and_current_advice(self):
+        p = self._brief_record()
+        bf = briefing.briefing_file(p.repo)
+        cached = dict(text="The control worked.", t=3, evidence_version=2, status_revision="old",
+                      revision="fa9590a29491307e7955e0be19245511835e9ca6ba31c9dca025fd2d5f974144",
+                      background_revision="614578ddd38a3ad2705f05b0b9899de09496ced8e3055940f81c2f778dcd7d30")
+        save_json(bf, dict(cached, assessment={"decision": "old", "draft": "Continue.", "token": "old"}))
+        brief, advice, *_ = briefing.validated(p.repo)
+        self.assertEqual(brief["text"], cached["text"])
+        self.assertFalse(advice)
+        with self.assertRaises(ValueError):
+            briefing.require_current_draft(p.repo, "old")
+        save_json(bf, cached)
+        save_json(p.state, dict(run_id="r", checkpoints=[{"id": 8}]))
+        brief, _, _, dated, _ = briefing.validated(p.repo)
+        self.assertTrue(brief and dated)
+        for path, change in [
+            (p.state, '{"run_id":"other","checkpoints":[{"id":7}]}'),
+            (p.objective, "Different question."),
+            (p.claims, '{"id":"c","status":"retracted"}\n'),
+            (p.results, p.results.read_text().replace('"score":2', '"score":4')),
+            (p.results, p.results.read_text() + '{"id":"new","corrects_id":"a"}\n'),
+            (p.feed, p.feed.read_text() + '{"kind":"rollback","run":"r","to":7,"t":4}\n'),
+        ]:
+            with self.subTest(path=path):
+                original = path.read_bytes() if path.exists() else b""
+                path.write_text(change)
+                self.assertIsNone(briefing.validated(p.repo)[0])
+                path.write_bytes(original)
+
     def test_status_timer_uses_live_interval_and_keeps_full_brief_unchanged(self):
         bf = briefing.briefing_file(self.repo)
         save_json(bf, {"text": "Old.\n\n### Big picture\nGoal.", "t": 100})
