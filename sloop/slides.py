@@ -565,7 +565,7 @@ def review_slides_deck(
     ms_txt = "\n".join(f"- {m['id']} ({m.get('status') or 'planned'}): {m.get('title', '')}" for m in ms_list)
     from .record import parse_capabilities
     cap_list = parse_capabilities(read_text(rd / cfg.CAPABILITIES_FILE)) if (rd / cfg.CAPABILITIES_FILE).exists() else []
-    cap_txt = "\n".join(f"- {c['id']} ({c.get('status') or 'planned'}): {c.get('name', '')}" for c in cap_list if c.get("status") != "dropped")
+    cap_txt = "\n".join(f"- {c['id']} {c.get('name', '')}" for c in cap_list if c.get("status") != "dropped")
     req_lines = ["## Researcher's requested changes", *(f"- {r}" for r in requests if r), ""] if requests else []
     story_lines = ["## Story contract (`story.md`)", story_text.strip()[:4000], ""] if (story_text or "").strip() else []
     cold_block = _format_cold_read_for_review(cold_read)
@@ -590,7 +590,7 @@ def review_slides_deck(
         "## Project context",
         f"Question: {' '.join(q.split())[:600]}",
         *(["Technical capabilities (canonical pieces from CAPABILITIES.md):", cap_txt] if cap_txt else []),
-        "Milestones:",
+        "Earlier milestones (historical references only):",
         ms_txt or "(none)",
         "",
         *story_lines,

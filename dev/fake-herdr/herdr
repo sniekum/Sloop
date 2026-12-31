@@ -573,11 +573,11 @@ if m:
     plan_part = next((p for p in parts if p.startswith("PLAN:")), "")
     plan_swarm_part = next((p for p in parts if p.startswith("PLAN_SWARM:")), "")
     om_part = next((p for p in parts if p.startswith("ORDER_MET:")), "")
-    rec_parts = [p for p in parts if p.startswith(("CLAIM_", "MILESTONE_STATUS", "MILESTONE_NOTE", "MILESTONE_CHECK",
+    rec_parts = [p for p in parts if p.startswith(("CLAIM_", "CAPABILITY_", "STANDARD_MET", "MILESTONE_STATUS", "MILESTONE_NOTE", "MILESTONE_CHECK",
                                                    "FINDING_"))]
     prop_part = next((p for p in parts if p.startswith("PROPOSE:")), "")
     res_parts = [p.split(":", 1)[1].strip() for p in parts if p.startswith("RESULT:")]
-    rule = next((p for p in parts if not p.startswith(("PLAN:", "MODE:", "PLAN_SWARM:", "ORDER_MET:", "CLAIM_", "MILESTONE_STATUS",
+    rule = next((p for p in parts if not p.startswith(("PLAN:", "MODE:", "PLAN_SWARM:", "ORDER_MET:", "CLAIM_", "CAPABILITY_", "STANDARD_MET", "MILESTONE_STATUS",
                                                          "MILESTONE_NOTE", "MILESTONE_CHECK", "FINDING_", "PROPOSE:",
                                                          "EXTERNAL", "RESULT:"))), "")
     msfile = cwd / "research" / "MILESTONES.md"
@@ -612,17 +612,17 @@ if m:
         sh("git", "add", "-A"); sh("git", "commit", "-q", "-m", f"fake {rk}")
         body += HUMAN.format(what=f"{who} did {rk}") + "\n## For the team\nDid stuff.\n\n"
     if role == "planner":
-        write(".herdr-loop/NOTEBOOK.md", f"# Notebook\nupdated at {rk}\n")
+        write(".herdr-loop/NOTEBOOK.md", f"# Notebook\nupdated at {rk}\n## Research plan\nTry a baseline before the harder comparison.\n")
         pno = re.search(r"plan \*\*(P\d{3})\*\*", card).group(1)
         ws = plan_part.split(":", 1)[1].split(",") if plan_part else ["baseline"]
         if rule not in ("COMPLETE", "CHECK_IN"):
             plan = f"# Plan {pno}\n"
             for w in ws:  # "name" or "name=M2" (the milestone; default: the first one, if there's a record)
                 w, _, mid = w.partition("=")
-                mid = mid or first_ms
+                mid = mid or ""
                 mode = next((p.split(":", 1)[1] for p in parts if p.startswith("MODE:")), "")
                 plan += (f"## Workstream: {w}\n" + (f"### Mode\n{mode}\n" if mode else "")
-                         + (f"### Milestone\n{mid}\n" if mid and mid != "none" else "")
+                         + (f"### Capabilities\n{mid}\n" if mid.startswith("C") else f"### Milestone\n{mid}\n" if mid and mid != "none" else "")
                          + f"### In plain words\nGet the {w} right\nSo the {w} result can be trusted.\n"
                          + f"### Objective\nDo {w} well.\n### Why\nGoals.\n### Done when\nIt works.\n")
                 if plan_swarm_part and w == plan_swarm_part.split(":", 1)[1].strip():
@@ -693,7 +693,7 @@ if m and "No-ask mode is on" in text:
 if m and "answered your question" in text:
     key = re.search(r"one of: (\w+):", text).group(1)
     if who == "planner" and key == "PLAN" and "run a 2-explorer swarm" in text.lower():
-        plan = ("# Plan P099\n## Workstream: baseline\n### Milestone\nM1\n"
+        plan = ("# Plan P099\n## Workstream: baseline\n### Capabilities\nC1\n"
                 "### In plain words\nSwarm baseline\nTry two distinct approaches.\n"
                 "### Objective\nSolve baseline via approved swarm.\n### Why\nApproved by human.\n### Done when\nIt works.\n"
                 "### Swarm\n- Explorers: 2\n- Max rounds: 1\n- Models: diverse_frontier\n"

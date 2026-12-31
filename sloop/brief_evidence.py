@@ -174,7 +174,7 @@ def shortlist(repo, *, snapshot=None):
             anchors.add(ref)
         if len(objections) == 3 and assignments:
             break
-    capabilities = [_short(c["name"], 120) for c in rv.get("capabilities", []) if c.get("status") == "done"]
+    capabilities = [_short(c["name"], 120) for c in rv.get("capabilities", []) if c.get("status") == "done" and not c.get("verified")]
     changes = [dict(event=sup["status"](r["id"]), id=r["id"]) for r in rv.get("experiments", [])
                if r["evidence_status"] not in ("current", "disputed")]
     hypotheses = _beliefs(rv, sup, anchors)
@@ -192,7 +192,8 @@ def shortlist(repo, *, snapshot=None):
                               answer=a.get("short_answer"), caveat=a.get("why_uncertain")))
     payload = dict(questions=questions[:16], hypotheses=hypotheses, claims=_claims(rv, sup, anchors),
                    experiments=_comparisons(repo, rv, anchors), knowledge=knowledge, invalidations=changes[:3],
-                   verified_capabilities=capabilities[:3], objections=objections, assignments=assignments,
+                   verified_capabilities=[c["name"] for c in rv.get("capabilities", []) if c.get("verified")],
+                   capabilities_marked_done_without_certification=capabilities[:3], objections=objections, assignments=assignments,
                    disagreements=delta.get("tensions", [])[:3], upcoming=forks)
     active = sum(h["status"] in ("active", "favored", "weakened") for h in hypotheses)
     allow_table = active >= 2 or bool(forks)

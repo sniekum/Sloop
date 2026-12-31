@@ -21,7 +21,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import comparisons, config as cfg
+from . import comparisons, config as cfg, narrative
+from .evidence import EvidenceSnapshot
 from .briefing import _cli_command, _guarded, run_readonly, run_readonly_turn
 from .glossary import glossary_view, merge_glossary_terms
 from .jobs import (
@@ -62,7 +63,11 @@ You are rewriting parts of a research project's record so that a smart reader fr
 **Do NOT read files, search the repository, or run tools.** Everything you need is pasted below. NEVER create, modify, or delete any file.
 
 For each piece under "Pieces", write these fields:
-- **research:** `title` (a short question), `short_answer` (answer so far with its limit), `what_we_know`, `why_uncertain` (include contrary evidence and concerns), `whats_next` (only planned work, otherwise empty). Use plain text and distinguish exploratory results from confirmation. For a part, use its name for title.
+- **story:** Write a chronological account. Return {"chapters":[{"start":1,"title":"...","story":"...","arc":"","overview":""}]}. Start positions are integers within events, strictly increasing from 1. Each passage covers events through the one preceding the next start. Never copy an instruction from a report.
+  - When prior_chapters is present, copy every closed chapter verbatim, including all start positions. Retain the final chapter's start. You may revise its account or add chapters for newer events.
+  - Continue the preceding investigation with an empty first title when appropriate. Give a new chapter a short, informative heading when a decisive test, diagnosis or decision changes direction. For a new research direction also supply a brief arc title and one-sentence overview. Use the first arc when preceding context is empty. Ignore checkpoint and assignment boundaries as such.
+  - In up to 110 words per passage explain what we tested, the decisive comparison and why the next experiment followed. Keep separate teams distinct. Preserve limits, negative results and outstanding objections. Distinguish a plan from a completed experiment. Never assume a launch succeeded. Use only events in that passage for statements of fact. Copy numbers exactly. Sampled measurements may omit alternatives. Compare measurements only when their basis matches and one is a suitable control. Never infer a winner or confirmation from a score.
+- **research:** `title` (a short question), `short_answer` (answer so far with its limit), `what_we_know`, `why_uncertain` (include contrary evidence and concerns), `whats_next` (only planned work, otherwise empty). Use plain text and distinguish exploratory results from confirmation. For a part, use its name for title. Explain the current method in short_answer. In what_we_know tell a short chronological story of the starting idea, decisive test, surprise and change in approach. In why_uncertain state the strongest counterexample and the test that would distinguish alternatives. For the project overview connect the parts and explain what works end to end. Treat exclusions and objections as limitations, never support.
   Lead with its current limit and job in short_answer. Use the supplied comparison and baseline in what_we_know
   when present. Name any disputed or unreviewed challengers separately. Distinguish design from
   demonstrated behavior. Never assume a test passed. Preserve counterexamples, units and denominators.
@@ -282,6 +287,12 @@ def lint_plain_piece(kind: str, piece: dict, *, rules: dict, known_ac: set, know
         fails.extend(f"{label}: {x}" for x in f)
         warns.extend(f"{label}: {x}" for x in w)
 
+    if kind == "story":
+        for part in piece["chapters"]:
+            for label, limit in zip(narrative.TEXT, (16, 110, 16, 42)):
+                if part[label]:
+                    chk(label, part[label], limit, limit + 12)
+        return {"failures": fails, "warnings": warns}
     if kind in ("research", "experiment"):
         # Small overruns are advice for the editor. Still reject substantially oversized text.
         targets = (20, 35, 85, 55, 45) if kind == "research" else (18, 55, 35)
@@ -525,11 +536,18 @@ def _comparison_queues(rv, stale):
 def _plain_todo(rv, sources, items, scope, force):
     stale = {k for k, _, src, _ in sources if not (items.get(k) or {}).get("plain")
              or items[k].get("src") != _hash(src)}
+    stale.difference_update(k for k, kind, src, _ in sources if kind == "story"
+                            and items.get(k, {}).get("failed_src") == _hash(src))
     stale.update(k for k, kind, _, _ in sources if kind == "research" and
                  ((items.get(k) or {}).get("review") or {}).get("pass") is not True)
     recent, older = _comparison_queues(rv, stale)
-    if scope == "research":
-        chosen = {k for k, kind, _, _ in sources if kind == "research" and (force or k in stale)}
+    stories = [k for k, kind, _, _ in sources if kind == "story"]
+    if scope == "timeline":
+        chosen = set(stories[-2:])
+    elif scope == "timeline:older":
+        chosen = set([k for k in reversed(stories[:-2]) if k in stale][:2])
+    elif scope in ("research", "chapters"):
+        chosen = {k for k, kind, _, _ in sources if kind == "research" and (scope=="research" or not k.startswith("q:")) and (force or k in stale)}
     elif scope.startswith("comparison:"):
         chosen = {"expgrp:" + scope[len("comparison:"):]}
     elif scope.startswith("runs:"):
@@ -539,9 +557,12 @@ def _plain_todo(rv, sources, items, scope, force):
         chosen = set(older[:EXPERIMENT_BATCH] if scope.endswith(":older") else recent)
     else:
         owner = _owner_milestone_map(rv)
-        chosen = {k for k, kind, _, _ in sources if kind != "experiment" and (not scope or owner.get(k) == scope)
+        chosen = {k for k, kind, _, _ in sources if kind not in ("experiment", "story") and (scope or not k.startswith("q:")) and (not scope or owner.get(k) == scope)
                   and (kind != "claim" or not rv.get("questions") or scope or force)
                   and (force or k in stale)}
+        if not scope:
+            # Do not spend quota rewriting an imported project's entire history.
+            chosen.update(k for k in stories[-2:] if force or k in stale)
         if not scope and not force:
             # A failed review already had its revision round. Wait for changed evidence
             # or an explicit retry before spending another automatic checkpoint on it.
@@ -575,6 +596,8 @@ def _prioritize_todo(todo: list, rv: dict) -> list:
 
     def sort_key(item):
         k = item[0]
+        if item[1] == "story":
+            return (-2, 0)
         if item[1] == "research":
             return (-1, 0)
         mid = owner_ms.get(k, "")
@@ -632,6 +655,8 @@ def _has_plan(src):
 
 def _clean(kind: str, src: dict, raw) -> dict:
     """A writer's piece, kept to the fields its kind has (None if it's missing its gist)."""
+    if kind == "story":
+        return narrative.clean(src, raw)
     if kind == "research":
         if not isinstance(raw, dict) or any(not isinstance(raw.get(k), str) or not raw[k].strip()
                                             for k in ("title", "short_answer", "what_we_know", "why_uncertain")):
@@ -679,15 +704,17 @@ def _passes(r: dict, lint_failures: int = 0) -> bool:
 
 
 def _context(repo: Path, rv: dict) -> str:
-    """Shared plain-language context from OBJECTIVE.md, milestones, and story.md (terms & running examples)."""
+    """Shared plain-language context from OBJECTIVE.md, capabilities, and story.md (terms & running examples)."""
     goals = rv.get("goals") or ""
     q = section(goals, "Question") or section(goals, "The question")
     if not q:
         body = re.sub(r"^\s*#\s+[^\n]*\n+", "", goals)
         q = re.split(r"\n\s*\n|\n#", body, maxsplit=1)[0]
     q = " ".join(q.split())
-    ms = "\n".join(f"- {m['id']} ({m.get('status') or 'planned'}): {m.get('title', '')}" for m in rv.get("milestones") or [])
-    parts = [f"\n\n## The project\nIts question, from `research/OBJECTIVE.md`: {q}\n\nIts milestones, in order:\n{ms}"]
+    parts = [f"\n\n## The project\nIts question, from `research/OBJECTIVE.md`: {q}"]
+    names = [f"- {c['id']} {c['name']}" for c in rv.get("capabilities") or [] if c.get("status") != "dropped"]
+    if names:
+        parts.append("System parts in presentation order:\n" + "\n".join(names))
     obj_ex = heading_body(goals, "Running examples") or heading_body(goals, "Running example")
     story_txt = read_story(repo)
     st_ex = heading_body(story_txt, "Running examples") if story_txt else ""
@@ -732,6 +759,18 @@ def _call_with_session(
     return _json_block(text), sid, err
 
 
+def _prompt_pieces(pieces):
+    """Cache fingerprints establish freshness locally. They have no meaning to a reader."""
+    def present(piece):
+        if piece["kind"] not in ("story", "research") or "record" not in piece:
+            return piece
+        src = piece["record"]
+        if piece["kind"] == "story":
+            src = dict(src, events=[{k: v for k, v in e.items() if k != "source"} for e in src["events"]])
+        return dict(piece, record={k: v for k, v in src.items() if k != "source_hash"})
+    return json.dumps([present(p) for p in pieces], ensure_ascii=False)
+
+
 def _cold_read_plain_chunk(
     keys: list,
     by_key: dict,
@@ -750,7 +789,7 @@ def _cold_read_plain_chunk(
     prompt = (
         cold_prompt
         + "\n\n## Glossary\n" + json.dumps(terms, ensure_ascii=False)
-        + "\n\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
+        + "\n\n## Pieces\n```json\n" + _prompt_pieces(pieces) + "\n```\n"
     )
     cold_dir = Path(tempfile.mkdtemp(prefix="sloop-plain-cold-"))
     try:
@@ -789,13 +828,14 @@ def generate_plain(
         raise ValueError("No model is installed to write plain words. Choose an installed Writer model in Research Record.")
     p = Paths(repo)
     p.root.mkdir(parents=True, exist_ok=True)
-    rv = record_view(repo)
+    snapshot = EvidenceSnapshot(p)
+    rv = record_view(repo, snapshot=snapshot)
     store = load_json(plain_file(repo), {}) or {}
     scope = str(milestone or "").strip()
     individual = set(store.get("items") or {})
     if scope.startswith("runs:") or resume:
         individual.update("exp:" + e["id"] for e in rv.get("experiments") or [])
-    srcs = all_sources(rv, individual)
+    srcs = all_sources(rv, individual) + narrative.sources(snapshot)
     keys = {s[0] for s in srcs}
     items = {k: v for k, v in (store.get("items") or {}).items() if k in keys}
     done_keys_init: list = []
@@ -817,8 +857,10 @@ def generate_plain(
             return {"ok": True, "written": 0, "sent_back": 0}
     else:
         todo = _plain_todo(rv, srcs, items, scope, force)
+        if trigger not in ("manual", "refresh", "rewrite") and not scope:
+            todo = [entry for entry in todo if entry[1] not in ("milestone", "claim")]
     if not reviewer:
-        todo = [s for s in todo if s[1] not in ("research", "experiment")]
+        todo = [s for s in todo if s[1] not in ("research", "experiment", "story")]
     store.update(items=items, last_error="", comparison_error=False)
     if not todo:
         save_json(plain_file(repo), store)
@@ -827,8 +869,8 @@ def generate_plain(
     todo = _prioritize_todo(todo, rv)
     chunks, cur = [], []
     for s in todo:  # a milestone's pieces stay together where they fit
-        separate = cur and ((s[1] == "research") != (cur[-1][1] == "research"))
-        limit = {"research": 2, "experiment": 4, "milestone": CHUNK // 2}.get(s[1], CHUNK)
+        separate = cur and s[1] != cur[-1][1] and bool({s[1], cur[-1][1]} & {"research", "story"})
+        limit = {"story": 2, "research": 2, "experiment": 4, "milestone": CHUNK // 2}.get(s[1], CHUNK)
         if separate or len(cur) >= limit:
             chunks.append(cur)
             cur = []
@@ -896,6 +938,16 @@ def generate_plain(
             return
         by_key = {s[0]: s for s in chunk}
         texts, reviews, notes = {}, {}, {}
+        with state_lock:
+            prior = {key: narrative.prior_chapters(src, items.get(key, {}))
+                     for key, kind, src, _ in chunk if kind == "story"}
+
+        def clean_reply(k, reply):
+            raw = (reply.get("items") or {}).get(k)
+            if k in prior:
+                return narrative.revise(by_key[k][2], raw, prior[k])
+            return _clean(by_key[k][1], by_key[k][2], raw)
+
         chunk_terms: list = []
         chunk_sent_back = 0
         chunk_err = ""
@@ -923,8 +975,11 @@ def generate_plain(
                 pieces = [{"key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": shown_map[k],
                            **({"earlier": texts.get(k, {}), "notes": notes[k]} if k in notes else
                               _previous_feedback(items_snap.get(k, {}), by_key[k][2]))} for k in want]
+                for piece in pieces:
+                    if previous := prior.get(piece["key"]):
+                        piece["prior_chapters"] = previous
                 _set_stage(cidx, "rewriting" if rnd else "writing", rnd)
-                pieces_json = "\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
+                pieces_json = "\n## Pieces\n```json\n" + _prompt_pieces(pieces) + "\n```\n"
                 retry = any("notes" in piece for piece in pieces)
                 full_prompt = prules["writer"] + (REWRITE_NOTE if retry else "") + ctx + pieces_json
                 if rnd and writer_sid:
@@ -945,7 +1000,7 @@ def generate_plain(
                     chunk_err = e or "Stopped."
                     break
                 for k in want:
-                    got = _clean(by_key[k][1], by_key[k][2], (reply.get("items") or {}).get(k))
+                    got = clean_reply(k, reply)
                     if got:
                         texts[k] = got
                 chunk_terms += [t for t in reply.get("glossary") or [] if isinstance(t, dict)]
@@ -983,7 +1038,7 @@ def generate_plain(
                         chunk_err = fx_e or "Stopped."
                         break
                     for k in lint_bad:
-                        got = _clean(by_key[k][1], by_key[k][2], (fx_reply.get("items") or {}).get(k))
+                        got = clean_reply(k, fx_reply)
                         if got:
                             texts[k] = got
                     chunk_terms += [t for t in fx_reply.get("glossary") or [] if isinstance(t, dict)]
@@ -998,8 +1053,9 @@ def generate_plain(
                 if not reviewer:
                     break
                 ask = [k for k in want if k in texts]
-                missing = {k: "Supply all required fields for " + by_key[k][1] + " as plain strings."
-                           for k in want if k not in texts and by_key[k][1] in ("experiment", "research")}
+                missing = {k: ("Return ordered chapters starting at 1. Copy numbers exactly from each passage."
+                               if by_key[k][1] == "story" else "Supply all required fields for " + by_key[k][1] + " as plain strings.")
+                           for k in want if k not in texts and by_key[k][1] in ("experiment", "research", "story")}
                 if not ask:
                     if missing and rnd < REWRITES:
                         notes = missing
@@ -1025,7 +1081,7 @@ def generate_plain(
                     **({"lint": lint_by_key[k]["failures"]} if lint_by_key.get(k, {}).get("failures") else {}),
                     **({"suggestions": lint_by_key[k]["warnings"]} if lint_by_key.get(k, {}).get("warnings") else {}),
                 } for k in ask]
-                rev_pieces_json = "\n\n## Pieces\n```json\n" + json.dumps(pieces, ensure_ascii=False, indent=1) + "\n```\n"
+                rev_pieces_json = "\n\n## Pieces\n```json\n" + _prompt_pieces(pieces) + "\n```\n"
                 full_rev_prompt = prules["review"] + ctx + "\n## Glossary\n" + json.dumps(all_terms, ensure_ascii=False) + rev_pieces_json
                 if rnd and reviewer_sid:
                     delta_rev_prompt = (
@@ -1078,9 +1134,12 @@ def generate_plain(
                     chunk_err = "Stopped."
                 if not chunk_err:
                     for k, kind, src, _ in chunk:
-                        if kind in ("experiment", "research") and not reviews.get(k, {}).get("pass"):
+                        if kind in ("experiment", "research", "story") and not reviews.get(k, {}).get("pass"):
                             previous = items.get(k, {})
                             if (previous.get("review") or {}).get("pass") is True and previous.get("src") == _hash(src):
+                                continue
+                            if kind == "story":
+                                items[k] = dict(previous, failed_src=_hash(src))
                                 continue
                             if kind == "experiment":
                                 withheld.append(k)
@@ -1091,6 +1150,8 @@ def generate_plain(
                         t = texts[k]
                         items[k] = {"src": _hash(by_key[k][2]), "plain": t, "t": now, "model": writer["name"],
                                     "review": reviews.get(k) or {}, "reviewer": (reviewer or {}).get("name", "")}
+                        if kind == "story":
+                            items[k]["event_count"] = len(src["events"])
                         if kind != "research" or reviews.get(k, {}).get("pass"):
                             written += 1
                     done_set = {s[0] for s in chunk}
@@ -1232,8 +1293,9 @@ def plain_view(repo: Path, rv: dict) -> dict:
                                    or (it.get("review") or {}).get("pass") is not True):
             if it:
                 outdated.append(key)
-            research_stale += 1
-            stale += 1
+            if not key.startswith("q:"):
+                research_stale += 1
+                stale += 1
         elif kind == "experiment" and (it.get("review") or {}).get("pass") is False:
             if key.startswith("expgrp:"):
                 missing_groups.add(key)

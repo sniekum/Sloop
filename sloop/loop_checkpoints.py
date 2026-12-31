@@ -21,8 +21,9 @@ from .cleanup import (
 )
 from .gitops import dirty, fetch_team_branch, git, git_head, git_ok, is_git, is_worktree
 from .herdr import HerdrError, StopLoop
+from . import research_plan
 from .prompts import NO_ASK, NoAskBlocked
-from .record import directive_changes, directive_fields, parse_milestones, plan_milestone
+from .record import plan_capabilities, parse_capabilities, directive_changes, directive_fields, parse_milestones, plan_milestone
 from .storage import (
     check_volume_free,
     cleanup_retired_teams,
@@ -186,13 +187,26 @@ class CheckpointsMixin:
             elif s == "reviews":
                 self.cp_reviews(k)
             elif s == "planner":
-                cp["plan_value"] = self.cp_planner(k)
+                research_plan.protect_instructions(self.p, cp)
+                cp.setdefault("previous_strategy", research_plan.excerpt(self.p))
+                self.save()
+                try:
+                    cp["plan_value"] = self.cp_planner(k)
+                except Exception:
+                    research_plan.discard(self, cp)
+                    raise
+                finally:
+                    if research_plan.protect_instructions(self.p, cp):
+                        self.ev("Restored the human instructions after the planner edited the notebook.")
+                if cp.get("keep_assignments"):
+                    research_plan.discard(self, cp)
             elif s == "plan_critique":
                 plan_critic.critique(self, cp)
             elif s == "finalize_plan":
                 if plan_critic.stale(self, cp):
                     return
                 plan_critic.finalize(self, cp)
+                cp["next_strategy"] = research_plan.excerpt(self.p)
             elif s == "apply":
                 self.cp_apply(k)
                 return
@@ -329,20 +343,14 @@ class CheckpointsMixin:
 
         def validate_draft():
             cp["draft_edits"] = self.scan_record(a, out, {"checkpoint": k}, hold=False)
-            cp["proposal_ready"] = bool(self.check_proposal(a, k, started, publish=False))
+            cp["proposal_ready"] = False
 
         validate_draft()
         cleanup = self.st.get("code_cleanup") or {}
         if cleanup.get("return_handoff") and cleanup.get("status") == "running" and cleanup.get("cp") != k:
             return "CHECK_IN"
-        if v == "COMPLETE" and self.record_on():
-            # A bounded answer can be negative or inconclusive. Preserve human
-            # sign-off for objectives without gates and legacy single tasks.
-            ms = self.milestones()
-            if (not ms or (len(ms) == 1 and ms[0].get("kind", "").lower() == "open-ended")
-                    or any(self.team(tid).get(name) for tid in self.active_teams()
-                           for name in ("wait", "wait_result", "wait_review_wake"))):
-                v = "CHECK_IN"
+        if v == "COMPLETE":
+            v = "CHECK_IN"
         if v == "CHECK_IN":
             if self.st.get("code_cleanup"):
                 raise NoAskBlocked("Finish the cleanup before handing back control. Resume to retry planning.")
@@ -352,56 +360,6 @@ class CheckpointsMixin:
                 if not strip_markers(section(read_text(out), "For the human")).strip():
                     raise NoAskBlocked("Missing check-in answer. Resume to retry planning.")
             return v
-        if v == "COMPLETE":
-            open_ms = self.unfinished_milestones(cp["draft_edits"])
-            if open_ms:
-                desc = ", ".join(f"{m['id']} ({m.get('status') or 'planned'})" for m in open_ms)
-                self.ev(f"c{k:02d}: planner returned PLAN: COMPLETE with unfinished milestone(s): {desc}; asking to clarify")
-                self.followup(
-                    a,
-                    f"You ended `{self.R(a, out)}` with `PLAN: COMPLETE`, but these milestones are not done or dropped: "
-                    f"{desc}. Either keep working (write plan P{k + 1:03d} to `{self.R(a, self.p.plan)}` and end "
-                    f"`{self.R(a, out)}` with `PLAN: CONTINUE`), mark any already-satisfied milestone done in `## Record` "
-                    "(once every \"Done when\" criterion is met/moot and supported claims back it). "
-                    + ("Keep working within scope if milestones are still open." if self.p.no_ask else
-                       "End with `PLAN: NEEDS_HUMAN: <reason>` if the human should decide to end early. Then stop.")
-                )
-                m = read_marker(out, "PLAN")
-                if m:
-                    v, det = m
-                v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
-                validate_draft()
-                open_ms = self.unfinished_milestones(cp["draft_edits"])
-                if v == "COMPLETE" and open_ms:
-                    desc = ", ".join(f"{m['id']} ({m.get('status') or 'planned'})" for m in open_ms)
-                    reply = self.wait_for_human(
-                        a,
-                        f"the planner wants to end the loop (PLAN: COMPLETE), but these milestones are still open: "
-                        f"{desc}. Reply 'complete' to end the loop anyway, or give guidance to continue.",
-                        out,
-                        "PLAN",
-                    )
-                    if reply is NO_ASK:
-                        self.ev(f"c{k:02d}: No-ask keeps the loop running with open milestones")
-                        reply = None
-                    if reply is not None and reply.strip().lower() in ("complete", "done", "ok", "yes", "approve"):
-                        self.ev(f"c{k:02d}: human approved PLAN: COMPLETE despite open milestone(s): {desc}")
-                        return "COMPLETE"
-                    if reply:
-                        self.followup(
-                            a,
-                            f"The human says: {reply} Continue working: write plan P{k + 1:03d} to "
-                            f"`{self.R(a, self.p.plan)}` and end `{self.R(a, out)}` with `PLAN: CONTINUE`."
-                        )
-                    m = read_marker(out, "PLAN")
-                    if m:
-                        v, det = m
-                    validate_draft()
-                    if v == "COMPLETE" and self.unfinished_milestones(cp["draft_edits"]):
-                        v = "CONTINUE"
-            if v == "COMPLETE":
-                return v
-
         def plan_problem():
             written = mtime(self.p.plan)
             if written < started - 1 or written == cp.get("previous_plan_time"):
@@ -446,11 +404,20 @@ class CheckpointsMixin:
                 if change.get("do") == "milestones_replace":
                     ms = parse_milestones(change["text"])
         known = {m["id"] for m in ms}
+        caps = {c["id"] for c in parse_capabilities(read_text(self.p.capabilities)) if c["status"] != "dropped"}
+        if pending:
+            for change in self.pending_record():
+                if change["do"] == "capabilities_replace":
+                    caps = {c["id"] for c in parse_capabilities(change["text"]) if c["status"] != "dropped"}
         cleaning = bool(self.st.get("code_cleanup"))  # the cleanup workstream advances no milestone
         bad = []
         for slug, name, body in parse_plan(read_text(self.p.plan) if plan is None else plan):
             if cleaning and is_cleanup(slug):
                 continue
+            try:
+                plan_capabilities(body, caps)
+            except ValueError as e:
+                return f"{name}: {e}"
             invalid = plan_milestone(body) not in known if known else re.search(r"(?im)^#+\s*Milestone\b", body)
             if invalid:
                 bad.append(name)
@@ -515,6 +482,11 @@ class CheckpointsMixin:
     def cp_apply(self, k: int) -> None:
         cp = self.st["checkpoint"]
         v = cp.get("plan_value", "CONTINUE")
+        if v == "COMPLETE":
+            v = "CHECK_IN"
+        if "next_strategy" in cp and cp["next_strategy"] != research_plan.excerpt(self.p):
+            plan_critic.restart_planning(self, cp)
+            return
         ws = []
         checking = v == "CHECK_IN"
         if not (self.p.cp(k) / "record-staged.json").exists() and plan_critic.stale(self, cp):
@@ -607,7 +579,7 @@ class CheckpointsMixin:
             assigned = {tid: (t["workstream"], t["title"], None) for tid, t in waiting.items()}
         self._prepare_assignments(assigned)
         digest = strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "For the human")).strip()
-        old_milestones = {self.team(tid).get("milestone") for tid in self.active_teams()}
+        old_agenda = research_plan.agenda(self.team(i) for i in self.active_teams())
         label = f"D{k + 1:03d}"
         # Retiring a directive invalidates its launch permission, never its candidate worktrees.
         retired_swarms = []
@@ -658,7 +630,7 @@ class CheckpointsMixin:
                 if changed and not t.get("wait"):
                     t["wait_review_wake"] = None
                 if body is not None:
-                    t.update(directive=label, new_directive=True, milestone=new_ms, mode=mode, directive_kind=dkind,
+                    t.update(directive=label, new_directive=True, capabilities=plan_capabilities(body), milestone=new_ms, mode=mode, directive_kind=dkind,
                              directive_registrations={}, origin_registrations={}, dispatch_registrations={},
                              independent_continuation=_independent_continuation(body))
                     queue_authorized_swarm(self, tid, name, body, cp=cp, label=f"checkpoint c{k:02d}")
@@ -726,16 +698,16 @@ class CheckpointsMixin:
                 self.st["convo"] = (self.st["convo"] + [msg])[-60:]
                 if checking:
                     self.st.update(paused=True, waiting_checkin=dict(msg, commit=commit))
+            research_plan.adopt(self, cp, cp_entry)
             self.st["checkpoints"].append(cp_entry)
             self.st["plan_no"] = k + 1
             # The planner has just updated the notebook. Rotate only when the whole
             # research agenda moves on, never for a team rename, split or cleanup.
-            new_milestones = {self.team(tid).get("milestone") for tid in assigned}
+            new_agenda = research_plan.agenda(self.team(i) for i in assigned)
             planner = self.st["agents"]["planner"]
             n = cfg.PLANNER_RESET_CHECKPOINTS
             if (n and k - planner.get("reset_checkpoint", 0) >= n and not cl
-                    and old_milestones and new_milestones and all(old_milestones | new_milestones)
-                    and old_milestones.isdisjoint(new_milestones)):
+                    and old_agenda and new_agenda and old_agenda.isdisjoint(new_agenda)):
                 planner.update(fresh=True, compact=False)
             # A valid planner report clears its own streak. A checkpoint alone doesn't.
             health = self.st.get("planner_health", {})
@@ -766,7 +738,7 @@ class CheckpointsMixin:
             if now:
                 self.st["code_size"] = {**now, "at": time.time(), "cp": k}
             if not (cl or ending or v == "COMPLETE" or self.st.get("cleanup_suggest")):
-                sug = cleanup_suggestion(now, base, self.done_now)
+                sug = cleanup_suggestion(now, base)
                 if sug:
                     self.st["cleanup_suggest"] = sug
                     self.ev(f"c{k:02d}: suggesting a code cleanup ({sug['why']}: {base.get('lines')} -> "
@@ -777,7 +749,7 @@ class CheckpointsMixin:
             cp_entry["event_id"] = self.queue_publication({
                            "kind": "checkpoint", "id": k, "reason": cp["reason"], "plan": v, "tag": tag, "commit": commit,
                            "strategy_progress": strategy.progress_key(self.p),
-                           "teams": {tid: {"workstream": w[0], "milestone": self.team(tid).get("milestone"),
+                           "teams": {tid: {"workstream": w[0], "capabilities": self.team(tid).get("capabilities", []),
                                            "mode": self.team(tid).get("mode", "exploration"),
                                            "directive": self.team(tid).get("directive"), "new_directive": w[2] is not None}
                                      for tid, w in sorted(assigned.items())},
@@ -881,10 +853,11 @@ class CheckpointsMixin:
             saved = load_json(recovery, {})
             if (saved.get("tag") != cp["rollback_attempt"] or saved.get("target") != sha
                     or set(saved.get("heads", {})) != set(work)
-                    or any(h not in (sha, saved["heads"][key]) for key, h in current.items())):
+                    or any(h not in (saved.get("destination", sha), saved["heads"][key]) for key, h in current.items())):
                 raise NoAskBlocked("The interrupted rollback no longer matches the saved recovery information.")
             decisions, jobs = saved["decisions"], saved["jobs"]
         else:
+            destination = rollback.destination(self.p, sha, decisions)
             stamp = f"hl-{self.st['run_id']}-abandoned-{time.time_ns()}"
             for key, wd in work.items():
                 name = stamp if key == "main" else f"{stamp}-{key}"
@@ -892,8 +865,8 @@ class CheckpointsMixin:
                     git(self.repo, "tag", name, current[key])
                 else:
                     git(self.repo, "fetch", "--quiet", str(wd), f"HEAD:refs/tags/{name}")
-                    git(wd, "fetch", "--quiet", str(self.repo), sha)
-            saved = dict(decisions=decisions, jobs=jobs, heads=current, target=sha, tag=stamp,
+                    git(wd, "fetch", "--quiet", str(self.repo), destination)
+            saved = dict(decisions=decisions, jobs=jobs, heads=current, target=sha, tag=stamp, destination=destination,
                          held=record_apply.pending(self.p), retained=rollback.retain(self, target))
             recovery.parent.mkdir(parents=True, exist_ok=True)
             save_json(recovery, saved)
@@ -906,13 +879,16 @@ class CheckpointsMixin:
                 raise NoAskBlocked("An abandoned-work recovery tag changed. No further files were moved.")
         if self.rollback_preview(k, parked=True)[0] != sha:
             raise NoAskBlocked("Rollback target changed before restoring files.")
+        destination = saved.get("destination", sha)
+        if destination != sha and git(self.repo, "rev-parse", destination + "^") != sha:
+            raise NoAskBlocked("The retained research standards no longer match the rollback target.")
         moved = []
         try:
             for key, wd in reversed(list(work.items())):
                 if git_head(wd) != current[key]:
                     raise RuntimeError("A checkout changed while preparing rollback")
-                if current[key] != sha:
-                    git(wd, "reset", "--keep", sha)
+                if current[key] != destination:
+                    git(wd, "reset", "--keep", destination)
                     moved.append(key)
         except RuntimeError:
             for key in reversed(moved):
@@ -927,6 +903,8 @@ class CheckpointsMixin:
             for prop in self.st.get("proposals", []):
                 if prop.get("status") == "pending":
                     prop["status"] = "displaced"
+            self.st["research_plan"] = target.get("research_plan") or {}
+            research_plan.restore(self.p, self.st["research_plan"].get("text", ""))
             self.st["swarm_auth"] = None
             for a in self.st["agents"].values():
                 a["fresh"] = True
@@ -942,7 +920,7 @@ class CheckpointsMixin:
                       and e.get("run") == self.st["run_id"] and e.get("team") and e.get("step")}
             for tid, t in self.st["teams"].items():
                 t.pop("skill_selection", None)
-                for key in ("step_mode", "step_directive_kind", "build_last_step", "build_last_directive",
+                for key in ("step_mode", "step_capabilities", "capabilities", "step_directive_kind", "build_last_step", "build_last_directive",
                             "build_steps_in_directive", "build_directive_streak", "build_rechecks", "build_pending",
                             "step_directive", "launch_step", "assignment", "replan_after_wait", "step_results",
                             "directive_registrations", "origin_registrations", "dispatch_registrations",

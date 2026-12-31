@@ -377,7 +377,7 @@ function vizScopePickerHtml(which, sc, filterTxt) {
   const cat = (VZ && VZ.catalog) || {experiments: [], files: []};
   const exps = cat.experiments || [], files = cat.files || [];
   const q = String(filterTxt || "").trim().toLowerCase();
-  const matchExp = (e) => !q || `${e.id} ${e.milestone || ""} ${e.summary || ""} ${e.date || ""}`.toLowerCase().includes(q);
+  const matchExp = (e) => !q || `${e.id} ${(e.capabilities || []).join(" ")} ${e.assignment || ""} ${e.milestone || ""} ${e.summary || ""} ${e.date || ""}`.toLowerCase().includes(q);
   const matchFile = (f) => !q || `${f.path} ${(f.milestones || []).join(" ")} ${(f.experiments || []).join(" ")}`.toLowerCase().includes(q);
   let pickerBody = "";
   if (s.mode === "selected") {
@@ -388,7 +388,7 @@ function vizScopePickerHtml(which, sc, filterTxt) {
     const expRows = visExps.map(e => {
       const warnTag = ["retracted", "superseded", "refuted", "contested"].includes(e.status)
         ? ` <span class="vz-st-tag vz-st-${esc(e.status)}">${esc(e.status)}</span>` : "";
-      const meta = [e.milestone, e.date, e.artifact_files && e.artifact_files.length ? `${e.artifact_files.length} file${e.artifact_files.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+      const meta = [(e.capabilities || []).join(", "), e.assignment, e.milestone, e.date, e.artifact_files && e.artifact_files.length ? `${e.artifact_files.length} file${e.artifact_files.length === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
       return `<label class="vz-pick-row"><input type="checkbox" data-vz-pick="${esc(which)}" data-pick-kind="exp" value="${esc(e.id)}"${expSet.has(e.id) ? " checked" : ""}>`
         + `<span class="vz-pick-main"><strong>${esc(e.id)}</strong>${warnTag}${meta ? ` <span class="hint">${esc(meta)}</span>` : ""}`
         + `${e.summary ? `<span class="vz-pick-sub">${esc(e.summary)}</span>` : ""}</span></label>`;

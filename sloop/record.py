@@ -422,7 +422,22 @@ def directive_kind(body: str, mode: str = "exploration") -> tuple:
     return kind, body
 
 
+def plan_capabilities(body: str, known=None) -> list:
+    """Optional relevance hints for a single assignment. Never evidence of success."""
+    headers = list(re.finditer(r"(?im)^###\s*Capabilities\b[ \t]*:?[ \t]*", body))
+    if not headers:
+        return []
+    if len(headers) > 1:
+        raise ValueError("use one ### Capabilities section per workstream")
+    text = re.split(r"(?m)^#{1,3}\s", body[headers[0].end():], 1)[0].strip()
+    ids = [i.upper() for i in re.split(r"[\s,]+", text) if i]
+    if not ids or any(not re.fullmatch(r"C[0-9]+", i) or known is not None and i not in known for i in ids):
+        raise ValueError("list only existing active IDs under ### Capabilities (C1, C2), or omit it")
+    return list(dict.fromkeys(ids))
+
+
 def directive_fields(body: str) -> tuple:
+    plan_capabilities(body)
     mode, body = directive_mode(body)
     kind, body = directive_kind(body, mode)
     return mode, kind, body
@@ -562,7 +577,12 @@ def _record_obj_to_change(obj: dict):
     key = raw_do
     c = {"key": key, "do": key.lower()}
     s = lambda *ks: next((str(obj[k]).strip() for k in ks if obj.get(k) not in (None, "")), "")
-    if key == "CLAIM_NEW":
+    if key == "STANDARD_MET":
+        fields = {k: s(k) for k in ("owner", "criterion", "claim", "result", "why")}
+        if not all(fields.values()):
+            return None, (json.dumps(obj)[:140], "STANDARD_MET requires owner, criterion, claim, result and why")
+        c.update(fields, line="STANDARD_MET: " + ": ".join(fields.values()))
+    elif key == "CLAIM_NEW":
         ms, cid, txt = s("milestone").upper() or "PROJECT", s("claim", "id").lower(), s("text", "statement")
         if not (cid and txt):
             return None, (json.dumps(obj)[:140], "CLAIM_NEW requires claim and text")
@@ -707,7 +727,7 @@ def parse_record_lines(text: str):
         if not m:
             return
         key, rest = m.group(1), m.group(2)
-        n = {"CLAIM_NEW": 3, "CLAIM_EVIDENCE": 3, "CLAIM_STATUS": 3, "MILESTONE_STATUS": 3, "MILESTONE_NOTE": 2,
+        n = {"STANDARD_MET": 5, "CLAIM_NEW": 3, "CLAIM_EVIDENCE": 3, "CLAIM_STATUS": 3, "MILESTONE_STATUS": 3, "MILESTONE_NOTE": 2,
              "MILESTONE_CHECK": 4, "FINDING_SET": 3, "FINDING_WHY": 2, "FINDING_CLAIMS": 2, "FINDING_DROP": 2,
              "CAPABILITY_STATUS": 3, "CAPABILITY_APPROACH": 2,
              "HYPOTHESIS_SET": 3, "HYPOTHESIS_STATUS": 3}[key]
@@ -716,7 +736,9 @@ def parse_record_lines(text: str):
             problems.append((line, "it doesn't match the format in PROTOCOL.md (every part is required)"))
             return
         c = {"key": key, "line": line, "do": key.lower()}
-        if key == "CLAIM_NEW":
+        if key == "STANDARD_MET":
+            c.update(owner=parts[0], criterion=parts[1], claim=parts[2], result=parts[3], why=parts[4])
+        elif key == "CLAIM_NEW":
             c.update(milestone=parts[0].upper(), claim=parts[1].lower(), text=parts[2])
         elif key == "CLAIM_EVIDENCE":
             c.update(claim=parts[0].lower(), ref=parts[1], shows=parts[2])
@@ -1324,6 +1346,7 @@ def experiments_view(repo: Path, claims: dict = None, *, snapshot=None) -> list:
             "hypothesis_ids": list(dict.fromkeys([links.aliases.get(i, i) for i in hids] + [x["id"] for x in links.citations.get(rid, [])])),
             "expected": exp,
             "mode": r.get("mode"),
+            "capabilities": r.get("capabilities") if isinstance(r.get("capabilities"), list) else [],
             "directive_kind": step_directive_kind({"directive_kind": r.get("directive_kind")}),
             "run": r.get("run") or owner.get("run"),
             "registration": str(r.get("registration") or ""),
@@ -1680,7 +1703,14 @@ def record_view(repo: Path, *, applied_only=False, snapshot=None) -> dict:
     _attach_progress(ms, snapshot.progress)
     caps_text = read_text(p.capabilities)
     caps = parse_capabilities(caps_text)
+    from .standards import Assessment
+    assessment = Assessment(snapshot, {c["id"]: c for c in snapshot.claims if c.get("id") and c["id"] not in challenges},
+                            read_text(p.objective), caps_text)
     for cap in caps:
+        issue = assessment.outstanding(cap["id"])
+        cap["verified"] = not issue and cap["status"] == "done"
+        if issue and cap["status"] == "done":
+            cap["verification_issue"] = issue
         cap["pending"] = [brief(x) for x in pend if x.get("capability") == cap["id"]
                           and x.get("do") in ("capability_status", "capability_approach")]
     for m in ms:
@@ -1734,6 +1764,8 @@ def record_view(repo: Path, *, applied_only=False, snapshot=None) -> dict:
     rv = {
         "on": True, "goals": goals_text, "terms": parse_terms(goals_text),
         "capabilities_text": caps_text, "capabilities": caps,
+        "objective_verified": not assessment.outstanding("objective"),
+        "assessments": assessment.details(),
         "milestones_text": read_text(p.milestones), "milestones": ms,
         "claims": claims, "findings": findings, "subgoals": subs, "experiments": exps, "hypotheses": hyps,
         "knowledge": topics,

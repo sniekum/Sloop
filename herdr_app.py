@@ -502,6 +502,14 @@ def setup_info(repo: Path) -> dict:
                               for t, v in sorted(st.get("teams", {}).items()) if v.get("active")],
                     "convo": [{"t": time.strftime("%b %d %H:%M", time.localtime(c["t"])), "who": c["who"],
                                "text": c["text"]} for c in st.get("convo", [])[-6:]]}
+    from sloop import skills as _skills
+    _spec = _skills.settings(H.Paths(repo))
+    d["skill_settings"] = {
+        "learn": _skills.learning_enabled(_spec),
+        "share": _skills.share_mode(_spec),
+        "team": _spec.get("team", "t1"),
+        "configured": bool(_spec),
+    }
     return d
 
 
@@ -529,6 +537,11 @@ def start_run(repo: Path, body: dict) -> dict:
             raise ValueError("A loop is already running for this project.")
         if not repo.is_dir():
             raise ValueError(f"The folder {repo} doesn't exist any more.")
+        from sloop import conversion
+        if conversion.required(H.Paths(repo)):
+            raise ValueError("Review this project's earlier milestones before starting. "
+                             "The record remains available. Run herdr_loop.py convert-record --repo "
+                             + str(repo) + " to preview the conversion.")
         key = H.loop_key(repo)
         prev = PROCS.get(key)
         if prev is not None and prev.poll() is None:  # the last loop is still shutting down
@@ -594,9 +607,15 @@ def start_run(repo: Path, body: dict) -> dict:
             every = 0
         if every > 0:
             cmd += ["--checkpoint-every", str(every)]
-        if mode == "new" and memory_opt_in(body) and not (repo / H.LOOP / "state.json").exists():
-            from sloop.skills import configure
-            configure(repo, {"op": memory_opt_in(body)})
+        if mode == "new" and not (repo / H.LOOP / "state.json").exists():
+            from sloop.skills import configure, settings as skill_settings
+            if isinstance(body.get("learn"), bool):
+                cur = skill_settings(H.Paths(repo))
+                if not cur or cur.get("learn") != body["learn"]:
+                    configure(repo, {"op": "settings", "learn": body["learn"],
+                                     "share": cur.get("share", "auto") if cur else "auto"})
+            elif memory_opt_in(body):
+                configure(repo, {"op": memory_opt_in(body)})
         out = run_out(repo)
         if out.exists() and out.stat().st_size > 2_000_000:
             out.replace(out.with_suffix(".out.1"))
@@ -683,7 +702,13 @@ def record_save(repo: Path, body: dict) -> dict:
     caps = str(body["capabilities"]) if "capabilities" in body and body.get("capabilities") is not None else None
     if not goals.strip():
         raise ValueError("Enter a scientific objective.")
-    current = H.read_text(H.Paths(repo).milestones)
+    paths = H.Paths(repo)
+    if (("expected_goals" in body and H.read_text(paths.objective) != body["expected_goals"])
+            or ("expected_capabilities" in body and H.read_text(paths.capabilities) != body["expected_capabilities"])):
+        raise ValueError("Project changed during editing. Reopen the editor to review current standards.")
+    current = H.read_text(paths.milestones)
+    if "milestones" in body and ms.strip() != current.strip():
+        raise ValueError("Earlier milestones are read-only. Edit the objective or capability success bar.")
     if body.get("milestones") is None:
         ms = current
     elif "prior_milestones" in body and body["prior_milestones"] != current:
@@ -696,7 +721,7 @@ def record_save(repo: Path, body: dict) -> dict:
         ask(loop_sock(repo), "record_edit", [json.dumps(payload)], timeout=30, on_resp=out.append)
         last = out[-1] if out else {"ok": False, "msg": "no answer from the loop"}
         return {"ok": bool(last.get("ok")), "msg": last.get("msg", ""), "held": True}
-    r = H.write_record(repo, goals, ms, "Set the project's scientific objective and milestones (from the Sloop app)",
+    r = H.write_record(repo, goals, ms, "Update the scientific objective and capabilities (from Sloop)",
                        capabilities=caps, why=why)
     if not r["changed"]:
         return {"ok": True, "msg": "Nothing changed."}
@@ -928,7 +953,7 @@ def plain_post(repo: Path, body: dict) -> dict:
     milestone = str(job.get("scope") if is_resume else (body.get("milestone") or "")).strip()
     experiment_scope = re.fullmatch(
         r"comparisons:(?:recent|older)|(?:comparison|runs):(?:cg|step):[a-f0-9]{24}|comparison:exp:[\w.:-]{1,200}", milestone)
-    if milestone and not experiment_scope and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", milestone):
+    if milestone and milestone != "timeline:older" and not experiment_scope and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", milestone):
         return {"ok": False, "msg": "invalid milestone id"}
     force = bool(job.get("force", True)) if is_resume else (op == "rewrite")
     writer, reviewer = H.plain_models()
@@ -936,12 +961,12 @@ def plain_post(repo: Path, body: dict) -> dict:
         return {"ok": False, "msg": "No model is installed to write the plain words. Choose one in Research Record."}
     if experiment_scope and not reviewer:
         return {"ok": False, "msg": "Choose an available reviewer before writing experiment summaries."}
-    if milestone == "research" and not reviewer:
+    if milestone in ("research", "chapters", "timeline", "timeline:older") and not reviewer:
         return {"ok": False, "msg": "Choose an available reviewer before writing research answers."}
     if op == "refresh":
         rv = H.record_view(repo)
         counts = H.plain_view(repo, rv) if rv.get("on") else {}
-        if not counts or not (experiment_scope or counts.get("stale") or counts.get("comparisons", {}).get("recent")):
+        if not counts or not (milestone in ("timeline", "timeline:older") or experiment_scope or counts.get("stale") or counts.get("comparisons", {}).get("recent")):
             return {"ok": True, "busy": False, "up_to_date": True}
     with PLAIN_LOCK:
         if key in PLAIN_RUNS or H.is_plain_busy(repo):
@@ -1496,6 +1521,12 @@ def make_handler(conf: dict):
                     from sloop.util import assignment_source
                     return self._json(assignment_source(known_project(q.get("repo", "")), q.get("file", ""),
                                                         q.get("sha256", "")))
+                if u.path == "/api/timeline":
+                    from sloop.narrative import view
+                    repo = known_project(q.get("repo", ""))
+                    busy = H.is_plain_busy(repo)
+                    return self._json(dict(view(repo), canWrite=not busy and H.has_record(repo),
+                                           writing=busy.get("scope") in ("timeline", "timeline:older")))
                 if u.path == "/api/feed":  # the Research Feed (from files)
                     return self._json(H.feed_view(known_project(q.get("repo", "")), q.get("team", ""),
                                                   q.get("kind", ""), q.get("milestone", ""),

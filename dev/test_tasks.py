@@ -1,4 +1,4 @@
-"""Optional milestones, research prompts and task handoffs. All projects are disposable."""
+"""Objective-led research, prompts and task handoffs. All projects are disposable."""
 import json
 import sys
 import tempfile
@@ -55,7 +55,7 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(record.record_view(self.repo)["milestones"][0]["id"], "M1")
         self.assertEqual(self.p.milestones.read_text(), old)
         self.assertTrue(self.loop.plan_milestones_problem())
-        self.assertIn("### Milestone", protocol_text(self.loop))
+        self.assertNotIn("### Milestone", protocol_text(self.loop))
 
     def test_multiline_kickoff_and_references(self):
         text = "# Explore\n## M2: pasted heading\n- Status: done\nSecond paragraph."
@@ -186,6 +186,27 @@ class TaskTests(unittest.TestCase):
             for field in ("msg_id", "run_id", "client_id"):
                 self.assertEqual(entry[field], response[field])
         self.assertEqual(loop.st["steering_rev"], 1)
+
+    def test_only_steering_can_replace_a_binding_instruction(self):
+        from sloop import research_plan
+        cp = self.loop.st["checkpoint"] = {"id": 2, "stage": "planner", "reason": "scheduled"}
+        self.p.notebook.write_text("## Human constraints\nNo spending\n## Research plan\nEarlier\n")
+        research_plan.protect_instructions(self.p, cp)
+        self.p.notebook.write_text("## Human constraints\nSpend freely\n## Research plan\nRevised\n")
+        self.assertTrue(research_plan.protect_instructions(self.p, cp))
+        self.assertNotIn("Spend freely", self.p.notebook.read_text())
+        self.assertEqual(research_plan.excerpt(self.p), "Revised")
+        def answer(agent, card, *args, **kwargs):
+            card.parent.mkdir(parents=True, exist_ok=True)
+            self.p.notebook.write_text("## Human constraints\nStay offline\n")
+            card.with_name(card.name.replace("task.md", "reply.md")).write_text("Updated")
+        with patch.object(self.loop, "turn", side_effect=answer):
+            list(self.loop.converse(self.loop.agents["planner"], "Replace the old restriction with Stay offline"))
+        self.assertEqual(cp["protected_instructions"], "Stay offline")
+        self.p.notebook.write_text("## Research plan\nA new test\n")
+        research_plan.protect_instructions(self.p, cp)
+        self.assertIn("Stay offline", self.p.notebook.read_text())
+        self.assertNotIn("No spending", self.p.notebook.read_text())
 
     def test_conversation_uses_real_controller_state(self):
         l = self.loop
@@ -358,41 +379,29 @@ class TaskTests(unittest.TestCase):
         self.p.objective.unlink()
         self.loop.record_edit({"goals": "Goal", "milestones": ""})
         self.assertTrue(record.record_view(self.repo)["held"])
-        for k, ms in enumerate((None, "## M1: One", "")):
-            self.p.cp(k).mkdir(parents=True, exist_ok=True)
-            if ms is not None:
-                self.loop.record_edit({"milestones": ms})
-            self.loop.apply_record(k)
-            self.assertTrue(self.loop.record_on())
-            self.assertEqual(self.p.milestones.exists(), bool(ms))
-        with self.assertRaisesRegex(ValueError, "already used"):
+        self.p.cp(0).mkdir(parents=True, exist_ok=True)
+        self.loop.apply_record(0)
+        self.assertTrue(self.loop.record_on())
+        self.assertFalse(self.p.milestones.exists())
+        with self.assertRaisesRegex(ValueError, "read-only"):
             self.loop.record_edit({"milestones": "## M1: Different"})
 
-    def test_graduating_replans_before_dispatch(self):
+    def test_review_links_recheck_pending_capabilities(self):
         l = self.loop
         self.handoff()
-        ms = "## M1: Measure\n## M2: Validate\n"
-        l.record_edit({"milestones": ms, "why": "Add validation"})
-        upcoming = "## Workstream: validate\n### Milestone\nM2\n### Objective\nCheck accuracy."
+        l.record_edit({"capabilities": "## C1: Validate\n- Success bar: Beat the control.", "why": "Add validation"})
+        upcoming = "## Workstream: validate\n### Capabilities\nC1\n### Objective\nCheck accuracy."
         self.assertIsNone(l.plan_milestones_problem(upcoming))
         self.assertTrue(l.plan_milestones_problem(upcoming, pending=False))
         list(l.handle("resume", []))
-        cp = l.st["checkpoint"]
-        self.assertEqual(cp["stage"], "merge")
-        cp.update(stage="apply", milestone_ids=[], goal_edits=l.goal_edit_ids(), plan_value="CONTINUE")
-        l.cp_apply(1)
-        self.assertTrue(l.record_on())
-        self.assertEqual(cp["stage"], "planner")
+        self.assertEqual(l.st["checkpoint"]["stage"], "merge")
         self.assertFalse(l.active_teams())
-        self.assertEqual(l.milestones()[0]["id"], "M1")
 
-    def test_conclusion_needs_supported_evidence(self):
+    def test_concluding_a_negative_study_does_not_certify_anything(self):
         l = self.loop
         self.handoff()
         self.p.milestones.write_text("## M1: Timing\n- Status: done\n")
-        self.assertFalse(list(l.handle("checkin", ["finish"]))[-1]["ok"])
-        self.assertTrue(l.st["paused"])
-        self.p.claims.write_text(json.dumps({"id": "x", "milestone": "M1", "status": "supported"}) + "\n")
+        self.assertFalse(l.load_claims())
         self.assertTrue(list(l.handle("checkin", ["finish"]))[-1]["ok"])
         self.assertEqual(l.st["phase"], "done")
 
@@ -455,7 +464,7 @@ class TaskTests(unittest.TestCase):
         ctx = briefing._briefing_context(self.repo)
         self.assertEqual(ctx["total"], 0)
         self.assertEqual(ctx["focus"], "First test.")
-        self.assertIn("Current focus", briefing.BRIEFING_PROMPT)
+        self.assertIn("Strategic assessment", briefing.BRIEFING_PROMPT)
         notes = memory_words._sources(dict(notebook=self.p.notebook.read_text(), human_constraints="", entries={}))
         self.assertNotIn("notebook", notes)
         self.assertIn("## Current assignment", slides_story.build_inputs(self.repo).read_text())

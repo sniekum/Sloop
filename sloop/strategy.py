@@ -116,19 +116,13 @@ def _mandate(p, state, private, *, snapshot=None, linked=None):
         if body:
             briefs.append(body)
             lines.append(tid + " assignment: " + clip_words(" ".join(body.split()), 360))
-    progress = snapshot.progress if snapshot else load_json(p.progress, {})
-    for m in parse_milestones(read_text(p.milestones)):
-        mid = m["id"]
-        if m["status"] != "active" and mid not in mids:
-            continue
-        mids.add(mid)
-        checks = (progress.get(mid) or {}).get("checks") or {}
-        remaining = [c for c in m["done_when"] if (checks.get(c) or {}).get("state") != "met"]
-        lines.append(f"{mid} {m['title']}: {clip_words(m['objective'], 235)}. "
-                     f"Open ({len(remaining)}): {clip_words(' / '.join(remaining), 360)}")
+    plan = (state.get("research_plan") or {}).get("text")
+    if plan and private:
+        lines.append("Last adopted research plan: " + clip_words(plan, 700))
+    current = {c for t in teams.values() for c in t.get("capabilities", [])}
     for c in parse_capabilities(read_text(p.capabilities)):
-        if mids.intersection(c["milestones"]):
-            lines.append(f"{c['id']} {c['name']}: {clip_words(c['success_bar'] or c['idea'], 150)}")
+        if c["status"] != "dropped" and (not current or c["id"] in current):
+            lines.append(f"{c['id']} {c['name']}: {clip_words(c['success_bar'] or c['idea'], 230)}")
     return lines + _decisions(p, "\n".join([objective, *briefs, *lines]), mids, snapshot=snapshot, linked=linked)
 
 
@@ -242,8 +236,9 @@ def _history(p, state, events, *, snapshot=None):
         lines.append(f"Earlier concern at step {adverse.get('step')} (check for resolution): "
                      + clip_words(adverse.get("objections") or adverse.get("science_note")
                                   or adverse.get("verdicts"), 260))
-    scopes = {"project"} | {m["id"] for m in parse_milestones(read_text(p.milestones))
-                            if m["status"] == "active"}
+    scopes = {"project"}
+    if state.get("planning_basis") != "objective":
+        scopes.update(m["id"] for m in parse_milestones(read_text(p.milestones)) if m["status"] == "active")
     for team in state.get("teams", {}).values():
         if team.get("active", True):
             scopes.update((team.get("milestone"), team.get("workstream")))

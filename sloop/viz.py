@@ -696,6 +696,8 @@ def viz_data_catalog(repo: Path, *, snapshot=None) -> dict:
         exps_out.append({
             "id": eid,
             "milestone": ms,
+            "capabilities": (snapshot.owners.get(eid) or {}).get("capabilities", []),
+            "assignment": (snapshot.owners.get(eid) or {}).get("workstream", ""),
             "t": float(e.get("t") or 0),
             "date": _fmt_date(e.get("t")),
             "commit": str(e.get("commit") or "")[:10],

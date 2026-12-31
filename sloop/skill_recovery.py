@@ -83,7 +83,7 @@ def _preview(p, state, saved):
                     or not skills._ID.fullmatch(item["id"]) or item["id"] in bank["entries"]
                     or any(f in item for f in ("tool", "claim_id", "claim_pin"))
                     or item.get("builds_on") or item.get("retire")
-                    or skills._edit_problem(item, rows, {}, {})):
+                    or skills._edit_problem(item, rows, {}, {}, recovery=True)):
                 unsupported += 1
                 continue
             draft = {f: item[f] for f in (*skills._FIELDS, *skills.ROUTING, "sources", "comparison")
@@ -100,7 +100,7 @@ def _preview(p, state, saved):
                    sources={s: skills.source_stamp(rows[s]) for d in batch for s in d["sources"]})
     token = skills._fingerprint(dict(payload, run=state.get("run_id"), version=current["version"]))
     return dict(ok=True, checkpoints=len(versions), unresolved=unresolved, duplicate=duplicate, unsupported=unsupported,
-                enabled=skills.settings(p).get("mode") in skills.LEARNING_MODES,
+                enabled=skills.learning_enabled(p),
                 available=len(drafts), token=token, drafts=batch), payload
 
 
@@ -120,7 +120,7 @@ def recover(repo, token=None):
     with skills._WRITE_LOCK:
         if (not token or token != result["token"] or not payload["drafts"] or saved != load_json(path, {})
                 or load_json(p.state, {}).get("skill_version") != state.get("skill_version")
-                or skills.settings(p).get("mode") not in skills.LEARNING_MODES):
+                or not skills.learning_enabled(p)):
             raise ValueError("Skills or evidence changed. Refresh and preview again with learning enabled.")
         keys = set(saved.get("staged", [])) | {skills.draft_key(d) for d in payload["drafts"]}
         save_json(path, dict(payload, id="recovery-" + token[:16], staged=sorted(keys)))

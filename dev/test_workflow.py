@@ -486,18 +486,18 @@ class PlannerRotationTests(unittest.TestCase):
             ctx.start()
             self.addCleanup(ctx.stop)
 
-    def apply(self, k, milestone):
+    def apply(self, k, capability):
         loop = self.loop
         loop.st["checkpoint"] = {"id": k, "reason": "scheduled", "plan_value": "CONTINUE"}
-        loop.p.plan.write_text(f"## Workstream: ws1\n### Milestone\n{milestone}\n### Objective\nTest.\n")
+        loop.p.plan.write_text(f"## Workstream: ws1\n### Capabilities\n{capability}\n### Objective\nTest.\n")
         loop.cp_apply(k)
 
     def test_wait_for_a_project_transition_then_reset_and_rebuild_from_notebook(self):
-        self.apply(6, "M2")  # below threshold
+        self.apply(6, "C2")  # below threshold
         self.assertFalse(self.planner["fresh"])
-        self.apply(7, "M2")  # threshold reached, same work
+        self.apply(7, "C2")  # threshold reached, same work
         self.assertFalse(self.planner["fresh"])
-        self.apply(8, "M3")
+        self.apply(8, "C3")
         self.assertTrue(self.planner["fresh"])
         loop = self.loop
         loop.st["checkpoint"] = {"id": 9, "reason": "next"}
@@ -515,8 +515,9 @@ class PlannerRotationTests(unittest.TestCase):
 
     def test_one_team_retiring_does_not_reset_the_planner(self):
         self.loop.add_team("t2")
-        self.loop.team("t2").update(active=True, milestone="M2")
-        self.apply(7, "M1")
+        self.loop.team("t2").update(active=True, capabilities=["C2"])
+        self.loop.team("t1").update(capabilities=["C1"], mode="exploration", directive_kind="")
+        self.apply(7, "C1")
         self.assertFalse(self.planner["fresh"])
 
     def test_disabled_schedule_and_consecutive_planner_failures(self):
@@ -526,7 +527,7 @@ class PlannerRotationTests(unittest.TestCase):
             loop.note_malformed(a, True)
             loop.note_malformed(a, False)
             loop.note_malformed(a, True)
-            self.apply(30, "M2")
+            self.apply(30, "C2")
             self.assertFalse(self.planner["fresh"])
             loop.note_malformed(a, True)
             self.assertTrue(self.planner["fresh"])

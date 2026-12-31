@@ -242,7 +242,7 @@ def refresh(repo, stamp, env, shutting_down):
         try:
             data = skills.view(repo, include_drafts=False)
             current = view(repo, data)
-            if (data["mode"] not in skills.LEARNING_MODES or stamp != current["stamp"]
+            if (not (data.get("learn") or data.get("share", "none") != "none") or stamp != current["stamp"]
                     or not current["missing"] or shutting_down()):
                 return {"ok": True}
             writer, label = learning.memory_model(setting="MEMORY_MODEL")

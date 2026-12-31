@@ -73,7 +73,7 @@ function fixLinks(root, repo, base) {
     a.removeAttribute("href");   // a file in the project (shown as its path) or an anchor: not a navigation away from the app
     if (/^#feed-[0-9a-f]{24}(-\d+)?$/.test(href)) {
       a.dataset.feedRef = href.slice(6);
-      a.className = "xlink"; a.title = "Open in Research Feed";
+      a.className = "xlink"; a.title = "Open in Timeline";
       a.setAttribute("role", "link"); a.tabIndex = 0;
       continue;
     }

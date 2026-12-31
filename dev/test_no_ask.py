@@ -135,7 +135,8 @@ class NoAskTests(unittest.TestCase):
         with patch.object(self.loop, "marker_turn", return_value=("COMPLETE", "", False)), \
              patch.object(self.loop, "unfinished_milestones", return_value=[{"id": "M1", "status": "active"}]), \
              patch.object(self.loop, "followup") as send:
-            self.assertEqual(self.loop.cp_planner(1), "CONTINUE")
+            with self.assertRaisesRegex(NoAskBlocked, "Missing check-in answer"):
+                self.loop.cp_planner(1)
         self.assertNotIn("The human says", str(send.call_args_list))
         self.assertFalse(self.loop.st["pending"])
 

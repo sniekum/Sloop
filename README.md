@@ -1,22 +1,22 @@
 # Sloop
 
-**Sloop coordinates teams of coding agents for scientific research.** Start with a question, an optimization target, or a set of milestones. A planner assigns work to teams, coders run experiments, and separate reviewers check the implementation and the science. You can follow the evidence from a one-sentence update down to a measurement, a review, or a code change.
+**Sloop coordinates teams of coding agents for scientific research.** Start with a scientific question or an optimization target. A planner assigns work to teams, coders run experiments, and separate reviewers check the implementation and the science. You can follow the evidence from a one-sentence update down to a measurement, a review, or a code change.
 
-[Install](#install) · [Start a project](#add-a-project-and-start-a-run) · [Find a feature](#where-to-look) · [Steer a run](#direct-the-planner) · [Check the evidence](#research-record) · [How the loop works](#how-the-loop-works) · [Terminal commands](#from-a-terminal) · [File reference](#files)
+[Install](#install) · [Start a project](#add-a-project-and-start-a-run) · [Find a feature](#where-to-look) · [Steer a run](#direct-the-planner) · [Check the evidence](#research) · [How the loop works](#how-the-loop-works) · [Terminal commands](#from-a-terminal) · [File reference](#files)
 
 ## Why Sloop
 
 Suppose you ask an agent to make a model faster without losing accuracy. By morning it has tried 30 configurations. Which ones beat the baseline on the same workload? Did the fastest one drop difficult examples? What did the team rule out, and is the best candidate ready for a held-out test?
 
-Sloop keeps the work and the decisions together. The **Project Brief** explains what changed and what to try next. The **Research Record** lets you compare runs, inspect objections, and see why the team changed its mind. Use the **Advisor** to question the evidence and the **Planner** to change what happens next.
+Sloop keeps the work and the decisions together. The **Project Brief** explains what changed and what to try next. **Timeline** shows why the team changed its mind and lets you inspect comparisons and objections. **Research** explains how the pieces fit together. Use the **Advisor** to question the evidence and the **Planner** to change what happens next.
 
-![Four views of a research project in Sloop](screenshots/sloop-overview.png)
+![Reading a Timeline chapter with a reviewer objection and three linked reports](screenshots/timeline.png)
 
-*Clockwise from top left, Command Center, Overview Slides, Visualization, and Research Record. The screenshot shows an earlier layout.*
+*An example Timeline chapter from a simulated project. Open the review or the original reports to check why a result was set aside.*
 
 ## What it does
 
-- **Run one task or a longer investigation.** Start from a prompt, import an existing project, or define milestones with acceptance criteria. Pause for an answer after each assignment or let the planner keep iterating within your limits.
+- **Run one task or a longer investigation.** Start from a prompt, import an existing project, or outline your approach and the evidence you need. Pause for an answer after each assignment or let the planner keep iterating within your limits.
 - **Test ideas in parallel.** The planner can split a question across teams. For competing solutions to the same problem, authorize a swarm to propose, build, and compare alternatives.
 - **Review the plan and the work.** A Plan Critic checks selected plans before teams start. Bug and Science reviewers independently check each research step. Exploration encourages quick tests on development data. Confirmation requires stronger evidence for a frozen candidate.
 - **Follow the reasoning.** Inspect predictions, results, competing explanations, and decisions. The planner can reuse lessons from earlier work and connect findings across studies.
@@ -26,9 +26,11 @@ Sloop keeps the work and the decisions together. The **Project Brief** explains 
 
 | If you want to… | Open |
 |---|---|
-| Catch up on an overnight run or answer a question | [Command Center](#command-center) and the [Research Feed](#research-feed) |
+| Catch up on an overnight run | [Timeline](#timeline) → Story |
+| Answer a question | [Command Center](#command-center) → Requests |
 | Explain the project to a collaborator | [Overview Slides](#overview-slides) |
-| Check a conclusion, a prediction, or a comparison | [Research Record](#research-record) |
+| Understand a method or check a conclusion | [Research](#research) |
+| Check a prediction, comparison or objection | [Timeline](#timeline) → Experiments or Steps |
 | See what agents have learned to do or avoid | [Agent Skills](#agent-skills) |
 | Plot results or illustrate how a method works | [Visualization](#visualization) |
 | Inspect changes, refactor code, or free disk space | [File Explorer](#file-explorer) |
@@ -75,7 +77,9 @@ Sloop reports version mismatches and a server that needs restarting. If a CLI up
 
 ### Updating Sloop
 
-From a clean Sloop checkout, run `git pull --ff-only` and reopen the app. A running project has its own controller process. To load new controller code, use **Stop run → Stop after current turns**, wait for the controller to exit, then **Resume run**. You can keep the same project, research record, and run. Historical analysis is optional.
+**If your project has earlier milestones**, keep the earlier controller available until you have [reviewed and converted the record](#bringing-forward-projects-with-earlier-milestones). You can read existing work immediately. Starting or resuming the new planner requires that review. Finish outstanding jobs and settle pending edits with the earlier controller first.
+
+A running project has its own controller process. Use **Stop run → Stop after current turns** and wait for it to exit. From a clean Sloop checkout, run `git pull --ff-only` and reopen the app. After any required conversion, **Resume run** continues with the same project and history.
 
 ## Using Sloop
 
@@ -93,7 +97,7 @@ Choose **Create project** to save the objective. In a Git project, Sloop commits
 
 When you're ready, choose **Run behavior**, check **More options**, and press **Start** in the header. More options includes the branch, reference documents, checkpoint interval, agent name prefix, and learning from completed reviews when available. Keep secrets out of the request.
 
-**Add structure when useful.** Choose **Or set up with milestones and capabilities** to draft, import, or write the [project record](#setting-up-the-record). Both are optional. To add your first milestone later, choose **Research Record → Plan → Milestones → Add a milestone**. For an existing project, use the optional starting note to focus this run.
+**Describe the approach.** You can draft, import, or write the [project record](#setting-up-the-record). The objective is enough to start. If the method has several parts, give each one a technical capability. You can edit these later under **Research → Project details**.
 
 **Continue an existing run.** Choose **Resume run** to pick up saved progress. **Start a new run instead** archives the previous run and starts a new planner and teams. Reopening the app reconnects to a controller that is still running.
 
@@ -110,7 +114,7 @@ During a run, change this with **Schedule → Pause after each task**. Changing 
 
 At a check-in, ask the planner a follow-up without starting more work, give it a new assignment, or press **Resume** to replan from the suggested next step. If a message leaves the run paused, **Start this task** lets you explicitly start the proposed work. A task can end with a negative or inconclusive answer.
 
-Finishing one assignment can leave the overall objective open. Without milestones, Sloop returns the answer for your sign-off, including in No-ask mode. Use **Conclude project** at a check-in when the objective is met and no jobs or record edits are pending. With milestones, Sloop checks completion against their criteria and reviewed claims. You can stop any run without declaring the objective complete.
+Finishing one assignment can leave the overall objective open. When the planner believes it has an answer, it checks in, including in No-ask mode. **Conclude project** is available after outstanding changes and jobs resolve. You can conclude with a negative or inconclusive answer. Ending the run grants no scientific sign-off.
 
 ### No-ask mode
 
@@ -118,7 +122,7 @@ With questions enabled, **Settings → Autonomy & check-in frequency** controls 
 
 Turn on **No-ask** in the project header to let agents resolve research questions using their best judgment. It applies to every team, survives restarts and new runs in that project, and sends pending agent questions back to their authors to decide. Turn it off to restore your usual autonomy setting.
 
-**No-ask and run behavior are independent.** For a single unattended sweep, use No-ask with One task at a time. For ongoing follow-ups, pair it with Keep iterating. You can still steer the planner. Existing budgets, permissions, review requirements, and milestone boundaries apply. Terminal prompts, review outages, and execution errors can still require you.
+**No-ask and run behavior are independent.** For a single unattended sweep, use No-ask with One task at a time. For ongoing follow-ups, pair it with Keep iterating. You can still steer the planner. Existing budgets, permissions, review requirements, and human instructions apply. Terminal prompts, review outages, and execution errors can still require you.
 
 ### Stopping, resuming and quitting
 
@@ -142,11 +146,10 @@ Start here after a long run. Check **Requests**, read **Current Status**, then u
 
 | Area | What to look for |
 |---|---|
-| **Requests** | Questions, terminal prompts, review outages, milestone proposals, fired triggers, team errors, and cleanup suggestions. |
+| **Requests** | Questions, terminal prompts, review outages, fired triggers, team errors, and cleanup suggestions. |
 | **Current Status** | A short update above the brief. It refreshes every 15 minutes while the loop runs. Click **↻** beside the timestamp to refresh only this text. Change **Current status refresh interval (minutes)** in Settings or set it to 0 for manual updates. |
 | **Project Brief** | An independent assessment of the strongest evidence, what remains uncertain, and what to try next. Longer assessments put the details under **Reasoning and evidence**. |
 | **Teams** | See each team’s assignment, what it aims to learn, and what it’s doing now. Click an agent to open its terminal. Expand **Job details** to inspect a monitored job. **Run statistics** shows timing and review counts. |
-| **Research Feed** | Read the latest three events. Select **Checkpoints** to inspect reviews, plans, and rollback options. |
 | **Run health** | Look for review gaps, long turns, stalled checkpoints, repeated preparation, and storage warnings. If a request is holding up a checkpoint, the request itself says so. Click **Waiting for you** in the header to jump to Requests. |
 
 The Project Brief is a read-only synthesis. Sloop gives the writer a shortlist of evidence, including counterexamples, corrected results, and disagreements. The writer weighs the original question and standard of proof against the adopted plan at every research checkpoint, including check-ins. Significant new reviews, corrections and scientific requests can trigger a shorter reassessment between checkpoints. Both use the Brief model and count toward its usage. Switch off automatic updates in Settings to use **Refresh** manually. Current Status has its own timer.
@@ -158,7 +161,7 @@ The Project Brief is a read-only synthesis. Sloop gives the writer a shortlist o
 - For an agent question, select an option to fill in your reply, edit it, and press **Send answer**. **Ask a follow-up** keeps the question open. You can inspect the original wording when Sloop has simplified a question. Your answer becomes a recorded decision.
 - For a terminal prompt, use the displayed menu options or open the terminal. Sloop rechecks the menu before sending a selection.
 - For a failed step or checkpoint review, inspect the report or terminal, then retry or restart the reviewer. **Proceed single-reviewed once** explicitly accepts a gap for that review. Sloop flags it in run health and the feed. The advisory [Plan Critic](#independent-plan-review) has a different failure policy.
-- For a milestone change, inspect the proposal in **Research Record → Plan** and approve or reject it. For an error or storage warning, inspect the affected team or files before resuming.
+- For an error or storage warning, inspect the affected team or files before resuming.
 
 Use **Schedule → Custom watchpoint…** for an action tied to a condition, such as “pause when a candidate meets both speed and accuracy targets.” An agent must report the condition met with evidence. Watchpoints depend on those reports. Use the active triggers above Current Status to cancel one. On macOS, the optional [phone remote](#from-your-phone) lets you respond to requests away from your desk.
 
@@ -188,9 +191,15 @@ Each lookup sends an excerpt to the selected Advisor model and uses an extra mod
 
 Sloop requests read-only access for Advisor calls. On macOS with `sandbox-exec`, it also denies writes under the project directory. On other systems it relies on the provider tools and their settings. See [Protecting files and data](#protecting-files-and-data).
 
-### Research Feed
+### Timeline
 
-The feed starts with the three most recent events. Choose **Show more** to expand the preview, then **Show older** and **Show newer** to move through the full history. Search can take you directly to an old step or checkpoint. Select **Filter** to narrow the feed by team, entry type, or milestone. The **new** badge counts matching feed entries since you last opened the project or marked the feed as read, including entries beyond the preview. **Mark all as read** clears the badge and the dots beside new entries.
+**Story** opens at the latest chapter. Read forward with **Next chapter** or select an earlier chapter in the outline. When there are several research arcs, **Project history** gives the overview. **Catch up** opens the first unread chapter. **Mark chapter as read** advances that position on this device. Jumping straight to **Latest** keeps your place in unread work.
+
+Published steps and checkpoints appear immediately. The usual post-checkpoint summary job can write and independently review chapters from the two most recent groups of up to ten reports. For an existing project, **Summarize recent activity** uses the configured writer and reviewer on that same small window. Earlier work stays available as dated reports. For older work, expand **Summarize older reports** to see the remaining batches and request up to 20 reports at a time. Opening Timeline spends no model quota. A warning beside a story links to the affected step.
+
+**Experiments** shows the complete registry, including early tests. Use **Scouting or no question** to find work outside the outline.
+
+**Steps** shows the underlying activity newest first. Use **Show older** and **Show newer** to page through history. Search can take you directly to an old step or checkpoint. Select **Filter** to narrow the results by team, entry type, or milestone. **Mark all as read** clears the activity count and dots independently of your Story position.
 
 - Each step shows the team's summary and any review warnings. Open **Step details** for the assignment, predictions, measurements, review objections, commits, and proposed record changes. Follow a commit or **View step code** into File Explorer.
 - Select **Checkpoints** to see checkpoints and rollbacks. Expand a checkpoint for the planner’s decision, reviewer verdicts, Plan Critic objections, assignments, merge notes, and record changes. For the current run’s 20 most recent checkpoints, Sloop also links available reports and offers rollback where the checkpoint, run and Git tag still agree. **Rolled back** marks earlier work outside the current history. Select **Checkpoints** again to return to recent events.
@@ -216,19 +225,16 @@ Use **Explore in Research** to go from a saved slide to the related system part,
 
 Open **Models** in the toolbar to pick the writer and reviewer. **Export HTML** saves a standalone deck. Storyline also offers an export with a **Check yourself** quiz. Use **Print / PDF** to print through your browser. The live deck and versions are under `.herdr-loop/slides/`. The copy in `research/slides/` reflects the most recent checkpoint that saved it.
 
-### Research Record
+### Research
 
-Use the record to answer *What do we know, how do we know it, and what is still disputed?* It organizes the work by question and evidence. The [Research Feed](#research-feed) is better for reconstructing the order of events.
+Use the record to answer *What do we know, how do we know it, and what is still disputed?* Start with the scientific objective and follow the system components in order. For the order of events, use [Timeline](#timeline).
 
 Select an assignment in **Current focus** or a source on a claim to read it in place. Select it again to close it. Use the path above a question to move up to its parent or the Research overview. When you follow a link to related evidence, **Return to…** restores your previous view, including filters and reading position.
 
-Start with one of three views.
+- **Research** starts with the scientific objective and the method. Follow the capability chapters in the same order as Slides. Each chapter explains the current approach, how it evolved, the evidence against it, and what to try next. A link to Timeline returns you to the original comparison. **Putting it together** covers the whole system and findings that cut across chapters.
+- **Project details** holds the editable objective, technical specifications, decisions and earlier milestones. The planner’s current strategy is in **Direct the Planner**.
 
-- **Research** shows the project question, current focus and recent changes of direction. When the project defines technical capabilities, **How the system works** lists them in Plan order. Open a part to read its purpose, limits and related questions. **All questions** keeps the full outline accessible, including questions that span parts. Open one to see what the team learned, why it’s uncertain and what it’s testing next. Related questions go one level deeper. Expand the evidence to check comparisons, reviewer concerns and changes in the team’s thinking. Warnings flag disputes, withdrawals and missing or ambiguous measurements. Expand **Corrected results awaiting review** to see which claims need checking and open their latest measurements. An answer that no longer matches its sources stays hidden until reviewed again.
-- **Plan** shows the objective, milestones, technical capabilities and decisions. Engineering work can stay here even if it has no research question.
-- **Experiments** keeps all the runs, including early tests. Use **Scouting or no question** to find scouting runs and work outside the outline.
-
-**Browse all records** opens the full lists of claims and hypotheses. The outline is selective. A result can inform multiple questions, and a question can span milestones. Filing a result never changes its review status.
+**All records** opens the complete claim and hypothesis lists. Older questions remain available under the related chapter or the end-to-end account. A link to a capability indicates relevance. Verification requires an independent assessment.
 
 #### Organize an existing project
 
@@ -236,15 +242,15 @@ Existing Knowledge remains readable. In **Research**, choose **Organize existing
 
 Already have questions? Choose **Review suggested links** in Research. The writer uses one call to suggest system parts and up to three key comparisons per question. Review the additions and removals, then discard the preview or choose **Save links** under the same conditions as saving an outline. This preserves titles, evidence and revision history. You can skip this step and browse the existing outline immediately. Opening Research does not start a model call.
 
-Choose **Update answers** to write and independently review missing or outdated answers and system descriptions. **Research summaries** lets you select the writer and reviewer. With automatic summaries on, Sloop refreshes changed answers after checkpoints. The planner maintains question titles and links. A separate writer explains the results. The Project Brief and Overview Slides can reuse these reviewed answers.
+Choose **Update chapters** to write and independently review missing or outdated chapter summaries. **Research summaries** lets you select the writer and reviewer. With automatic summaries on, Sloop refreshes changed chapters after checkpoints. The planner maintains question titles and links. A separate writer explains the results. The Project Brief and Overview Slides can reuse these reviewed answers.
 
 At each regular checkpoint, science reviewers revisit up to two earlier claims with corrections. Each reviewer checks claims proposed by someone else. A corrected measurement counts toward a supported claim only after it is linked to the claim and independently reviewed. Updating the written summary cannot clear this check.
 
 #### Follow a claim to its evidence
 
-In **Plan**, open a milestone and read **Where it stands** for the current answer, strongest caveat and next test. The planner updates it at checkpoints. Each **Done when** criterion shows what the evidence settles or leaves open. Follow the links below the text to inspect claims, experiments, hypotheses or Knowledge. Sloop flags citations that have changed or become unavailable.
+From a capability chapter, expand experiments or supporting evidence to inspect the original runs. Use **All records → All claims** to search the whole project. Claims link to source files, commits and measured results.
 
-**All claims** lists every current claim once, including claims outside the short summary. Sort by date or filter by milestone, text or review status. Disputes and pending proposals are visible above the list. Withdrawn claims remain accessible in their own history. For projects without milestones, open **Plan → Claims**. **Not tied to a milestone** keeps project-wide claims and earlier evidence when a milestone is removed.
+**All claims** lists every current claim once, including claims outside the short summary. Sort by date or filter by milestone, text or review status. Disputes and pending proposals are visible above the list. Withdrawn claims remain accessible in their own history. Project-wide claims appear alongside earlier milestone evidence.
 
 Open a claim’s **Evidence & history** to inspect the experiments, files, commits and review decisions behind it. **Challenge this claim** lets you contest it and tell the planner why. **View code** and **Visualize evidence** open the relevant tools.
 
@@ -258,7 +264,7 @@ Only the science reviewer can mark a claim supported or refuted, and it cannot c
 
 #### Compare experiments
 
-1. Open **Research Record → Experiments**. Use **Key evidence** for cited or designated results, or filter by milestone, hypothesis, team, mode, kind, registration or search text. When only some runs match, choose **Show full comparison** to inspect the others. **Back** restores your filters.
+1. Open **Timeline → Experiments**. Use **Key evidence** for cited or designated results, or filter by milestone, hypothesis, team, mode, kind, registration or search text. When only some runs match, choose **Show full comparison** to inspect the others. **Back** restores your filters.
 2. A reviewed writeup explains the question, the outcome and what it means. While a summary is missing, Sloop can show the original step headline when the published step covers exactly those runs and all remain current. Choose **Explain in plain language** for just that experiment or group. Expand **Run details and original evidence** for the predictions, measurements, linked claims, commit and files. A group from a single step can contain different tests. Check the data split, units, and workload before comparing values.
 3. For experiments with a shared comparison group, measure, direction and conditions, Sloop distinguishes the best eligible result that passed both reviews from the highest observed score. Check stronger disputed or unreviewed runs alongside the matched baseline. A development result stays exploratory even when both reviewers agree.
 4. Switch to **Table**, sort by a metric, and select two runs to see the differences, including **B − A** for shared numeric metrics. The comparison uses recorded data and requires no model call.
@@ -282,7 +288,7 @@ The **Skill Bank** holds reusable advice from reviewed work. Amber cards show a 
 
 A method may also cite a specific project claim. **Scientific basis** opens that claim. When the claim or its evidence changes, Sloop pauses the affected advice for review. Methods that depend on project claims stay local.
 
-**Current work** shows project-wide skills and those scoped to active milestones or workstreams. **All skills** includes earlier work. Search across both views by phrase, skill ID, or milestone number such as `M11`. These filters only change what you see. **Recent assignments** shows which skills actually reached a coder.
+**Current work** shows project-wide skills and those scoped to active workstreams. **All skills** includes earlier work. Search across both views by phrase, skill ID, or milestone number such as `M11`. These filters only change what you see. **Recent assignments** shows which skills actually reached a coder.
 
 **Share skills with** controls this project. Select a mode and click **Apply**.
 
@@ -297,7 +303,7 @@ For a new project, **Learn from completed reviews** on the launch form enables l
 
 The Skill Bank has no fixed size limit. Sloop searches it locally before planning and gives each active team a chance to contribute matches to a short list. The planner can look up another trigger if the direction changes. It can revise a skill, combine checks that work together, or retire an obsolete entry. Sloop keeps earlier versions. Older releases with size limits can read larger banks but may reject edits.
 
-**Which skills carry over?** Project-wide skills can apply across milestones. A workstream skill follows that workstream. A milestone skill normally stays within its milestone. At a full checkpoint the planner can offer a method from another milestone for one exploratory assignment. The coder sees its origin and the assumption to check locally. Confirmation and local replans cannot start these trials. Permanent local adoption requires reviewed evidence in the new scope. Project-wide methods need successful review across at least two workstreams or milestones. A verified mistake can become a project-wide warning if the same failure and remedy apply elsewhere.
+**Which skills carry over?** A workstream skill follows its assignment. A project method needs independent, reviewed applications. New work must address distinct questions with separate results. Earlier milestone skills keep their original scope. The planner may explicitly offer an earlier method for one exploratory assignment to check whether it transfers. This never grants permanent promotion.
 
 **How much advice appears?** The planner may choose any mix of methods and warnings, including none. For exploratory scouting and building, Sloop aims for 200 words with a limit of 300. Other assignments aim for 350 with a limit of 450. Each suggestion must fit with its exception and sources. A coder starting with fresh context can receive the advice again. The planner can use lessons intended for it. Reviewers and independent explorers receive no automatic suggestions.
 
@@ -382,7 +388,7 @@ Press **⌘K** or **Ctrl+K** to search the record, reviewed experiments, decisio
 
 ### Sharing a snapshot
 
-**Export snapshot** saves a read-only HTML file that opens offline. It includes Current Status, the brief and feed, the Research Record, slides, saved visualizations, and available previews of linked evidence. Commit messages and filenames can appear. The snapshot omits live agents, steering and Advisor conversations, Agent Skills, File Explorer, code diffs, search, and the app’s access token.
+**Export snapshot** saves a read-only HTML file that opens offline. It includes Current Status, the brief, Timeline, the Research Record, slides, saved visualizations, and available previews of linked evidence. Commit messages and filenames can appear. The snapshot omits live agents, steering and Advisor conversations, Agent Skills, File Explorer, code diffs, search, and the app’s access token.
 
 The snapshot includes public entries from the most recent 500 feed events. It excludes pending edits and their file previews. Review the export before sharing. Reports, decisions, figures, and evidence previews can contain sensitive project information. Anyone with the file can read and redistribute it.
 
@@ -460,7 +466,7 @@ The **Plan Critic** reviews proposed strategy in a separate read-only call. A **
 
 **Keeping teams moving.** With `TEAM_LOCAL_REPLAN`, a finished team can receive a limited follow-up while a peer is busy. The default cap is two local replans per team between full checkpoints. `DEFER_ROUTINE_CHECKPOINT` allows bounded independent work when a routine checkpoint stalls and the planner has marked the work eligible. Separate checkouts, stable inputs, and compute limits matter. Global requests still take precedence. Merges, record publication, and checkpoint summaries wait for the full checkpoint.
 
-**Context over time.** Compaction condenses a conversation. A reset starts fresh. Coders and reviewers normally wait for a directive boundary or workstream change once a reset is due, subject to a higher safety limit. A coder whose tool cannot compact can reset at the ordinary threshold. The planner normally tries compaction every eight full checkpoints and becomes due for a reset after sixteen. A complete change of milestones can then trigger the reset, with a hard limit of thirty-two checkpoints. Local replans do not advance those counts. The notebook, assignments, step reports, review objections, and eligible lessons help fresh sessions recover.
+**Context over time.** Compaction condenses a conversation. A reset starts fresh. Coders and reviewers normally wait for a directive boundary or workstream change once a reset is due, subject to a higher safety limit. A coder whose tool cannot compact can reset at the ordinary threshold. The planner normally tries compaction every eight full checkpoints and becomes due for a reset after sixteen. A change of research subject, mode or kind can then trigger the reset, with a hard limit of thirty-two checkpoints. Local replans do not advance those counts. The notebook, assignments, step reports, review objections, and eligible lessons help fresh sessions recover.
 
 If a checkpoint stops during a record update, fix the reported file or Git problem and resume. Sloop keeps the prepared changes and checks each destination before retrying. Preserve any conflicting edits separately so you can reconcile them after recovery.
 
@@ -468,12 +474,12 @@ If a checkpoint stops during a record update, fix the reported file or Git probl
 
 The **Plan Critic** is on by default. It checks the draft against the human’s instructions, prior predictions, recent comparisons, team reviews, and proposed record edits. Its job is to catch a decision worth changing, such as a missing baseline, a confounded comparison, premature confirmation, or an expensive experiment a cheaper test could settle.
 
-- **When it runs.** The initial research plan, new lines of work, entry into confirmation, milestone or scope changes, shifts in the type of research, challenged hypotheses, warning signs, and explicit planner requests can trigger critique. Continuing research plans also get a periodic check at c03, c06, and so on. Rewording a directive alone does not trigger a review.
+- **When it runs.** The initial research plan, new lines of work, entry into confirmation, material changes to the adopted strategy or scope, shifts in the type of research, challenged hypotheses, warning signs, and explicit planner requests can trigger critique. Continuing research plans also get a periodic check at c03, c06, and so on. Rewording a directive alone does not trigger a review.
 - **When it skips.** Routine continuations and builds without a trigger, local replans, cleanup and refactoring, check-ins, and completion decisions bypass critique. A local replan cannot move a team into confirmation.
-- **Who decides.** Approval lets the plan proceed immediately. A challenge raises up to three specific objections. The planner gets one revision round and can revise or overrule each objection with a reason. The planner retains the final decision. Sloop waits to publish record edits, milestone proposals, and standing-order actions until the plan is final.
+- **Who decides.** Approval lets the plan proceed immediately. A challenge raises up to three specific objections. The planner gets one revision round and can revise or overrule each objection with a reason. The planner retains the final decision. Sloop waits to publish record edits and standing-order actions until the plan is final.
 - **What happens on failure.** If the critic is missing, times out, or returns an unusable verdict, Sloop records the failure and keeps the validated draft. An invalid revision gets one format correction attempt. If it still fails, Sloop keeps the draft. Stopping the controller preserves the checkpoint stage so completed reviews can be reused on resume.
 
-Open **Command Center → Research Feed → Checkpoints** and expand a checkpoint to see the trigger, model, elapsed time, outcome, objections, and planner responses. **Open critique** shows the saved report when available. Overruled concerns are available to the Project Brief writer.
+Open **Timeline → Steps → Checkpoints** and expand a checkpoint to see the trigger, model, elapsed time, outcome, objections, and planner responses. **Open critique** shows the saved report when available. Overruled concerns are available to the Project Brief writer.
 
 In **Settings**, choose a model, turn off **Review plans independently**, or change the default 480-second timeout. Auto prefers Astra High for a Neon planner and Neon High for an Astra planner. Other combinations use the available providers. A same-provider critique is labeled in checkpoint history. An Antigravity critique needs the macOS read-only wrapper. If that protection is unavailable, Sloop records the review as unavailable and keeps the validated plan.
 
@@ -503,7 +509,7 @@ confirmation
 
 Save hypotheses, predictions, and thresholds before observation. For a local registration, put a line such as `REGISTRATION: protocol/reg-1.json` in an earlier report under the same directive, or in the directive before dispatch. Use the same project-relative path in the result. A file first captured after a background job starts, including older launch-only records, has unverified timing. Check data custody and exposure, retain full reproducibility information, and obtain independent verification. Changing the method returns the work to development. Background jobs keep their launch mode and assignment through a wait, a checkpoint, or a restart.
 
-Use `[confirmation]` at the start of a milestone title or a **Done when** criterion to require at least one independently supported claim backed by qualifying confirmation evidence for closure. Reviewers still assess the scientific fit of each criterion. A legacy result without a known mode cannot satisfy that check.
+Prefix a success criterion or capability success bar with `[confirmation]` when it requires a registered confirmatory result. At checkpoint review, Science can attest to the exact standard using a supported claim and an eligible result. Sloop checks ownership, independent review, evidence timing and current validity. Editing the scope or disputing a source can invalidate the assessment.
 
 **When preparation keeps repeating.** For exploratory research, the science reviewer distinguishes measurements, launches, preparation, and external blockers. A useful negative counts as a measurement. A rehearsal can still be preparation even if it produced metrics. Two preparation steps prompt a warning. At three, the planner normally reassesses the assignment. An explicit `PREP_EXCEPTION:` can explain why another step is needed. Four require a full checkpoint. Measurements and real launches clear the count.
 
@@ -529,7 +535,7 @@ That targets Team 1. To choose Team 2, use `Run a 3-explorer swarm on t2 for red
 
 1. **Propose independently.** Explorers start fresh with the same brief and different starting questions. Each proposes three approaches. By default Sloop seeks a mix of available providers. The planner groups anonymous proposals by mechanism and picks distinct approaches. If you specified all the approaches, it can go straight to building them.
 2. **Build and compare.** Each explorer works in a separate checkout. The team’s reviewers compare the results. The planner can choose one, ask a synthesizer to combine approaches, run another round, or stop without a winner.
-3. **Inspect the decision.** The Research Feed shows swarm rounds. Briefs, candidates, and comparisons are under `.herdr-loop/swarms/`. Sloop retains candidates for retry if a decision remains invalid after a repair attempt.
+3. **Inspect the decision.** Timeline → Steps shows swarm rounds. Briefs, candidates, and comparisons are under `.herdr-loop/swarms/`. Sloop retains candidates for retry if a decision remains invalid after a repair attempt.
 
 Defaults allow up to three explorers and two rounds. Direct launch commands authorize one heavy local task at a time. Configure explorer count, models, effort, synthesizer, and whether the planner can suggest swarms in Settings.
 
@@ -540,15 +546,15 @@ The durable scientific record lives in `research/` inside the project. An object
 | File in `research/` | Contents |
 |---|---|
 | `OBJECTIVE.md` | Your goal, optional running examples, and an optional `## Terms` glossary |
-| `MILESTONES.md` | Optional milestones, dependencies, acceptance criteria, and status |
+| `MILESTONES.md` | Earlier milestones, preserved for historical links and review |
 | `CAPABILITIES.md` | Optional technical components, approaches, and success criteria |
-| `progress.json` | Progress against individual milestone criteria |
+| `progress.json` | Historical criterion checks |
 | `claims.jsonl` | Scoped claims, evidence links, and review history |
 | `findings.jsonl` | Earlier planner interpretations and their sources, when present |
 | `CLAIMS.md` | A human-readable list of claims grouped by milestone or project |
 | `hypotheses.jsonl` | Competing explanations, their revisions, and dead ends |
 | `knowledge.jsonl` | Research questions, their order and evidence links, and existing cross-study syntheses |
-| `decisions.jsonl` | Human answers and decisions, including milestone changes |
+| `decisions.jsonl` | Human answers, adopted changes and independent assessments of standards |
 | `slides/` | The deck and story saved with the record |
 
 The experiment registry lives separately in `.herdr-loop/results.jsonl`. Back up the project’s working history as well as its Git repository if you need to keep the underlying measurements, reports, and review details.
@@ -557,27 +563,36 @@ The experiment registry lives separately in `.herdr-loop/results.jsonl`. Back up
 
 Choose **Draft with a model**, **Import existing documents**, or **Write manually**. A model-assisted draft can read selected project material and ask questions. Check the result before saving. The editor supports cards and Markdown.
 
-You can save the objective alone. When adding milestones, keep the meaning of each ID stable. Removing a milestone keeps the findings and claims visible and reserves its ID. Mark a milestone **dropped** to keep its criteria visible as well. Existing single-goal projects keep their original M1 until you edit it.
-
-Each milestone has an ID, title, status, objective, and **Done when** criteria. For example, a development milestone could look like this.
+An ordinary objective is enough. To define a standard, list it in `research/OBJECTIVE.md`.
 
 ```markdown
-## M1: Establish the speed and accuracy trade-off
-- Status: active
-- Objective: Compare candidate configurations on the same development workload.
-- Done when:
-  - Throughput and accuracy are reported for the baseline and each candidate.
-  - The comparison uses the same hardware, input distribution, and precision.
-  - Any configurations that violate the accuracy limit are identified.
+## Success criteria
+- Report speed and accuracy on the same examples as the baseline.
+- [confirmation] On untouched examples, improve median speed by 20% without reducing accuracy.
 ```
 
-Milestone statuses are `planned`, `active`, `done`, `blocked`, and `dropped`. An optional capability starts with a heading such as `## C1: Batched evaluation`. Give it a **Status**, **Idea**, **Approach**, **Success bar**, and any **Milestones** that test it. A capability can span several milestones.
+In `research/CAPABILITIES.md`, start each piece with `## C1: Short name`. Use `- Idea:`, `- Approach:` and `- Success bar:`. The planner can change the approach as the evidence changes. You own the success bar. A historical “done” label alone has no independent verification.
 
-#### What changes with a record
+#### How the planner uses the record
 
-When milestones exist, each research workstream identifies the one it advances. Agents use `project` for claims that apply across milestones or have no milestone. The planner links evidence directly to the milestone answer and criteria. Routine measurements stay in Experiments. Repeated tests can strengthen or challenge an existing claim. It can update status and propose a change of scope. You decide whether to accept changed milestones.
+The planner maintains a short `## Research plan` in `.herdr-loop/NOTEBOOK.md`. The last adopted version appears in Direct the Planner. `PLAN.md` assigns the next work. Under `### Capabilities`, the planner can list relevant IDs such as `C1, C3`. Sloop attaches those links to each step, including results that come back after a wait. New claims belong to the project.
 
-The planner can link a workstream to a research question by putting its ID under `### Question` in the workstream. That lets Sloop show what’s actually being tried next. The writer and reviewer store answers separately in `.herdr-loop/plain.json`.
+#### Bringing forward projects with earlier milestones
+
+You can browse earlier records without converting them. Before starting the new planner on such a project, use the following commands from Sloop. The preview reads local files only. Save the file privately, outside your research repository, since it may include unpublished material.
+
+```sh
+umask 077
+python3 herdr_loop.py convert-record --repo /path/to/project > ~/sloop-review.json
+```
+
+Read the inventory, including dependencies, proposals, orders and queued edits. Resolve blockers using the earlier controller before switching versions. Stop the controller on the run branch. If the inputs changed, preview again. Edit only the `review` object. Check every current criterion, add any restrictions from prose to `instructions`, preserve deferred work in `strategy` and provide explicit replacement conditions and proposal dispositions where requested. The entries in `review.criteria` follow the order of each earlier milestone’s tests. For a locked evaluation whose original wording omits the `[confirmation]` tag, change just its entry from `objective` to `objective:confirmation`. Sloop keeps the original wording and enforces the registration and review checks. Existing tags carry over automatically. Set `approved` to `true` only after reviewing the mapping.
+
+```sh
+python3 herdr_loop.py convert-record --repo /path/to/project --apply ~/sloop-review.json
+```
+
+Inspect the research file changes before resuming. If interrupted, repeat the same apply command. Before resuming you can use `--restore` instead of `--apply ~/sloop-review.json`. Restore refuses to overwrite later edits. The private recovery copy is `.herdr-loop/objective-conversion.json`. Keep it out of shared exports. Conversion keeps past records, never reruns an experiment and makes no model calls.
 
 While the loop is running, changes made in the record editor wait for the next checkpoint. With no loop running, saving in the editor writes the record and commits it when possible. Older projects using `research/GOALS.md` are migrated to `research/OBJECTIVE.md` on startup.
 
@@ -591,7 +606,7 @@ For a project-specific rule, use **Planner → Project instructions**. Earlier `
 | `planner.md`, `coder.md` | Assignment design, experiment practice, and reporting |
 | `bug-reviewer.md`, `science-reviewer.md` | Correctness and scientific review |
 | `plan-critic.md` | The independent challenge to a draft plan |
-| `claims.md`, `milestones.md` | Evidence, status changes, and acceptance criteria |
+| `claims.md` | Evidence, claim status changes and scope |
 | `objective-and-milestones.md`, `setup.md` | Drafting or editing a project record |
 | `swarm.md`, `cleanup.md` | Comparing alternatives and reviewing refactors |
 | `reporter.md`, `slides-story.md`, `slides-kit.html` | Deck structure, examples, and presentation |
@@ -631,7 +646,7 @@ python3 herdr_loop.py resume --repo /path/to/project
 python3 herdr_loop.py stop --repo /path/to/project
 ```
 
-Inside the run console, `/help` lists commands. Use `/no-ask on` or `/no-ask off` for questions, `/checkin on` or `/checkin off` for handoffs, `/orders` to list triggers, and `/cancel O2` to cancel one by ID. `/proposals` lists proposed milestone changes. Plain text can answer a waiting question. Use `@planner` or `@t2-coder` to direct a message explicitly.
+Inside the run console, `/help` lists commands. Use `/no-ask on` or `/no-ask off` for questions, `/checkin on` or `/checkin off` for handoffs, `/orders` to list triggers, and `/cancel O2` to cancel one by ID. Plain text can answer a waiting question. Use `@planner` or `@t2-coder` to direct a message explicitly.
 
 ### From your phone
 

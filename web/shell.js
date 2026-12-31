@@ -179,10 +179,10 @@ async function runCmd(cmd, args = []) {
     while (true) {
       await new Promise(res => setTimeout(res, 1000));
       const j = await get("/api/job?id=" + r.job);
-      if (j.done) { refreshProject(); if (VIEW === "overview") loadFeed(); const last = (j.responses || []).slice(-1)[0] || {}; return {...last, ok: !!last.ok, msg: last.msg || ""}; }
+      if (j.done) { refreshProject(); if (VIEW === "timeline") refreshTimeline(); const last = (j.responses || []).slice(-1)[0] || {}; return {...last, ok: !!last.ok, msg: last.msg || ""}; }
     }
   }
-  setTimeout(() => { refreshProject(); if (VIEW === "overview") loadFeed(); }, 150);
+  setTimeout(() => { refreshProject(); if (VIEW === "timeline") refreshTimeline(); }, 150);
   const last = (r.responses || []).slice(-1)[0] || {};
   return {ok: !!r.ok, msg: last.msg || r.msg || ""};
 }
@@ -253,7 +253,7 @@ document.addEventListener("click", async (e) => {
   }
   if (d.revRespawn && await ask({title: "Restart agent and retry review?", body: "<p>Closes the reviewer's pane, starts a fresh process, and re-runs this review.</p>", ok: "Restart & retry"})) {
     const r = await runCmd("review_respawn", [d.revRespawn]); toast(r.ok ? "Restarting & retrying" : "Couldn't restart"); return; }
-  if (d.revSkip && await ask({title: "Proceed single-reviewed once?", body: "<p>The step or checkpoint will continue without this reviewer's sign-off and will be marked <strong>Single-reviewed</strong> in the Research Feed and run health telemetry.</p>", ok: "Proceed single-reviewed", danger: true})) {
+  if (d.revSkip && await ask({title: "Proceed single-reviewed once?", body: "<p>The step or checkpoint will continue without this reviewer's sign-off and will be marked <strong>Single-reviewed</strong> in Timeline and run health telemetry.</p>", ok: "Proceed single-reviewed", danger: true})) {
     const r = await runCmd("review_skip", [d.revSkip]); toast(r.ok ? "Proceeding single-reviewed" : "Couldn't skip"); return; }
   if (d.wake && await ask({title: "Stop waiting for the job?", body: "<p>The team's coder gets its next task now, without waiting for the background job to finish.</p>", ok: "Stop waiting"})) return runCmd("wake", [d.wake]);
   if (d.cancel) { const r = await runCmd("cancel", [d.cancel]); if (r.ok) toast("Trigger cancelled"); return; }
@@ -411,19 +411,20 @@ let searchTimer = null;
 let memoryRepo = null, memoryPlain = true;
 let sharingDraft = null, sharingSaved = null;
 function editSharing() {
-  sharingDraft = {mode: $("#memory-mode").value, team: $("#memory-team").value};
+  sharingDraft = {learn: $("#memory-learn").checked, share: $("#memory-mode").value, team: $("#memory-team").value};
   sharingSaved = null;
   memoryMode();
 }
 const wordingJobs = new Map();
 function memoryWording(data) {
   const repo = memoryRepo, {missing, stamp} = data.words;
+  const memActive = !!(data.learn || (data.share && data.share !== "none") || (data.share === undefined && data.mode !== "off"));
   const note = $("#mem-words-note");
   $("#mem-plain").setAttribute("aria-pressed", String(memoryPlain));
   $("#mem-original").setAttribute("aria-pressed", String(!memoryPlain));
   $("#mem-wording").hidden = !missing && !Object.keys(data.words.items).length && !data.human_constraints && !data.notebook;
   let job = wordingJobs.get(repo);
-  if (memoryPlain && missing && data.mode !== "off" && !data.learning.busy && !job?.busy && job?.stamp !== stamp) {
+  if (memoryPlain && missing && memActive && !data.learning.busy && !job?.busy && job?.stamp !== stamp) {
     const request = {stamp, busy: true};
     wordingJobs.set(repo, request);
     job = request;
@@ -436,13 +437,13 @@ function memoryWording(data) {
     });
   }
 
-  const active = !!(job?.busy && data.mode !== "off");
-  if (!active && memoryPlain && missing && !job?.error && job?.stamp === stamp && data.mode !== "off") {
+  const active = !!(job?.busy && memActive);
+  if (!active && memoryPlain && missing && !job?.error && job?.stamp === stamp && memActive) {
     note.hidden = false;
     note.textContent = `${missing} more to summarize. Click Refresh to continue.`;
     return;
   }
-  const failed = !!(!job?.busy && job?.error && job.error !== "Summaries stopped." && memoryPlain && missing && data.mode !== "off");
+  const failed = !!(!job?.busy && job?.error && job.error !== "Summaries stopped." && memoryPlain && missing && memActive);
   note.hidden = !active && !failed;
   if (note.hidden) return;
   if (active) {
@@ -479,18 +480,25 @@ function setMemoryWording(plain) {
 $("#mem-plain").onclick = () => setMemoryWording(true);
 $("#mem-original").onclick = () => setMemoryWording(false);
 function memoryMode() {
-  const mode = $("#memory-mode").value;
-  $("#memory-target").hidden = mode !== "pilot";
-  $("#memory-note").textContent = {
-    auto: "Each team’s coder gets relevant skills when a new assignment starts.",
-    pilot: "Only this team’s coder gets skills when a new assignment starts.",
-    inspect: "The planner can save and use skills. Coders won’t receive them.",
-    off: "Sloop keeps saved skills but stops learning and sharing them."
-  }[mode];
-  if (sharingSaved?.mode === mode && sharingSaved.team === $("#memory-team").value)
+  const learn = $("#memory-learn").checked;
+  const share = $("#memory-mode").value;
+  $("#memory-target").hidden = share !== "pilot";
+  const notes = learn ? {
+    auto: "Learns skills at checkpoints; each team’s coder gets relevant skills on new assignments.",
+    pilot: "Learns skills at checkpoints; only this team’s coder gets skills on new assignments.",
+    inspect: "Learns skills at checkpoints for the planner only. Coders won’t receive them.",
+    none: "Learns skills at checkpoints without sharing them with any agent yet.",
+  } : {
+    auto: "Skill learning is off (frozen bank). Each team’s coder still gets saved skills on new assignments.",
+    pilot: "Skill learning is off (frozen bank). Only this team’s coder gets saved skills on new assignments.",
+    inspect: "Skill learning is off (frozen bank). Saved skills stay available to the planner only.",
+    none: "Sloop keeps saved skills without learning or sharing them.",
+  };
+  $("#memory-note").textContent = notes[share] || "";
+  if (sharingSaved && sharingSaved.learn === learn && sharingSaved.share === share && sharingSaved.team === $("#memory-team").value)
     $("#memory-note").textContent = "Saved for this project. " + $("#memory-note").textContent;
 }
-let inviteRepo = null, firstRunMemory = false;
+let inviteRepo = null;
 function historyFiles(sources) {
   if (!sources?.digest) return "";
   const parts = [];
@@ -519,20 +527,12 @@ async function startHistory(repo, model, data) {
 function historyInvitation() {
   if (SNAP) return;
   const box = $("#learn-invite"), repo = SEL;
-  const updateFresh = () => {
-    const field = $("#new-memory-field");
-    if (field) field.hidden = !firstRunMemory;
-  };
-  if (inviteRepo === repo) return updateFresh();
+  if (inviteRepo === repo) return;
   inviteRepo = repo;
-  firstRunMemory = false;
   box.hidden = true;
   box.replaceChildren();
   post("/api/skills/invite", {repo, op: "check"}).then(async data => {
-    if (SEL !== repo || repo !== inviteRepo || !data?.ok) return;
-    firstRunMemory = !!data.fresh;
-    updateFresh();
-    if (!data.offer) return;
+    if (SEL !== repo || repo !== inviteRepo || !data?.ok || !data.offer) return;
     await ensureModels();
     if (repo !== SEL || repo !== inviteRepo) return;
     const delivery = data.opt_in === "auto"
@@ -764,7 +764,7 @@ function historyPanel(data) {
   const job = data.learning, interrupted = ["stopped", "error"].includes(job.phase);
   const key = "historyDismissed:" + repo;
   if (job.phase) $("#learn-invite").hidden = true;
-  box.hidden = !job.busy && (!interrupted || data.mode === "off" || store.get(key, false));
+  box.hidden = !job.busy && (!interrupted || !data.learn || store.get(key, false));
   if (box.hidden) return;
   dismiss.hidden = job.busy;
   dismiss.onclick = () => {
@@ -861,8 +861,9 @@ async function loadMemory(refresh = false) {
   memoryWording(data);
   const openSources = new Set([...document.querySelectorAll(".mem-card:has(.mem-source[open])")].map(el => el.dataset.lesson));
   // History and summary polling must not undo a selection between editing and Save.
-  const sharing = sharingDraft || data;
-  $("#memory-mode").value = sharing.mode;
+  const sharing = sharingDraft || {learn: data.learn !== false, share: data.share || (data.mode === "off" ? "none" : data.mode || "auto"), team: data.team || "t1"};
+  $("#memory-learn").checked = Boolean(sharing.learn);
+  $("#memory-mode").value = sharing.share;
   $("#memory-team").innerHTML = [...new Set([...data.teams, data.team, sharing.team])].map(t =>
     `<option value="${esc(t)}">${esc(teamName(t))}</option>`).join("");
   $("#memory-team").value = sharing.team;
@@ -879,7 +880,7 @@ async function loadMemory(refresh = false) {
     ? `<button type="button" class="quiet" id="mem-import-global" title="Stage global skills as unverified drafts requiring local reviewed evidence">Import global priors (${data.global_library_count})</button>` : "";
   $("#memory-bank").innerHTML = `<section class="mem-panel">
     <div class="mem-sec-head"><h3>Skill Bank</h3><span class="hint">${allEntries.length} saved</span>${globalBtn}</div>
-    ${allEntries.length ? `<p class="mem-explainer">${data.mode === "off" || data.mode === "inspect" ? "Sharing with coders is off." : "Coders only receive lessons that fit their new assignment."}</p>` : ""}
+    ${allEntries.length ? `<p class="mem-explainer">${data.share === "none" || data.share === "inspect" ? "Sharing with coders is off." : "Coders only receive lessons that fit their new assignment."}</p>` : ""}
     ${skillControls(groups, allEntries.length)}
     ${allEntries.length ? '<div id="skill-results"></div>' : '<p class="hint">No skills yet. At each full checkpoint the planner checks which ideas have enough evidence to keep.</p>'}`
     + (data.offers.length ? '<details class="mem-sub"><summary>Recent assignments (' + data.offers.length + ')</summary><p class="hint">These are the lessons each coder saw, followed by the team’s report and the reviewers’ feedback.</p>'
@@ -928,14 +929,12 @@ async function updateMemory(fields) {
   const result = await post("/api/skills", {repo, ...fields});
   if (repo !== SEL) return;
   if (!result?.ok) return toast(result?.msg || "Could not update project memory.");
-  if (fields.op === "mode") {
+  if (fields.op === "settings" || fields.op === "mode") {
     if (sharingDraft === draft) {
       sharingDraft = null;
-      sharingSaved = fields;
+      sharingSaved = {learn: fields.learn, share: fields.share, team: fields.team};
     }
-    firstRunMemory = false;
-    if ($("#new-memory-field")) $("#new-memory-field").hidden = true;
-    if (fields.mode !== "inspect") $("#learn-invite").hidden = true;
+    if (!fields.learn || (fields.share && fields.share !== "inspect")) $("#learn-invite").hidden = true;
   }
   await loadMemory(true);
 }
@@ -944,8 +943,8 @@ $("#memory-refresh")?.addEventListener("click", () => {
   if (!wordingJobs.get(SEL)?.busy) wordingJobs.delete(SEL);
   loadMemory(true);
 });
-$("#memory-mode").onchange = $("#memory-team").onchange = editSharing;
-$("#memory-save").onclick = () => updateMemory({op: "mode", mode: $("#memory-mode").value, team: $("#memory-team").value});
+$("#memory-learn").onchange = $("#memory-mode").onchange = $("#memory-team").onchange = editSharing;
+$("#memory-save").onclick = () => updateMemory({op: "settings", learn: $("#memory-learn").checked, share: $("#memory-mode").value, team: $("#memory-team").value});
 $("#v-memory").addEventListener("toggle", event => {
   if (event.target.open) markTerms(event.target);
 }, true);
@@ -1159,7 +1158,7 @@ const SETTING_META = {
   BRIEFING_AFTER_CHECKPOINT: ["Automatic Project Brief and strategic advice", "Update after checkpoints and reassess important new evidence between checkpoints using the Brief model"],
   BRIEFING_STATUS_MIN: ["Current status refresh interval (minutes)", "Update only Current status while the loop runs. Default 15 minutes. Set to 0 to turn off the timer."],
   ADVISOR_TERMINALS: ["Allow the Advisor to read agent terminals", "Across all projects, the Advisor can request recent output from the current project’s planner, coders and reviewers. Excerpts go to your selected model and may contain sensitive text."],
-  PLAIN_AFTER_CHECKPOINT: ["Plain words in Research Record after checkpoints", "After each checkpoint, rewrite the parts of the record that changed in plain words, and have a second model check them"],
+  PLAIN_AFTER_CHECKPOINT: ["Research and Timeline summaries after checkpoints", "Summarize changes to the research record and recent Timeline reports. A second model checks the wording and evidence."],
   PLAIN_COLD_READ: ["Cold-read Milestones review", "Have the Milestones reviewer answer newcomer questions from the plain text alone before checking accuracy against the record"],
   HEADLESS_REVIEWERS: ["Headless reviewers (beta)", "Run step/checkpoint reviews via codex exec / claude -p instead of herdr panes"],
   HEADLESS_EXPLORATION_REVIEWS: ["Headless exploration step reviews (opt-in)", "Run exploration-mode step reviews headless (medium effort) while keeping full interactive reviewers for confirmation and checkpoints"],
@@ -1206,7 +1205,7 @@ function addMemorySettings(body, repo, values) {
     if (!data?.ok) return message("Could not load project memory. Reopen this section to retry.");
     const job = data.learning;
     if (job.busy) return message("A review is running. Follow its progress or cancel it in Agent Skills.");
-    if (data.mode === "off") return message("Learning is off. Choose who can use lessons in the Agent Skills tab and click Apply first.");
+    if (!data.learn) return message("Skill learning is off. Turn on Learn skills in the Agent Skills tab and click Apply first.");
     if (!data.reviewed && !data.sources?.digest) return message("There are no completed reviews or eligible project files to analyze yet.");
     const retry = ["stopped", "error"].includes(job.phase) && !!job.repository === !!data.sources?.digest;
     preview.innerHTML = historyPreview(data, retry ? job.spec : data.default_model)
@@ -1343,7 +1342,7 @@ function phoneHtml(p, o = {}) {
   else if (unsupported) msg = unsupported;
   const checked = o.busy ? o.busy === "Turning on…" : (on || starting);
   return `<div class="set-row phone-row"><span><strong>Phone remote</strong>`
-    + `<span class="hint">Mac only. Questions, stuck agents and milestone proposals show up as reminders in the list “${esc(list)}” on an iPhone signed in to this Mac's iCloud account (with Reminders on in iCloud on both); tick one to answer, restart, or approve a milestone change. It stays on after you close Sloop, and keeps the Mac awake while it's on.</span>`
+    + `<span class="hint">Mac only. Questions and stuck agents show up as reminders in the list “${esc(list)}” on an iPhone signed in to this Mac's iCloud account (with Reminders on in iCloud on both); tick one to answer, restart, or approve a milestone change. It stays on after you close Sloop, and keeps the Mac awake while it's on.</span>`
     + (msg ? `<span class="${cls}">${esc(msg)}</span>` : "") + `</span>`
     + `<input type="checkbox" role="switch" class="switch" data-phone-toggle aria-label="Phone remote"${checked ? " checked" : ""}${!known || o.busy || (off && unsupported) ? " disabled" : ""}></div>`;
 }
@@ -1610,7 +1609,7 @@ async function exportSnapshot() {
                r.findings && n(r.findings, "finding", "findings"), r.claims && n(r.claims, "claim", "claims"),
                r.experiments && n(r.experiments, "experiment", "experiments")].filter(Boolean);
   const has = [
-    (r.brief || r.feed) && [r.brief && "The Project Brief", r.feed && `the Research Feed (${n(r.feed, "entry", "entries")}${r.feed_truncated ? " from the latest 500 events" : ""})`].filter(Boolean).join(" and "),
+    (r.brief || r.feed) && [r.brief && "The Project Brief", r.feed && `Timeline (${n(r.feed, "entry", "entries")}${r.feed_truncated ? " from the latest 500 events" : ""})`].filter(Boolean).join(" and "),
     rec.length && `The scientific objective, ${rec.length > 1 ? rec.slice(0, -1).join(", ") + " and " + rec[rec.length - 1] : rec[0]}, with their evidence`,
     r.slides && `The slides (${n(r.slides, "slide", "slides")}${r.versions > 1 ? `, and all ${r.versions} versions` : ""})`,
     r.charts && n(r.charts, "visualization", "visualizations"),
@@ -1685,7 +1684,7 @@ function connectEvents(repo) {
     if (!first) {
       if (fp.state !== ssePrev.state) { refreshProject(); refreshAll(); }
       const changed = (...keys) => keys.some(k => fp[k] !== ssePrev[k]);
-      if (changed("feed") && VIEW === "overview") loadFeed();
+      if (changed("record", "feed", "plain") && VIEW === "timeline") refreshTimeline();
       if (changed("briefing", "record", "feed") && ["overview", "explorer"].includes(VIEW)) loadBriefing();
       if (changed("record")) glossRepo = null;
       if (changed("record", "glossary")) ensureGlossary(SEL, true);
@@ -1705,23 +1704,25 @@ function connectEvents(repo) {
 
 // ── views and refresh ──
 const msgDrafts = new Map();
-function setView(v, {save = true} = {}) {
+function setView(v, {save = true, restore = false} = {}) {
   if (!VALID_VIEWS.has(v)) v = "overview";
   if (SNAP && !SNAP.tabs.includes(v)) v = "overview";
   VIEW = v;
   if (save && SEL) store.set("view:" + SEL, v);
-  for (const x of ["overview", "explorer", "slides", "viz", "memory", "code", "agents"]) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
+  for (const x of VALID_VIEWS) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
   $("#tab-" + v).scrollIntoView({inline: "nearest", block: "nearest"});
   if (v !== "memory") { clearTimeout(learnTimer); learnSerial++; }
   if (!SEL) { showTerm(null); return; }
-  if (v === "explorer") { loadExplorer(true); if (!SNAP) loadBriefing(); }
+  if (v === "timeline") enterTimeline();
+  if (v === "explorer") { mountResearch(); loadExplorer(!restore); if (!SNAP) loadBriefing(); }
   if (v === "slides") loadSlides(true);
   if (v === "viz" && typeof loadViz === "function") loadViz(true);
   if (v === "memory") loadMemory(false);
   if (v === "code" && typeof loadCodeTree === "function") loadCodeTree(false);
-  if (v === "overview") { loadFeed(true); loadBriefing(); if (!SNAP && ST) refreshProject(); }
+  if (v === "overview") { loadBriefing(); if (!SNAP && ST) refreshProject(); }
   if (v === "agents" && ST) renderAgents(); else showTerm(null);
 }
+$("#tab-timeline").onclick = () => setView("timeline");
 $("#tab-overview").onclick = () => setView("overview");
 $("#tab-agents").onclick = () => setView("agents");
 $("#tab-explorer").onclick = () => setView("explorer");
@@ -1744,7 +1745,7 @@ function selectProject(p) {
   setHtml($("#teams"), "");
   $("#run-stats").open = false;
   renderAgentQueue([], []);
-  showTerm(null); resetExplorer(); resetFeed(); resetBriefing(); resetSlides(); resetMemory(); if (typeof resetViz === "function") resetViz(); if (typeof resetCode === "function") resetCode(); resetChat();
+  showTerm(null); resetTimeline(); resetExplorer(); resetFeed(); resetBriefing(); resetSlides(); resetMemory(); if (typeof resetViz === "function") resetViz(); if (typeof resetCode === "function") resetCode(); resetChat();
   if (typeof reSync === "function") reSync();
   glossRepo = null; glossFullRepo = null; GLOSSARY = []; GLOSS_MAP = new Map(); GLOSS_RE = null; ensureGlossary(p, true); connectEvents(p);
   if (typeof syncChatForProject === "function") syncChatForProject(p);
@@ -1789,7 +1790,7 @@ function renderProject() {
     invalidateCodeCache(VIEW === "code");
   } else if (VIEW === "code" && typeof cdRepo !== "undefined" && cdRepo !== SEL) loadCodeTree(true);
   else if (VIEW === "code" && typeof renderCodeTop === "function") renderCodeTop();
-  if (VIEW === "overview" && fdRepo !== SEL) { loadFeed(true); loadBriefing(true); }
+  if (VIEW === "overview" && brRepo !== SEL) loadBriefing(true);
 }
 let refreshing = false, refreshAgain = false;
 async function refreshProject() {
@@ -1824,7 +1825,7 @@ async function refreshAll() {
   if (prev !== SEL) selectionVersion++;
   if (SEL && prev !== SEL) {
     ST = null;
-    resetExplorer(); resetBriefing(); resetFeed(); resetSlides(); resetViz(); resetMemory();
+    resetTimeline(); resetExplorer(); resetBriefing(); resetFeed(); resetSlides(); resetViz(); resetMemory();
     showDraftNotice();
     resetTranscript();
     $("#convo").innerHTML = "";

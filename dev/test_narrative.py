@@ -1,0 +1,206 @@
+"""Timeline checks with public reports, synthetic results and a local writer stub."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from sloop import narrative, plain, questions
+from sloop.evidence import EvidenceSnapshot
+from sloop.summary_util import stable_hash
+
+
+def step(n, **overrides):
+    return dict(dict(kind="step", run="first", team="t1", step=n, finalized=True, t=n,
+                     summary=f"Trial {n} was inconclusive.", verdicts=dict(bugs="OK", science="OK")), **overrides)
+
+
+def passage(n=1, title="A promising shortcut failed", story="The shortcut failed on longer examples.", **extras):
+    return dict(start=n, title=title, story=story, **extras)
+
+
+class NarrativeTests(unittest.TestCase):
+    def test_chapter_context_uses_objective_and_keeps_fingerprints_local(self):
+        cap = dict(id="C1", name="A faster search", status="done", verified=False)
+        record = dict(goals="Cut costs.", capabilities=[cap])
+        def source():
+            return next(questions._part_sources(record, {}))[2]
+        src = source()
+        self.assertIn("verification outstanding", src["part"]["status"])
+        cap["verified"] = True
+        self.assertEqual(source()["part"]["status"], "done")
+        record["goals"] = "Cut latency."
+        self.assertNotEqual(src["source_hash"], source()["source_hash"])
+        story = dict(events=[dict(summary="Tried a shortcut.", source="opaque")])
+        prompt = plain._prompt_pieces([dict(kind="story", record=story), dict(kind="research", record=src)])
+        self.assertIn("Tried a shortcut.", prompt)
+        self.assertNotIn("opaque", prompt)
+        self.assertNotIn("source_hash", prompt)
+        self.assertEqual(story["events"][0]["source"], "opaque")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name)
+        self.p = EvidenceSnapshot(self.repo).p
+        self.p.root.mkdir()
+        (self.repo / 'research/OBJECTIVE.md').parent.mkdir(exist_ok=True)
+        (self.repo / 'research/OBJECTIVE.md').write_text("# Question\nCan a shorter rule do as well?\n")
+
+    def snapshot(self, feed, rows=None):
+        return EvidenceSnapshot(self.p, feed=feed, rows=rows or [], state={})
+
+    def publish(self, snapshot, *parts):
+        key, _, src, _ = narrative.sources(snapshot)[0]
+        item = dict(src=stable_hash(src), event_count=len(src["events"]), review={"pass": True},
+                    plain={"chapters": list(parts)})
+        plain.plain_file(self.repo).write_text(json.dumps({"items": {key: item}}))
+
+    def test_full_chapter_heading(self):
+        long = "The simpler rule " + "only matched the main method on short sentences " * 3 + "with two names."
+        snap = self.snapshot([step(1, summary=long + " A separate sentence.")])
+        chapter = narrative.view(self.repo, snapshot=snap)["arcs"][0]["chapters"][0]
+        self.assertEqual(chapter["title"], long)
+        self.assertFalse(narrative.clean(narrative.sources(snap)[0][2], {"chapters":[passage(title="The simpler rule…")]}))
+
+    def test_closed_boundary_survives_new_events(self):
+        early = self.snapshot([step(1), step(2)])
+        self.publish(early, passage(), passage(2, "A new lead"))
+        late = self.snapshot([step(i) for i in range(1, 4)])
+        key, _, src, _ = narrative.sources(late)[0]
+        item = json.loads(plain.plain_file(self.repo).read_text())["items"][key]
+        prior = narrative.prior_chapters(src, item)
+        self.assertEqual(len(prior), 2)
+        self.assertIsNone(narrative.revise(src, {"chapters":[passage(), passage(3)]}, prior))
+        fresh = narrative.revise(src, {"chapters":[passage(title="Rewritten"), passage(2, "A different lead")]}, prior)
+        self.assertEqual(fresh["chapters"][0], prior[0])
+        self.assertEqual(fresh["chapters"][1]["title"], "A different lead")
+        src["events"][0]["summary"] = "Corrected."
+        self.assertFalse(narrative.prior_chapters(src, item))
+
+    def test_finalized_only_and_rollback(self):
+        feed = [step(1, record=["SECRET"]), dict(kind="checkpoint", run="first", id=2, digest="Try again."),
+                step(2), dict(kind="rollback", run="first", to=2), step(2, summary="Later trial."),
+                step(3, finalized=False), dict(kind="ask", question="SECRET")]
+        snap = self.snapshot(feed)
+        page = narrative.view(self.repo, snapshot=snap)
+        chapters = page["arcs"][0]["chapters"]
+        self.assertEqual([e["ref"] for c in chapters for e in c["events"]],
+                         [snap.timeline.refs[i] for i in (0, 1, 4)])
+        self.assertNotIn("SECRET", str(page) + str(narrative.sources(snap)))
+        damaged = self.snapshot(feed + [dict(kind="rollback", run="first", to=77)])
+        self.assertTrue(narrative.view(self.repo, snapshot=damaged)["warning"])
+
+    def test_partition_numbers_and_disagreement(self):
+        snap = self.snapshot([step(1, summary="It switched 2 of 14 answers."),
+                              step(2, team="t2", verdicts=dict(science="CHANGES", bugs="OK"),
+                                   objections={"science":["The comparison mixed two groups."]})])
+        source = narrative.sources(snap)[0][2]
+        self.assertIn("mixed two groups", str(source))
+        for parts in ([], [passage(2)], [passage(), passage()], [passage(True)], [passage(1, title="")],
+                      [passage(1, arc="A new direction")], [passage(1, story="It switched 999 answers.")],
+                      [passage(1), passage(2, story="It switched 14 answers.")]):
+            self.assertIsNone(narrative.clean(source, {"chapters":parts}))
+        self.publish(snap, passage(1, story="It switched 2 of 14 answers.", arc="First tests", overview="A trial."),
+                     passage(2, arc="A new test", overview="We tried a different test."))
+        arcs = narrative.view(self.repo, snapshot=snap)["arcs"]
+        self.assertEqual([a["title"] for a in arcs], ["First tests", "A new test"])
+        self.assertEqual(arcs[-1]["chapters"][0]["events"][0]["objections"], ["science"])
+        export = narrative.view(self.repo, snapshot=snap, included={snap.events[1]["event_ref"]})
+        self.assertNotIn("switched", str(export))
+        self.assertNotIn("A new test", str(export))
+
+    def test_corrections_and_late_arrivals(self):
+        first = step(1, results=["r"])
+        row = dict(id="r", run="first", team="t1", step=1, metrics={"score":0.5})
+        self.publish(self.snapshot([first], [row]), passage())
+        def read(rows):
+            snap = self.snapshot([first, step(2, team="t2")], rows)
+            return narrative.view(self.repo, snapshot=snap)["arcs"][0]["chapters"]
+        chapters = read([row])
+        self.assertEqual(chapters[0]["paragraphs"], [passage()["story"]])
+        self.assertEqual(chapters[1]["events"][0]["step"], 2)
+        self.assertFalse(read([dict(row, metrics={"score":0.8})])[0]["paragraphs"])
+        self.assertTrue(read([])[0]["events"][0]["changed"])
+        self.assertFalse(read([row, row])[0]["events"][0]["results"])
+
+    def test_recent_budget_and_run_boundary(self):
+        snap = self.snapshot([step(n) for n in range(1, 42)] + [step(1, run="next")])
+        sources = narrative.sources(snap)
+        self.assertEqual(len(sources), 6)
+        self.assertEqual(sources[-1][2]["preceding"], "")
+        self.assertEqual(plain._plain_todo({}, sources, {}, "", False), sources[-2:])
+        self.assertEqual(plain._plain_todo({}, sources, {}, "research", True), [])
+        self.assertEqual(len(narrative.view(self.repo, snapshot=snap)["arcs"]), 2)
+
+    def test_a_failed_comparison_and_a_second_launch(self):
+        feed = [step(1, summary="Test whether a rule beats a shortcut.", results=["rule", "shortcut"]),
+                dict(kind="checkpoint", run="first", id=1, digest="Check the test setup."),
+                step(2, team="t2", summary="We found a leak in the test setup.",
+                     verdicts=dict(science="CHANGES", bugs="OK"), objections={"science":["The answer leaked."]}),
+                dict(kind="checkpoint", run="first", id=2, digest="Start again after repairing the test."),
+                step(3, status="WAITING", summary="Started a second search. No outcome yet.")]
+        same = dict(step=1, team="t1", run="first", split="practice", mode="exploration",
+                    primary_metric="flips", metric_direction="max", comparison_group="names")
+        rows = [dict(same, id="rule", metrics={"flips":2}), dict(same, id="shortcut", is_baseline=True,
+                metrics={"flips":4}), dict(same, id="uncited", metrics={"flips":99})]
+        snap = self.snapshot(feed, rows)
+        source = narrative.sources(snap)[0][2]
+        metrics = source["events"][0]["measurements"]
+        self.assertEqual(len(metrics), 2)
+        self.assertEqual(metrics[0]["basis"], metrics[1]["basis"])
+        self.assertNotIn(99, [arm["metrics"]["flips"] for arm in metrics])
+        self.assertEqual(source["events"][-1]["status"], "WAITING")
+        self.publish(snap, passage(1, "Why we tried again",
+                     "The rule predicted 2 changes and the shortcut predicted 4. A leak undermined that test. "
+                     "The second search has started. We have no answer yet."))
+        chapters = narrative.view(self.repo, snapshot=snap)["arcs"][0]["chapters"]
+        self.assertEqual(len(chapters), 1)
+        self.assertIn("no answer yet", chapters[0]["paragraphs"][0])
+        self.assertEqual(chapters[0]["events"][2]["objections"], ["science"])
+
+    def test_continuation_across_windows_and_export_boundary(self):
+        snap = self.snapshot([step(n) for n in range(1, 12)])
+        items = {}
+        for i, (key, _, src, _) in enumerate(narrative.sources(snap)):
+            title = "" if i else "An unresolved experiment"
+            items[key] = dict(src=stable_hash(src), review={"pass":True}, plain={
+                "chapters":[passage(title=title, story="The result was inconclusive.")]})
+        plain.plain_file(self.repo).write_text(json.dumps({"items":items}))
+        chapter, = narrative.view(self.repo, snapshot=snap)["arcs"][0]["chapters"]
+        self.assertEqual(len(chapter["paragraphs"]), 2)
+        self.assertEqual(len(chapter["events"]), 11)
+        subset = narrative.view(self.repo, snapshot=snap, included={snap.events[-1]["event_ref"]})
+        self.assertNotIn("The result was inconclusive.", str(subset))
+
+    def test_writer_requires_review_and_does_not_repeat_failed_work(self):
+        self.p.feed.write_text(json.dumps(step(1, summary="The shortcut failed on longer examples."))+"\n")
+        calls = []
+        def fake(model, prompt, *args):
+            calls.append(model["name"])
+            pieces = json.loads(prompt.split("## Pieces\n```json\n")[-1].split("\n```")[0])
+            text = {"chapters":[passage()]} if model["name"] == "W" else {
+                "pass": allow, "answerable":5, "clarity":5, "accurate":True}
+            return {"items":{x["key"]:text for x in pieces}}, ""
+        writer, reviewer = dict(name="W", kind="claude"), dict(name="R", kind="codex")
+        def chapters():
+            return narrative.view(self.repo)["arcs"][0]["chapters"]
+        with patch.object(plain, "plain_models", return_value=(writer,None)):
+            plain.generate_plain(self.repo, milestone="timeline", call=fake)
+        self.assertEqual(calls, [])
+        with patch.object(plain, "plain_models", return_value=(writer, reviewer)), \
+             patch.object(plain.cfg, "PLAIN_COLD_READ", False):
+            allow = True
+            written = plain.generate_plain(self.repo, milestone="timeline", call=fake)
+            self.assertEqual(written["written"], 1, written)
+            self.assertEqual(calls, ["W", "R"])
+            self.assertEqual(chapters()[0]["paragraphs"], [passage()["story"]])
+            with self.p.feed.open("a") as f:
+                f.write(json.dumps(step(2)) + "\n")
+            allow = False
+            plain.generate_plain(self.repo, milestone="timeline", call=fake)
+            self.assertEqual(chapters()[0]["paragraphs"], [passage()["story"]])
+            self.assertEqual(chapters()[1]["events"][0]["step"], 2)
+            before = len(calls)
+            plain.generate_plain(self.repo, call=fake)
+            self.assertEqual(len(calls), before)

@@ -65,7 +65,7 @@ from .record import (
     parse_capabilities,
     parse_milestones,
     parse_record_lines,
-    directive_fields, step_directive_kind,
+    plan_capabilities, directive_fields, step_directive_kind,
     plan_milestone,
     plan_mode,
     registration_file_hash,
@@ -1532,10 +1532,6 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             raise ValueError(f"'event' must be one of {', '.join(cfg.ORDER_EVENTS)}")
         if not (when or event):
             raise ValueError("an order needs a 'when' condition or an 'event'")
-        if event == "milestone_done":
-            milestone = str(milestone or "").strip().upper()
-            if not any(m["id"] == milestone for m in self.milestones()):
-                raise ValueError(f"no milestone {milestone or '(none given)'} in the project record")
         with self.lock:
             old = None
             if replaces:
@@ -1547,8 +1543,6 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             oid = f"O{self.st['order_seq']}"
             o = {"id": oid, "when": when, "event": event, "then": then, "label": label, "active": True,
                  "created": time.time(), "by": by}
-            if event == "milestone_done":
-                o["milestone"] = milestone
             if old:
                 old["active"], old["replaced_by"], o["replaces"] = False, oid, old["id"]
                 old["cancelled"] = {"t": time.time(), "by": by}
@@ -1647,6 +1641,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 if origin and (origin.get("team", tid) != tid or origin.get("run", self.st["run_id"]) != self.st["run_id"]):
                     raise RuntimeError("This job belongs to a different team or run. Check its ownership before resuming.")
                 t["step_mode"] = origin.get("mode", "unknown") if origin else t.get("mode", "exploration")
+                t["step_capabilities"] = (origin or t).get("capabilities", [])
                 t["step_directive_kind"] = (origin or t).get("directive_kind") or "unknown"
                 t["step_directive"] = (origin or {}).get("directive", t.get("directive"))
                 t["launch_step"] = (origin or {}).get("step")
@@ -1750,7 +1745,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     self.ev(f"{tid} step {n}: cleared unfinished background job monitor "
                             f"({prev_wait['kind']} {prev_wait['target']}) after review wake; reviewers asked to verify termination")
         if w and w.get("step") == n:
-            w.update(assignment=t.get("assignment"), directive_kind=step_directive_kind(t),
+            w.update(assignment=t.get("assignment"), capabilities=t.get("step_capabilities", []), directive_kind=step_directive_kind(t),
                      team=tid, run=self.st["run_id"], milestone=t.get("milestone"),
                      mode=t.get("step_mode", "unknown"), directive=t.get("step_directive", t.get("directive")))
         if t.get("step_mode") == "confirmation":
@@ -1997,7 +1992,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             (self.p.directives / f"{label}-{tid}.md").write_text(text)
             if slug_changed:
                 t.update(prep_streak=0, prep_reason="")
-            t.update(workstream=slug, title=name, mode=mode, directive_kind=dkind, directive=label, new_directive=True, directive_held_back=False,
+            t.update(workstream=slug, title=name, capabilities=plan_capabilities(body), mode=mode, directive_kind=dkind, directive=label, new_directive=True, directive_held_back=False,
                      rot_flag=False, directive_completed=False, milestone=new_ms,
                      directive_registrations={}, origin_registrations={}, dispatch_registrations={},
                      steps_since_cp=0, health=new_health(), error=None, wait_review_wake=None,

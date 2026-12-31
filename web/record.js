@@ -1,4 +1,4 @@
-// The objective, capabilities, and milestones editor (from the Explorer): forms for capabilities & milestones, Markdown
+// The objective and capabilities editor (from the Explorer): forms for capabilities & milestones, Markdown
 // views, and a conversation with a model that drafts them (the chat's "record" mode in herdr_app.py). Saving goes
 // through the loop when one is running (it applies the change at the next checkpoint); otherwise the files are written
 // and committed.
@@ -6,9 +6,8 @@ let RE = null;   // {repo, task, goals, capPreamble, caps: [...], capRaw: null|t
 let RC = null, rcSig = "", rcPoll = null, reCheckT = null;
 const RE_STATUS = ["planned", "active", "done", "blocked", "dropped"];
 const RE_CAP_STATUS = ["planned", "partial", "done", "blocked", "dropped"];
-const RE_TITLE = {setup: "Set up the objective, capabilities, and milestones", import: "Import your objective, capabilities, and milestones",
-                  write: "Set up the objective, capabilities, and milestones", edit: "Edit the objective, capabilities, and milestones"};
-const blankMs = (n) => ({id: "M" + n, title: "", status: n === 1 ? "active" : "planned", objective: "", done_when: "", depends_on: "", source: "", stands: "", notes: ""});
+const RE_TITLE = {setup: "Set up the objective and capabilities", import: "Import your objective and capabilities",
+                  write: "Set up the objective and capabilities", edit: "Edit the objective and capabilities"};
 const blankCap = (n) => ({id: "C" + n, name: "", status: "planned", idea: "", approach: "", success_bar: "", milestones: "", source: "", notes: ""});
 const lines = (s) => String(s || "").split("\n").map(x => x.trim()).filter(Boolean);
 
@@ -40,41 +39,15 @@ async function reCapsFromText(text) {
   return r;
 }
 
-// ── the milestones as Markdown (the format parse_milestones() reads) ──
-function msText() {
-  if (RE.raw !== null) return RE.raw;
-  if (!RE.ms.length) return "";
-  const out = [(RE.preamble || "# Milestones").trim(), ""];
-  for (const m of RE.ms) {
-    out.push(`## ${m.id}: ${m.title.trim().replace(/\s+/g, " ")}`, `- Status: ${m.status || "planned"}`);
-    if (m.kind) out.push(`- Kind: ${m.kind}`);
-    if (m.objective.trim()) out.push(`- Objective: ${m.objective.trim().replace(/\s+/g, " ")}`);
-    const dw = lines(m.done_when); if (dw.length) out.push("- Done when:", ...dw.map(x => "  - " + x));
-    if (m.depends_on.trim()) out.push(`- Depends on: ${m.depends_on.trim()}`);
-    if (m.source.trim()) out.push(`- Source: ${m.source.trim()}`);
-    if (m.stands.trim()) out.push(`- Where it stands: ${m.stands.trim().replace(/\s+/g, " ")}`);
-    const notes = lines(m.notes); if (notes.length) out.push("", ...notes);
-    out.push("");
-  }
-  return out.join("\n");
-}
-async function reFromText(text) {   // Markdown -> the form (parsed by the app, with the same rules as the loop)
-  const r = await post("/api/record/parse", {repo: RE.repo, text});
-  RE.preamble = r.preamble || "# Milestones";
-  RE.ms = (r.milestones || []).map(m => ({id: m.id, kind: m.kind, title: m.title, status: m.status || "planned", objective: m.objective,
-    done_when: m.done_when.join("\n"), depends_on: m.depends_on, source: m.source, stands: m.stands || "", notes: m.notes.join("\n")}));
-  return r;
-}
-
 function setupChoicesHtml(cands = []) {
   return `<div class="choices">
-    <div class="choice"><h3>Draft with a model</h3><p class="hint">Reads the folder, asks what it needs to know, and drafts your objective, technical capabilities, and milestones. You review and edit before saving.</p>
+    <div class="choice"><h3>Draft with a model</h3><p class="hint">Reads the folder, asks what it needs to know, and drafts your objective and technical capabilities. You review and edit before saving.</p>
      <button type="button" class="primary" data-resetup="setup">Draft with a model</button></div>
-    <div class="choice"><h3>Import existing documents</h3><p class="hint">Turns your own planning documents into an objective, technical capabilities, and milestones, each linked back to its source.</p>
+    <div class="choice"><h3>Import existing documents</h3><p class="hint">Turns your own planning documents into an objective and technical capabilities, each linked back to its source.</p>
      ${cands.length ? `<ul class="plain">${cands.map(f => `<li><label><input type="checkbox" class="imp" value="${esc(f)}"> <code>${esc(f)}</code></label></li>`).join("")}</ul>` : ""}
      <input type="text" class="imp-other" placeholder="${cands.length ? "Other paths, e.g." : "Paths, e.g."} docs/plan.md">
      <button type="button" data-resetup="import">Import</button></div>
-    <div class="choice"><h3>Write manually</h3><p class="hint">Enter your objective. Add technical capabilities or milestones if useful.</p>
+    <div class="choice"><h3>Write manually</h3><p class="hint">Enter your objective. Add technical capabilities if useful.</p>
      <button type="button" data-resetup="write">Open editor</button></div>
    </div>`;
 }
@@ -90,17 +63,13 @@ async function openRecordEditor(task, {files = [], start = "", returnTo = ""} = 
   const saved = {
     goals: rec.goals || "",
     capabilities: rec.capabilities_text || "",
-    milestones: rec.milestones_text || "",
   };
   RE = {
     repo: SEL, task, goals: saved.goals,
-    usedIds: [...(rec.reserved_milestones || []), ...(rec.milestones || []).map(m => m.id)],
     capPreamble: "# Technical capabilities", caps: [], capRaw: null,
-    preamble: "# Milestones", ms: [], raw: null,
     touched: false, problem: null, saved, initial: !rec.on, returnTo: fromView,
   };
   if (saved.capabilities) await reCapsFromText(saved.capabilities);
-  if (saved.milestones) await reFromText(saved.milestones);
   RC = null; rcSig = "";
   renderRecordEditor(); reSync();
   if (task !== "write") {
@@ -120,7 +89,7 @@ function closeRecordEditor(saved = false) {
 }
 function reSync() {   // the editor stays open for its project across tabs and project switches
   const on = !!(RE && RE.repo === SEL);
-  $("#record-ed").hidden = !on; $("#explorer").hidden = on;
+  $("#record-ed").hidden = !on; $("#explorer").hidden = on && !inTimelineExperiments();
   return on;
 }
 
@@ -142,20 +111,16 @@ function renderRecordEditor() {
       <button id="re-cancel">Cancel</button><button class="primary" id="re-save">Save</button></div>
      <div id="re-status" class="busy"></div>
      <p class="hint">${running ? "The loop is running, so what you save goes into the record at its next checkpoint, and the planner is told."
-       : "Saving writes your objective and any milestones or capabilities to <code>research/</code> and commits them if you use Git. Saving does not start the run."}</p>
+       : "Saving writes your objective and capabilities to <code>research/</code> and commits them if you use Git. Saving does not start the run."}</p>
      <h3>Scientific objective</h3>
-     <div class="hint">What the project is trying to show: the question, why it matters, what success looks like, what's out of scope.</div>
+     <div class="hint">What the project is trying to show: the question, why it matters, what success looks like, what's out of scope. List formal checks under <code>## Success criteria</code>. Prefix a check with <code>[confirmation]</code> for registered verification.</div>
      <textarea id="re-goals" rows="9" placeholder="What should the project achieve, and how will you know?"></textarea>
      <h3>Technical capabilities <span class="hint">(optional)</span> <button class="quiet" id="re-cap-mode"></button></h3>
      <div class="hint">The 3–6 conceptual pieces the approach needs. Separate each piece's stable <strong>Idea</strong> from its evolving <strong>Approach</strong> (leave unsettled methods as “Open”); Overview Slides uses these as its canonical system pieces.</div>
      <div id="re-caps"></div>
-     <h3>Milestones <span class="hint">Optional</span> <button class="quiet" id="re-mode"></button></h3>
-     <div class="hint">The stages toward the objective. Each one's "done when" criteria should be things a reviewer could check.</div>
-     <div id="re-ms"></div>
     </section></div>`;
   $("#re-goals").value = RE.goals;
   renderCapForm();
-  renderMsForm();
   reCheck();
 }
 function renderCapForm() {
@@ -163,7 +128,7 @@ function renderCapForm() {
   if (!box) return;
   $("#re-cap-mode").textContent = RE.capRaw === null ? "Edit as Markdown" : "Back to the form";
   if (RE.capRaw !== null) {
-    box.innerHTML = `<textarea id="re-cap-raw" rows="16" spellcheck="false" placeholder="# Technical capabilities&#10;&#10;## C1: Short conceptual name&#10;- Status: planned&#10;- Idea: What this capability accomplishes&#10;- Approach: Current or planned method (or Open)&#10;- Milestones: M1"></textarea>`;
+    box.innerHTML = `<textarea id="re-cap-raw" rows="16" spellcheck="false" placeholder="# Technical capabilities&#10;&#10;## C1: Short conceptual name&#10;- Status: planned&#10;- Idea: What this capability accomplishes&#10;- Approach: Current or planned method (or Open)"></textarea>`;
     $("#re-cap-raw").value = RE.capRaw;
     return;
   }
@@ -173,39 +138,20 @@ function renderCapForm() {
        <button class="quiet" data-cap-mv="-1" title="Move up" ${i ? "" : "disabled"}>↑</button><button class="quiet" data-cap-mv="1" title="Move down" ${i < RE.caps.length - 1 ? "" : "disabled"}>↓</button>
        <button class="quiet" data-cap-rm title="Remove ${esc(c.id)}">Remove</button></div>
       <label>Idea <span class="hint">(stable — what this piece must accomplish)</span><textarea data-cf="idea" rows="2" placeholder="What comes in, what this piece decides or produces, and why it's needed"></textarea></label>
-      <label>Current / planned approach <span class="hint">(evolves as experiments progress — ok to write “Open”)</span><textarea data-cf="approach" rows="2" placeholder="How it is or will be implemented, or “Open — to be explored in M2”"></textarea></label>
+      <label>Current / planned approach <span class="hint">(evolves as experiments progress — ok to write “Open”)</span><textarea data-cf="approach" rows="2" placeholder="How it is or will be implemented, or “Open — to be explored”"></textarea></label>
       <label>Success bar<input type="text" data-cf="success_bar" placeholder="What counts as working vs. failing or declining"></label>
-      <div class="mse-2"><label>Milestones<input type="text" data-cf="milestones" placeholder="e.g. M1, M2"></label>
+      <div class="mse-2">
        <label>Source<input type="text" data-cf="source" placeholder="where it came from, if anywhere"></label></div>
     </div>`).join("") + `<button id="re-cap-add">Add a capability</button>`;
   box.querySelectorAll(".cpe").forEach(el => { const c = RE.caps[+el.dataset.ci]; el.querySelectorAll("[data-cf]").forEach(x => { x.value = c[x.dataset.cf]; }); });
-}
-function renderMsForm() {
-  const box = $("#re-ms");
-  $("#re-mode").textContent = RE.raw === null ? "Edit as Markdown" : "Back to the form";
-  if (RE.raw !== null) { box.innerHTML = `<textarea id="re-raw" rows="24" spellcheck="false"></textarea>`; $("#re-raw").value = RE.raw; return; }
-  box.innerHTML = RE.ms.map((m, i) => `<div class="mse" data-i="${i}">
-      <div class="mse-h"><span class="mid">${esc(m.id)}</span><input type="text" data-f="title" placeholder="A short title" aria-label="${esc(m.id)} title">
-       <select data-f="status" aria-label="${esc(m.id)} status">${RE_STATUS.map(s => `<option value="${s}">${s[0].toUpperCase() + s.slice(1)}</option>`).join("")}</select>
-       <button class="quiet" data-mv="-1" title="Move up" ${i ? "" : "disabled"}>↑</button><button class="quiet" data-mv="1" title="Move down" ${i < RE.ms.length - 1 ? "" : "disabled"}>↓</button>
-       <button class="quiet" data-rm title="Remove ${esc(m.id)}">Remove</button></div>
-      <label>Objective<input type="text" data-f="objective" placeholder="One or two sentences"></label>
-      <label>Done when <span class="hint">(one criterion per line)</span><textarea data-f="done_when" rows="3"></textarea></label>
-      <div class="mse-2"><label>Depends on<input type="text" data-f="depends_on" placeholder="e.g. M1"></label>
-       <label>Source<input type="text" data-f="source" placeholder="where it came from, if anywhere"></label></div>
-      <label>Where it stands <span class="hint">(the planner keeps this current)</span><textarea data-f="stands" rows="2"></textarea></label>
-      <label>Notes<textarea data-f="notes" rows="2"></textarea></label>
-    </div>`).join("") + `<button id="re-add">Add a milestone</button>`;
-  box.querySelectorAll(".mse").forEach(el => { const m = RE.ms[+el.dataset.i]; el.querySelectorAll("[data-f]").forEach(x => { x.value = m[x.dataset.f]; }); });
 }
 function reCheck() {   // is it saveable? (debounced; the app parses it with the loop's own rules)
   clearTimeout(reCheckT);
   reCheckT = setTimeout(async () => {
     if (!RE) return;
     const st = $("#re-status");
-    const untitled = RE.raw === null ? RE.ms.filter(m => !m.title.trim()).map(m => m.id) : [];
     const unnamedCaps = RE.capRaw === null ? RE.caps.filter(c => !c.name.trim()).map(c => c.id) : [];
-    let problem = !RE.goals.trim() ? "Enter a scientific objective." : untitled.length ? `${untitled.join(", ")} ${untitled.length === 1 ? "needs" : "need"} a title.`
+    let problem = !RE.goals.trim() ? "Enter a scientific objective."
       : unnamedCaps.length ? `${unnamedCaps.join(", ")} ${unnamedCaps.length === 1 ? "needs" : "need"} a name.` : null;
     let capCount = 0, capIds = [];
     if (!problem && capText().trim()) {
@@ -214,14 +160,7 @@ function reCheck() {   // is it saveable? (debounced; the app parses it with the
       if (cr.problem) problem = `The capabilities can't be saved yet: ${cr.problem}.`;
       else { capCount = (cr.capabilities || []).length; capIds = (cr.capabilities || []).map(c => c.id); }
     }
-    if (!problem) {
-      const r = await post("/api/record/parse", {repo: RE.repo, text: msText()}); if (!RE) return;
-      problem = r.problem ? `The milestones can't be saved yet: ${r.problem}.` : null;
-      if (!problem) {
-        const msMsg = !r.milestones.length ? "No milestones" : `${r.milestones.length} milestone${r.milestones.length === 1 ? "" : "s"}: ${r.milestones.map(m => m.id).join(", ")}`;
-        st.textContent = capCount ? `${capCount} capabilit${capCount === 1 ? "y" : "ies"} (${capIds.join(", ")}) · ${msMsg}.` : `${msMsg}.`;
-      }
-    }
+    if (!problem) st.textContent = capCount ? `${capCount} capabilit${capCount === 1 ? "y" : "ies"} (${capIds.join(", ")})` : "Objective ready.";
     RE.problem = problem; if (problem) st.textContent = problem;
     st.className = "busy" + (problem ? " err" : ""); $("#re-save").disabled = !!problem;
   }, 300);
@@ -230,18 +169,20 @@ async function reSave() {
   if (RE.problem) return;
   const repo = RE.repo; let why = "";
   if (!RE.goals.trim()) { $("#re-goals").focus(); return; }
-  const preview = await post("/api/record/parse", {repo, text: msText()});
-  if (!RE || RE.repo !== repo || preview.problem || !preview.milestones) return;
-  const removed = (XP?.milestones || []).filter(m => !preview.milestones.some(x => x.id === m.id));
-  if (removed.length && !await ask({title: "Remove " + removed.map(m => m.id).join(", ") + "?",
-    body: "<p>Existing findings and claims stay in Research Record. These milestone IDs stay reserved. Mark a milestone dropped to keep its criteria and history visible.</p>",
-    ok: "Remove and save", danger: true})) return;
+  const before = RE.saved;
+  const after = capText();
+  if (before.goals && (before.goals.trim() !== RE.goals.trim() || before.capabilities.trim() !== after.trim())) {
+    const delta = (old, value) => old.trim() === value.trim() ? "" :
+      `<details><summary>Before</summary><pre>${esc(old)}</pre></details><pre>${esc(value)}</pre>`;
+    if (!await ask({title:"Review the revised project", body:"<p>Changing an objective or a success standard requires fresh independent review for the affected conclusions.</p>" +
+        delta(before.goals,RE.goals) + delta(before.capabilities,after), ok:"Keep these changes"})) return;
+  }
   if (ST && ST.running) {
     why = await ask({title: "Save the project record?", body: "<p>The loop is running, so your changes go into the record at its next checkpoint. The planner is told about them, with your reason if you give one (optional).</p>", input: "", ok: "Save"});
     if (why === null) return;
   }
   $("#re-save").disabled = true;
-  const r = await post("/api/record/save", {repo, goals: RE.goals, capabilities: capText(), prior_milestones: RE.saved.milestones, milestones: msText(), why});
+  const r = await post("/api/record/save", {repo, goals: RE.goals, capabilities: capText(), expected_goals: before.goals, expected_capabilities: before.capabilities, why});
   if (!r.ok) { $("#re-status").className = "busy err"; $("#re-status").textContent = r.msg; $("#re-save").disabled = false; return; }
   toast(r.msg.replace(/\.$/, "").split(". ")[0]); closeRecordEditor(true);
 }
@@ -257,7 +198,7 @@ async function loadRecordChat() {
 async function reAsk(text, files = []) {
   $("#re-send").disabled = true;
   const r = await post("/api/chat", {repo: RE.repo, op: "ask", mode: "record", task: RE.task === "write" ? "setup" : RE.task, files,
-    thread: (RC && RC.current) || "", text, editor: {goals: RE.goals, capabilities: capText(), milestones: RE.ms.length || RE.raw ? msText() : ""}});
+    thread: (RC && RC.current) || "", text, editor: {goals: RE.goals, capabilities: capText()}});
   if (r.ok) { $("#re-text").value = ""; delete $("#re-msgs").dataset.seen; } else { $("#re-busy").textContent = r.msg; $("#re-send").disabled = false; }
   loadRecordChat();
 }
@@ -272,8 +213,8 @@ function renderRecordChat() {
   // a fresh draft goes straight into the editor, unless you've changed the editor since the last one
   if (!busy && last >= 0 && !RE.touched) (msgs[last].drafts || []).forEach((d, j) => { if (!d.sent) putDraft(last, j, true); });
   const html = (msgs.length ? "" : RE.task === "edit"
-      ? `<div class="cm empty"><p>Edit the form yourself, or ask a model for help, e.g. “split M2 into two milestones” or “make the criteria for M1 checkable”. It drafts the change into the editor; you review it and save.</p></div>`
-      : `<div class="cm empty"><p>The model reads the project, asks what it needs to know, and drafts the objective and milestones into the editor. It can't change the project; you edit and save.</p></div>`)
+      ? `<div class="cm empty"><p>Edit the form yourself, or ask a model for help, e.g. “separate the two methods” or “make the success criteria checkable”. It drafts the change into the editor; you review it and save.</p></div>`
+      : `<div class="cm empty"><p>The model reads the project, asks what it needs to know, and drafts the objective and capabilities into the editor. It can't change the project; you edit and save.</p></div>`)
     + msgs.map((m, i) => m.who === "you"
       ? `<div class="cm me"><div class="who"><strong>You</strong> at ${esc(clock(m.t))}</div><div class="prose">${md(m.text, {verbatim: true})}</div></div>`
       : `<div class="cm"><div class="who"><strong>${esc(m.who)}</strong>${m.busy ? "" : ` at ${esc(clock(m.t))}`}</div>
@@ -293,7 +234,6 @@ async function putDraft(i, j, auto = false) {
   post("/api/chat", {repo: RE.repo, op: "sent", mode: "record", thread: RC.current, i, j});
   if (d.kind === "goals") { RE.goals = d.text; $("#re-goals").value = d.text; }
   else if (d.kind === "capabilities") { const r = await reCapsFromText(d.text); RE.capRaw = r.problem ? d.text : null; renderCapForm(); }
-  else { const r = await reFromText(d.text); RE.raw = r.problem ? d.text : null; renderMsForm(); }
   RE.touched = false; reCheck();
   if (!auto) { rcSig = ""; renderRecordChat(); }
 }
@@ -308,23 +248,17 @@ document.addEventListener("click", async (e) => {
     if (task === "import") {
       const files = [...scope.querySelectorAll(".imp:checked")].map(x => x.value)
         .concat(lines((scope.querySelector(".imp-other") || {}).value.replace(/,/g, "\n")));
-      if (!files.length) { tell("Choose the documents to import", "<p>Tick the ones that describe the project's objective or milestones, or type their paths.</p>"); return; }
-      return openRecordEditor("import", {files, returnTo: ret, start: `Please turn these documents into the project's scientific objective and milestones: ${files.join(", ")}.`});
+      if (!files.length) { tell("Choose the documents to import", "<p>Tick the ones that describe the project's objective or capabilities, or type their paths.</p>"); return; }
+      return openRecordEditor("import", {files, returnTo: ret, start: `Please turn these documents into the project's scientific objective and capabilities: ${files.join(", ")}.`});
     }
-    return openRecordEditor(task, task === "setup" ? {returnTo: ret, start: "Please read the project, then help me set up its scientific objective and milestones."} : {returnTo: ret});
-  }
-  if (b.dataset.reedit === "milestone") {
-    const repo = SEL;
-    await openRecordEditor("write");
-    if (RE?.repo === repo && SEL === repo && !RE.ms.length && RE.raw === null) $("#re-add")?.click();
-    return;
+    return openRecordEditor(task, task === "setup" ? {returnTo: ret, start: "Please read the project, then help me set up its scientific objective and capabilities."} : {returnTo: ret});
   }
   if (b.dataset.reedit !== undefined) return openRecordEditor("edit", {returnTo: b.closest("#start") ? "overview" : ""});
   if (b.dataset.gosetup !== undefined) { setView("explorer"); return; }
   if (!RE || !b.closest("#record-ed")) return;
   if (b.id === "re-cancel") { if (!RE.touched || await ask({title: "Discard your changes?", body: "<p>Nothing you changed here has been saved.</p>", ok: "Discard", danger: true})) closeRecordEditor(); return; }
   if (b.id === "re-save") return reSave();
-  if (b.id === "re-ask") { RE.task = RE.saved.milestones ? "edit" : "setup"; renderRecordEditor(); loadRecordChat(); return; }
+  if (b.id === "re-ask") { RE.task = RE.saved.goals ? "edit" : "setup"; renderRecordEditor(); loadRecordChat(); return; }
   if (b.id === "re-new") { await post("/api/chat", {repo: RE.repo, op: "open", mode: "record", thread: ""}); rcSig = ""; loadRecordChat(); return; }
   if (b.id === "re-cap-add") {
     const n = Math.max(0, ...RE.caps.map(c => +c.id.slice(1) || 0)) + 1;
@@ -337,14 +271,6 @@ document.addEventListener("click", async (e) => {
     if (r.problem) { $("#re-status").className = "busy err"; $("#re-status").textContent = `Fix this first: ${r.problem}.`; return; }
     RE.capRaw = null; renderCapForm(); reCheck(); return;
   }
-  if (b.id === "re-add") { const n = Math.max(0, ...RE.usedIds.map(id => +id.slice(1) || 0), ...RE.ms.map(m => +m.id.slice(1) || 0)) + 1; RE.ms.push(blankMs(n)); RE.ms[RE.ms.length - 1].status = "planned";
-    RE.touched = true; renderMsForm(); $(`#re-ms .mse[data-i="${RE.ms.length - 1}"] [data-f="title"]`).focus(); reCheck(); return; }
-  if (b.id === "re-mode") {
-    if (RE.raw === null) { RE.raw = msText(); renderMsForm(); return; }
-    const r = await reFromText(RE.raw);
-    if (r.problem) { $("#re-status").className = "busy err"; $("#re-status").textContent = `Fix this first: ${r.problem}.`; return; }
-    RE.raw = null; renderMsForm(); reCheck(); return;
-  }
   if (b.dataset.rcstop !== undefined) { b.disabled = true; await post("/api/chat", {repo: RE.repo, op: "stop", mode: "record", thread: RC.current}); return; }
   if (b.dataset.reput) { const [i, j] = b.dataset.reput.split(":").map(Number);
     if (RE.touched && !await ask({title: "Replace what's in the editor?", body: "<p>You've changed it since the last draft.</p>", ok: "Replace"})) return;
@@ -356,28 +282,19 @@ document.addEventListener("click", async (e) => {
     if (b.dataset.capRm !== undefined) { RE.caps.splice(ci, 1); RE.touched = true; renderCapForm(); reCheck(); return; }
     return;
   }
-  const card = b.closest(".mse"); if (!card) return;
-  const i = +card.dataset.i;
-  if (b.dataset.mv) { const j = i + +b.dataset.mv; [RE.ms[i], RE.ms[j]] = [RE.ms[j], RE.ms[i]]; RE.touched = true; renderMsForm(); reCheck(); return; }
-  if (b.dataset.rm !== undefined) {
-    RE.ms.splice(i, 1); RE.touched = true; renderMsForm(); reCheck();
-  }
 });
 document.addEventListener("input", (e) => {
   if (!RE || !e.target.closest("#record-ed")) return;
   const t = e.target;
   if (t.id === "re-goals") RE.goals = t.value;
-  else if (t.id === "re-raw") RE.raw = t.value;
   else if (t.id === "re-cap-raw") RE.capRaw = t.value;
   else if (t.dataset.cf) { const ccard = t.closest(".cpe"); if (ccard) RE.caps[+ccard.dataset.ci][t.dataset.cf] = t.value; }
-  else if (t.dataset.f) { const card = t.closest(".mse"); if (card) RE.ms[+card.dataset.i][t.dataset.f] = t.value; }
   else return;
   RE.touched = true; reCheck();
 });
 document.addEventListener("change", (e) => {
   if (!RE || !e.target.closest("#record-ed")) return;
-  if (e.target.dataset.f === "status") { RE.ms[+e.target.closest(".mse").dataset.i].status = e.target.value; RE.touched = true; reCheck(); }
-  else if (e.target.dataset.cf === "status") { RE.caps[+e.target.closest(".cpe").dataset.ci].status = e.target.value; RE.touched = true; reCheck(); }
+  if (e.target.dataset.cf === "status") { RE.caps[+e.target.closest(".cpe").dataset.ci].status = e.target.value; RE.touched = true; reCheck(); }
 });
 document.addEventListener("submit", (e) => {
   if (e.target.id !== "re-form") return; e.preventDefault();

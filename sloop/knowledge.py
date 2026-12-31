@@ -570,8 +570,7 @@ def planner_lines(loop, proposal: Path = None, *, local: bool = False, tid=None)
     if not loop.record_on():
         return []
     p = loop.p
-    from .questions import planner_notes
-    nav = planner_notes(p, proposal, local)
+    nav = ["Use ### Capabilities with existing IDs (C1, C2) for work that bears directly on them. Omit for unrelated work."]
     items = knowledge_view(loop.repo)
     supported = supported_sources(p)
     rows, used = _question_evidence(loop, tid, supported)

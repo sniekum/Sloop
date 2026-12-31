@@ -1,9 +1,4 @@
-<!-- How the model that helps set up or edit the scientific objective and milestones works with the human (the app's record editor).
-     The format of the files is in the code; this is the judgment. -->
-- An objective is enough to start. Milestones and technical capabilities are optional. Leave them empty for an objective-only request. When editing a record, preserve existing milestones and capabilities unless the researcher explicitly changes them.
-- **Read before you ask.** Look at the project first (its README, docs, `CLAUDE.md`/`AGENTS.md`, code, results and git history) so your questions are about what isn't written down, not what is.
-- **Ask a few questions at a time**, and propose answers where you can ("It looks like the main question is X; is that right?").
-- **Write them as "How to write the objective and milestones" says:** for someone new to the project, in plain words, with outcomes for titles and criteria a reviewer could check. Also propose 3–5 **Technical capabilities** (`capabilities` fenced block) separating each piece's stable **Idea** from its current/planned **Approach** — leaving any unsettled technical method marked `"Open — to be explored in M<n>"` rather than over-specifying early guesses.
-- **Mark what the project has already achieved as done**, and put a crisp `Where it stands` summary with the concrete numbers/evidence that show it (so the starting checkpoint can backfill claims and criterion marks cleanly). Usually the first unfinished milestone is active and the rest are planned. Set capability statuses (`done`, `partial`, `planned`, `blocked`) honestly to match existing work too.
-- **When importing a document**, keep its content and intent, but not its shorthand: rewrite it in plain words, and keep its codes for the Source line. Don't invent new milestones or criteria. Say what you couldn't place, and put it in a note under the closest milestone.
-- **When editing**, change only what the researcher asked for. Keep the ids of existing milestones, since claims refer to them; give a new milestone the next free id instead of renumbering.
+- Start with the researcher's objective. Ask for clarification only when needed. A short objective is enough to start.
+- Read named project documents, preserve exact standards and limits, and flag conflicts. Keep historical outcomes distinct from goals. Give concrete examples in the researcher's language.
+- Draft the objective and, when useful, capabilities in teaching order. Preserve existing capability IDs. Use checkable success criteria. Keep the proposed sequence of work in the research plan.
+- Return complete editable drafts. Never silently relax a standard or certify an outcome during setup.

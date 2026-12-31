@@ -1,11 +1,10 @@
-// The Research Feed on the Overview: every step, checkpoint, question and decision, newest first, from
+// Steps in Timeline: every step, checkpoint, question and decision, newest first, from
 // .herdr-loop/feed.jsonl (through /api/feed, so it works when no loop is running). Entries since you last looked are
 // marked new; pre-registered experiments show compact Predict -> Observe cards.
 
 let FD = null, fdSig = "", fdRepo = null, fdSeen = 0, fdOpen = new Set(), fdLoading = false, fdAgain = false;
 let fdPage = "", fdJump = null;
-const FEED_PREVIEW = 3;
-let fdExpanded = false, fdState = "";
+let fdState = "";
 const STEP_STATUS = {DIRECTIVE_DONE: "Assignment done", WAITING: "Started a background job", NEEDS_HUMAN: "Asked you"};
 const VERDICT = {
   OK: ["fine", "ok"],
@@ -27,7 +26,7 @@ async function loadFeed(force = false) {
   try {
     const want = SEL;
     if (fdRepo !== SEL) {
-      fdRepo = SEL; fdExpanded = false; fdPage = ""; fdOpen = new Set();
+      fdRepo = SEL; fdPage = ""; fdOpen = new Set();
       fdSeen = SNAP ? null : store.get("feedSeen:" + SEL, null);
       for (const f of ["#f-team", "#f-ms"]) { $(f).innerHTML = ""; delete $(f).dataset.sig; }
       $("#f-kind").value = ""; showFilters(false); force = true;
@@ -38,26 +37,24 @@ async function loadFeed(force = false) {
     const r = await readSelected("/api/feed?" + q);
     if (want !== SEL || fdAgain || !r || !r.entries) return;
     const newest = r.newest || r.entries[0]?.t || 0;
-    if (!Number.isFinite(fdSeen)) fdSeen = newest;
-    if (!fdPage && VIEW === "overview" && !document.hidden && newest) store.set("feedSeen:" + SEL, Math.max(newest, store.get("feedSeen:" + SEL, 0)));
+    if (!Number.isFinite(fdSeen)) { fdSeen = newest; if (!SNAP) store.set("feedSeen:" + SEL, newest); }
     const sig = JSON.stringify([r.revision, r.total, r.offset, sigOf(r.entries), fdSeen, q]);
     if (!force && sig === fdSig) return;
     fdSig = sig; FD = r; renderFeed();
     if (fdJump) finishFeedJump();
   } catch (e) {
     if (fdJump && !fdAgain) { fdJump = null; toast("Couldn’t load that part of the Feed."); }
-  } finally { fdLoading = false; if (fdAgain !== null && SEL && VIEW === "overview") return loadFeed(fdAgain); }
+  } finally { fdLoading = false; if (fdAgain !== null && SEL && VIEW === "timeline") return loadFeed(fdAgain); }
 }
 function resetFeed() { FD = null; fdSig = ""; fdRepo = null; fdPage = ""; fdJump = null; $("#feed").innerHTML = ""; $("#feedsec").hidden = true; }
 
 function showFeedPage(direction, ref, run) {
-  fdExpanded = true;
   fdPage = "&" + direction + "=" + encodeURIComponent(ref);
   fdJump = direction === "around" ? {ref, run} : {};
   loadFeed(true);
 }
 function openFeedEvent(ref, run) {
-  setView("overview");
+  showTimeline("steps");
   $("#f-team").value = $("#f-kind").value = $("#f-ms").value = "";
   showFilters(false);
   showFeedPage("around", ref, run);
@@ -65,7 +62,7 @@ function openFeedEvent(ref, run) {
 function finishFeedJump() {
   const {ref, run} = fdJump;
   fdJump = null;
-  if (VIEW !== "overview") return;
+  if (VIEW !== "timeline") return;
   const entry = ref && FD.entries.find(e => e.event_ref === ref || "event:" + e.n === ref);
   const card = entry && (!run || run === entry.run) && $("#feed").querySelector(`[data-event="event:${entry.n}"]`);
   if (ref && !card) toast(SNAP ? "This entry isn’t included in the snapshot." : "This Feed entry is unavailable.");
@@ -112,8 +109,7 @@ function feedRows() {
 function renderFeed() {
   fdState = feedStateKey();
   const sec = $("#feedsec"), box = $("#feed");
-  sec.hidden = !(FD.total || (ST && ST.running));
-  if (sec.hidden) return;
+  sec.hidden = false;
   fillSelect($("#f-team"), "All teams", FD.teams.map(t => [t, teamName(t)]));
   setRecordLayout(!Object.keys(FD.milestones).length);
   fillSelect($("#f-ms"), "All milestones", Object.entries(FD.milestones).map(([id, t]) => [id, `${id} ${t}`]));
@@ -122,7 +118,7 @@ function renderFeed() {
   badge.hidden = !count;
   badge.textContent = count ? `${count} new` : "";
   $("#feed-read").hidden = !count;
-  const scroller = $("#v-overview"), top = scroller.scrollTop;
+  const scroller = $("#tl-steps"), top = scroller.scrollTop;
   const checkpoints = $("#f-kind").value === "checkpoints";
   $("#feed-checkpoints").setAttribute("aria-pressed", String(checkpoints));
   $("#feed-checkpoints").title = checkpoints ? "Return to all activity" : "Show checkpoints and rollbacks";
@@ -131,14 +127,13 @@ function renderFeed() {
   $("#feed-clear").hidden = !filtered;
   $("#feed-filter").textContent = filtered && !(checkpoints && selected.length === 1)
     ? "Filter · " + selected.map(el => el.value === $("#f-ms").value ? el.value : el.selectedOptions[0]?.textContent).join(" · ") : "Filter";
-  const rows = feedRows(), preview = !filtered && !fdExpanded && rows.length > FEED_PREVIEW;
-  const visible = preview ? rows.slice(0, FEED_PREVIEW) : rows;
+  const visible = feedRows();
   box.innerHTML = FD.cursor_missing ? '<p class="hint">This entry is no longer in the available history.</p>' :
     visible.length ? visible.map(entryHtml).join("")
     : `<div class="hint">${FD.total ? "Nothing matches these filters." : "Nothing yet. Each step, checkpoint, question and decision appears here as it happens."}</div>`;
   if (SNAP) box.insertAdjacentHTML("afterbegin",
     `<div class="hint">This snapshot includes ${FD.total} public entries${FD.truncated ? " from the latest 500 events" : ""}.</div>`);
-  if (!preview && FD.matching > FD.entries.length && FD.entries.length) {
+  if (FD.matching > FD.entries.length && FD.entries.length) {
     box.insertAdjacentHTML("afterbegin", `<div class="row feed-controls"><span class="hint">${FD.offset+1}–${FD.offset+FD.entries.length} of ${FD.matching}</span>
       ${FD.newer ? '<button type="button" class="link" data-feed-newer>Show newer</button>' : ""}</div>`);
   }
@@ -147,10 +142,10 @@ function renderFeed() {
   syncAdviceLinks(box);
   scroller.scrollTop = top;
   const more = $("#feed-more");
-  more.hidden = !preview && (!FD.more || !FD.entries.length);
-  more.textContent = preview ? "Show more" : "Show older";
-  $("#feed-less").hidden = !fdPage && (filtered || !fdExpanded || rows.length <= FEED_PREVIEW);
-  $("#feed-less").textContent = filtered ? "Back to latest" : "Show latest 3";
+  more.hidden = !FD.more || !FD.entries.length;
+  more.textContent = "Show older";
+  $("#feed-less").hidden = !fdPage;
+  $("#feed-less").textContent = "Back to latest";
   for (const d of box.querySelectorAll("details[data-open]")) d.ontoggle = () => { d.open ? fdOpen.add(d.dataset.open) : fdOpen.delete(d.dataset.open); };
 }
 
@@ -410,7 +405,7 @@ function entryHtml(e) {
         ${th.length ? det(key + "t", plural(th.filter(m => m.who === "you").length, "follow-up"), th.map(m => `<div class="m ${m.who === "you" ? "me" : ""}"><div class="who"><strong>${m.who === "you" ? "You" : esc(whoIs(m.who))}</strong></div><div class="prose">${md(m.text, {verbatim: m.who === "you"})}</div></div>`).join("")) : ""}
         ${e.answer !== undefined ? `<div class="fanswer"><strong>You answered</strong> <span class="hint">${esc(fdWhen(e.answered_t))}</span><div class="prose">${md(e.answer, {verbatim: true})}</div></div>`
           : e.returned_to_agent ? `<div class="hint">No-ask returned this decision to the agent.</div>`
-          : open ? `<div class="hint">Waiting for your answer, under Requests above.</div>` : `<div class="hint">Settled in its terminal, or the run stopped first.</div>`}
+          : open ? `<div class="hint">Waiting for your answer, in Command Center.</div>` : `<div class="hint">Settled in its terminal, or the run stopped first.</div>`}
       </article>`;
     }
     case "answer":
@@ -485,7 +480,7 @@ $("#feed-clear").onclick = () => {
   $("#f-team").value = $("#f-kind").value = $("#f-ms").value = "";
   filterFeed();
 };
-function filterFeed() { fdExpanded = false; fdPage = ""; fdJump = null; loadFeed(true); }
+function filterFeed() { fdPage = ""; fdJump = null; loadFeed(true); }
 for (const id of ["#f-team", "#f-kind", "#f-ms"]) $(id).onchange = filterFeed;
 $("#feed-checkpoints").onclick = () => {
   showFilters(false);
@@ -493,17 +488,8 @@ $("#feed-checkpoints").onclick = () => {
   $("#f-kind").value = $("#f-kind").value === "checkpoints" ? "" : "checkpoints";
   filterFeed();
 };
-$("#feed-more").onclick = () => {
-  if (!fdExpanded && !$("#f-kind").value && !$("#f-team").value && !$("#f-ms").value) {
-    fdExpanded = true;
-    renderFeed();
-  } else if (FD?.more) showFeedPage("before", FD.entries.at(-1).event_ref);
-};
-$("#feed-less").onclick = () => {
-  fdExpanded = false;
-  if (fdPage) filterFeed(); else renderFeed();
-  $("#feedsec").scrollIntoView({block:"start"});
-};
+$("#feed-more").onclick = () => { if (FD?.more) showFeedPage("before", FD.entries.at(-1).event_ref); };
+$("#feed-less").onclick = () => { filterFeed(); $("#tl-steps").scrollTop = 0; };
 $("#feed-read").onclick = () => { if (FD && FD.entries.length) { fdSeen = Math.max(fdSeen, FD.newest || FD.entries[0].t); store.set("feedSeen:" + SEL, fdSeen); } loadFeed(true); };
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-feed-newer]")) return showFeedPage("after", FD.entries[0].event_ref);
@@ -513,4 +499,4 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-fmore]"); if (!b) return;
   const k = b.dataset.fmore; fdOpen.has(k) ? fdOpen.delete(k) : fdOpen.add(k); renderFeed();
 });
-setInterval(() => { if (VIEW === "overview" && !window.SSE_OK) loadFeed(); }, 4000);
+setInterval(() => { if (VIEW === "timeline" && !window.SSE_OK && !SNAP) refreshTimeline(); }, 4000);

@@ -15,6 +15,7 @@ from pathlib import Path
 from . import config as cfg
 from .briefing import briefing_view
 from .feed import feed_view
+from . import narrative
 from .gitops import commit_summaries
 from .glossary import glossary_view
 from .render_assets import IMAGE_TYPES, inline_katex_css, project_image
@@ -173,7 +174,9 @@ def snapshot_data(repo: Path) -> tuple:
         brief["assessment"].pop("token", None)
         (brief["assessment"].get("coverage") or {}).pop("inputs", None)
     brief["horizon"] = [h for h in brief.get("horizon", []) if h.get("src") != "NOTEBOOK"]
-    data = _snap_scrub({"record": rec, "feed": feed, "briefing": brief,
+    timeline = narrative.view(repo, snapshot=snapshot, included={e["event_ref"] for e in feed["entries"]})
+    timeline["truncated"] = feed["truncated"]
+    data = _snap_scrub({"timeline": timeline, "record": rec, "feed": feed, "briefing": brief,
                         "glossary": glossary_view(repo),
                         "slides": slides, "slidesLatest": s0["v"], "viz": viz, "vizItems": items, "frames": frames}, subs)
 
@@ -249,7 +252,7 @@ def snapshot_data(repo: Path) -> tuple:
         total += len(b)
         files[rel] = f"data:{IMAGE_TYPES[f.suffix.lower()]};base64,{base64.b64encode(b).decode()}"
 
-    tabs = ["overview"] + ["explorer"] * bool(rec.get("on")) + ["slides"] * bool(s0["deck"].strip()) + ["viz"] * bool(items)
+    tabs = ["overview", "timeline"] + ["explorer"] * bool(rec.get("on")) + ["slides"] * bool(s0["deck"].strip()) + ["viz"] * bool(items)
     data.update(name=repo.name, repo=repo.name, taken=time.time(), tabs=tabs, previews=previews, files=files,
                 feedKinds={k: list(v) for k, v in cfg.FEED_KINDS.items()})
     summary = {"name": repo.name, "brief": bool((data["briefing"].get("brief") or {}).get("text")),

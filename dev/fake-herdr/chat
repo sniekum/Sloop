@@ -458,8 +458,13 @@ if "# Plain words" in prompt:   # the Explorer's plain words (sloop/plain.py): a
             continue
         words = " ".join(re.sub(r"[^\w\s%-]", " ", rec.get("title") or rec.get("statement") or k).split()[:8])
         it = {"gist": f"In plain words: {words}{' (clearer)' if x.get('notes') else ''}.", "why": f"Why it matters, simply ({kind})."}
+        if x["kind"] == "story":
+            it = {"chapters": [{"start": 1, "title": "Testing the baseline",
+                               "story": "The team compared the two methods on the same examples.",
+                               "arc": "The first comparison", "overview": "The trials tested whether the gain held up."}]}
         if x["kind"] == "research":
-            it = {"title": "Can the model handle new examples?" if k == "research" else rec["question"],
+            it = {"title": "Can the model handle new examples?" if k == "research" else
+                  rec.get("question") or rec["part"]["name"],
                   "short_answer": "The baseline got nine in ten right, but both checks used the same examples.",
                   "what_we_know": "Both trials gave the same score. A second run shows the result is repeatable on those examples.",
                   "why_uncertain": "We still need to check whether the test examples appeared in training.",
@@ -689,7 +694,7 @@ sd.mkdir(exist_ok=True)
 sid = session or str(uuid.uuid4())
 sf = sd / f"{sid}.json"
 st = json.loads(sf.read_text()) if session and sf.exists() else {}
-st.setdefault("mode", "record" if ("# The scientific objective, technical capabilities, and milestones of a research project" in prompt or "# The scientific objective and milestones of a research project" in prompt) else "chat")
+st.setdefault("mode", "record" if "# The scientific objective and technical capabilities" in prompt else "chat")
 past = st.setdefault("qs", [])
 q = " ".join(re.findall(r"^> (.*)$", prompt, re.M))
 looking = re.search(r"They're looking at (.+?) in the app\.", prompt)
@@ -729,7 +734,7 @@ if "visualize" in q.lower():
 if st["mode"] == "record":
     lines = [f"**{kind}** here. Question {len(past)}: “{q}”. Here are the drafts."]
     if "What their editor has now" in prompt:
-        lines.append(f"I can see your editor ({prompt.split('What their editor has now')[1].count(chr(10) + '## M')} milestones in it).")
+        lines.append(f"I can see your editor ({prompt.split('What their editor has now')[1].count(chr(10) + '## C')} capabilities in it).")
     docs = re.findall(r"^- `(.+?)`$", prompt.split("The documents to import:")[1], re.M) if "The documents to import:" in prompt else []
     heads = [(d, h) for d in docs if os.path.isfile(d) for h in re.findall(r"^## (.+)$", Path(d).read_text(), re.M)]
     if heads:
@@ -737,9 +742,9 @@ if st["mode"] == "record":
     else:
         ms = [(t, "") for t in ["A trustworthy baseline", "The new loss", "Ablations", "A write-up"][:len(past) + 1]]
     lines.append("```objective\n# Scientific objective\n\nFind out whether the new loss beats the baseline on held-out data.\n```")
-    lines.append("```milestones\n# Milestones\n\n" + "\n\n".join(
-        f"## M{i}: {t}\n- Status: {'active' if i == 1 else 'planned'}\n- Objective: Get {t.lower()} done.\n"
-        f"- Done when:\n  - {t.lower()} is reviewed" + (f"\n- Source: {src}" if src else "")
+    lines.append("```capabilities\n# Technical capabilities\n\n" + "\n\n".join(
+        f"## C{i}: {t}\n- Status: planned\n- Idea: Measure {t.lower()}.\n"
+        f"- Approach: Open" + (f"\n- Source: {src}" if src else "")
         for i, (t, src) in enumerate(ms, 1)) + "\n```")
 reply = "\n\n".join(lines)
 if q == "Check the planner terminal." and "SLOOP_READ_TERMINAL" in prompt:

@@ -58,8 +58,10 @@ for dissent or overruled concerns, not just the final summary.
 
 Where things are, when they exist:
 - `research/OBJECTIVE.md` (`research/GOALS.md` in older projects), `research/CAPABILITIES.md` (when present), and \
-`research/MILESTONES.md`: the scientific objective, technical capabilities (stable ideas + evolving approaches), \
-running examples, glossary terms, and milestones.
+`research/MILESTONES.md`: the scientific objective and technical capabilities (stable ideas + evolving approaches), \
+running examples, glossary terms and historical milestones. Use the adopted strategy for current intent.
+A “done” label alone does not verify a result. Check independent assessments against the current standard,
+reviewed evidence, registration and any later objections before calling a capability established.
 - `research/CLAIMS.md`: the claims, with their status and evidence (details in `research/claims.jsonl`). \
 `research/decisions.jsonl`: the researcher's decisions.
 - `.herdr-loop/NOTEBOOK.md`: the planner's summary at the last checkpoint. `.herdr-loop/PLAN.md`: the plan. \
@@ -78,24 +80,25 @@ with one click, as a line at the very end of your reply:
 `ANSWER q6: <the answer, in the researcher's voice>` (ALWAYS use `ANSWER <qid>:` rather than `PLANNER:` when \
 drafting an answer to an open waiting question, so sending it clears the blockage and unblocks the waiting agent)
 - A change to the slides: `SLIDES: <the change, as a request to the reporter>`
-- A change to the scientific objective, milestones, or direction of work (not answering a specific open question): \
+- A change to the scientific objective, capabilities, or direction of work (not answering a specific open question): \
 `PLANNER: <a message to the planner, in the researcher's voice>`
 - A data visualization or visual explainer to build in the Visualization tab: \
 `VIZ: <what to plot or visually explain>`
 
 One line per draft. They see each draft and decide whether to open or send it."""
-RECORD_INTRO = """# The scientific objective, technical capabilities, and milestones of a research project
+RECORD_INTRO = """# The scientific objective and technical capabilities of a research project
 
 You're helping a researcher {task}. AI agents work on the project with Sloop, and this record is what they work \
 toward:
 1. the **scientific objective** (`research/OBJECTIVE.md`): what the project is trying to find out, why it matters, and what counts as scientific proof;
-2. the **technical capabilities** (`research/CAPABILITIES.md`, optional but recommended): the 3–6 conceptual pieces/capabilities the approach needs — separating each piece's stable **Idea** (what it must accomplish) from its evolvable **Approach** (current or planned method, which can say *"Open — to be explored in M2"* when unsettled at project start);
-3. the optional **milestones** (`research/MILESTONES.md`): the chronological validation stages toward the objective, each with checkable criteria for when it's done.
+2. the **technical capabilities** (`research/CAPABILITIES.md`, optional but recommended): the 3–6 conceptual pieces/capabilities the approach needs — separating each piece's stable **Idea** (what it must accomplish) from its evolvable **Approach** (current or planned method, which can say *"Open — to be explored"* when unsettled at project start);
+Use bullets under `## Success criteria`. Preserve binding thresholds and [confirmation] requirements.
+Keep the sequence of proposed experiments in the planner's research plan.
 
 **You can read this folder but not change it.** The researcher edits your drafts in the app and saves them there.
 
 Whenever you write or change a draft, put the whole of it in your reply, in a fenced block tagged `objective`, \
-`capabilities`, or `milestones`. The researcher's editor takes them from there.
+or `capabilities`. The researcher's editor takes them from there.
 
 The capabilities (when drafted) must follow this format:
 
@@ -107,9 +110,8 @@ A short sentence on how the pieces connect end-to-end.
 ## C1: <short conceptual name>
 - Status: planned
 - Idea: <what this capability must accomplish and what it hands off (stable)>
-- Approach: <current or planned technical method/algorithm — or "Open — to be explored in M2" if unsettled>
+- Approach: <current or planned technical method/algorithm — or "Open — to be explored" if unsettled>
 - Success bar: <what makes this capability count as working vs. failing/declining>
-- Milestones: M1, M2
 - Source: <where it came from, if imported>
 
 ## C2: <short conceptual name>
@@ -119,32 +121,12 @@ A short sentence on how the pieces connect end-to-end.
 
 A capability status is one of planned, partial, done, blocked or dropped.
 
-Only draft milestones when they add useful gates or the researcher requests them. When present, use this format:
-
-```milestones
-# Milestones
-
-## M1: <short title>
-- Status: active
-- Objective: <one or two sentences, on one line>
-- Done when:
-  - <a criterion a reviewer could check>
-  - <another>
-- Depends on: <milestone ids, if any>
-- Source: <where it came from, if imported>
-
-## M2: <short title>
-- Status: planned
-...
-```
-
-A milestone status is one of planned, active, done, blocked or dropped. Anything else under a capability or milestone is kept as a note."""
-RECORD_TASKS = {"setup": "set up the scientific objective, technical capabilities, and milestones of their project",
-                "import": "turn their own planning documents into the scientific objective, technical capabilities, and "
-                          "milestones of their project",
-                "edit": "change the scientific objective, technical capabilities, and milestones of their project (the "
+Do not draft milestones. Preserve existing constraints when revising a standard."""
+RECORD_TASKS = {"setup": "set up the scientific objective and technical capabilities of their project",
+                "import": "turn their own planning documents into the scientific objective and technical capabilities of their project",
+                "edit": "change the scientific objective and technical capabilities of their project (the "
                         "current ones are in `research/`)"}
-RECORD_BLOCK = re.compile(r"^```[ \t]*(objective|goals|capabilities|milestones)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
+RECORD_BLOCK = re.compile(r"^```[ \t]*(objective|goals|capabilities)[^\n]*\n(.*?)^```[ \t]*$", re.M | re.S)
 
 
 def chat_file(repo: Path) -> Path:
@@ -278,7 +260,7 @@ def _open_questions_hint(repo: Path, st=None) -> str:
 
 def chat_drafts(text: str, mode: str = "chat", default_qid: str = "") -> tuple:
     """The reply without its drafts, and the drafts: ANSWER/SLIDES/PLANNER/VIZ lines in the chat, or the whole
-    objective and milestones in fenced blocks in the record editor (an objective draft keeps its old kind, "goals")."""
+    objective and capabilities in fenced blocks in the record editor (an objective draft keeps its old kind, "goals")."""
     if mode == "record":
         drafts = [{"kind": "goals" if k == "objective" else k, "text": v.strip() + "\n", "sent": 0}
                   for k, v in RECORD_BLOCK.findall(text)]
@@ -302,7 +284,7 @@ def chat_prompt(th: dict, first: bool, repo: Path = None, *, terminals=None) -> 
         rules = load_rules()
         parts += [RECORD_INTRO.format(task=RECORD_TASKS.get(th.get("task", ""), RECORD_TASKS["setup"])),
                   "## How to go about it\n\n" + rules["setup"],
-                  "## How to write the objective and milestones\n\n" + rules["goals_milestones"],
+                  "## How to write the objective and capabilities\n\n" + rules["goals_milestones"],
                   "## How to write for them\n\n" + rules["writing"]]
         if th.get("files"):
             parts.append("The documents to import:\n" + "\n".join(f"- `{f}`" for f in th["files"]))
@@ -523,7 +505,7 @@ def chat_post(repo: Path, body: dict) -> dict:
                 depth = ""
             th["msgs"] += [{"who": "you", "text": text, "t": now, "looking": str(body.get("looking") or "")[:300],
                             **({"depth": depth} if depth else {}),
-                            "editor": {k: str(ed.get(k) or "")[:40000] for k in ("goals", "capabilities", "milestones") if ed.get(k)},
+                            "editor": {k: str(ed.get(k) or "")[:40000] for k in ("goals", "capabilities") if ed.get(k)},
                             **({"about": about} if about["label"] else {})},
                            {"who": model, "text": "", "t": now, "busy": True}]
             d[cur] = th["id"]

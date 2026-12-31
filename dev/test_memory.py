@@ -768,6 +768,7 @@ class SkillTests(unittest.TestCase):
 
         with patch.object(cfg, "resolve_model_setting", return_value=(chosen, "", "", [])), \
                 patch.object(learning.briefing, "run_readonly", side_effect=blocked) as model:
+            self.mode("off")
             with self.assertRaises(ValueError):
                 learning.start(repo, "", {})
             self.mode("inspect")
@@ -811,7 +812,13 @@ class SkillTests(unittest.TestCase):
 
     def test_off_inspect_and_immediate_delivery(self):
         loop = self.loop
+        initial = skills.view(self.p.repo)
+        self.assertTrue(initial["learn"])
+        self.assertEqual(initial["share"], "auto")
+        self.mode("off")
         self.assertEqual(skills.view(self.p.repo)["mode"], "off")
+        self.assertFalse(skills.view(self.p.repo)["learn"])
+        self.assertEqual(skills.view(self.p.repo)["share"], "none")
         self.apply(1, [self.warning])
         self.assertNotIn("W1", loop.coder_card("t1", 4, False))
         self.mode("inspect")
@@ -841,6 +848,56 @@ class SkillTests(unittest.TestCase):
         skills.check_resume(loop, "t1", 6, path)
         self.assertNotIn("Updated warning", path.read_text())
         self.assertIn("Task card", path.read_text())
+
+    def test_decoupled_learning_and_sharing(self):
+        loop = self.loop
+        # Default for an unconfigured project: learn=True, share="auto"
+        self.assertTrue(skills.learning_enabled(self.p))
+        self.assertEqual(skills.share_mode(self.p), "auto")
+        self.assertTrue(skills.candidate_prompt(self.p))
+        proj_warn = dict(self.warning, id="P1", scope="project", scope_kind="project", audience="both")
+        self.apply(1, [self.warning, proj_warn], ids=["W1", "P1"])
+        self.assertEqual(set(skills.view(self.p.repo)["entries"]), {"W1", "P1"})
+
+        # Frozen bank: learn=False, share="auto" keeps sharing with planner & coders while rejecting bank edits
+        skills.configure(self.p.repo, {"op": "settings", "learn": False, "share": "auto", "team": "t1"})
+        v = skills.view(self.p.repo)
+        self.assertFalse(v["learn"])
+        self.assertEqual(v["share"], "auto")
+        self.assertFalse(skills.candidate_prompt(self.p))
+        self.assertIn("Verify nuisance balance", "\n".join(skills.planner_guidance(loop)))
+        loop.st["checkpoint"] = {"id": 2, "reason": "scheduled"}
+        pcard = loop.planner_card(2, False)
+        self.assertIn("frozen bank", pcard)
+        # Attempted bank edit is rejected while nomination-only proposal works
+        self.p.cp(2).mkdir(exist_ok=True, parents=True)
+        save_json(self.p.cp(2) / "skills-proposal.json",
+                  {"base_version": loop.st["skill_version"], "changes": [self.strategy], "nominations": {"ws1": ["W1"]}})
+        self.assertIn("error", skills.prepare(loop, self.p.cp(2) / "skills-proposal.json", k=2))
+        self.apply(2, [], ids=["W1"])
+        t = loop.team("t1")
+        t["step"] = 4
+        self.assertIn("Verify nuisance balance", loop.coder_card("t1", 4, False))
+
+        # Silent learning: learn=True, share="none" curates new skills without delivering to planner or coders
+        skills.configure(self.p.repo, {"op": "settings", "learn": True, "share": "none", "team": "t1"})
+        self.assertTrue(skills.candidate_prompt(self.p))
+        self.assertEqual(skills.planner_guidance(loop), [])
+        self.apply(3, [self.strategy], ids=["S1"])
+        self.assertIn("S1", skills.view(self.p.repo)["entries"])
+        t["step"] = 5
+        self.assertNotIn("Probe paired controls", loop.coder_card("t1", 5, False))
+
+        # Frozen planner-only: learn=False, share="inspect" gives planner_guidance only, no planner_lines or coder advice
+        skills.configure(self.p.repo, {"op": "settings", "learn": False, "share": "inspect", "team": "t1"})
+        self.assertIn("Verify nuisance balance", "\n".join(skills.planner_guidance(loop)))
+        self.assertEqual(skills.planner_lines(loop, self.p.cp(4) / "skills-proposal.json"), [])
+
+        # Both off: learn=False, share="none" disables everything
+        skills.configure(self.p.repo, {"op": "settings", "learn": False, "share": "none", "team": "t1"})
+        self.assertEqual(skills.published_lessons(self.p, loop.st["skill_version"], skills.evidence(self.p)), {})
+        self.assertEqual(skills.planner_guidance(loop), [])
+        self.assertEqual(skills.planner_lines(loop, self.p.cp(4) / "skills-proposal.json"), [])
 
     def test_rejected_new_skill_preserves_prior_nominations_and_assessments(self):
         self.mode("auto")
@@ -1317,7 +1374,14 @@ class SkillTests(unittest.TestCase):
             for entry in json.loads(encoded)["active_bank"]:
                 self.assertEqual(entry["exception"], self.warning["exception"])
 
+    def prior_scopes(self):
+        # Imported lessons retain their old scope after the move to objective-led assignments.
+        with self.p.feed.open("a") as feed:
+            for i in (2, 3, 5):
+                feed.write(json.dumps(event(30 + i, finalized=True, milestone=f"M{i}")) + "\n")
+
     def test_role_budgets_assignment_changes_and_blind_swarm(self):
+        self.prior_scopes()
         self.mode("auto")
         many = [dict(self.warning, id=f"C{i}", trigger=f"Built-in shuffle {i}", audience="coder") for i in range(16)]
         guidance = dict(self.warning, scope="project", id="Guide", audience="planner", action="Choose the right sample.")
@@ -1346,6 +1410,7 @@ class SkillTests(unittest.TestCase):
         self.assertLess(len(brief), 6000)
 
     def test_shortlist_accounts_for_peers_and_clears_revoked_catalog(self):
+        self.prior_scopes()
         self.mode("auto")
         many = [dict(self.warning, id=f"SK-{i:02d}", trigger=f"shuffled permutations {i}") for i in range(18)]
         rare = dict(self.warning, id="Rare", scope="M3", trigger="Antithetic sampling")

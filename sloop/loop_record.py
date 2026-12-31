@@ -34,7 +34,7 @@ from .record import (
     set_milestone_status,
 )
 from .slides_story import record_story_file, story_file
-from .util import Agent, jsonl_dicts, load_json, mtime, read_text, rel, save_json, section, strip_markers
+from .util import Agent, jsonl_dicts, load_json, read_text, rel, save_json, section, strip_markers
 
 
 def _result_modes(path):
@@ -73,6 +73,20 @@ def _confirmed(claim, modes, valid_confirmations=None):
                for e in claim.get("evidence", []))
 
 
+def _signoff(c):
+    return c["do"] == "standard_met" or c["do"] == "capability_status" and c["status"] == "done"
+
+
+def _review(audit, change):
+    if change["do"] == "standard_met":
+        if change.get("checkpoint") is None or change.get("step") is not None:
+            raise ValueError("Only a checkpoint science review may assess a standard.")
+        return audit.accept(change)
+    issue = audit.outstanding(change["capability"])
+    if issue:
+        raise ValueError(issue)
+
+
 class RecordMixin:
     # ── the project record (research/): only the loop writes it, at checkpoints, while every team is parked ──
     def migrate_objective(self) -> None:
@@ -92,7 +106,12 @@ class RecordMixin:
         return has_record(self.p.repo)
 
     def milestones(self) -> list:
-        return parse_milestones(read_text(self.p.milestones))
+        # Unconverted previews and interrupted writes still have historical gates.
+        # Startup checks conversion before any new controller can dispatch.
+        if getattr(self, "st", {}).get("planning_basis") == "objective":
+            return []
+        from .conversion import required
+        return parse_milestones(read_text(self.p.milestones)) if required(self.p) else []
 
     def capabilities(self) -> list:
         return parse_capabilities(read_text(self.p.capabilities)) if self.p.capabilities.exists() else []
@@ -142,6 +161,8 @@ class RecordMixin:
     def record_problem(self, a: Agent, c: dict, milestones: set, claims: set, findings: set = frozenset(),
                        proposers: dict = None, capabilities: set = frozenset(), hypotheses: set = frozenset()):
         key = c["key"]
+        if key.startswith("MILESTONE_") and not milestones:
+            return "Earlier milestones are read-only. Use project-scoped claims and capability progress."
         if key == "CLAIM_STATUS":
             who = cfg.CLAIM_STATUS_CAN.get(c["status"], ())
             if a.role not in who:
@@ -320,6 +341,19 @@ class RecordMixin:
             elif c["do"] == "hypothesis_set":
                 hypotheses.add(c["hypothesis"])
             ok.append(dict(c, by=a.label, role=a.role, src=src, t=now, eid=secrets.token_hex(6), **where))
+        if any(_signoff(c) for c in ok):
+            from .standards import project
+            projected = self.projected_record_state(held, ok)[2]
+            audit = project(self.p, held + ok, projected)
+            for c in held + list(ok):
+                if not _signoff(c):
+                    continue
+                try:
+                    _review(audit, c)
+                except ValueError as exc:
+                    if c in ok:
+                        problems.append((c["line"], str(exc)))
+                        ok.remove(c)
         if any(c.get("key") == "MILESTONE_STATUS" and c.get("status") == "done" for c in ok):
             proj_ms, proj_checks, proj_claims = self.projected_record_state(held, ok)
             kept = []
@@ -529,12 +563,20 @@ class RecordMixin:
         hypotheses_old = json.dumps(hypotheses, sort_keys=True)
         projected = self.projected_record_state(changes) if any(
             c["do"] in ("milestone_status", "milestones_replace") for c in changes) else None
+        if any(_signoff(c) for c in changes):
+            from .standards import project
+            audit = project(self.p, changes, self.projected_record_state(changes)[2])
         for c in changes:
             result = dict(eid=c["eid"], line=c.get("line") or c["do"].replace("_", " "), outcome="applied",
                           checkpoint=k, by=c.get("by"))
             outcomes[c["eid"]] = result
             try:
                 RecordMixin.check_closures(self, c, projected)
+                if _signoff(c):
+                    decision = _review(audit, c)
+                    if decision:
+                        decisions.append(decision)
+                        continue
                 if c.get("do") == "goals_replace":
                     decisions.append({"by": c.get("by", "human"), "t": c.get("t", time.time()), "eid": c["eid"],
                                       "kind": "goals_changed", "previous": goals, "why": c.get("why", "")})
@@ -664,46 +706,7 @@ class RecordMixin:
             raise RuntimeError(f"Could not commit the project record. The checkpoint is saved for retry. "
                                f"{' '.join(str(e).split())[:200]}") from e
 
-    def check_proposal(self, a: Agent, k: int, since: float, *, publish=True, repair=True) -> bool:
-        f = self.p.cp(k) / "milestones-proposed.md"
-        if self.p.no_ask or not self.record_on() or not f.exists() or mtime(f) < since - 1:
-            return False
-        if any(p.get("checkpoint") == k for p in self.st.get("proposals", [])):
-            return False
-        prob = milestone_edit_problem(self.p, read_text(self.p.milestones), read_text(f), required=True)
-        if prob and not repair:
-            return False
-        if prob:
-            self.followup(a, f"Your proposed milestones in `{self.R(a, f)}` can't be used: {prob}. Fix the file (the "
-                             "format of MILESTONES.md: `## M<n>: <title>` sections with Status, Objective and Done when "
-                             "lines), then stop.")
-            prob = milestone_edit_problem(self.p, read_text(self.p.milestones), read_text(f), required=True)
-            if prob:
-                self.ev(f"the planner's milestone proposal was dropped ({prob})")
-                return False
-        if not publish:
-            return True
-        why = strip_markers(section(read_text(self.p.cp(k) / "planner.md"), "Milestone proposal"))
-        why_txt = why or "(no reasons given)"
-        with self.lock:
-            if self.p.no_ask:
-                return False
-            self.st["proposal_seq"] = self.st.get("proposal_seq", 0) + 1
-            pid = f"mp{self.st['proposal_seq']}"
-            prop = {"id": pid, "checkpoint": k, "status": "pending",
-                    "t": time.time(), "why": why_txt,
-                    "text": read_text(f), "base": read_text(self.p.milestones)}
-            self.st.setdefault("proposals", []).append(prop)
-            self.save()
-        self.feed_add({"kind": "proposal", "id": pid, "checkpoint": k, "why": why[:3000]})
-        first = (why.splitlines() or [""])[0].strip(" -#")
-        self.alert(f"The planner proposes a change to the milestones ({pid})" + (f": {first[:160]}" if first else "")
-                   + f". Approve it with /approve {pid}, or reject it with /reject {pid} <why>.")
-
-        if why.strip():
-            self.rewrite_pending(prop, "proposal", why_txt)
-        return True
-
+    # Read receipts for old phone notifications and interrupted pre-conversion sessions.
     def decide_proposal(self, pid: str, approve: bool, why: str = "") -> str:
         with self.lock:
             p = next((x for x in self.st.get("proposals", []) if x["id"] == pid.lower().strip("#")), None)
@@ -771,17 +774,8 @@ class RecordMixin:
     def record_edit(self, ch: dict) -> str:
         why = " ".join(str(ch.get("why") or "").split())
         changes, what = [], []
-        if ch.get("milestones") is not None:
-            ms, base = str(ch["milestones"]).strip() + "\n", read_text(self.p.milestones)
-            prob = milestone_edit_problem(self.p, base, ms)
-            if prob:
-                raise ValueError(f"the milestones can't be used: {prob}")
-            if ms.strip() != base.strip():
-                diff = milestones_diff(base, ms)
-                summary = "; ".join(f"{d['id']} {d['change']}" for d in diff) if base else "set up for the first time"
-                changes.append({"do": "milestones_replace", "text": ms, "base": base, "why": why,
-                                "line": f"The human edited the milestones ({summary})"})
-                what.append(f"the milestones ({summary})")
+        if ch.get("milestones") is not None and str(ch["milestones"]).strip() != read_text(self.p.milestones).strip():
+            raise ValueError("Earlier milestones are read-only.")
         if ch.get("goals") is not None and not str(ch["goals"]).strip():
             raise ValueError("Enter a scientific objective.")
         if not self.record_on() and not ch.get("goals"):
@@ -902,6 +896,7 @@ class RecordMixin:
                 "finalized": True, "run": self.st.get("run_id"), "t": time.time(),
                 "objections": objections, "corrected": fixed, "coder_seconds": t.get("coder_seconds"),
                 "milestone": t.get("milestone"), "directive": t.get("step_directive", t.get("directive")),
+                "capabilities": t.get("step_capabilities", []),
                 "directive_kind": step_directive_kind(t),
                 "mode": t.get("step_mode", t.get("mode", "exploration")),
                 "assignment": t.get("assignment"),

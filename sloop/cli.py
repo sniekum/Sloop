@@ -21,12 +21,12 @@ from .loop import Loop
 from .record import has_record, has_record_files, write_record
 from .storage import cleanup_retired_teams, compress_uncompressed_runs
 from .team_checkout import LOCK as CHECKOUT_LOCK
-from .util import Paths, load_json, new_health, notify_os, read_text, rel, save_json, sock_path, state_dir, team_name
+from .util import Paths, load_json, new_health, notify_os, read_text, rel, save_json, section, sock_path, state_dir, team_name
 
 CLI_DOC = """\
 herdr_loop.py (v4): an automated research loop on Herdr.
 
-  PLANNER (agy, own herdr workspace): owns the objective, milestones, NOTEBOOK.md and the plan;
+  PLANNER (agy, own herdr workspace): maintains the strategy, NOTEBOOK.md and assignments;
       decides when to split the work into parallel workstreams; is your point of contact.
   TEAMS, one per workstream (up to MAX_TEAMS), each in its own herdr workspace:
       CODER (agy) works one step at a time; BUG REVIEWER (Codex) and SCIENCE REVIEWER
@@ -63,7 +63,7 @@ HELP_TEXT = """Plain text: answers the waiting question if there is one, otherwi
 /status /brief /pause /resume /stop [now] /checkpoint [reason] /orders /cancel O2
 /tell <agent|group> <msg> /note <text> /restart <agent> /respawn <agent> /wake [team] /rollback cNN --yes /log [n]
 /review_retry re1  /review_respawn re1  /review_skip re1   resolve a failed review outage
-/proposals   /approve mp1 [why]   /reject mp1 <why>   the planner's proposed changes to the milestones"""
+Use convert-record from the shell to review earlier project commitments."""
 
 
 def parse_input(line: str):
@@ -122,7 +122,7 @@ def archive_previous(p: Paths) -> list:
                           file=sys.stderr)
         dest = p.archive / f"run-{old}"
         dest.mkdir(exist_ok=True)
-        keep = {"NOTES.md", "no-ask", "guards.json", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "steering.jsonl", "slides", "storage.json", "storage-config.json",
+        keep = {"objective-conversion.json", "NOTES.md", "no-ask", "guards.json", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "steering.jsonl", "slides", "storage.json", "storage-config.json",
                 CHECKOUT_LOCK, "glossary.json", p.results.name if p.results.parent == p.root else ""}
         for f in list(p.root.iterdir()):
             if f.name not in keep:
@@ -232,7 +232,10 @@ def wizard(p: Paths, args) -> dict:
         branch = prepare_project(p, kickoff if creating else None, run_id, new_branch=not args.no_branch, yes=args.yes)
     except ValueError as e:
         sys.exit(str(e))
+    limits = section(read_text(p.notebook), "Human constraints")
     prior = archive_previous(p)
+    if limits and not p.notebook.exists():
+        p.notebook.write_text("## Human constraints\n" + limits.strip() + "\n")
     if prior:
         print("Earlier loop material (the planner will read it): " + ", ".join(prior))
     p.root.mkdir(parents=True, exist_ok=True)
@@ -243,6 +246,9 @@ def wizard(p: Paths, args) -> dict:
     st["checkin"] = bool(getattr(args, "checkin", False))
     if kickoff.strip():
         st["convo"].append({"kind": "msg", "who": "you", "text": kickoff.strip(), "t": time.time()})
+    if previous.get("orders"):
+        st["orders"] = [o for o in previous["orders"] if o.get("active")]
+        st["order_seq"] = previous.get("order_seq", 0)
     st["skill_version"] = previous.get("skill_version", "")
     if previous.get("history_seen"):
         st["history_seen"] = previous["history_seen"]
@@ -310,6 +316,9 @@ def cmd_run(args) -> int:
         sys.exit("herdr not found on PATH")
     repo = find_repo(args.repo)
     p = Paths(repo)
+    from .conversion import required
+    if required(p):
+        sys.exit(f"Review earlier commitments before starting. Preview with herdr_loop.py convert-record --repo {repo}")
     pf = cfg.preflight_roles(include_reporter=bool(cfg.SLIDES_AFTER_CHECKPOINT and (has_record(repo) or args.create_objective or args.objective is not None)))
     if not pf["ok"]:
         sys.exit(pf["message"])
@@ -346,6 +355,8 @@ def cmd_run(args) -> int:
             if cur != st["branch"] and ask_yes(f"You're on '{cur}' but this run works on '{st['branch']}'. "
                                                "Switch?", args.yes):
                 git(repo, "checkout", st["branch"])
+                if required(p):
+                    sys.exit("The run branch still has commitments to review. Use convert-record before resuming.")
         st["pending"] = []
         st["review_errors"] = []
         for t in st["teams"].values():
@@ -360,6 +371,7 @@ def cmd_run(args) -> int:
                     ainfo["fresh"] = True
     else:
         st = wizard(p, args)
+    st["planning_basis"] = "objective"
     p.root.mkdir(parents=True, exist_ok=True)
     save_json(p.state, st)
     setup_logging(p)
@@ -566,6 +578,24 @@ def main() -> int:
         sys.path.insert(0, str(cfg.BASE_DIR))
         import herdr_app
         return herdr_app.main(argv[1:])
+    if cmd == "convert-record":
+        from . import conversion
+        ap = argparse.ArgumentParser(description="Preview conversion to objective-led research. No model calls.")
+        ap.add_argument("--repo", type=Path, default=Path.cwd())
+        choice = ap.add_mutually_exclusive_group()
+        choice.add_argument("--apply", type=Path, help="apply a reviewed JSON preview to a stopped project")
+        choice.add_argument("--restore", action="store_true", help="undo a conversion before work resumes")
+        args = ap.parse_args(argv[1:])
+        repo = args.repo.expanduser().resolve(strict=True)
+        try:
+            if args.apply or args.restore:
+                print(conversion.convert(repo, json.loads(args.apply.read_text()) if args.apply else None,
+                                         restore=args.restore))
+            else:
+                print(json.dumps(conversion.preview(repo), indent=2))
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+            ap.error(str(exc))
+        return 0
     if cmd == "audit-results":
         from .result_audit import audit
         ap = argparse.ArgumentParser(description="Check the full Feed and claims against the project registry. Read-only.")

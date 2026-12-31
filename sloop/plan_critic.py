@@ -15,7 +15,8 @@ from .evidence import EvidenceSnapshot
 from .herdr import StopLoop
 from .jobs import resolve_cross_provider_reviewer
 from .prompts import NoAskBlocked, rules_dir
-from .record import directive_fields, milestones_problem, plan_milestone
+from . import research_plan
+from .record import plan_capabilities, directive_fields, milestones_problem
 from .util import heading_body, parse_plan, read_marker, read_text, rel, section, strip_markers
 
 
@@ -28,6 +29,8 @@ def triggers(loop, cp):
     active = {t["workstream"]: t for t in teams if t.get("workstream")}
     reasons = strategy.signals(loop.p, loop.st)
     k = cp["id"]
+    if "previous_strategy" in cp and research_plan.excerpt(loop.p) != cp["previous_strategy"]:
+        reasons.append("research plan revised")
     if not k:
         reasons.append("initial plan")
     if cp.get("handoff") or cp.get("goal_edits"):
@@ -50,9 +53,8 @@ def triggers(loop, cp):
         prior = old.get("directive_kind")
         if kind in ("test", "scout") and prior in ("test", "scout", "build") and prior != kind:
             reasons.append("change in research approach")
-        mid = plan_milestone(body) or ""
-        if old and mid != (old.get("milestone") or ""):
-            reasons.append("milestone changed")
+        if old and set(plan_capabilities(body)) != set(old.get("capabilities", [])):
+            reasons.append("research focus changed")
     if research and k and k % 3 == 0:
         reasons.append("periodic research review")
     if cp.get("proposal_ready"):
@@ -133,6 +135,10 @@ def packet(loop, cp):
     add(d / "planner.md", section(report, "For the human") or report, 1400)
     add(d / "planner.md", section(report, "For the team"), 700)
     lines.append("Proposed edits: " + _clip("\n".join(c["line"] for c in cp.get("draft_edits", [])), 1400))
+    lines.extend(["Last adopted plan: " + _clip((loop.st.get("research_plan") or {}).get("text", ""), 1200),
+                  "Proposed plan: " + _clip(research_plan.excerpt(p), 1200),
+                  "Did the last promised decisive test happen? What would disprove the assumption? "
+                  "Challenge any prerequisite that delays the main test and any weakening of a human constraint."])
     notes = read_text(p.notebook)
     add(p.notebook, "\n".join(section(notes, x) for x in ("Human constraints", "Current assignment")), 1600)
     if p.kickoff.exists():
@@ -140,7 +146,7 @@ def packet(loop, cp):
     scope = [cp.get("request"), (cp.get("handoff") or {}).get("text")]
     scope += [e.get("text") for e in loop.pending_record() if e.get("eid") in cp.get("goal_edits", [])]
     lines.append("Human direction: " + _clip("\n".join(filter(None, scope)), 1400))
-    lines.append("Check the research/ record (OBJECTIVE.md, MILESTONES.md, CAPABILITIES.md, CLAIMS.md, "
+    lines.append("Check the research/ record (OBJECTIVE.md, CAPABILITIES.md, CLAIMS.md, "
                  "hypotheses.jsonl, knowledge.jsonl) where present. Goal files: " +
                  _clip(", ".join(map(str, loop.st.get("goal_files", []))), 400))
     if cp.get("proposal_ready"):
@@ -330,6 +336,9 @@ def _validate_revision(loop, cp, folder):
                 for name in cp["validated_draft"]}
     if cp["validated_draft"]["NOTEBOOK.md"] and not selected["NOTEBOOK.md"]:
         raise ValueError("Missing revised notebook")
+    prior = section(read_text(loop.p.notebook), "Human constraints")
+    if prior and prior != section(read_text(folder / "NOTEBOOK.md"), "Human constraints"):
+        raise ValueError("Keep the human instructions unchanged during plan revision.")
     changed = (marker[0] != cp["plan_value"] or
                any(selected[n] != v for n, v in cp["validated_draft"].items() if n != "planner.md") or
                [e["line"] for e in edits] != [e["line"] for e in cp["draft_edits"]])
@@ -446,7 +455,7 @@ def finalize(loop, cp):
     out = loop.p.cp(k) / "planner.md"
     if loop.record_on():
         loop.hold_record(rel(out, loop.repo), cp.get("draft_edits", []))
-        loop.check_proposal(loop.agents["planner"], k, cp["planner_started"], repair=False)
+
     loop.scan_orders(out, loop.agents["planner"])
     info = cp["plan_critique"]
     if info["outcome"] != "skipped":
@@ -464,6 +473,7 @@ def stale(loop, cp):
 def restart_planning(loop, cp):
     """A new assignment at the same checkpoint must not reuse an old PLAN marker or verdict."""
     d = loop.p.cp(cp["id"])
+    research_plan.discard(loop, cp)
     prior = d / f"superseded-{time.time_ns()}"
     for name in ("planner.md", "planner.task.md", "draft", "revision", "plan-revision.task.md",
                  "plan-critique.md", "revision-error.txt", *_OPTIONAL):

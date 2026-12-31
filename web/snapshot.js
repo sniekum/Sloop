@@ -23,6 +23,7 @@ async function snapGet(path) {
   const D = await snapData();
   switch (u.pathname) {
     case "/api/record": return snapCopy(D.record);
+    case "/api/timeline": return snapCopy(D.timeline);
     case "/api/feed": return snapFeed(D, q);
     case "/api/briefing": return snapCopy(D.briefing);
     case "/api/glossary": return snapCopy(D.glossary);

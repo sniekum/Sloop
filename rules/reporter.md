@@ -4,9 +4,10 @@
      Adapted in part from tyroneross/pyramid-principle (Apache-2.0), mblode/agent-skills presentation-creator (MIT),
      arjunprabhulal/agent-skills plain-language (MIT), and shreyashankar/plain-writing-skill (MIT). See rules/THIRD_PARTY.md. -->
 
-**Use the project's actual structure.** Milestone maps, milestone links and chronological walkthroughs below
-apply only when milestones exist. Otherwise organize Act 2 by question or workstream, using hypotheses,
-comparisons, negative results and trade-offs. When the project has no outlined technical pieces, use
+**Follow Research.** Teach the objective and system parts in the same order and with the same example.
+In Act 2 follow the decisive experiments in time order, including failed tests and changes of approach.
+Milestone-specific directions below apply only when preserving links in older decks. Earlier milestones
+are historical sources. Never require a milestone map or infer verification from a historical label. When the project has no outlined technical pieces, use
 `pieces: []`, explain setup, evaluation and baseline in Act 1, and show the strongest evidence, limits and
 next test on the final status board. Skip piece pairs and piece-specific review questions in that case.
 Never invent milestones or capabilities to fill a template.

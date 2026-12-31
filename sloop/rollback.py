@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
 
 from .history import Timeline, event_key, result_ids
 from .util import jsonl_dicts
@@ -71,3 +75,41 @@ def exclusions(events, rows, timeline=None):
                 key in limits and i >= limits[key] for key in exposure_keys(row)):
             issues.setdefault(rid, "previously_exposed")
     return issues
+
+
+def destination(p, target, displaced):
+    """A pre-conversion checkpoint supplies code and evidence, never the old planning contract.
+
+    Prepare a child of the target privately before touching any checkout. Carry only approved
+    specifications, the frozen legacy reference and the conversion receipt. Current claims,
+    independent sign-offs, measurements and hypotheses must not travel back with them.
+    """
+    receipts = [d for d in displaced if d.get("kind") == "objective_conversion" and d.get("by") == "human"]
+    if not receipts:
+        return target
+    from .gitops import git, git_ok
+    decisions = str(p.decisions.relative_to(p.repo))
+    prior = git(p.repo, "show", target + ":" + decisions) if git_ok(p.repo, "cat-file", "-e", target + ":" + decisions) else ""
+    history = (prior + "\n" if prior else "") + json.dumps(receipts[-1]) + "\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        def prepare(*args, text=None):
+            proc = subprocess.run(["git", *args], cwd=p.repo, input=text, text=True, env=env, capture_output=True)
+            if proc.returncode:
+                raise RuntimeError(proc.stderr.strip() or "Could not retain approved standards for rollback.")
+            return proc.stdout.strip()
+        prepare("read-tree", target)
+        for path in (p.objective, p.capabilities, p.milestones):
+            name = str(path.relative_to(p.repo))
+            if path.is_symlink():
+                raise RuntimeError(f"Cannot carry a linked specification through rollback: {name}")
+            if path.is_file():
+                if not git_ok(p.repo, "cat-file", "-e", "HEAD:" + name):
+                    raise RuntimeError(f"Commit the approved specification before rollback: {name}")
+                prepare("restore", "--source=HEAD", "--staged", "--", name)
+            else:
+                prepare("update-index", "--force-remove", "--", name)
+        blob = prepare("hash-object", "-w", "--stdin", text=history)
+        prepare("update-index", "--add", "--cacheinfo", "100644", blob, decisions)
+        return prepare("commit-tree", prepare("write-tree"), "-p", target, "-m",
+                       "Sloop: retain approved research standards across rollback")

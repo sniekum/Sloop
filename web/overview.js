@@ -68,61 +68,8 @@ function briefKind(title) {
   return /big picture/.test(t) ? "big" : /recent (progress|discoveries|changes)/.test(t) ? "done"
     : /sticking/.test(t) ? "stuck" : /coming next|next steps|what.s next/.test(t) ? "next" : "other";
 }
-function bigPicCols(bp, ctx) {   // [{label, html}] from the brief's "**Label:** text" paragraphs, or null if they aren't
-  const cols = [], mentioned = new Set();
-  const focus = /^current (milestones?|focus)\b/i;
-  if (ctx.waiting_checkin) return contextCols(ctx);
-  for (const para of String(bp || "").split(/\n\s*\n|\n(?=\*\*Current (?:milestones?|focus)\b)/i).map(x => x.trim()).filter(Boolean)) {
-    const m = /^\*\*([^*:]+):?\*\*:?\s*([\s\S]*)$/.exec(para);
-    if (!m) return null;
-    if (/^(current subgoal|subgoal progress|current work)\b/i.test(m[1])) continue;   // older briefs put the teams' work here
-    const label = m[1].trim(), html = md(m[2]);
-    // Earlier Briefs requested a separate column for each team's milestone.
-    if (focus.test(label)) for (const id of m[2].match(/\bM\d+\b/g) || []) mentioned.add(id);
-    const prior = focus.test(label) && cols.find(c => focus.test(c.label));
-    if (prior) {
-      prior.label = "Current focus";
-      if (!prior.html.includes(html)) prior.html += html;
-    } else cols.push({label, html});
-  }
-  if (cols.length && !cols.some(c => /^(scientific )?goal$/i.test(c.label)) && ctx.question)
-    cols.unshift({label: "Scientific goal", html: md(/[.!?…]$/.test(ctx.question) ? ctx.question : ctx.question + ".")});
-  const current = cols.find(c => focus.test(c.label));
-  if (current && mentioned.size && Array.isArray(ctx.assigned)) {
-    const active = ctx.milestones || [];
-    if (!active.some(m => mentioned.has(m.id))) return contextCols(ctx);
-    const extra = active.filter(m => ctx.assigned.includes(m.id) && !mentioned.has(m.id));
-    if (extra.length) current.html += `<p>Also active · ${extra.map(m =>
-      `<button class="link" data-xms="${esc(m.id)}">${esc([m.id,m.title].filter(Boolean).join(" · "))}</button>`).join(", ")}</p>`;
-  }
-  return cols.length ? cols : null;
-}
-function contextCols(ctx) {   // the Big picture from the record, until the brief's model writes it
-  if (!ctx) return [];
-  if (!ctx.milestones?.length && (ctx.question || ctx.focus)) return [
-    ...(ctx.question ? [{label: "Scientific goal", html: md(ctx.question)}] : []),
-    ...(ctx.focus || !ctx.total ? [{label: "Current focus", html: md(ctx.focus || "Planning the first test.")}] : [])];
-  const msLink = (id) => `<button class="link" data-xms="${esc(id)}">${esc(id)}</button>`;
-  const end = (t) => /[.!?…]$/.test(t) ? t : t + ".";
-  const cols = [];
-  if (ctx.question) cols.push({label: "Scientific goal", html: `<p>${mdInline(end(ctx.question))}</p>`});
-  const rows = ctx.milestones || [];
-  if (rows.length) cols.push({
-    label: rows.length > 1 ? "Current focus" : "Current milestone",
-    html: rows.map(m => {
-      const where = rows.length === 1 && m.n && ctx.total ? ` It's milestone ${m.n} of ${ctx.total}.` : "";
-      return `<p>${msLink(m.id)}${m.title ? " " + esc(m.title) : ""}${m.objective ? " — " + mdInline(end(m.objective)) : "."}${where}</p>`;
-    }).join("")
-  });
-  return cols;
-}
 function briefSecHtml(kind, title, inner, extra = "") {
   return `<div class="br-sec br-${kind}${extra}"><h4 class="br-h">${esc(title)}</h4>${inner}</div>`;
-}
-function bigPicHtml(cols, note = "") {
-  if (!cols.length) return "";
-  const inner = `<div class="br-cols">${cols.map(c => `<div class="br-col"><div class="br-k">${esc(c.label)}</div><div class="prose br-md">${c.html}</div></div>`).join("")}</div>`;
-  return briefSecHtml("big", "Big picture", inner + note);
 }
 function statusPanelHtml(lead) {
   const s = BR.status || {};
@@ -140,7 +87,7 @@ function statusPanelHtml(lead) {
     : `<p class="br-dig">${esc(teamText(BR.latest_digest || "No status yet."))}</p>`;
   return `<section class="br-now" aria-labelledby="status-title">
     <div class="br-now-head"><h2 class="br-title" id="status-title">Current Status</h2>${label && label !== text ? esc(label) : ""}${stamp}${action}</div>
-    ${summary}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
+    ${summary}<button type="button" class="link tl-bridge" data-tl-latest>Follow the research →</button>${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
 }
 function updateStatusPanel() {
   const slot = $("#status-slot"), panel = slot?.querySelector(".br-now");
@@ -266,32 +213,23 @@ function renderBriefing() {
     : `${modelSel}<button type="button" class="tool" data-brief-refresh="1"${BR.model_ok ? "" : " disabled"}>${hasText ? "Refresh" : "Generate brief"}</button>`
       + (hasText ? `<button type="button" class="tool" data-ask="briefing" data-askid="briefing">Ask Advisor</button>` : "");
   const errNote = (b && (b.last_error || b.error)) ? `<div class="hint br-err">Last update issue: ${esc(b.last_error || b.error)}</div>` : "";
-  const ctx = BR.context || {};
   const {lead, secs} = briefSections(b?.text);
   let bodyHtml;
   if (hasText) {
     const tiles = [];
-    const big = secs.find(x => briefKind(x.title) === "big");
-    const structured = big && /current (?:focus|milestone)/i.test(big.body);
-    const cols = structured && bigPicCols(big.body, ctx);
-    if (cols) tiles.push(bigPicHtml(cols));
-    else if (structured) tiles.push(briefSecHtml("big", "Big picture", `<div class="prose br-md">${md(big.body)}</div>`));
-    else tiles.push(bigPicHtml(contextCols(ctx), SNAP ? ""   // an older brief's isn't structured yet: the record's, for now
-      : `<p class="hint">Click <strong>Refresh</strong> to have these described in plain words.</p>`));
-    const rest = secs.filter(x => x !== big);
-    const pair = rest.some(x => briefKind(x.title) === "done") && rest.some(x => briefKind(x.title) === "stuck");
+    const rest = secs.filter(x => !["big","done"].includes(briefKind(x.title)));
+    if (!secs.length && !lead) tiles.push(`<div class="prose br-md">${md(b.text)}</div>`);
     for (const x of rest) {
       const kind = briefKind(x.title);
-      const half = pair && (kind === "done" || kind === "stuck") ? " br-half" : "";
       const steer = kind === "next" && ST?.running && !SNAP ? '<button class="link" data-brief-steer>Direct the Planner</button>' : "";
-      tiles.push(briefSecHtml(kind, x.title, `<div class="prose br-md">${md(x.body)}</div>${steer}`, half));
+      tiles.push(briefSecHtml(kind, x.title, `<div class="prose br-md">${md(x.body)}</div>${steer}`));
     }
     bodyHtml = `<div class="br-grid">${tiles.join("")}</div>${errNote}`;
   } else if (BR.busy) {
-    bodyHtml = `<p class="hint">Synthesizing recent progress, sticking points, overruled reviewer concerns, and next steps with <strong>${esc(modelLbl)}</strong>…</p>`;
+    bodyHtml = `<p class="hint">Reviewing the evidence, unresolved objections and next steps with <strong>${esc(modelLbl)}</strong>…</p>`;
   } else {
-    bodyHtml = `<div class="br-grid">${bigPicHtml(contextCols(ctx))}</div>
-      ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for a candid summary of recent progress, sticking points, overruled reviewer concerns, and what's coming next${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
+    bodyHtml = `
+      ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for advice on what to try next and why${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
   }
   if (statusSlot) {
     statusSlot.innerHTML = statusPanelHtml(lead);
@@ -301,12 +239,13 @@ function renderBriefing() {
     <div class="br-head">
       <button type="button" class="br-toggle" id="br-toggle" aria-controls="br-body" aria-expanded="${open}">
         <span class="br-caret" aria-hidden="true">${open ? "▾" : "▸"}</span>
-        <span class="br-title">Project Brief</span>
+        <span class="br-title">Strategy and next steps</span>
         <span class="br-meta">${metaBits.join('<span class="br-sep">·</span>')}</span>
       </button>
       <span class="br-acts">${actions}</span>
     </div>
     ${assessmentHtml()}
+    <button type="button" class="link" data-tl-latest>Latest developments in Timeline →</button>
     <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div></section>`;
   syncAdviceLinks();
   const steer = slot.querySelector("[data-brief-steer]");
@@ -1244,6 +1183,10 @@ function sizeComposer() {
   box.style.height = Math.ceil(Math.min(max, box.scrollHeight) + box.offsetHeight - box.clientHeight) + "px";
 }
 function renderInstructions(s) {
+  const panel = $("#adopted-plan"), plan = s.research_plan || {};
+  panel.hidden = !plan.text || !!SNAP;
+  if (!panel.hidden) setHtml(panel.querySelector(".prose"), md(plan.text) +
+    `<p class="hint">Adopted ${esc(fdWhen(plan.at))} · ${esc(plan.reason)}</p>`);
   const hand = s.waiting_checkin;
   if (setHtml($("#handoff"), hand ? `<div class="task-answer" data-handoff="${esc(hand.id)}">
       <strong>Ready for your next task</strong>
@@ -1252,7 +1195,7 @@ function renderInstructions(s) {
       <p class="hint">Research paused. Resume replans within your existing limits. Any automatic slide or status refresh may wait.</p>
       <button type="button" class="tool" data-direct-planner>Direct the Planner</button>
       ${s.suggested_task ? `<p>${esc(s.suggested_task)}</p><button type="button" class="primary" data-start-task>Start this task</button>` : ""}
-      ${s.record?.on && !s.teams?.length && s.record.milestones.every(m => ["done", "dropped"].includes(m.status)) ? '<button class="tool" data-finish-task>Conclude project</button>' : ""}
+      ${s.record?.on && !s.teams?.length ? '<button class="tool" data-finish-task>Conclude project</button>' : ""}
     </div>` : "") && hand) markTerms($("#handoff"));
   syncAdviceLinks($("#v-overview"));
   if (transcript.repo !== SEL) resetTranscript();
@@ -1361,7 +1304,7 @@ function objectiveFormHtml(u) {
   return `<section class="onboard-step quick-start">
     <div class="field"><label for="kick">Start with an objective</label>
     <textarea id="kick" rows="3" placeholder="Find a faster configuration without losing accuracy, or investigate where the model makes mistakes…"></textarea></div>
-    <p class="hint">Include any limits. You can add milestones later. Agents wait until you press <strong>Start</strong>.</p>
+    <p class="hint">Include any limits. Agents wait until you press <strong>Start</strong>.</p>
     ${u.dirty ? `<p class="hint">You have uncommitted changes. Sloop only commits the new objective during setup.</p>` : ""}
     ${u.git ? `<div class="field">${u.branch
       ? `<label class="check"><input type="checkbox" id="save-branch" checked><span>Commit the objective on a new branch from <code>${esc(u.branch)}</code></span></label>`
@@ -1391,11 +1334,10 @@ function launchFormHtml(u, {exploratory = false} = {}) {
   const first = !u.run && u.record;
   const reuseBranch = first && u.branch && (store.get("objectiveBranch:" + SEL) === u.branch || /^loop\/\d{8}-\d{4}$/.test(u.branch));
   const rs = u.record_summary || {};
-  const activeMs = (rs.active || []).map(m => `${m.id}: ${m.title}`).join(", ") || (rs.first ? `${rs.first.id}: ${rs.first.title}` : "");
   const capMeta = rs.capabilities ? `${rs.capabilities} capabilit${rs.capabilities === 1 ? "y" : "ies"} · ` : "";
   const recStrip = u.record ? `<div class="start-rec">
-      <div class="start-rec-h"><strong>${rs.total ? "Objective &amp; milestones ready" : "Objective ready"}</strong>
-       <span class="hint">${capMeta}${rs.total ? rs.total + (rs.total === 1 ? " milestone" : " milestones") : "No milestones (optional)"}${rs.done ? ` (${rs.done} done)` : ""}${activeMs ? ` · ${esc(activeMs)}` : ""}</span>
+      <div class="start-rec-h"><strong>Objective ready</strong>
+       <span class="hint">${capMeta.replace(/ · $/,"")}</span>
        <button type="button" class="quiet" data-reedit>Edit</button></div>
       ${rs.objective_gist ? `<p class="start-rec-gist">${mdInline(rs.objective_gist)}</p>` : ""}
       ${u.prior_work && u.prior_work.needs_backfill ? `<p class="hint">Existing work detected${esc(priorWorkSummary(u.prior_work))} — the starting assessment will inspect prior commits and results and backfill claims and experiments.</p>` : ""}
@@ -1409,7 +1351,7 @@ function launchFormHtml(u, {exploratory = false} = {}) {
   const blocked = u.starting || !u.herdr.found || !pf.ok;
   return recStrip
     + `<div class="field"><label for="kick">Starting note for the planner (optional)</label>
-      <textarea id="kick" rows="2" placeholder="${rs.total ? "e.g. Focus on M2 first. Leave blank to start from your milestones." : "Leave blank to start from your objective."}"></textarea></div>
+      <textarea id="kick" rows="2" placeholder="Leave blank to start from your objective."></textarea></div>
       <div class="cadence-choice">
        <label for="start-cadence">Run behavior</label>
        <select id="start-cadence"><option value="on">One task at a time</option>
@@ -1419,7 +1361,7 @@ function launchFormHtml(u, {exploratory = false} = {}) {
     + `<details class="field"><summary>More options</summary>`
     + (u.git ? `<div class="field"><label class="check"><input type="checkbox" id="branch"${!u.branch ? " disabled" : reuseBranch ? "" : " checked"}><span><strong>Work on a new branch</strong><br><span class="hint">A new <code>loop/…</code> branch from <code>${esc(u.branch || "HEAD")}</code>. Parallel teams need a branch to merge into.</span></span></label></div>`
             : `<div class="field hint">This folder isn't a git repo, so the run uses a single team and can't roll back to checkpoints.</div>`)
-    + (!u.run ? `<div class="field" id="new-memory-field" hidden><label class="check"><input type="checkbox" id="new-memory" checked><span><strong>Learn from completed reviews</strong><br><span class="hint">The planner saves lessons at research checkpoints and automatically shares approved advice with all matching teams on new assignments.</span></span></label></div>` : "")
+    + (!u.run ? `<div class="field" id="new-memory-field"><label class="check"><input type="checkbox" id="new-memory"${(u.skill_settings?.learn ?? true) ? " checked" : ""}><span><strong>Learn skills from completed reviews</strong><br><span class="hint">The planner saves reusable lessons at research checkpoints. Choose who receives them anytime in Agent Skills.</span></span></label></div>` : "")
     + `
       <div class="field"><label for="every">Checkpoint every</label><input type="number" id="every" min="1" max="50" value="${u.defaults.checkpoint_every}" style="width:80px"> steps per team</div>
       <div class="field"><label for="aname">Agent name prefix</label><input type="text" id="aname" value="${esc(u.defaults.name)}" style="width:220px">
@@ -1434,7 +1376,7 @@ function renderStart(u) {
   renderHealth(null, u.disk_alerts || []);
   const pf = u.preflight || {ok: true};
   const blocked = u.starting || !u.herdr.found || !pf.ok;
-  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, !!u.dirty, u.goal_files, u.record, u.can_create_objective, u.record_summary, u.prior_work, pf, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
+  const sig = JSON.stringify([SEL, u.exists, u.git, u.branch, !!u.dirty, u.goal_files, u.record, u.can_create_objective, u.record_summary, u.prior_work, u.skill_settings, pf, u.run && [u.run.id, u.run.phase], !!u.starting, !!u.old_loop, !!u.failed]);
   if (sig === startSig) { const o = $("#lastout"); if (o) o.textContent = u.output || ""; return; }
   startSig = sig;
   const el = $("#start"), r = u.run, resumable = r && r.phase !== "done";
@@ -1470,12 +1412,12 @@ function renderStart(u) {
       <p class="hint">The current run is archived inside the project; the planner can still read it.</p>${launchFormHtml(u, {exploratory: !u.record})}</details></section>`;
   } else if (!u.record) {
     const priorNote = u.prior_work && u.prior_work.has_prior_work
-      ? `<div class="field note">Existing work detected${esc(priorWorkSummary(u.prior_work))}. Sloop will inspect what's already done, mark finished milestones, and backfill prior claims and experiments at the starting checkpoint.</div>`
+      ? `<div class="field note">Existing work detected${esc(priorWorkSummary(u.prior_work))}. Sloop will inspect what's already done, and backfill prior claims and experiments at the starting checkpoint.</div>`
       : "";
     if (u.can_create_objective) {
       html += objectiveFormHtml(u);
     }
-    html += `<section class="onboard-step"><h2>${u.can_create_objective ? "Or set up with milestones and capabilities" : "Finish setting up this project"}</h2>
+    html += `<section class="onboard-step"><h2>${u.can_create_objective ? "Or draft or import the objective" : "Finish setting up this project"}</h2>
       ${priorNote}${setupChoicesHtml(u.goal_files || [])}</section>`;
   } else {
     html += `<section><h2>${r && r.phase === "done" ? "Start a new run (the last one finished)" : "Before you start"}</h2>${launchFormHtml(u, {exploratory: false})}</section>`;
@@ -1506,7 +1448,7 @@ async function startRun(mode) {
   if (mode === "new") {
     if (ST.setup.run && ST.setup.run.phase !== "done" &&
         !await ask({title: "Start a new run?", body: "<p>The current run is archived inside the project, and a new planner and teams start from your project record. The planner can still read the old run.</p>", ok: "Start new run"})) return;
-    if ($("#new-memory-field") && !$("#new-memory-field").hidden && $("#new-memory").checked) body.memory = "auto";
+    if ($("#new-memory")) body.learn = $("#new-memory").checked;
     if (first) body.first_run = true;
     body.checkin = $("#start-cadence").value === "on";
     Object.assign(body, {prompt: $("#kick").value, goal_files: [...document.querySelectorAll(".goal:checked")].map(x => x.value),

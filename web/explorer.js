@@ -10,12 +10,14 @@ const partLink = c => `<button class="link" data-xpart="${esc(c.id)}">${esc(c.id
 let xpStart = false;
 function startReading() {
   xpStart = true;
-  if (VIEW === "explorer") return;
-  xpTrail = VIEW === "slides" && SL ? [{slide:currentSlideRef()}] : [];
+  if (VIEW === "explorer" || inTimelineExperiments()) return;
+  xpTrail = VIEW === "slides" && SL ? [{slide:currentSlideRef()}] :
+    VIEW === "timeline" && tlMode === "story" ? [{story:tlRef}] : [];
 }
 function readingReturn(question) {
   const page = xpTrail[xpTrail.length - 1];
   if (!page) return "";
+  if (page.story !== undefined) return '<button class="link q-back" data-xback>← Return to Timeline</button>';
   const from = page.sel;
   // Research and the parent question already have a place in the breadcrumb.
   if ((from === "research" && (question || xpSel.startsWith("part:"))) ||
@@ -34,7 +36,7 @@ function upReading(id) {
   const target = id ? "q:" + id : "research";
   const i = xpTrail.map(page => page.sel).lastIndexOf(target);
   if (i >= 0) { xpTrail.length = i + 1; return readingBack(); }
-  xpTrail = xpTrail.filter(page => page.slide);
+  xpTrail = xpTrail.filter(page => page.slide || page.story !== undefined);
   openQuestion(id);
 }
 function rememberReading(button) {
@@ -48,13 +50,18 @@ function rememberReading(button) {
 function readingBack() {
   const page = xpTrail.pop();
   if (!page) return;
+  if (page.story !== undefined) return showTimeline("story", page.story);
   if (page.slide) return openResearchSlide(page.slide);
   xpStart = false;
   xpSel = xpClaimScope = page.sel;
   xpOpen = page.opened;
   [xpExpFilter,xpExpKind,xpExpHyp,xpExpMode,xpExpMs,xpExpTeam,xpExpQuery,xpExpLimit,xpExpView] = page.filters;
   [xpClaimQuery,xpClaimStatus,xpClaimMs,xpClaimSort] = page.claims;
-  store.set("xp:" + SEL, xpSel);
+  if (xpSel === "experiments" && !inTimelineExperiments()) showTimeline("experiments");
+  if (xpSel !== "experiments") {
+    store.set("xp:" + SEL, xpSel);
+    if (VIEW !== "explorer") setView("explorer", {restore:true});
+  }
   renderExplorer();
   const host = $("#explorer .xdetail");
   host.scrollTop = page.scroll;
@@ -74,7 +81,7 @@ let XP = null, xpSig = "", xpRepo = null, xpSel = null, xpOpen = new Set(), xpLo
     xpExpQuery = "", xpExpSort = {col: "", dir: "desc"}, xpExpCompare = [],
     xpClaimQuery = "", xpClaimStatus = "all", xpClaimScope = "";
 const MS_STATUS = {planned: "Planned", active: "Active", done: "Done", blocked: "Blocked", dropped: "Dropped"};
-const CAP_STATUS = {planned: "Planned", partial: "Partial", done: "Validated", blocked: "Blocked", dropped: "Dropped"};
+const CAP_STATUS = {planned: "Planned", partial: "Partial", done: "Marked done", blocked: "Blocked", dropped: "Dropped"};
 const CL_STATUS = {proposed: "Proposed", supported: "Supported", contested: "Contested", refuted: "Refuted", retracted: "Retracted"};
 const HYP_STATUS = {favored: "Favored", active: "Active", weakened: "Weakened", falsified: "Falsified", inconclusive: "Inconclusive", abandoned: "Abandoned"};
 const SUB_STATUS = {scheduled: "Scheduled", active: "In progress", done: "Done", replaced: "Replaced by newer work", ended: "Ended"};
@@ -123,7 +130,9 @@ async function loadExplorer(force = false) {
       xpPendingForce = true;
     }
     if (xpRepo !== SEL) {
-      xpRepo = SEL; xpSel = store.get("xp:" + SEL, null); xpOpen = new Set();
+      xpRepo = SEL; xpSel = inTimelineExperiments() ? "experiments" : store.get("xp:" + SEL, null);
+      if (xpSel === "experiments" && !inTimelineExperiments()) xpSel = "research";
+      xpOpen = new Set();
       xpExpView = xpExpFocus ? "cards" : store.get("xpExpView:" + SEL, "cards");
       xpExpLimit = 30; xpExpKind = xpExpHyp = xpExpFilter = xpExpMode = "all"; xpExpMs = "all"; xpExpTeam = "all"; xpExpQuery = "";
       xpExpSort = {col: "", dir: "desc"}; xpExpCompare = [];
@@ -148,7 +157,7 @@ async function loadExplorer(force = false) {
     renderExplorer();
   } catch (e) { } finally {
     xpLoading = false;
-    if (xpPendingForce !== null && SEL && VIEW === "explorer") return loadExplorer(xpPendingForce);
+    if (xpPendingForce !== null && SEL && (VIEW === "explorer" || inTimelineExperiments())) return loadExplorer(xpPendingForce);
   }
 }
 function openMilestone(id) { startReading(); xpPlanOpen = true; xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
@@ -164,8 +173,7 @@ function openExperiment(id) {
   startReading();
   xpExpFilter = xpExpMode = xpExpMs = xpExpTeam = xpExpKind = xpExpHyp = "all";
   xpExpQuery = ""; xpExpView = "cards"; xpSel = "experiments"; xpExpFocus = id;
-  store.set("xp:" + SEL, xpSel);
-  if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer");
+  if (inTimelineExperiments() && XP) renderExplorer(); else showTimeline("experiments");
 }
 function openHypothesis(id, eid) { startReading(); xpSel = "hypotheses"; xpHypFocus = id ? {id, eid} : null; store.set("xp:" + SEL, xpSel); setView("explorer"); }
 function resetExplorer() {
@@ -177,6 +185,10 @@ function renderExplorer() {
   const box = $("#explorer");
   if (!XP) { box.innerHTML = ""; return; }
   reSync();
+  if (inTimelineExperiments() && !XP.on) {
+    box.innerHTML = '<p class="empty-state">Experiments will appear after the project has a research record.</p>';
+    return;
+  }
   if (!XP.on && XP.held) {
     box.innerHTML = `<div class="start"><section><h2>Your project record is on its way</h2><p class="prose">Your changes will appear here after the next checkpoint.</p></section></div>`;
     return;
@@ -184,11 +196,12 @@ function renderExplorer() {
   if (!XP.on) {
     const cands = XP.candidates || [];
     box.innerHTML = `<div class="start"><section><h2>Set up your project record</h2><div class="prose">
-      <p>Start with a scientific objective. Sloop connects research questions with the evidence behind each answer. Add milestones and technical capabilities whenever they help.</p></div>
+      <p>Start with a scientific objective. Describe the work and the standards that matter. Add technical capabilities if the method has distinct parts.</p></div>
       ${setupChoicesHtml(cands)}
-      <p class="hint">The objective and any optional milestones or capabilities are saved in <code>research/</code>. A running loop applies changes at its next checkpoint.</p></section></div>`;
+      <p class="hint">The objective and capabilities are saved in <code>research/</code>. A running loop applies changes at its next checkpoint.</p></section></div>`;
     return;
   }
+  if (inTimelineExperiments()) xpSel = "experiments";
   const ids = XP.milestones.map(m => m.id);
   const focus = xpFocus && XP.claims[xpFocus];
   if (focus) {
@@ -203,7 +216,7 @@ function renderExplorer() {
   if (xpSel === "milestones" && (ids.length || SNAP)) xpSel = "plan";
   if (xpSel && /^M\d+$/.test(xpSel) && !ids.includes(xpSel)) xpSel = "plan";
   const qs = XP.questions || [];
-  if (xpSel === "plan") xpSel = XP.milestones.find(m => m.status === "active")?.id || "goals";
+  if (xpSel === "plan") xpSel = "goals";
   if (xpTopicFocus) {
     const q = !XP.knowledge.find(t => t.id === xpTopicFocus)?.suspended &&
       qs.find(q => !q.suspended && q.topics.includes(xpTopicFocus));
@@ -211,8 +224,8 @@ function renderExplorer() {
   }
   const selectedQuestion = qs.find(q => !q.suspended && xpSel === "q:" + q.id);
   const part = XP.capabilities.find(c => c.status !== "dropped" && xpSel === "part:" + c.id);
-  if (!part && !selectedQuestion && (!xpSel || !(["research", "records", "goals", "milestones", "capabilities", "hypotheses", "experiments", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))) xpSel = "research";
-  const research = xpSel === "research" || !!selectedQuestion || !!part;
+  if (!part && !selectedQuestion && (!xpSel || !(["research", "synthesis", "records", "goals", "milestones", "capabilities", "hypotheses", "experiments", "unlinked", "decisions"].includes(xpSel) || ids.includes(xpSel)))) xpSel = "research";
+  const research = ["research","synthesis"].includes(xpSel) || !!selectedQuestion || !!part;
   const browsing = ["records", "hypotheses"].includes(xpSel);
   const plan = !research && !browsing && xpSel !== "experiments";
   const planExpanded = plan && xpPlanOpen;
@@ -232,7 +245,6 @@ function renderExplorer() {
   const nUn = (un.steps_total || 0) + (un.results_total || 0) + (un.subgoals?.length || 0)
     + (project.claims?.length || 0) + (project.findings?.length || 0)
     + (project.new_claims?.length || 0) + (project.new_findings?.length || 0);
-  const nExp = (XP.experiments || []).length;
   const hyps = XP.hypotheses || [];
   const nHist = hyps.filter(h => h.latest_transition?.retrospective).length;
   const nHypLive = hyps.filter(h => !h.latest_transition?.retrospective && ["favored", "active", "weakened"].includes(h.status)).length;
@@ -247,7 +259,7 @@ function renderExplorer() {
   const showPlainBar = (!research && P && P.busy) || ids.includes(xpSel) || xpSel === "unlinked" || xpSel === "records";
   const planScroll = box.querySelector(".xplan")?.scrollTop || 0;
   const prevMs = box.querySelector("#xp-ms-group");
-  const msOpen = prevMs && prevMs.dataset.repo === SEL ? prevMs.open : store.get("xpMsOpen:" + SEL, true);
+  const msOpen = prevMs && prevMs.dataset.repo === SEL ? prevMs.open : store.get("xpMsOpen:" + SEL, false) || ids.includes(xpSel);
   if (prevMs && prevMs.dataset.repo === SEL) store.set("xpMsOpen:" + SEL, msOpen);
   const msDone = XP.milestones.filter(m => m.status === "done").length;
   const msMeta = msDone ? `${XP.milestones.length} · ${msDone} done` : String(XP.milestones.length);
@@ -255,20 +267,20 @@ function renderExplorer() {
       <button type="button" class="tool" data-reedit>Edit record</button>
     </div>`;
   box.innerHTML = `<div class="xp"><nav class="xlist" aria-label="Research Record"><div class="xlist-nav">
-      <button class="xi xprimary${research ? " sel" : ""}" data-xsel="research"><span class="xt">Research</span><span class="xs">Questions and answers</span></button>
-      <button class="xi xprimary${plan && !planExpanded ? " sel" : ""}" aria-expanded="${planExpanded}" data-xsel="plan"><span class="xt">Plan</span><span class="xs">Goals, progress and decisions</span></button>
+      <button class="xi xprimary${xpSel === "research" ? " sel" : ""}" data-xsel="research"><span class="xt">Research</span><span class="xs">Objective and approach</span></button>
+      ${liveCaps.length ? `<div class="chapter-list">${liveCaps.map(c => `<button class="xi${xpSel === "part:" + c.id ? " sel" : ""}" data-xpart="${esc(c.id)}"><span class="xt">${esc(c.id)} · ${esc(c.name)}</span></button>`).join("")}</div>` : ""}
+      ${liveCaps.length ? `<button class="xi${xpSel === "synthesis" ? " sel" : ""}" data-xsel="synthesis"><span class="xt">Putting it together</span></button>` : ""}
+      <button class="xi xprimary${plan && !planExpanded ? " sel" : ""}" aria-expanded="${planExpanded}" data-xsel="plan"><span class="xt">Project details</span><span class="xs">Specifications and decisions</span></button>
       ${planExpanded ? `<div class="xplan">      <button class="xi${xpSel === "goals" ? " sel" : ""}" data-xsel="goals"><span class="xt">Scientific objective</span><span class="xs xq">${objectiveGist() || "The question, why it matters, and how it's tested"}</span></button>
-      ${showCapsNav ? `<button class="xi${xpSel === "capabilities" ? " sel" : ""}" data-xsel="capabilities"><span class="xt">Technical capabilities</span><span class="xs">${liveCaps.length ? `${liveCaps.length} ${liveCaps.length === 1 ? "piece" : "pieces"} · ${capsDone} validated` : "Optional · not outlined yet"}</span></button>` : ""}
-      ${!ids.length && !SNAP ? `<button class="xi${xpSel === "milestones" ? " sel" : ""}" data-xsel="milestones"><span class="xt">Milestones</span><span class="xs">Optional · none yet</span></button>` : ""}
-      ${!ids.length ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Claims</span></button>` : `<details class="xlist-ms${ids.includes(xpSel) ? " has-sel" : ""}" id="xp-ms-group" data-repo="${esc(SEL)}"${msOpen ? " open" : ""}><summary><span class="xt">Milestones</span><span class="xs">${esc(msMeta)}</span></summary><div class="xlist-ms-items">${XP.milestones.map(msItem).join("")}</div></details>`}
-      ${showUnlinked ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Not tied to a milestone</span><span class="xs">${nUn ? nUn + " item" + (nUn === 1 ? "" : "s") : "nothing"}</span></button>` : ""}
+      ${showCapsNav ? `<button class="xi${xpSel === "capabilities" ? " sel" : ""}" data-xsel="capabilities"><span class="xt">Technical capabilities</span><span class="xs">${liveCaps.length ? `${liveCaps.length} ${liveCaps.length === 1 ? "piece" : "pieces"} · ${capsDone} marked done` : "Optional · not outlined yet"}</span></button>` : ""}
+      ${!ids.length ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Claims</span></button>` : `<details class="xlist-ms${ids.includes(xpSel) ? " has-sel" : ""}" id="xp-ms-group" data-repo="${esc(SEL)}"${msOpen ? " open" : ""}><summary><span class="xt">Earlier milestones</span><span class="xs">${esc(msMeta)}</span></summary><div class="xlist-ms-items">${XP.milestones.map(msItem).join("")}</div></details>`}
+      ${showUnlinked ? `<button class="xi${xpSel === "unlinked" ? " sel" : ""}" data-xsel="unlinked"><span class="xt">Project evidence</span><span class="xs">${nUn ? nUn + " item" + (nUn === 1 ? "" : "s") : "nothing"}</span></button>` : ""}
       <button class="xi${xpSel === "decisions" ? " sel" : ""}" data-xsel="decisions"><span class="xt">Your decisions</span><span class="xs">${XP.decisions.length || "none yet"}</span></button></div>` : ""}
-      <button class="xi xprimary${xpSel === "experiments" ? " sel" : ""}" data-xsel="experiments"><span class="xt">Experiments</span><span class="xs">${nExp ? nExp + " run" + (nExp === 1 ? "" : "s") : "none yet"}</span></button>
       <details class="browse-records" data-open="browse"${browsing || xpOpen.has("browse") ? " open" : ""}><summary>All records</summary>
       <button class="xi${xpSel === "records" ? " sel" : ""}" data-xsel="records"><span class="xt">All claims</span><span class="xs">${Object.keys(XP.claims).length} including withdrawals</span></button>
       <button class="xi${xpSel === "hypotheses" ? " sel" : ""}" data-xsel="hypotheses"><span class="xt">Hypotheses</span><span class="xs">${esc(hypMeta)}</span></button>
       </details>
-    </div>${footBtns}</nav><div class="xdetail" data-page="${esc(xpSel)}">${readingReturn(selectedQuestion)}${showPlainBar ? plainBar() : ""}${plan ? proposalsHtml() : ""}${part ? partHtml(part) : research ? researchHtml(selectedQuestion) : detailHtml()}</div></div>`;
+    </div>${footBtns}</nav><div class="xdetail" data-page="${esc(xpSel)}">${readingReturn(selectedQuestion)}${showPlainBar ? plainBar() : ""}${plan ? proposalsHtml() : ""}${part ? partHtml(part) : xpSel === "synthesis" ? synthesisHtml() : research ? researchHtml(selectedQuestion) : detailHtml()}</div></div>`;
   if (xpSel !== "goals") markTerms(box.querySelector(".xdetail"));
   box.querySelector(".xdetail").scrollTop = scroll;
   box.querySelector(".xlist-nav").scrollTop = navScroll;
@@ -371,7 +383,7 @@ function plainBar(answers = false) {
   const dis = P.model_ok ? "" : " disabled";
   if (answers) {
     const ready = P.model_ok && P.review_ok;
-    const update = P.research_stale ? `<button type="button" class="tool" data-plain="refresh" data-plain-ms="research"${ready ? "" : " disabled"}>Update answers</button>` : "";
+    const update = P.research_stale ? `<button type="button" class="tool" data-plain="refresh" data-plain-ms="research"${ready ? "" : " disabled"}>Update chapters</button>` : "";
     const rewrite = Object.keys(P.items || {}).some(k => k === "research" || k.startsWith("q:"))
       ? `<button type="button" class="tool" data-plain="rewrite" data-plain-ms="research"${ready ? "" : " disabled"}>Rewrite all answers</button>` : "";
     const hint = !ready ? "Choose an available writer and reviewer." : P.last_error && P.last_error !== "Stopped." && !P.comparison_error
@@ -1110,13 +1122,11 @@ function detailHtml() {
     const g = XP.goals.replace(/^\s*#\s+[^\n]*\n/, "");
     return `<h2 class="xh">Scientific objective ${askBtn("goals", "goals")}</h2>
       ${changed ? `<p class="hint">Objective updated ${esc(when(changed.t))}</p>` : ""}
-      ${later ? '<p class="hint">Review the scope against <button class="link" data-xsel="decisions">milestone decisions</button>.' + (SNAP ? "" : ' <button class="link" data-reedit>Propose an update</button>') + '</p>' : ""}` + (g.trim() ? `<div class="prose">${md(g, {base: "research/", soft: true})}</div>`
+      ${later ? '<p class="hint">Review the scope against <button class="link" data-xsel="decisions">milestone decisions</button>.' + (SNAP ? "" : ' <button class="link" data-reedit>Propose an update</button>') + '</p>' : ""}` + (g.trim() ? `<div class="prose">${md(g, {base: "research/", soft: true})}</div>${standardLinks("objective")}`
       : `<p class="hint">There's no <code>research/OBJECTIVE.md</code> yet. Add one with the scientific question, why it matters, and what success looks like.</p>`);
   }
   if (xpSel === "capabilities") return capabilitiesHtml();
-  if (xpSel === "milestones") return `<h2 class="xh">Milestones</h2>
-    <p class="prose">You can work directly from your objective. Add a milestone when you want to track a specific goal and define what counts as done.</p>
-    <p><button type="button" data-reedit="milestone">Add a milestone</button></p>`;
+  if (xpSel === "milestones") return researchHtml(null);
   if (xpSel === "hypotheses") return hypothesesHtml();
   if (xpSel === "experiments") return experimentsHtml();
   if (xpSel === "unlinked") return unlinkedHtml();
@@ -1388,6 +1398,15 @@ function boxDecision(index) {
   el.focus();
   el.scrollIntoView({block:"start"});
 }
+function standardLinks(owner) {
+  const rows = XP.assessments?.[owner] || [];
+  if (!rows.length) return "";
+  return qDrawer("standards:"+owner, "Review of success criteria", rows.map(row => {
+    const links = row.result ? `<button class="link" data-xclaim="${esc(row.claim)}">Claim</button> · <button class="link" data-xexp="${esc(row.result)}">Experiment</button>` : "";
+    const verdict = row.issue || "Independently reviewed";
+    return `<p>${esc(row.text)}</p><p class="hint">${esc(verdict)}${row.t ? " · "+esc(when(row.t)) : ""} ${links}</p>`;
+  }).join(""));
+}
 function decisionsPage() {
   const rows = [...XP.decisions, ...(XP.steering || []).map(e => ({...e, kind:"steering"}))].sort((a,b) => (b.t||0)-(a.t||0));
   const ops = rows.filter(d => d.kind === "answer" && /\b(login|log in|sign in|password|docker|restart|relay|terminal|keychain|reconnect)\b/i.test(d.question || ""));
@@ -1399,6 +1418,8 @@ function decisionsPage() {
 function decisionsHtml(ds) {
   const text = (d) => d.kind === "steering" ? `<strong>Direct the Planner · ${esc(d.id)}</strong><p>${esc(d.prompt)}</p>${esc(d.done.join(" · "))}`
     : d.kind === "proposal" ? `Proposal ${esc(d.proposal)} · ${esc(d.status)} ${esc(d.why || "")}`
+    : d.kind === "objective_conversion" ? "You reviewed the earlier milestones and moved current commitments to the objective and research plan."
+    : d.kind === "standard_met" ? `Science review of ${esc(d.owner)} · ${esc(d.why || "")} <button class="link" data-xexp="${esc(d.result)}">Original evidence</button>`
     : d.kind === "capability_approach" ? `${esc(d.capability)} · ${mdInline(d.text || "")}`
     : d.kind === "answer" ? `${d.question ? "<p>"+esc(d.question)+"</p>" : ""}You answered ${esc(d.agent ? whoIs(d.agent) : "an agent")}${d.qid ? ` (${esc(d.qid)})` : ""}: ${esc(d.answer || "")}`
     : d.kind === "milestone_status" ? `${esc(whoName(d.by))} set ${esc(d.milestone)} to ${esc(MS_STATUS[d.status] || d.status)}${d.why ? ": " + esc(d.why) : ""}`
@@ -1442,6 +1463,7 @@ document.addEventListener("click", async (e) => {   // write/rewrite summaries n
   if (!r.ok) { b.disabled = false; tell(op === "stop" ? "Couldn't cancel generation" : "Couldn't rewrite summaries", `<p>${esc(r.msg || "Something went wrong.")}</p>`); }
   else if (r.up_to_date) { b.disabled = false; toast("All summaries are already up to date."); }
   else if (op === "stop") toast("Canceling summaries…");
+  else if (milestone === "timeline") toast("Writing the latest chapters…");
   else if (milestone.startsWith("comparison:")) toast("Writing this experiment summary…");
   else if (op === "rewrite") toast(milestone ? `Rewriting ${milestone} summaries…` : "Rewriting all milestone summaries from scratch…");
   else if (op === "refresh") toast("Updating changed summaries…");
@@ -1557,6 +1579,12 @@ document.addEventListener("click", async (e) => {
   if (d.xms) return openMilestone(d.xms);
   if (d.xclaim) return openClaim(d.xclaim);
   if (d.xsel) {
+    if (d.xsel === "experiments") return showTimeline("experiments");
+    if (inTimelineExperiments()) {
+      xpSel = d.xsel;
+      store.set("xp:" + SEL, xpSel);
+      return setView("explorer");
+    }
     if (d.xsel === "plan" && b.closest(".xlist")) {
       if (isPlanPage(xpSel)) {
         xpPlanOpen = !xpPlanOpen;
@@ -1588,7 +1616,7 @@ document.addEventListener("click", async (e) => {
     loadExplorer(true);
   }
 });
-setInterval(() => { if (VIEW === "explorer" && (!window.SSE_OK || (XP && XP.plain && XP.plain.busy))) loadExplorer(); }, 3000);
+setInterval(() => { if ((VIEW === "explorer" || inTimelineExperiments()) && (!window.SSE_OK || (XP && XP.plain && XP.plain.busy))) loadExplorer(); }, 3000);
 
 // The research outline is a reading guide. Its links never grant scientific status.
 function openQuestion(id = "") {
@@ -1751,7 +1779,7 @@ function timelineHtml(part = null) {
     return `<li><button class="link" ${attr}>${esc(label)}</button> <span class="hint">${esc(time)}</span>
       ${e.reason ? `<p>${mdInline(e.reason)}</p>` : ""}</li>`;
   };
-  return `<h3>How the approach evolved</h3><ol class="research-arc">${changes.slice(0,3).map(item).join("")}</ol>` +
+  return `<h3>How the approach evolved</h3><ol class="research-arc">${changes.slice(0,3).reverse().map(item).join("")}</ol>` +
     (changes.length > 3 ? qDrawer("arc:"+(part?.id || "all"), "Full history from the beginning",
       `<ol class="research-arc">${changes.slice().reverse().map(item).join("")}</ol>`) : "");
 }
@@ -1780,53 +1808,62 @@ function partComparison(c) {
   return `<section class="q-comparison part-comparison">
     <strong>${esc(expMetricLabel(key))}</strong> <span class="hint">${esc(scope.filter(Boolean).join(" · "))}</span>
     <div>${link(lead, "Candidate")} vs. ${link(base, "Baseline")}</div>
+    <button class="link" data-story-result="${esc(lead.id)}" data-from-part="${esc(c.id)}">Read this comparison in Timeline →</button>
     ${rest.filter(Boolean).map(r => `<div class="hint">${r.review_status === "disputed" ? "Challenged in review" : "Awaiting review"} · ${link(r, "Alternative")}</div>`).join("")}
   </section>`;
 }
 function partHtml(c) {
   const a = plainOf("part:" + c.id) || {};
   const qs = XP.questions.filter(q => !q.suspended && c.questions?.includes(q.id));
-  const hasEvidence = qs.some(q => q.claims.length || q.experiments.length);
-  const focus = qs.find(q => !q.earlier && q.work?.length) ||
-    qs.find(q => !q.earlier && q.experiments.some(i => c.comparison?.includes(i))) ||
-    qs.find(q => !q.earlier && q.key_results?.length);
-  const live = qs.filter(q => !q.earlier && q.experiments.length);
-  const limit = qs.find(q => q.alerts?.length && !q.earlier)?.alerts[0] ||
-    a.why_uncertain || (focus && answerFor(focus).why_uncertain) || a.short_answer ||
-    (live.length && live.every(q => q.dev_only) ? "The linked experiments cover only development data." : "");
-  const other = qs.filter(q => q !== focus);
+  const linked = new Set([...(c.results || []), ...qs.flatMap(q => q.experiments)]);
+  const rows = XP.experiments.filter(r => linked.has(r.id)).reverse();
+  const alerts = [...new Set(qs.flatMap(q => q.alerts || []))];
+  const unresolved = rows.filter(r => c.concerns?.[r.id] || r.review_status === "disputed" || r.evidence_status !== "current");
+  const paragraph = v => v ? `<p>${mdInline(v)}</p>` : "";
+  const runs = list => list.map(e => `<p><button class="link" data-xexp="${esc(e.id)}">${esc(runLabel(e))}</button>
+    ${e.step ? ` · <button class="link" data-story-result="${esc(e.id)}" data-from-part="${esc(c.id)}">Step ${esc(e.step)} in Timeline</button>` : ""}
+    ${e.review_status === "disputed" ? " · Challenged in review" : e.evidence_status !== "current" ? " · Check evidence" : ""}</p>`).join("");
+  const caps = XP.capabilities.filter(k => k.status !== "dropped");
+  const next = caps[caps.indexOf(c)+1];
   return `<article class="research"><div class="q-path"><button class="link" data-xquestion="">Research</button></div>
     <h2 class="xh" tabindex="-1">${esc(c.id)} · ${esc(c.name)}</h2>
-    <div class="hint">${esc(CAP_STATUS[c.status] || "Planned")} · <button class="link" data-xsel="capabilities">View in Plan</button> ${slideJump("part:"+c.id)}</div>
-    ${limit || c.idea ? `<p class="q-lead">${mdInline(limit || c.idea)}</p>` : ""}
+    <div class="hint">${esc(c.verified ? "Verified" : CAP_STATUS[c.status] || "Planned")} · <button class="link" data-xsel="capabilities">Specification</button> ${slideJump("part:"+c.id)}</div>
+    ${c.idea ? `<p class="q-lead">${mdInline(c.idea)}</p>` : ""}${c.approach && c.approach !== c.idea ? paragraph(c.approach) : ""}
+    ${a.short_answer || a.what_we_know || rows.length ? "<h3>The story so far</h3>" : ""}
+    ${paragraph(a.short_answer)}${a.what_we_know !== a.short_answer ? paragraph(a.what_we_know) : ""}
     ${partComparison(c)}
-    ${a.what_we_know && a.what_we_know !== limit ? `<p>${esc(a.what_we_know)}</p>` : ""}
+    ${!a.what_we_know && !c.comparison?.length ? runs(rows.slice(0, 3)) : ""}
+    <h3>Where it stands</h3>
+    ${qs.length && qs.every(q => q.dev_only) ? "<p>The linked experiments cover only development data.</p>" : ""}
+    ${paragraph(c.success_bar)}${paragraph(c.verification_issue)}${standardLinks(c.id)}
+    ${alerts.map(paragraph).join("")}
+    ${unresolved.length ? qDrawer("issues:"+c.id, `Check evidence on ${plural(unresolved.length,"run")}`, runs(unresolved)) : ""}
+    ${paragraph(a.why_uncertain)}
+    ${a.whats_next ? `<h3>What comes next</h3>${paragraph(a.whats_next)}` : ""}
     ${XP.plain?.outdated?.includes("part:" + c.id) ? '<p class="hint">This explanation is awaiting review.</p>' : ""}
-    ${!hasEvidence ? '<p class="hint">No research evidence is linked to this part yet.</p>' : ""}
-    ${focus ? `<h3>${focus.work?.length ? "Under investigation" : "Question behind the evidence"}</h3><div class="q-list">${questionRow(focus)}</div>` : ""}
-    ${other.length ? `<h3>Related questions</h3><div class="q-list">${other.map(questionRow).join("")}</div>` : ""}
-    ${timelineHtml(c)}
-    ${qDrawer("part-method:"+c.id, "Method and success criteria", [c.idea, c.approach, c.success_bar].filter(Boolean).map(x => `<p>${mdInline(x)}</p>`).join(""))}
+    ${!linked.size && !qs.length ? '<p class="hint">No evidence has been linked yet.</p>' : ""}
+    ${qDrawer("runs:"+c.id, "Experiments and comparisons", runs(rows))}
+    ${qDrawer("part-more:"+c.id, "Supporting questions and evidence", qs.map(questionRow).join(""))}
+    ${next ? `<p><button class="link" data-xpart="${esc(next.id)}">Next · ${esc(next.name)} →</button></p>` : '<p><button class="link" data-xsel="synthesis">Putting it together →</button></p>'}
     </article>`;
 }
-function researchIndex(active, earlier) {
+
+function synthesisHtml() {
+  const a = plainOf("research") || {};
+  const qs = (XP.questions || []).filter(q => !q.suspended);
+  const remainder = qs.filter(q => !q.earlier && q.capabilities?.length !== 1);
+  const fallback = remainder.slice(0,3).map(q => answerFor(q).what_we_know || answerFor(q).short_answer);
+  return `<article class="research"><h2 class="xh" tabindex="-1">Putting it together ${slideJump("status")}</h2>
+    ${[a.what_we_know || a.short_answer, a.why_uncertain, a.whats_next, ...(!a.what_we_know ? fallback : [])].filter(Boolean).map(v => `<p>${esc(v)}</p>`).join("")}
+    ${!a.short_answer && !fallback.some(Boolean) ? '<p>There is no reviewed end-to-end account yet. <button class="link" data-tl-latest>Read the latest reports</button></p>' : ""}
+    ${qDrawer("cross", "Cross-cutting evidence", remainder.map(questionRow).join(""))}
+    ${qDrawer("all-questions", "Earlier research questions", qs.map(questionRow).join(""))}${earlierSummaries()}</article>`;
+}
+function researchIndex() {
   const parts = XP.capabilities.filter(c => c.status !== "dropped");
-  const mapped = parts.some(c => c.questions?.length);
-  const list = rows => `<div class="q-list">${rows.map(questionRow).join("")}</div>`;
-  const independent = mapped ? XP.questions.filter(q => !q.suspended && !q.earlier &&
-    (q.capabilities?.length > 1 || (!q.capabilities?.length && !active.some(parent => parent.id === q.parent)))) : active;
-  let h = mapped ? partsHtml(parts) : "";
-  if (independent.length) {
-    h += `<h3>${mapped ? "Open questions and discoveries" : "Research questions"}</h3>` + list(independent);
-    if (!mapped && active.length === 1 && !XP.questions.some(q => q.parent)) {
-      const a = answerFor(active[0]);
-      if (a.what_we_know && a.what_we_know !== a.short_answer) h += `<p>${esc(a.what_we_know)}</p>`;
-    }
-  }
-  if (mapped) h += qDrawer("all-questions", "All questions", active.concat(earlier).map(q =>
-    questionRow(q) + `<div class="q-children">${XP.questions.filter(k => k.parent === q.id && !k.suspended).map(questionRow).join("")}</div>`).join(""));
-  else h += qDrawer("earlier-q:", "Earlier questions", earlier.map(questionRow).join("")) + partsHtml(parts);
-  return h + timelineHtml() + earlierSummaries();
+  const example = XP.goals?.match(/^##\s+Running examples?[ \t]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/im);
+  return (example ? `<h3>Running example</h3>${md(example[1])}` : "") + partsHtml(parts) +
+    (parts.length ? `<p><button class="link" data-xsel="synthesis">Putting it together →</button></p>` : synthesisHtml());
 }
 
 function researchHtml(q) {
@@ -1840,13 +1877,13 @@ function researchHtml(q) {
   if (q) h += `<div class="q-path"><button class="link" data-xquestion="">Research</button>
     ${parent ? `<span>›</span><button class="link" data-xquestion="${esc(parent.id)}">${esc(qTitle(parent))}</button>` : ""}</div>`;
   const title = q && qTitle(q);
-  h += `<h2 class="xh" tabindex="-1">${title ? esc(title) : "Research"} ${q ? askBtn("research", q.id) : ""}</h2>${q ? adviceLink("q-" + q.id) : ""}`;
+  h += `<h2 class="xh" tabindex="-1">${title ? esc(title) : "Scientific objective"} ${q ? askBtn("research", q.id) : ""}</h2>${q ? adviceLink("q-" + q.id) : ""}`;
   if (root) {
     const objective = objectiveGist();
     if (XP.goals) h += `<p class="q-lead">${objective} <button class="link" data-xsel="goals">View objective</button></p>`;
     if (a.short_answer && !kids.some(c => answerFor(c).short_answer === a.short_answer) && a.short_answer !== noteText(objective)) h += `<p>${esc(a.short_answer)}</p>`;
-    h += focusHtml();
-    if (!kids.length) h += `<p>The planner can add questions as work progresses. You can also follow the <button class="link" data-xsel="plan">plan</button> or browse <button class="link" data-xsel="experiments">experiments</button>.</p>`;
+
+    if (!kids.length && !XP.capabilities.some(c => c.status !== "dropped")) h += `<p>As research progresses, evidence will appear here. You can also follow the <button class="link" data-xsel="plan">plan</button> or browse <button class="link" data-xsel="experiments">experiments</button>.</p>`;
   } else {
     h += researchWarning(q);
     const parts = XP.capabilities.filter(c => q.capabilities?.includes(c.id));
@@ -1871,7 +1908,7 @@ function researchHtml(q) {
   }
   if (!SNAP) {
     const ready = outlineDrafts.get(SEL);
-    if (root && !XP.has_outline && (kids.length || XP.hypotheses.length || Object.keys(XP.claims).length))
+    if (root && !XP.has_outline && kids.length)
       h += `<div class="q-actions"><button class="tool" data-organize${xpOutlineBusy === SEL ? " disabled" : ""}>${xpOutlineBusy === SEL ? "Organizing…" : ready ? "Review proposed questions" : "Organize existing research"}</button></div>`;
     if (root && XP.has_outline) h += `<div class="q-actions"><button class="tool" data-organize${xpOutlineBusy === SEL ? " disabled" : ""}>${xpOutlineBusy === SEL ? "Checking links…" : "Review suggested links"}</button></div>`;
     if (XP.plain?.busy) h += plainBar();
@@ -1879,7 +1916,7 @@ function researchHtml(q) {
       const missing = !a.short_answer || XP.plain?.research_stale;
       h += qDrawer("q-tools", "Research summaries", plainBar(true));
       if (missing && XP.plain?.model_ok && XP.plain?.review_ok)
-        h += `<button class="tool" data-plain="refresh" data-plain-ms="research">Update answers</button>`;
+        h += `<button class="tool" data-plain="refresh" data-plain-ms="chapters">Update chapters</button>`;
     }
   }
   return h + "</article>";

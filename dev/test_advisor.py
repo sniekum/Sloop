@@ -99,6 +99,9 @@ class AdvisorTests(unittest.TestCase):
         write(bank / "run/c01.json", json.dumps({"entries": {"A": entry, "B": dict(entry, trigger="Other"),
                                                               "C": dict(entry, sources=["old/t2/1"])}}))
         write(bank / "learned.json", '{"trigger":"PRIVATE draft"}')
+        # Default (no settings.json) enables skills automatically; explicit off withholds them
+        self.assertIn("Verify labels", self.prompt())
+        save_json(bank / "settings.json", {"learn": False, "share": "none", "mode": "off"})
         self.assertNotIn("Verify labels", self.prompt())
         save_json(bank / "settings.json", {"mode": "auto"})
         text = self.prompt()

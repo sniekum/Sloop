@@ -390,8 +390,6 @@ class CardsMixin:
         '{"do": "order", "when": "<condition in plain words>", "then": "stop|pause|notify|checkpoint"}: the agents '
         'check the condition at every step and report when it is met',
         '{"do": "order", "event": "next_checkpoint|directive_done|step_done", "then": "stop|pause|notify"}',
-        '{"do": "order", "event": "milestone_done", "milestone": "M2", "then": "stop|pause|notify"}: when a checkpoint '
-        'marks that milestone done (projects with a project record)',
         'Orders add up: a new one never replaces an old one by itself. If the human changes an existing order, add the '
         'new one with "replaces": "O2"; if they drop one, cancel it.',
         '{"do": "cancel_order", "id": "O2"} · {"do": "set", "checkpoint_every": 8} · {"do": "restart", "agent": "..."}',
@@ -434,7 +432,6 @@ class CardsMixin:
             read_list = [] if brief_review else [
                 (objective_file(rd), "the project's scientific objective"),
                 (rd / cfg.CAPABILITIES_FILE, "the technical capabilities (stable ideas + evolving approaches)"),
-                (rd / "MILESTONES.md", "the milestones and their status"),
                 (rd / "CLAIMS.md", "the claims so far, with their evidence"),
                 (ld / "NOTEBOOK.md", "the objective and progress so far" if not self.record_on() else "progress so far"),
             ]
@@ -828,12 +825,14 @@ class CardsMixin:
             L += (["Answer as the bug reviewer: is the code healthy enough to build on? Tests, reproducibility, fragile "
                    "results, and technical debt that's slowing the team."] if role == "bugs" else
                   ["Answer as the science reviewer: what has actually been learned (with evidence)? Is the workstream "
-                   "on track for the milestones and the scientific objective? Any rabbit holes, unproductive loops or "
+                   "on track for the scientific objective? Any rabbit holes, unproductive loops or "
                    "shaky results? Flag repeated unexplained tweaks and identify the most informative next test."])
             L += ["The planner owns direction and may weigh things differently; give it your evidence and your "
                   "honest read.", ""]
         L += self.orders_block()
         if role == "science" and self.record_on() and not self.st.get("code_cleanup"):
+            from .standards import instructions
+            L += instructions(self.p)
             L += _correction_review(self, tid, k)
         L += self.write_block(a, self.cp_dir(tid, k) / f"review-{role}.md", "ASSESSMENT", [
             f"optionally `## For the human` with anything the human should know. {self.reminder}",
@@ -848,6 +847,14 @@ class CardsMixin:
         objective_only = self.record_on() and not self.milestones()
         if not self.st.get("code_cleanup"):
             L.append(strategy.planning(self))
+            L.append("Keep one short paragraph under ## Research plan in NOTEBOOK.md. Start from the objective and "
+                     "human constraints. Revise only when the route changes. Explain why, the next decisive test, "
+                     "what to do if it fails, and deferred commitments. Keep private conversations out. PLAN.md "
+                     "contains only the upcoming assignments. Neither file may relax a human restriction.")
+            if self.st.get("research_plan"):
+                L += ["Last adopted research plan:", *_quote_block(self.st["research_plan"]["text"])]
+            L.append("Under ### Capabilities list existing IDs (C1, C2) if relevant. Omit otherwise. "
+                     "Use CAPABILITY_STATUS done only after independent STANDARD_MET for the exact success bar.")
             L += ["### When to hand back control",
                   ("**One task at a time.** Use PLAN: CHECK_IN when you can answer the current request. "
                    "Treat interesting follow-ups as suggestions. After the active directives finish or two full "
@@ -921,7 +928,7 @@ class CardsMixin:
         if rec:
             L += self.record_lines(a) + [f"- The human's decisions so far: `{self.R(a, self.p.decisions)}`"
                                          if self.p.decisions.exists() else None]
-            issues = milestone_link_issues(self.p)
+            issues = milestone_link_issues(self.p) if not objective_only else []
             if issues:
                 L.append("- Recheck milestone wording against changed sources. Preserve genuine counterexamples. "
                          + ", ".join(issues[:8]))
@@ -970,9 +977,6 @@ class CardsMixin:
                   "This folder already contains prior work. Make sure Sloop's structured views start accurate:",
                   "- Check prior claims against the c00 science review. Propose CLAIM_NEW only for distinct "
                   "results worth citing, keeping the original scope.",
-                  *(["- Emit `MILESTONE_NOTE` and `MILESTONE_CHECK` for **every** milestone that already has prior "
-                  "progress — including milestones already marked `done` — so their \"Done when\" criteria and "
-                  "\"Where it stands\" reflect existing evidence right away."] if not objective_only else []),
                   *(["- If key completed experiments already exist in the repo and `" + cfg.RESULTS_FILE + "` is "
                      "empty, append concise JSON lines for those prior experiments (with `\"team\": \"prior\"`, "
                      "`\"step\": 0`, and their actual commit/metrics/artifact paths) so the Experiments view starts "
@@ -1022,9 +1026,9 @@ class CardsMixin:
               "question, deliverable, limits, stopping point and best feasible result or key finding with evidence. "
               "Preserve the previous answer and launch conditions when switching tasks.",
               hyp_line, ""]
-        notebook = ("Progress with evidence, Decisions, Open questions; the objective, milestones and claims "
+        notebook = ("Progress with evidence, Decisions, Open questions; the objective, capabilities and claims "
                     f"are in `{cfg.RECORD_DIR}/`, so refer to them by id instead of copying them" if rec else
-                    "Objective, Milestone status, Progress with evidence, Findings, Decisions, Open questions")
+                    "Objective, Research plan, Progress with evidence, Findings, Decisions, Open questions")
         memory = skills.planner_context(self)
         L += skills.planner_guidance(self, memory)
         L += ["## Do, in order",
@@ -1033,21 +1037,8 @@ class CardsMixin:
               "strategy, failed alternatives, unresolved objections and evidence that would change the plan. "
               "Keep this useful to a fresh planner.",
               f"2. Only for CONTINUE, write plan **{nxt}** to `{self.R(a, self.p.plan)}` in the format in PROTOCOL.md: one "
-              "`## Workstream: <short-name>` section per team" + (", each with the `### Milestone` it advances."
-                                                                    if rec and not objective_only else "."),
-              "3. Write your report (below)." + (" If a milestone's status changed, add a MILESTONE_STATUS line for it."
-                                                  if rec and not objective_only else ""), ""]
-        if objective_only:
-            L.append("Track evidence and decision-relevant claims. Skip empty criteria and routine milestone updates.")
-        elif rec and self.p.no_ask:
-            L += ["Stay within approved milestones. Note potential changes in the digest for later. "
-                  "Do not submit a milestone proposal.", ""]
-        elif rec:
-            L += [f"If the milestones themselves should change (a new one, a split, different \"done when\" criteria, "
-                  f"one to drop), don't edit `{cfg.RECORD_DIR}/MILESTONES.md`. Write the complete proposed file to "
-                  f"`{self.R(a, self.p.cp(k) / 'milestones-proposed.md')}` and explain the change and your reasons in a "
-                  "`## Milestone proposal` section of your report. The human approves or rejects it; until then, plan "
-                  "within the current milestones.", ""]
+              "`## Workstream: <short-name>` section per team.",
+              "3. Write your report (below).", ""]
         L += skills.planner_lines(self, self.p.cp(k) / "skills-proposal.json", context=memory)
         L += knowledge.planner_lines(self, self.p.cp(k) / "knowledge-proposal.json", local=False)
         L += self.write_block(a, self.p.cp(k) / "planner.md", "PLAN", [
@@ -1055,15 +1046,7 @@ class CardsMixin:
             f"**Key tension / Overruled concern** whenever you overruled a reviewer, and **### Looming decisions** "
             f"for forks likely coming in the next 1-2 checkpoints). {self.reminder}",
             "`## For the team`: your detailed reasoning, including reviewer trade-offs",
-            *(["`## Record`: project claims, plus any changes to capability status or approach."] if objective_only else ["`## Record`: a MILESTONE_NOTE line, and MILESTONE_CHECK lines for criteria whose progress changed, for "
-               "the active milestone; MILESTONE_STATUS lines for milestones whose status changed; "
-               + ("CAPABILITY_APPROACH and CAPABILITY_STATUS lines whenever a capability's implemented/planned method "
-                  "or validation status changed; " if self.p.capabilities.exists() else "")
-               + "revise the answer, strongest caveat and next test in 1–3 sentences. Link decisive evidence "
-               "in the note and criterion reasons, e.g. [control](#claim-control-gap) or [comparison](#exp-run-3). "
-               "Include any distinct claims you propose or retract.",
-               None if self.p.no_ask else "`## Milestone proposal`: only if you propose new milestones"]
-              if rec else [])])
+            *(["`## Record`: project claims and any changes to capability status or approach."] if rec else [])])
         return "\n".join([x for x in L if x is not None]) + "\n"
 
     def local_replan_card(self, tid: str, out: Path, directive_out: Path, fresh: bool) -> str:
@@ -1119,7 +1102,8 @@ class CardsMixin:
     def _reporter_record_lines(self, a: Agent) -> list:
         """Give both slide stages the same links to available evidence."""
         files = [
-            (self.p.milestones, "the milestones and their status"),
+            (self.p.capabilities, "technical capabilities and success bars"),
+            (self.p.milestones, "historical sources only for previous slides"),
             (self.p.record / "CLAIMS.md", "claims and evidence IDs"),
             (self.p.claims, "claim history"),
             (self.p.results, "the experiments behind the numbers"),
@@ -1272,7 +1256,7 @@ class CardsMixin:
               "project's scientific objectives without implementation details or results, full system overview, and 2 consecutive slides "
               "per technical piece: Slide 1 for the conceptual idea, Slide 2 for how it is or will be implemented at a level that conveys "
               "the actual method/algorithm), `data-section=\"implementation\"` (Act 2: "
-              "Experiments by milestone if present, otherwise by question or workstream, clearly differentiating completed results "
+              "Decisive experiments in time order, linked to the relevant system parts, clearly differentiating completed results "
               "and interpretations from planned experiments not yet run), `data-section=\"status\"` (Act 3: System Status — "
               "evidence, limits, next tests and status of any outlined technical pieces), or "
               "`data-section=\"appendix\"` (optional Appendix) on EVERY `<section class=\"slide\">`. Start each new act with a "
@@ -1325,6 +1309,14 @@ class CardsMixin:
         if a.role == "planner":
             if text.strip().lower() not in ("pause", "stop", "resume", "start", "checkpoint"):
                 L.append(strategy.planning(self))
+            L.append("Keep one short paragraph under ## Research plan in NOTEBOOK.md. Start from the objective and "
+                     "human constraints. Revise only when the route changes. Explain why, the next decisive test, "
+                     "what to do if it fails, and deferred commitments. Keep private conversations out. PLAN.md "
+                     "contains only the upcoming assignments. Neither file may relax a human restriction.")
+            if self.st.get("research_plan"):
+                L += ["Last adopted research plan:", *_quote_block(self.st["research_plan"]["text"])]
+            L.append("Under ### Capabilities list existing IDs (C1, C2) if relevant. Omit otherwise. "
+                     "Use CAPABILITY_STATUS done only after independent STANDARD_MET for the exact success bar.")
             handoff = self.st.get("waiting_checkin")
             if handoff:
                 L += ["Paused after this answer:", *_quote_block(handoff["text"]),

@@ -140,12 +140,10 @@ def attach(p, rv, entries=None, *, events=None):
     rv["has_outline"] = bool(raw)
     qs = raw or _fallback(rv["knowledge"])
     rv["questions"] = []
-    if not qs:
-        return
     from .history import reviewed_history
     topics = {t["id"]: t for t in rv["knowledge"]}
-    hypotheses = {h["id"]: h for h in rv["hypotheses"]}
-    results = {e["id"]: e for e in rv["experiments"]}
+    hypotheses = {h["id"]: h for h in rv.get("hypotheses", [])}
+    results = {e["id"]: e for e in rv.get("experiments", [])}
     suspended = knowledge.suspended_ids(p)
     objections = {}
     if events is None:
@@ -252,6 +250,11 @@ def attach(p, rv, entries=None, *, events=None):
     groups = _comparisons(results)
     for cap in caps.values():
         related = [q for q in rv["questions"] if q["id"] in cap["questions"] and not q.get("earlier")]
+        direct = [i for i, r in reversed(list(results.items())) if cap["id"] in r.get("capabilities", [])]
+        cap["results"] = direct
+        cap["concerns"] = {i: objections[i] for i in direct if objections.get(i)}
+        if direct:
+            related.insert(0, dict(work=True, key_results=direct, direct=[], experiments=[]))
         comparison = _part_comparison(related, results, groups)
         if comparison:
             cap["comparison"] = comparison
@@ -301,8 +304,17 @@ def _part_sources(rv, material):
         if c.get("status") == "dropped":
             continue
         related = [material[k] for k in c.get("questions", []) if k in material]
-        src = dict(part=_pick(c, "id name status idea approach success_bar"),
-                   branches=[_digest(item) for item in related[:5]], source_hash=stable_hash(related))
+        linked = [results[i] for i in c.get("results", []) if i in results]
+        current = [r for r in linked if comparisons.cleared(r)]
+        warnings = [dict(id=r["id"], status=r.get("evidence_status"), review=r.get("review_status"))
+                    for r in linked if not comparisons.cleared(r)]
+        src = dict(recent=[comparisons.compact_arm(r) for r in reversed(current[:5])],
+                   exclude=warnings[:5], concerns=list(c.get("concerns", {}).values())[:3],
+                   part=_pick(c, "id name status idea approach success_bar verification_issue"),
+                   branches=[_digest(item) for item in related[:5]],
+                   source_hash=stable_hash([rv.get("goals"), related, [comparisons.compact_arm(r) for r in linked], warnings]))
+        if c.get("status") == "done" and not c.get("verified"):
+            src["part"]["status"] = "Marked done, verification outstanding"
         if c.get("comparison"):
             src["comparison"] = [comparisons.compact_arm(results[i]) for i in c["comparison"] if i in results]
         yield ("part:" + c["id"], "research", src, c["name"])
@@ -311,16 +323,14 @@ def _part_sources(rv, material):
 def sources(rv):
     """Full content fingerprints travel up the tree. Only compact evidence goes into the writer prompt."""
     rows = rv.get("questions", [])
-    if not rows:
-        return list(_part_sources(rv, {}))
     objectives = rv.get("goals", "")
-    topics = {t["id"]: t for t in rv["knowledge"]
+    topics = {t["id"]: t for t in rv.get("knowledge", [])
               if t.get("state") == "current" and not t.get("wording_changed") and not t.get("suspended")
               and all(not any(x.get("status") in ("contested", "retracted", "refuted")
                               for x in rv["claims"].get(cid, {}).get("pending", []))
                       for cid in t.get("pins_checked", []))}
-    hyps = {h["id"]: h for h in rv["hypotheses"]}
-    exps = {e["id"]: e for e in rv["experiments"]}
+    hyps = {h["id"]: h for h in rv.get("hypotheses", [])}
+    exps = {e["id"]: e for e in rv.get("experiments", [])}
     comparisons_by_group = _comparisons(exps)
     material = {}
     for q in rows:
@@ -366,10 +376,14 @@ def sources(rv):
                 material[q["id"]]["children_hash"] = stable_hash(children)
     roots = [material[q["id"]] for q in rows if not q["parent"] and not q.get("earlier") and not q["suspended"]]
     out = [("q:"+q["id"], "research", material[q["id"]], q["question"]) for q in rows if not q["suspended"]]
-    if roots:
-        out.append(("research", "research", dict(question=objectives[:800], project_overview=True,
-                    branches=[_digest(x) for x in roots[:10]], source_hash=stable_hash(roots)), "Project overview"))
-    out.extend(_part_sources(rv, material))
+    parts = list(_part_sources(rv, material))
+    if roots or parts:
+        context = [dict(part=s["part"], comparisons=s.get("comparison", []), concerns=s["concerns"])
+                   for _, _, s, _ in parts]
+        out.append(("research", "research", dict(question=objectives[:1400], project_overview=True,
+                    system=context[:12], branches=[_digest(x) for x in roots[:8]],
+                    source_hash=stable_hash([roots, context])), "Project overview"))
+    out.extend(parts)
     return out
 
 

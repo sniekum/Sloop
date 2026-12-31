@@ -241,8 +241,8 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         check(kinds == ["Scout · dev", "Build · dev", "Test · confirm"], "Teams show activity and evidence mode together")
         check("exploration" in pg.locator("#teams .tstep").first.inner_text().lower(), "Command Center shows the team's research mode")
         check(pg.locator('.tab-list [role="tab"]').all_inner_texts() == [
-            "Command Center", "Overview Slides", "Research Record", "Agent Skills", "Visualization", "File Explorer", "Agents"
-        ], "Agent Skills comes between Research Record and Visualization in the tab bar")
+            "Command Center", "Timeline", "Research", "Slides", "Agent Skills", "Visualization", "File Explorer", "Agents"
+        ], "Timeline and Research follow Command Center")
         check(pg.locator("#sub").inner_text().strip() == "", "header omits noisy Plan/checkpoint trivia during normal running")
         check(pg.locator("#teams [data-restart], #teams [data-respawn], #planner [data-restart]").count() == 0,
               "Command Center Teams card has no redundant Reset/Restart action buttons")
@@ -279,7 +279,7 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         check(stopping_ui == {"stopTxt": "Stop now", "stopDanger": True, "rtDisabled": True, "schedOff": True},
               f"while stopping, Stop run becomes danger Stop now and disables Pause/Schedule ({stopping_ui})")
         if pg.locator("#reqs").count():
-            check(pg.locator('#reqs [data-key="p:mp1"]').count() == 1, "the milestone proposal is a request too")
+            check(pg.locator('#reqs [data-key="p:mp1"]').count() == 0, "no new milestone request after conversion")
         pg.click("#tab-agents")
         pg.wait_for_selector(".xterm", timeout=20000)
         pg.wait_for_timeout(1500)
@@ -812,11 +812,13 @@ def initialize_checks(pg, app, repo, out):
     pg.screenshot(path=str(out / "objective-ready.png"))
     pg.click("#tab-explorer")
     pg.click('[data-xsel="plan"]')
-    pg.click('#explorer [data-xsel="milestones"]')
-    pg.wait_for_selector('#explorer [data-reedit="milestone"]')
-    pg.screenshot(path=str(out / "empty-milestones.png"))
-    check(not state.exists() and not (repo / "research/MILESTONES.md").exists(),
-          "Exploring an empty Milestones section doesn't start research or write milestones")
+    pg.click('#explorer [data-xsel="goals"]')
+    pg.wait_for_selector('#explorer .xdetail h2')
+    pg.screenshot(path=str(out / "objective-details.png"))
+    check("Scientific objective" in pg.inner_text("#explorer .xdetail")
+          and not pg.locator("#xp-ms-group").count()
+          and not state.exists() and not (repo / "research/MILESTONES.md").exists(),
+          "Reading the objective preserves the idle state and creates no milestone record")
     pg.click("#tab-overview")
     pg.fill("#kick", "Check the missing labels first.")
     pg.select_option("#start-cadence", "on")
@@ -836,7 +838,9 @@ def long_history_checks(pg, app, repo, out):
                  summary=f"Tested treatment {i}.", verdicts={"science":"OK","bugs":"OK"}) for i in range(1, 651)]
     rows[0].update(summary="Tried an early shortcut.", verdicts={"science":"CHANGES","bugs":"OK"},
                    objections={"science":["The cinnamon baseline was omitted."]})
-    rows[-1].update(record=["CLAIM_NEW: pending: Private draft"], results=["final"])
+    title = ("Tested treatment 650 against a much simpler rule to learn whether both methods "
+             "would still choose the same answer on the hardest examples")
+    rows[-1].update(summary=title, record=["CLAIM_NEW: pending: Private draft"], results=["final"])
     (state / "feed.jsonl").write_text("".join(json.dumps(e)+"\n" for e in rows))
     (state / "steering.jsonl").write_text('{"prompt":"Private steering"}\n')
     (state / "results.jsonl").write_text(json.dumps(dict(id="final", step=650, run="first",
@@ -845,9 +849,25 @@ def long_history_checks(pg, app, repo, out):
     pg.evaluate("() => refreshAll()")
     pg.click(f'button.proj[data-proj="{repo}"]')
     pg.click("#tab-overview")
+    pg.click("#tab-timeline")
+    pg.wait_for_selector(".tl-reader h2")
+    pg.screenshot(path=str(out / "timeline-history.png"))
+    check("treatment 650" in pg.inner_text(".tl-reader"), "Story opens at the latest chapter")
+    check(pg.inner_text(".tl-reader h2") == title and pg.locator(".tl-reader h2").evaluate(
+        "h => h.scrollHeight <= h.clientHeight + 1 && h.scrollWidth <= h.clientWidth + 1"),
+        "Long Timeline titles wrap in full in the reading pane")
+    pg.click("#tl-catch")
+    check("early shortcut" in pg.inner_text(".tl-reader"), "Catch up finds the first unread development")
+    pg.click("[data-tl-read]")
+    pg.click("#tl-latest")
+    pg.click("#tl-catch")
+    check("treatment 11" in pg.inner_text(".tl-reader"), "Jumping ahead preserves intervening unread work")
+    pg.click('[data-tl-mode="steps"]')
+    pg.wait_for_function("!fdLoading && document.activeElement.dataset.stepKey === 't1:11'")
+    check(pg.locator('[data-step-key="t1:11"]').is_visible(), "Steps keeps the selected chapter in view")
+    pg.click("#feed-less")
     pg.wait_for_function("FD?.matching === 650 && !fdLoading")
-    check(pg.locator("#feed .fe").count() == 3, "Long histories still start with three entries")
-    pg.click("#feed-more")
+    check(pg.locator("#feed .fe").count() == 60, "Steps shows a page of activity")
     pg.click("#feed-more")
     pg.wait_for_selector("[data-feed-newer]")
     check(pg.locator("#feed .fe.step").first.get_attribute("data-step-key") == "t2:590",
@@ -861,9 +881,10 @@ def long_history_checks(pg, app, repo, out):
     if not pg.is_visible("#chat"):
         pg.click("#chat-toggle")
     pg.locator('.xprimary[data-xsel="plan"]').press("Enter")
-    pg.locator('[data-xsel="milestones"]').press("Enter")
-    check("Milestones" in pg.inner_text(".xdetail") and pg.is_visible('[data-xsel="experiments"]'),
-          "Projects without milestones can still add them and browse experiments beside Advisor")
+    pg.locator('[data-xsel="goals"]').press("Enter")
+    check("Scientific objective" in pg.inner_text(".xdetail") and pg.is_visible("#tab-timeline")
+          and not pg.locator("#xp-ms-group").count(),
+          "Objective-led projects show the goal beside Advisor without an empty milestone list")
     pg.click("#chat-close")
     pg.click("#search-btn")
     pg.fill("#search-q", "cinnamon")
@@ -873,17 +894,19 @@ def long_history_checks(pg, app, repo, out):
           pg.evaluate("document.activeElement.dataset.stepKey") == "t1:1",
           "Search opens the exact objection beyond 500 events, even after filtering")
     pg.click("#feed-less")
-    pg.wait_for_function("!fdLoading && document.querySelectorAll('#feed .fe').length===3")
+    pg.wait_for_function("!fdLoading && document.querySelectorAll('#feed .fe').length===60")
     check(pg.locator('#feed [data-step-key="t2:650"]').count() == 1, "Latest returns to the live preview")
     saved = app.post("/api/snapshot", {"repo":str(repo),"op":"save"})
     dest = app.tmp / "home" / "Downloads" / saved["name"]
     sp = pg.context.browser.new_page()
     try:
         sp.goto(dest.as_uri())
+        sp.click("#tab-timeline")
+        sp.wait_for_selector(".tl-reader h2")
+        sp.click('[data-tl-mode="steps"]')
         sp.wait_for_selector("#feed .fe")
         check("latest 500" in sp.inner_text("#feed") and "Private" not in sp.inner_text("#feed"),
               "Long snapshots disclose the export window and omit private edits")
-        sp.click("#feed-more")
         sp.click("#feed-more")
         sp.wait_for_selector("#feed [data-feed-newer]")
         check(sp.locator("#feed .fe").count() == 60, "Shared history can also page backward and forward")
@@ -913,7 +936,8 @@ def narrow_record_checks(pg, app, repo, out):
     pg.evaluate("() => refreshAll()")
     pg.click(f'button.proj[data-proj="{repo}"]')
     pg.click("#tab-explorer")
-    pg.click('[data-xsel="experiments"]')
+    pg.click("#tab-timeline")
+    pg.click('[data-tl-mode="experiments"]')
     pg.wait_for_selector("#exp-q")
     if not pg.is_visible("#chat"):
         pg.click("#chat-toggle")
@@ -924,7 +948,7 @@ def narrow_record_checks(pg, app, repo, out):
     pg.evaluate("document.fonts.ready")
     layout = pg.evaluate("""() => {
       const pane = document.querySelector(".xdetail");
-      const row = [...document.querySelectorAll(".xprimary")].map(el => el.offsetTop);
+      const row = [...document.querySelectorAll("[data-tl-mode]")].map(el => el.offsetTop);
       return [pane.clientWidth, pane.scrollWidth, new Set(row).size, [...pane.querySelectorAll(".exp-group")].filter(
         e => e.getBoundingClientRect().bottom<=innerHeight).length];
     }""")
@@ -949,15 +973,19 @@ def narrow_record_checks(pg, app, repo, out):
     check(pg.input_value("#exp-q") == "run-4-a" and pg.evaluate("!!document.activeElement.dataset.fullGroup"),
           "Returning from a result restores filters and keyboard position")
     grip.press("End")
+    pg.click("#tab-explorer")
     pg.wait_for_function("document.querySelector('.xdetail').clientWidth < 510")
     pg.locator('.xprimary[data-xsel="plan"]').press("Enter")
+    if not pg.locator('#xp-ms-group').evaluate("d => d.open"):
+        pg.locator('#xp-ms-group summary').click()
     pg.locator('[data-xsel="M25"]').press("Enter")
     check("M25" in pg.inner_text(".xdetail .xh") and
           pg.evaluate("document.querySelector('.xdetail').scrollWidth <= document.querySelector('.xdetail').clientWidth"),
           "A long Plan remains reachable at the widest drawer setting")
     grip.press("Enter")
     pg.click("#chat-close")
-    pg.locator('[data-xsel="experiments"]').press("Enter")
+    pg.click("#tab-timeline")
+    pg.locator('[data-tl-mode="experiments"]').press("Enter")
     check(pg.is_visible("#exp-mode") and pg.input_value("#exp-q") == "run-4-a",
           "The wide record restores the filter controls without losing the search")
     pg.set_viewport_size(old)
@@ -991,10 +1019,15 @@ def system_part_checks(pg, app, repo, out):
     pg.click('.q-row[data-xpart="C1"]')
     review = pg.locator(".part-comparison")
     check("Compare methods" in pg.inner_text(".research h2") and "Development" in review.inner_text()
-          and "development data" in pg.inner_text(".q-lead") and
+          and "development data" in pg.inner_text(".research") and
           all(t in review.inner_text() for t in ("0.85", "0.3", "Challenged in review", "0.95", "Awaiting review", "0.99")),
           "System part shows a reviewed pair alongside its stronger disputed and unreviewed alternatives")
     pg.screenshot(path=str(out/"system-part.png"))
+    review.locator("[data-story-result]").click()
+    pg.wait_for_selector(".tl-event.target")
+    check("Step 2" in pg.inner_text(".tl-event.target"), "A capability opens its actual evidence in the Timeline")
+    pg.click(".tl-reader [data-xpart]")
+    pg.wait_for_selector(".part-comparison")
     review.locator('[data-xexp="disputed"]').click()
     pg.wait_for_selector('[data-exp="disputed"]')
     check("comparator is missing" in pg.inner_text('[data-exp="disputed"]'),
@@ -1027,47 +1060,36 @@ def task_record_checks(pg, app, repo):
     pg.click('[data-xsel="plan"]')
     path = repo / "research" / "MILESTONES.md"
     old = path.read_text()
+    if not pg.locator("#xp-ms-group[open]").count():
+        pg.click("#xp-ms-group > summary")
     check(pg.locator("#explorer [data-xsel=M1]").is_visible() and "- Kind: open-ended" in old,
-          "Legacy tasks display as one milestone without rewriting the record")
+          "Legacy tasks display as history without rewriting the record")
     pg.click("#explorer [data-reedit]")
-    pg.wait_for_selector("#re-ms [data-rm]")
+    pg.wait_for_selector("#re-goals")
+    check(not pg.locator("#re-ms").count(), "No editor can overwrite an old milestone")
     pg.click("#re-cancel")
     pg.wait_for_function("() => !RE")
     check(path.read_text() == old, "Cancel preserves the legacy milestone")
     pg.click("#explorer [data-reedit]")
-    pg.click("#re-ms [data-rm]")
     pg.fill("#re-goals", "Cut latency on CPU")
     pg.click("#re-save")
-    pg.wait_for_selector("#dlg[open]:has-text('Remove M1')")
+    pg.wait_for_selector("#dlg[open]:has-text('Cut latency')")
     pg.click("#dlg-ok")
-    pg.wait_for_function("() => !RE && XP?.on && !XP.milestones.length")
-    check(not path.exists() and "Cut latency" in (path.parent / "OBJECTIVE.md").read_text()
-          and pg.locator("#explorer [data-xsel=capabilities]").is_visible()
-          and pg.inner_text("#explorer [data-xsel=unlinked]").strip() == "Claims",
-          "Clearing the last milestone keeps the record available with optional capabilities")
+    pg.wait_for_function("() => !RE && XP?.on && XP.milestones.length === 1")
+    check(path.read_text() == old and "Cut latency" in (path.parent / "OBJECTIVE.md").read_text(),
+          "Updating the objective preserves historical records")
     (path.parent / "claims.jsonl").write_text(json.dumps(dict(id="speed", statement="Faster on CPU",
         status="proposed", milestone="", history=[], evidence=[])) + "\n")
     (path.parent / "findings.jsonl").write_text(json.dumps(dict(id="time", statement="CPU time matters",
         milestone="", claims=["speed"], history=[])) + "\n")
     pg.evaluate("() => loadExplorer(true)")
     pg.click("#explorer [data-xsel=unlinked]")
+    pg.click('[data-open="claims:project"] > summary')
     pg.wait_for_selector('#explorer .claim[data-claim="speed"]')
     pg.click('[data-open="earlier:project"] > summary')
     pg.wait_for_selector("#explorer .finding:has-text('CPU time matters')")
-    check(pg.locator("#explorer .plbar").is_visible() and not pg.locator("#explorer [data-xsel=M1]").count(),
-          "The objective-only page expands claims and keeps its earlier findings")
-    pg.click("#explorer [data-xsel=milestones]")
-    pg.click("#explorer [data-reedit=milestone]")
-    pg.wait_for_selector("#re-ms .mid")
-    check(pg.inner_text("#re-ms .mid") == "M2", "The editor reserves previously used milestone IDs")
-    pg.fill('#re-ms [data-f="title"]', "Check accuracy")
-    pg.click("#re-save")
-    pg.wait_for_selector("#explorer [data-xsel=M2]")
-    pg.click("#explorer [data-xsel=unlinked]")
-    check(not pg.locator("#explorer [data-xsel=milestones]").count() and
-          "CPU time matters" in pg.inner_text("#explorer .xdetail") and
-          "Not tied to a milestone" in pg.inner_text("#explorer [data-xsel=unlinked]"),
-          "Adding a milestone leaves earlier findings visible under project-wide evidence")
+    check(pg.locator("#explorer .plbar").is_visible() and path.read_text() == old,
+          "Project-scoped claims and earlier findings are available alongside historical milestones")
 
 
 def close_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
@@ -1128,7 +1150,7 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.click("#snapshot-btn")
     pg.wait_for_selector("#dlg[open] #dlg-body:has-text('It includes')", timeout=60000)
     body = pg.locator("#dlg-body").inner_text()
-    check("Research Feed" in body and "milestones" in body and "visualization" in body and "slides" in body
+    check("Timeline" in body and "milestones" in body and "visualization" in body and "slides" in body
           and "It leaves out" in body and "can't take it back" in body,
           f"Export snapshot says what the file includes and leaves out ({body[:300]!r})")
     pg.screenshot(path=str(out / "snapshot-dialog.png"))
@@ -1161,7 +1183,6 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     sp.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     sp.on("request", lambda r: outside.append(r.url) if not r.url.startswith(("file:", "data:", "about:", "blob:")) else None)
     sp.goto(saved[0].as_uri())
-    sp.wait_for_selector("#feed .fe", timeout=20000)
     sp.wait_for_selector("#briefing-slot .briefing", timeout=10000)
     snap_st = sp.locator("#status-slot .br-now").bounding_box()
     snap_br = sp.locator("#briefing-slot .briefing").bounding_box()
@@ -1177,6 +1198,9 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
           and sp.inner_text("#tab-viz") == "Visualization",
           f"it shows the brief, the feed, the Explorer, the slides and the charts, and none of the app's controls "
           f"({[h for h in hidden if sp.locator(h).first.is_visible()]})")
+    sp.click("#tab-timeline")
+    sp.click('[data-tl-mode="steps"]')
+    sp.wait_for_selector("#feed .fe", timeout=20000)
     if sp.is_visible("#feed-more"):
         sp.click("#feed-more")
     n_all = sp.locator("#feed .fe").count()
@@ -1188,6 +1212,7 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     sp.click("#feed-checkpoints")
     sp.wait_for_selector('#feed-checkpoints[aria-pressed="false"]')
     check(sp.evaluate("post('/api/cmd', {cmd: 'stop'}).then(r => r.ok)") is False, "nothing in it can act")
+    sp.click("#tab-overview")
     sp.wait_for_selector("#status-slot .term, #briefing-slot .term", timeout=10000)
     # Scrolling closes the popover. Finish scrolling back from the feed before hovering.
     term = sp.locator("#status-slot .term, #briefing-slot .term").first
@@ -1207,18 +1232,20 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
 
     sp.click("#tab-explorer")
     sp.click('[data-xsel="research"]')
-    sp.click('.q-row[data-xquestion="generalize"]')
+    sp.click('[data-open="all-questions"] > summary')
+    sp.click('[data-open="all-questions"] .q-row[data-xquestion="generalize"]')
     check(sp.locator('.q-row[data-xquestion="accuracy"]').count() == 1
           and not sp.locator("[data-organize], [data-plain]").count(), "The snapshot keeps the read-only research outline")
     sp.click('[data-xsel="plan"]')
-    sp.click('[data-open="claims:M1"] > summary')
+    sp.click('[data-xsel="unlinked"]')
+    sp.click('[data-open="claims:project"] > summary')
     claim = sp.locator('.claim[data-claim="base-acc"]')
     claim.locator("summary").click()
     sp.wait_for_selector('.claim[data-claim="base-acc"] [data-src]', timeout=5000)
     check(sp.locator(".xdetail .askit:visible, .xdetail [data-code]:visible, .xdetail [data-viz]:visible, [data-reedit]:visible").count() == 0,
           "the Explorer has no Ask, Code, Visualize or Edit buttons")
     if pg.evaluate("typeof plainBar") == "function":
-        check(sp.locator(".pl-gist").inner_text().startswith("In plain words") and sp.locator(".plbar, [data-plain], .pl-toggle, [data-xplain]").count() == 0
+        check(sp.locator(".plbar, [data-plain], .pl-toggle, [data-xplain]").count() == 0
               and any(t.startswith("In plain words") for t in sp.locator(".cstate").all_inner_texts()),
               "the snapshot's Explorer shows plain summaries with no Original toggle and nothing to write or stop")
     srcs = claim.locator("[data-src]")
@@ -1417,7 +1444,7 @@ def api_checks(app: App, toy: Path) -> None:
     app.post("/api/config", {"values": {"MAX_TEAMS": orig_mt}})
 
 
-GOALS = """# Goals
+GOALS = """# Scientific objective
 ## Question
 Does the new loss $\\mathcal{L}_{new}$ beat the baseline on held-out data?
 ## What success looks like
@@ -1440,26 +1467,20 @@ MILESTONES = """# Milestones
 - Done when: the ablation is run
 """
 RULES = {
-    "planner:c0": "PLAN:baseline=M1|MODE:confirmation|MILESTONE_STATUS: M1: active: the baseline comes first",
-    "t1-coder:1": "RESULT:exp-1|EXTERNAL|CLAIM_NEW: M1: base-acc: The baseline reaches $0.90$ held-out accuracy"
+    "planner:c0": "PLAN:baseline|MODE:confirmation",
+    "t1-coder:1": "RESULT:exp-1|EXTERNAL|CLAIM_NEW: project: base-acc: The baseline reaches $0.90$ held-out accuracy"
                   "|CLAIM_EVIDENCE: base-acc: exp-1: Three seeds reach 90% on held-out data"
                   "|CLAIM_EVIDENCE: base-acc: work/t1-coder-1.txt: The run log",
     "t1-science:1": "CLAIM_STATUS: base-acc: supported: the held-out split is clean",
     "t1-coder:2": "RESULT:exp-2|EXTERNAL|CLAIM_EVIDENCE: base-acc: exp-2: Three seeds reach 90% on held-out data"
-                  "|CLAIM_NEW: M1: split-clean: The test split shares no examples with training",
+                  "|CLAIM_NEW: project: split-clean: The test split shares no examples with training",
     "t1-science:2": "CLAIM_JSON:" + json.dumps([dict(do="CLAIM_STATUS", claim="base-acc", status="supported",
         why="the held-out split is clean, external registry times checked and independent rerun agrees", replication_ids=["exp-1", "exp-2"],
         external_registration_ids=["exp-1", "exp-2"])]),
-    "planner:c1": "PLAN:baseline=M1,ablation=M2|MILESTONE_STATUS: M2: active: the ablation starts"
-                  "|MILESTONE_NOTE: M1: The [baseline](#claim-base-acc) reaches 90% with one seed. Two more seeds are next."
-                  "|MILESTONE_CHECK: M1: 1: partly: One of the three [seeds](#exp-exp-1) has run."
-                  "|FINDING_SET: M1: base-works: The baseline holds up on data it never saw."
-                  "|FINDING_WHY: base-works: It is what the first criterion asks for."
-                  "|FINDING_CLAIMS: base-works: base-acc"
-                  "|PROPOSE:add a milestone that checks the results replicate",
-    "t2-coder:*": "CLAIM_NEW: M2: abl-{step}: Removing the attention layer drops accuracy"
+    "planner:c1": "PLAN:baseline,ablation",
+    "t2-coder:*": "CLAIM_NEW: project: abl-{step}: Removing the attention layer drops accuracy"
                   "|CLAIM_EVIDENCE: abl-{step}: work/t2-coder-{step}.txt: The ablation's log",
-    "planner:c2": "PLAN:baseline=M1,ablation=M2",
+    "planner:c2": "PLAN:baseline,ablation",
     # steps are numbered across teams, and the run checkpoints every 3 steps: c02 is due when the first team has taken
     # 3 steps since c01 (at worst t1 takes 4, 6, 8 and t2 5, 7, 9, finishing its step), so the last step before c02 is
     # at most 9, and a question from step 10 on comes after c02
@@ -1472,7 +1493,7 @@ def record_api_checks(app: App, toy: Path, fresh: Path) -> None:
     b = v.get("claims", {}).get("base-acc", {})
     check(v.get("on") and [m["id"] for m in v["milestones"]] == ["M1", "M2"], "the record view lists the milestones")
     check(v["goals"].startswith("# Scientific objective") and (toy / "research" / "OBJECTIVE.md").exists()
-          and not (toy / "research" / "GOALS.md").exists(), "the loop renamed GOALS.md to OBJECTIVE.md as it started")
+          and not (toy / "research" / "GOALS.md").exists(), "the objective survives conversion and startup")
     check(b.get("status") == "supported"
           and {"pre-registered", "independently reviewed", "replicated"}.issubset(set(b.get("badges", []))),
           f"base-acc is supported with all three badges ({b.get('badges')})")
@@ -1487,25 +1508,18 @@ def record_api_checks(app: App, toy: Path, fresh: Path) -> None:
           and ev.get("work/t1-coder-1.txt", {}).get("exists"), "evidence carries the experiment's details and files")
     check(ev.get("exp-1", {}).get("shows") == "Three seeds reach 90% on held-out data", "and what each source shows")
     m1 = v["milestones"][0]
-    subs = [v["subgoals"][k] for k in m1["subgoals"]]
-    check([s["status"] for s in subs] == ["replaced", "replaced", "active"] and all(s["objective"] for s in subs),
-          f"M1's sub-goals: two earlier directives, one in progress ({[s['status'] for s in subs]})")
+    subs = [s for s in v["subgoals"].values() if s["team"] == "t1"]
+    check(sorted(s["status"] for s in subs) == ["active", "replaced", "replaced"] and all(s["objective"] for s in subs),
+          f"two earlier directives, one in progress ({[s['status'] for s in subs]})")
     check(all(s.get("title") == "Get the baseline right" and s.get("summary") == "So the baseline result can be trusted."
               for s in subs), "each sub-goal has the planner's plain title and summary")
-    check(m1.get("stands") == "The [baseline](#claim-base-acc) reaches 90% with one seed. Two more seeds are next."
-          and (m1.get("checks") or [None])[0] and m1["checks"][0].get("state") == "partly" and m1["checks"][1] is None,
-          f"M1: where it stands, and the mark on its first criterion ({m1.get('checks')})")
-    check(m1["steps"] >= 4 and any(v["subgoals"][k]["team"] == "t2" for k in v["milestones"][1]["subgoals"]),
-          "steps and the parallel team's work are tied to their milestones")
-    f = v.get("findings", {}).get("base-works", {})
-    check(m1.get("findings") == ["base-works"] and f.get("status") == "established" and f.get("claims") == ["base-acc"]
-          and m1.get("unplaced") == ["split-clean"], f"M1's finding, established by its claim; split-clean isn't under one ({m1.get('unplaced')})")
-    check(len(m1.get("now", [])) == 1 and v["subgoals"][m1["now"][0]]["status"] == "active", "M1 knows the work under way on it now")
+    check(not m1.get("now") and not m1.get("steps") and not b.get("milestone"),
+          "new work does not advance an earlier milestone")
+    check(any(s["team"] == "t2" for s in v["subgoals"].values()), "parallel assignments are recorded")
     o = b.get("origin") or [{}]
     check(o[0].get("title") == "Get the baseline right" and o[0].get("team") == "t1" and 1 in o[0].get("steps", []),
           f"base-acc knows the work it came from ({o})")
-    check(len(v["proposals"]) == 1 and v["proposals"][0]["diff"] == [
-        {"id": "M9", "change": "added", "title": "Added by the planner", "fields": []}], "the proposal and what it adds")
+    check(not v["proposals"], "no staged roadmap proposals")
     check(app.get("/api/record?repo=" + urllib.request.quote(str(fresh))) == {"on": False, "candidates": ["MILESTONES.md", "README.md"]},
           "no record: no view, but the documents a record could be imported from")
 
@@ -1633,7 +1647,7 @@ def slides_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     pg.click('.dpage a.xlink[data-xclaim="base-acc"]')
     pg.wait_for_selector('#v-explorer:not([hidden]) .claim details[open] [data-challenge], #v-explorer:not([hidden]) .claim details[open] .trail',
                          timeout=10000)
-    check(pg.locator(".xi.sel").inner_text().startswith("M1"), "a claim link in a slide opens the claim in the Explorer")
+    check(pg.locator('#explorer .claim[data-claim="base-acc"] details[open]').count() == 1, "a claim link in a slide opens the claim in the Explorer")
     check("Return to Overview Slides" in pg.inner_text("#explorer .q-back"),
           "An inline claim link offers the same return path as Explore in Research")
     pg.click("#explorer .q-back")
@@ -2144,8 +2158,8 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click(f'button.proj[data-proj="{toy}"]')
     # 1. Invoke Visualization directly from Explorer -> Experiments with reference attached
     pg.click("#tab-explorer")
-    pg.wait_for_selector('[data-xsel="experiments"]', timeout=10000)
-    pg.click('[data-xsel="experiments"]')
+    pg.click("#tab-timeline")
+    pg.click('[data-tl-mode="experiments"]')
     pg.wait_for_selector(".exp-card [data-viz='experiment']", timeout=10000)
     pg.locator(".exp-card [data-viz='experiment']").first.click()
     pg.wait_for_selector("#v-viz:not([hidden]) .vz-refbar", timeout=10000)
@@ -2357,12 +2371,12 @@ def code_checks(pg, app: App, toy: Path, out: Path) -> None:
 
     # 2. Jump from Explorer -> Claim ("View code") highlights linked files, commits, and reverse backlinks
     pg.click("#tab-explorer")
+    pg.wait_for_function("!xpLoading && xpSel !== 'experiments'")
     if pg.locator('.xprimary[data-xsel="plan"]').get_attribute("aria-expanded") != "true":
         pg.click('.xprimary[data-xsel="plan"]')
-    pg.wait_for_selector("[data-xsel='M1']", timeout=10000)
-    pg.click("[data-xsel='M1']")
-    if pg.locator('[data-open="claims:M1"]').get_attribute("open") is None:
-        pg.click('[data-open="claims:M1"] > summary')
+    pg.click("#explorer [data-xsel=unlinked]")
+    if pg.locator('[data-open="claims:project"]').get_attribute("open") is None:
+        pg.click('[data-open="claims:project"] > summary')
     cl = pg.locator(".claim[data-claim='base-acc']")
     cl.wait_for(timeout=10000)
     if cl.locator("details").get_attribute("open") is None:
@@ -2384,12 +2398,13 @@ def code_checks(pg, app: App, toy: Path, out: Path) -> None:
         check(True, "clicking a file in a commit diff jumps to the file with its changed lines highlighted")
     if pg.locator(".cd-refs [data-cd-back]").count():
         pg.locator(".cd-refs [data-cd-back]").first.click()
-        pg.wait_for_selector("#v-explorer:not([hidden])", timeout=10000)
-        check(True, "Referenced by backlink in Code tab returns straight to the claim/experiment in Explorer")
+        pg.wait_for_selector("#v-explorer:not([hidden]), #v-timeline:not([hidden]) #tl-experiments:not([hidden])", timeout=10000)
+        check(True, "Referenced by in File Explorer returns to the claim or experiment")
 
     # 3. Jump from Explorer -> Experiment ("Code") + Global Search (Cmd-K) for code files
     pg.click("#tab-explorer")
-    pg.click('[data-xsel="experiments"]')
+    pg.click("#tab-timeline")
+    pg.click('[data-tl-mode="experiments"]')
     pg.wait_for_selector(".exp-card [data-code='experiment']", timeout=10000)
     pg.locator(".exp-card [data-code='experiment']").first.click()
     pg.wait_for_selector("#v-code:not([hidden]) .cd-ctx:has-text('experiment')", timeout=10000)
@@ -2538,7 +2553,7 @@ def file_explorer_top_checks(pg, app: App, toy: Path, out: Path) -> None:
 
 def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     def titles():
-        return [pg.locator(f"#re-ms .mse >> nth={i} >> [data-f=title]").input_value() for i in range(pg.locator("#re-ms .mse").count())]
+        return pg.locator("#re-caps [data-cf=name]").evaluate_all("els => els.map(e => e.value)")
 
     # a new project: start directly from Command Center's Step 1 (no tab-hopping), save, and return straight to Start a run
     pg.click(f'button.proj[data-proj="{fresh}"]')
@@ -2548,52 +2563,36 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     (fresh / "docs" / "PLAN.md").write_text("# Plan\n\n## Measure the baseline\n\n## Try the new loss\n")
     pg.fill("#start .imp-other", "docs/PLAN.md")
     pg.click('#start [data-resetup="import"]')
-    pg.wait_for_function("() => document.querySelectorAll('#re-ms .mse').length === 2", timeout=30000)
+    pg.wait_for_function("() => document.querySelectorAll('#re-caps .cpe').length === 2", timeout=30000)
     check(titles() == ["Measure the baseline", "Try the new loss"]
-          and pg.input_value('#re-ms .mse[data-i="0"] [data-f="source"]') == "docs/PLAN.md#measure-the-baseline",
-          "importing a document from Command Center Step 1 drafts milestones from it, each linked back to its source")
+          and pg.input_value('#re-caps .cpe[data-ci="0"] [data-cf="source"]') == "docs/PLAN.md#measure-the-baseline",
+          "import drafts capabilities with the original source links")
     pg.click("#re-cancel")
     pg.wait_for_selector("#v-overview:not([hidden]) #start .choice", timeout=5000)
     pg.click('#start [data-resetup="setup"]')
-    pg.wait_for_function("() => document.querySelectorAll('#re-ms .mse').length === 2", timeout=30000)
+    pg.wait_for_function("() => document.querySelectorAll('#re-caps .cpe').length === 2", timeout=30000)
     check(titles() == ["A trustworthy baseline", "The new loss"] and "new loss beats" in pg.input_value("#re-goals"),
-          "the model's drafts go into the editor: a card per milestone, and the objective")
-    pg.fill("#re-text", "Add another one, please.")
-    pg.press("#re-text", "Enter")
-    pg.wait_for_function("() => document.querySelectorAll('#re-ms .mse').length === 3", timeout=30000)
-    check("I can see your editor (2 milestones" in pg.locator("#re-msgs .cm").last.inner_text(),
-          "the model sees what's in the editor, and its next draft replaces it")
-    # editing by hand: a title, a new milestone moved up, a missing title, Markdown
-    pg.fill('#re-ms .mse[data-i="1"] [data-f="title"]', "A better loss")
-    pg.click("#re-add")
-    check(pg.locator('#re-ms .mse[data-i="3"] .mid').inner_text() == "M4", "a new milestone gets the next free id")
-    pg.wait_for_selector("#re-status.err:has-text('M4 needs a title')", timeout=5000)
-    check(pg.locator("#re-save").is_disabled(), "it can't be saved while a milestone has no title")
-    pg.fill('#re-ms .mse[data-i="3"] [data-f="title"]', "Robustness")
-    pg.fill('#re-ms .mse[data-i="3"] [data-f="done_when"]', "three seeds agree\nthe test split is untouched")
-    pg.click('#re-ms .mse[data-i="3"] [data-mv="-1"]')
-    pg.wait_for_selector("#re-status:not(.err):has-text('4 milestones')", timeout=5000)
-    check(titles() == ["A trustworthy baseline", "A better loss", "Robustness", "Ablations"], "milestones can be edited and reordered")
-    pg.screenshot(path=str(out / "record-editor.png"))
-    pg.click("#re-mode")
-    raw = pg.input_value("#re-raw")
-    check("## M4: Robustness\n- Status: planned\n- Done when:\n  - three seeds agree\n  - the test split is untouched" in raw,
-          "the Markdown view is the file's format")
-    pg.fill("#re-raw", raw.replace("## M1:", "## M3:"))
-    pg.click("#re-mode")
-    pg.wait_for_selector("#re-status.err:has-text('twice')", timeout=5000)
-    check(pg.locator("#re-raw").count() == 1, "a broken Markdown edit is caught, and stays in the Markdown view")
-    pg.fill("#re-raw", raw)
-    pg.click("#re-mode")
-    pg.wait_for_selector("#re-ms .mse", timeout=5000)
-    # Add a technical capability in the same editor (Idea + evolving Approach + Milestone link)
+          "the model drafts an objective and capabilities")
+    pg.fill("#re-text", "Include ablations")
+    pg.click("#re-send")
+    pg.wait_for_function("() => document.querySelectorAll('#re-caps .cpe').length === 3", timeout=30000)
+    check("I can see your editor" in pg.locator("#re-msgs .cm").last.inner_text(), "the model sees the current draft")
     pg.click("#re-cap-add")
-    pg.wait_for_selector('#re-caps .cpe[data-ci="0"]', timeout=5000)
+    pg.wait_for_selector("#re-status.err")
+    check(pg.locator("#re-save").is_disabled(), "an unnamed capability cannot be saved")
+    pg.fill('#re-caps .cpe[data-ci="3"] [data-cf="name"]', "Robustness")
+    pg.click('#re-caps .cpe[data-ci="3"] [data-cap-mv="-1"]')
+    check(titles()[2:] == ["Robustness","Ablations"], "capabilities can be reordered")
+    pg.click("#re-cap-mode")
+    raw = pg.input_value("#re-cap-raw")
+    check("## C4: Robustness" in raw, "Reordering retains the original capability IDs")
+    pg.fill("#re-cap-raw", raw.split("## C2:")[0].strip())
+    pg.click("#re-cap-mode")
+    pg.wait_for_selector('#re-caps .cpe[data-ci="0"]')
     pg.fill('#re-caps .cpe[data-ci="0"] [data-cf="name"]', "Loss Evaluator")
     pg.fill('#re-caps .cpe[data-ci="0"] [data-cf="idea"]', "Compare candidate losses fairly on a locked held-out split.")
     pg.fill('#re-caps .cpe[data-ci="0"] [data-cf="approach"]', "Open — start with multi-seed cross-entropy and refine in M4.")
     pg.fill('#re-caps .cpe[data-ci="0"] [data-cf="success_bar"]', "Three seeds agree within half a point on held-out accuracy.")
-    pg.fill('#re-caps .cpe[data-ci="0"] [data-cf="milestones"]', "M1, M4")
     pg.wait_for_selector("#re-status:not(.err):has-text('1 capability (C1)')", timeout=5000)
     # saving with no loop running from Command Center setup: written, committed, and returns straight to Start a run
     pg.click("#re-save")
@@ -2624,29 +2623,26 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector("#health-bar", state="hidden", timeout=10000)
     # Switch to Explorer to verify Capabilities, M4, and pending changes
     pg.click("#tab-explorer")
+    pg.wait_for_function("!xpLoading && xpSel !== 'experiments'")
     if pg.locator('.xprimary[data-xsel="plan"]').get_attribute("aria-expanded") != "true":
         pg.click('.xprimary[data-xsel="plan"]')
-    pg.wait_for_selector("#explorer:not([hidden]) .xi[data-xsel='M4']", timeout=10000)
+    check(not pg.locator("#xp-ms-group").count(), "no legacy milestone list on new projects")
     pg.click("#explorer .xi[data-xsel='capabilities']")
     pg.wait_for_selector("#explorer .cap-card[data-cap='C1']", timeout=5000)
     cap_txt = pg.locator("#explorer .cap-card[data-cap='C1']").inner_text()
-    pg.click("#explorer .cap-card[data-cap='C1'] [data-xsel='M4']")
-    pg.wait_for_selector("#explorer .xdetail h2:has-text('Robustness')", timeout=5000)
-    check("Loss Evaluator" in cap_txt and "Compare candidate losses fairly" in cap_txt
-          and "Capabilities:" in pg.locator("#explorer .xdetail").inner_text()
-          and "C1: Loss Evaluator" in pg.locator("#explorer .xdetail").inner_text(),
-          "Technical capabilities view renders Idea/Approach cards and cross-links cleanly with Milestones")
+    check("Loss Evaluator" in cap_txt and "Compare candidate losses fairly" in cap_txt,
+          "The capabilities specification retains the project's method")
     log = subprocess.run(["git", "log", "-1", "--name-only", "--format=%s"], cwd=fresh, capture_output=True, text=True).stdout
-    check("objective and milestones" in log and "research/MILESTONES.md" in log and "research/OBJECTIVE.md" in log
+    check("research/MILESTONES.md" not in log and "research/OBJECTIVE.md" in log
           and "research/CAPABILITIES.md" in log
           and "## C1: Loss Evaluator" in (fresh / "research" / "CAPABILITIES.md").read_text()
-          and "## M4: Robustness" in (fresh / "research" / "MILESTONES.md").read_text(),
+          and not (fresh / "research" / "MILESTONES.md").exists(),
           "saving with no loop running writes the record (including CAPABILITIES.md) and commits it")
     # changes waiting for the next checkpoint: grouped by the claim they change, shown by its statement
     sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=fresh, capture_output=True, text=True).stdout.strip()
     claims_f, pend_f = fresh / "research" / "claims.jsonl", fresh / ".herdr-loop" / "record-pending.json"
     claims_before = claims_f.read_text() if claims_f.exists() else None
-    claims_f.write_text(json.dumps({"id": "loss-beats-baseline", "milestone": "M1", "status": "proposed", "evidence": [],
+    claims_f.write_text(json.dumps({"id": "loss-beats-baseline", "milestone": "", "status": "proposed", "evidence": [],
                                     "history": [], "statement": "The new loss beats the baseline by 3 points."}) + "\n")
     pend_f.parent.mkdir(exist_ok=True)
     pend_f.write_text(json.dumps({"events": [
@@ -2656,20 +2652,20 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
          "shows": "The new loss, as run"},
         {"do": "claim_evidence", "claim": "loss-beats-baseline", "ref": "results/acc.csv", "kind": "file", "by": "t1-bugs",
          "t": 3, "eid": "c"},
-        {"do": "claim_new", "claim": "seeds-agree", "milestone": "M1", "text": "Three seeds agree within half a point.",
+        {"do": "claim_new", "claim": "seeds-agree", "milestone": "", "text": "Three seeds agree within half a point.",
          "by": "t1-coder", "t": 4, "eid": "d"},
         {"do": "claim_evidence", "claim": "seeds-agree", "ref": "results/seeds.csv", "kind": "file", "by": "t1-coder", "t": 5,
          "eid": "e"}]}))
     pg.click("#tab-overview")
     pg.click("#tab-explorer")
-    pg.click("#explorer .xi[data-xsel='M1']")
+    pg.click("#explorer .xi[data-xsel='unlinked']")
     pg.wait_for_function("() => (document.querySelector('#explorer .xdetail') || {}).textContent?.includes("
                          "'Three seeds agree within half a point.')", timeout=10000)
     check("1 new claim awaiting checkpoint" in pg.inner_text("#explorer .xdetail")
-          and pg.locator('[data-open="pending:M1"]').get_attribute("open") is None,
+          and pg.locator('[data-open="pending:project"]').get_attribute("open") is None,
           "A new proposal is visible above the collapsed claim history")
-    for key in ("pending:M1", "claims:M1"):
-        if pg.locator(f'[data-open="{key}"]').get_attribute("open") is None:
+    for key in ("pending:project", "claims:project"):
+        if pg.locator(f'[data-open="{key}"]').count() and pg.locator(f'[data-open="{key}"]').get_attribute("open") is None:
             pg.click(f'[data-open="{key}"] > summary')
     txt = pg.locator("#explorer .xdetail").inner_text()
     check(pg.locator("#explorer .pendingbar").count() == 0 and "waiting: Supported" in txt
@@ -2681,8 +2677,8 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     else:
         claims_f.write_text(claims_before)
     pg.click("#explorer [data-reedit]")
-    pg.wait_for_selector("#re-ms .mse", timeout=10000)
-    check(titles() == ["A trustworthy baseline", "A better loss", "Robustness", "Ablations"], "editing starts from the saved record")
+    pg.wait_for_selector("#re-caps .cpe", timeout=10000)
+    check(titles() == ["Loss Evaluator"], "editing starts from the saved record")
     pg.click("#re-cancel")
     pg.wait_for_selector("#explorer:not([hidden])", timeout=5000)
     # Standalone Overview Slides generation when NO loop is running (fresh has a saved record and no run)
@@ -2737,15 +2733,16 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-explorer")
     pg.click("#explorer [data-reedit]")
-    pg.wait_for_selector("#re-ms .mse", timeout=10000)
-    pg.click("#re-add")
-    pg.fill('#re-ms .mse:last-of-type [data-f="title"]', "Replication by hand")
-    pg.wait_for_selector("#re-status:not(.err)", timeout=5000)
+    pg.wait_for_selector("#re-goals")
+    pg.fill("#re-goals", pg.input_value("#re-goals") + "\n## Success criteria\n- Replication by hand")
+    pg.wait_for_selector("#re-status:not(.err)")
     pg.click("#re-save")
+    check("Replication by hand" in pg.inner_text("#dlg"), "reviewing the changed standard shows the exact new text")
+    pg.click("#dlg-ok")
     pg.fill("#dlg-input", "We need to check the numbers by hand.")
     pg.click("#dlg-ok")
-    check(held_events(toy, lambda e: e.get("do") == "milestones_replace" and not e.get("proposal"))
-          and "Replication by hand" not in (toy / "research" / "MILESTONES.md").read_text(),
+    check(held_events(toy, lambda e: e.get("do") == "goals_replace")
+          and "Replication by hand" not in (toy / "research" / "OBJECTIVE.md").read_text(),
           "with the loop running, the edit waits for the next checkpoint")
 
 
@@ -2876,7 +2873,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_function("() => brRepo === SEL && BR && !brLoading")
     check(not pg.evaluate("() => !!BR.brief?.text"), "A newly challenged claim retires the old briefing")
     pg.click("#briefing-slot [data-brief-refresh]")
-    pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).textContent?.includes('Recent progress')", timeout=30000)
+    pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).textContent?.includes('Strategic assessment')", timeout=30000)
     req_box = pg.locator("#requests").bounding_box()
     status = pg.get_by_role("region", name="Current Status")
     status_box = status.bounding_box()
@@ -2924,7 +2921,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and "since last visit" not in pg.inner_text("#briefing-slot .br-head"),
           "The Project Brief header omits the visit count and feed link")
     br_txt = pg.locator("#briefing-slot .briefing").text_content() or ""
-    check("Project Brief" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt and "Sticking points" in br_txt
+    check("Strategy and next steps" in br_txt and "Current Status" not in br_txt and "Recent progress" not in br_txt and "Sticking points" in br_txt
           and "Strategic assessment" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
           f"Refreshed Project Brief has structured sections, clear model badge, and stripped glossary fence ({br_txt[:140]!r})")
     check("Check the baseline" in pg.inner_text("#assessment") and "PLANNER:" not in br_txt
@@ -2984,7 +2981,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "Discuss keeps an unsent Advisor question and its context")
     pg.fill("#chat-text", "")
     pg.click("#chat-close")
-    check("Team 2 started ablations" in br_txt and "Team 1 is waiting" in br_txt,
+    check("Team 2 started ablations" not in br_txt and "Team 1 is waiting" in br_txt,
           "Previously generated briefs use readable team names throughout")
     labels = pg.evaluate(r"""() => {
       const cp = {id:32, t:1, kind:"checkpoint", reason:"team t1: scheduled", headline:"Team t2 merged",
@@ -3036,65 +3033,17 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check("accuracy" in pg.locator("#term-pop").inner_text().lower(),
           "clicking floating Explain explains the selected phrase in project context and caches it")
     pg.keyboard.press("Escape")
-    # The recommendation leads, followed by Big picture and the two progress columns.
-    tiles = pg.evaluate("""() => [...document.querySelectorAll('#briefing-slot .br-sec')].map(t => {
-      const r = t.getBoundingClientRect();
-      return {cls: t.className, title: t.querySelector('.br-h').textContent, x: r.x, y: r.y, w: r.width, bg: getComputedStyle(t).backgroundColor}; })""")
-    check([t["title"] for t in tiles] == ["Big picture", "Recent progress", "Sticking points & tensions"],
-          f"the brief's parts come in order, each under its title ({[t['title'] for t in tiles]})")
-    done, stuck = tiles[1], tiles[2]
-    check(abs(done["y"] - stuck["y"]) < 1 and stuck["x"] > done["x"] + done["w"] - 1 and tiles[0]["w"] > done["w"] * 1.8,
-          "Recent progress sits beside Sticking points under the full-width Big picture")
-    check(len({t["bg"] for t in tiles}) >= 3, f"the panels are told apart by gentle tints ({[t['bg'] for t in tiles]})")
-    lead_w = pg.evaluate("() => getComputedStyle(document.querySelector('#status-slot .br-lead p')).fontWeight")
-    check(int(lead_w) < 600, f"the lead isn't bold now that it has a title (weight {lead_w})")
-    check(pg.locator("#briefing-slot .br-big details").count() == 0, "Big picture is always shown, not folded away")
-    big = pg.locator("#briefing-slot .br-big")
-    ctx_txt = big.inner_text()
-    labels = big.locator(".br-k").all_inner_texts()
-    check(labels == ["Scientific goal", "Current milestone"] and big.locator("ul").count() == 0
-          and "fair bar" in ctx_txt and "subgoal" not in ctx_txt.lower(),
-          f"Big picture gives the Scientific goal, then the Current milestone, and nothing about the teams ({labels}, {ctx_txt[:120]!r})")
-    check(pg.locator("#assessment").bounding_box()["y"] < tiles[0]["y"]
-          and "Check the baseline" in pg.inner_text("#assessment"), "Strategic assessment leads the brief")
+    check(not pg.locator("#briefing-slot .br-big").count()
+          and "Recent progress" not in pg.inner_text("#briefing-slot")
+          and "Sticking points" in pg.text_content("#briefing-slot"),
+          "Command Center keeps tensions and omits duplicated history")
+    check("Check the baseline" in pg.inner_text("#assessment"), "Strategic assessment leads the brief")
     pg.locator("#briefing-slot").screenshot(path=str(out / "project-brief.png"))
-    # Briefs saved before the Big picture was cut down still list each team's work there
-    legacy = pg.evaluate("""() => {
-      const saved = BR.brief.text;
-      BR.research = {short_answer: "A separately reviewed research answer."};
-      BR.brief.text = 'Lead.\\n\\n### Big picture\\n**Current milestone:** [M1](#M1) sets a bar.\\n\\n**Current subgoal (Team 1):** Check leakage.\\n\\n**Subgoal progress (Team 1):** Ran seed 1.\\n\\n**Current work:** Ran seed 2.\\n\\n### Recent progress\\n- Done.';
-      renderBriefing();
-      const big = document.querySelector('#briefing-slot .br-big').innerText;
-      const heads = [...document.querySelectorAll('#briefing-slot .br-h')].map(h => h.textContent);
-      BR.brief.text = 'Lead.\\n\\n### Recent progress\\n- Done.';   // older still: no Big picture at all
-      renderBriefing();
-      const fb = document.querySelector('#briefing-slot .br-big').innerText;
-      delete BR.research;
-      BR.brief.text = saved;
-      renderBriefing();
-      return {big, heads, fb};
-    }""")
-    merged = pg.evaluate(r"""() => bigPicCols("**Current milestone:** One.\n\n**Current milestone:** Two.", {question:"Why?"})""")
-    check(len(merged) == 2 and merged[1]["label"] == "Current focus"
-          and all(t in merged[1]["html"] for t in ["One.", "Two."]), "Earlier briefs keep both milestones under one heading")
-    legacy_up, fb = legacy["big"], legacy["fb"]
-    at_leg = [legacy_up.find(x) for x in ("Scientific goal", "Current milestone")]
-    check(-1 not in at_leg and at_leg == sorted(at_leg) and "sets a bar" in legacy_up
-          and "Also active" in legacy_up and "M2" in legacy_up and "Recent progress" in legacy["heads"]
-          and not any(x in legacy_up for x in ("Check leakage", "seed 1", "seed 2")),
-          f"older briefs gain the Scientific goal, and lose the teams' paragraphs ({legacy!r})")
-    reassigned = pg.evaluate("""() => bigPicCols("**Current milestone:** [M3](#M3) needs a test.",
-        {assigned:["M1"], milestones:[{id:"M1", title:"Current assignment"}]})""")
-    check("M3" not in str(reassigned) and "Current assignment" in str(reassigned),
-          "An obsolete assignment gives way to the work now underway")
-    at = [fb.find(x) for x in ("Scientific goal", "Current focus")]
-    check(-1 not in at and at == sorted(at) and "M1" in fb and "M2" in fb and "Refresh" in fb and "subgoal" not in fb.lower(),
-          f"until the brief's model writes it, the record fallback gives the goal and the milestone ({fb!r})")
     brief_file = toy / ".herdr-loop" / "briefing.json"
     before = brief_file.read_bytes()
     calls_file = app.tmp / "f" / "briefing-calls.jsonl"
     full_calls = calls_file.read_bytes()
-    pg.evaluate("() => {window.originalBig = document.querySelector('#briefing-slot .br-big')}")
+    pg.evaluate("() => {window.originalBig = document.querySelector('#briefing-slot .br-sec')}")
     pg.click("#br-toggle")
     check(pg.locator("#br-body").is_hidden() and status.locator("time").is_visible()
           and status.locator(".br-lead").is_visible(), "Collapsing Project Brief leaves Current Status visible")
@@ -3106,7 +3055,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and status.locator(".br-title").evaluate("el => Number(getComputedStyle(el).fontWeight) >= 600"),
           "Current Status keeps its heading and uses regular weight even for Markdown emphasis")
     check(brief_file.read_bytes() == before and full_calls == calls_file.read_bytes()
-          and pg.evaluate("() => window.originalBig === document.querySelector('#briefing-slot .br-big')")
+          and pg.evaluate("() => window.originalBig === document.querySelector('#briefing-slot .br-sec')")
           and pg.locator("#br-body").is_hidden() and "Replication is under way" in status.inner_text()
           and "Replication is under way" not in pg.locator(".briefing").text_content(),
           "Refreshing Current Status leaves the full brief collapsed, unchanged and free of duplicate status text")
@@ -3161,15 +3110,25 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_selector("#search-dlg[open]", timeout=5000)
     pg.click("#memory-open")
     pg.wait_for_selector("#v-memory[data-ready='1']:not([hidden])", timeout=10000)
-    check(pg.input_value("#memory-mode") == "off" and pg.is_hidden("#mem-history"),
-          "Research memory defaults off and cannot run a history review")
+    check(pg.is_checked("#memory-learn") and pg.input_value("#memory-mode") == "auto" and pg.is_hidden("#mem-history"),
+          "Agent Skills defaults to learning on and sharing with all teams without auto-running history review")
+    pg.uncheck("#memory-learn")
+    pg.select_option("#memory-mode", "none")
+    pg.click("#memory-save")
+    pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")
+    pg.click("#settings-btn")
+    pg.click("#settings-memory > details > summary")
+    pg.wait_for_selector("#settings-memory:has-text('Skill learning is off')")
+    pg.click("#settings-cancel")
+    pg.check("#memory-learn")
     pg.select_option("#memory-mode", "inspect")
     pg.click("#memory-save")
     pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")
     pg.click("#tab-overview")
     pg.click("#tab-memory")
     pg.wait_for_selector("#v-memory[data-ready='1']:not([hidden])", timeout=10000)
-    check(pg.input_value("#memory-mode") == "inspect", "Inspection setting persists without enabling delivery")
+    check(pg.is_checked("#memory-learn") and pg.input_value("#memory-mode") == "inspect",
+          "Decoupled learning and planner-only sharing persist cleanly")
     check(not pg.is_visible("#mem-history"), "Normal learning needs no history controls in Memory")
     pg.click("#settings-btn")
     pg.click("#settings-memory > details > summary")
@@ -3219,10 +3178,16 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(pg.input_value("#memory-mode") == "auto", "Background refresh preserves an unsaved sharing choice")
     pg.click("#memory-save")
     pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")
-    check(pg.is_hidden("#memory-target") and pg.input_value("#memory-mode") == "auto"
-          and "Each team" in pg.inner_text("#memory-note"),
-          "Automatic mode applies to all teams")
-    pg.select_option("#memory-mode", "off")
+    check(pg.is_hidden("#memory-target") and pg.is_checked("#memory-learn") and pg.input_value("#memory-mode") == "auto"
+          and "each team" in pg.inner_text("#memory-note"),
+          "All teams sharing applies cleanly")
+    pg.uncheck("#memory-learn")
+    pg.click("#memory-save")
+    pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")
+    check(not pg.is_checked("#memory-learn") and pg.input_value("#memory-mode") == "auto"
+          and "frozen bank" in pg.inner_text("#memory-note"),
+          "Turning off learning keeps sharing independent as a frozen bank")
+    pg.select_option("#memory-mode", "none")
     pg.click("#memory-save")
     pg.wait_for_function("() => document.querySelector('#memory-note').textContent.includes('Saved')")
     pg.click("#tab-overview")
@@ -3246,7 +3211,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     app.post("/api/config", {"values": {"BRIEFING_MODEL": ""}})
     ctx = card.locator(".ctx").inner_text()
     check("Team 1" in ctx and "Get the baseline right" in ctx and "So the baseline result can be trusted" in ctx
-          and "M1" in ctx and "Do baseline well" not in ctx,
+          and "M1" not in ctx and "Do baseline well" not in ctx,
           f"a request's context gives the team's work in the planner's plain words, and its milestone ({ctx!r})")
     check(not card.locator(".dir-box").is_hidden() and card.locator(".dir-box").get_attribute("open") is None
           and "Do baseline well" in card.locator(".dir").text_content(),
@@ -3388,6 +3353,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
 
     # Verify milestone "When done" trigger button was removed from Explorer
     pg.click("#tab-explorer")
+    pg.wait_for_function("!xpLoading && xpSel !== 'experiments'")
     if pg.locator('.xprimary[data-xsel="plan"]').get_attribute("aria-expanded") != "true":
         pg.click('.xprimary[data-xsel="plan"]')
     pg.click('[data-xsel="M2"]')
@@ -3450,8 +3416,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(pg.locator("#v-overview [data-untell], #planner-queued, #hyp-sec").count() == 0
           and "Checkpoints & beliefs" not in pg.inner_text("#dash")
           and not pg.locator("#cps-sec").count()
-          and pg.evaluate('$("#feedsec").getBoundingClientRect().top >= $("#teams-sec").getBoundingClientRect().bottom'),
-          "Command Center keeps Teams above the unified feed without redundant sections")
+          and not pg.locator("#v-overview #feedsec").count() and pg.is_visible("#tab-timeline"),
+          "Command Center keeps Teams and routes history to Timeline")
     shared = "Check the same control for both reviewers. <img src=x onerror=alert(1)>"
     for recipient in ("t1-bugs", "t1-science"):
         assert app.post("/api/cmd", dict(repo=str(toy), cmd="tell", args=[recipient, shared]))["ok"]
@@ -3536,18 +3502,14 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.evaluate("() => refreshProject()")
 
     # the feed: steps with their milestones, checkpoints, the open question, filters, what's new
-    pg.wait_for_selector("#feedsec:not([hidden]) .fe", timeout=10000)
-    check(pg.locator("#feed .fe").count() == 3 and pg.inner_text("#feed-more") == "Show more",
-          "Research Feed starts with the latest three events")
-    pg.click("#feed-more")
-    check(pg.locator("#feed .fe").count() > 3 and pg.is_visible("#feed-less"),
-          "Show more reveals the chronological history")
-    pg.click("#feed-less")
-    check(pg.locator("#feed .fe").count() == 3, "The feed folds back to the latest three events")
-    pg.click("#feed-more")
+    pg.click("#tab-timeline")
+    pg.click('[data-tl-mode="story"]')
+    pg.wait_for_selector(".tl-reader h2")
+    pg.screenshot(path=str(out / "timeline.png"))
+    pg.click('[data-tl-mode="steps"]')
     pg.wait_for_selector("#feedsec:not([hidden]) .fe.step", timeout=10000)
     check(pg.locator(".fe.step").count() >= 4 and pg.locator(".fe.cp").count() >= 2
-          and pg.locator(".fe.step .mschip").count() >= 4, "the feed shows steps with their milestones, and checkpoints")
+          and not pg.locator(".fe.step .mschip").count(), "Timeline shows current steps without historical milestone labels")
     check("Waiting for your answer" in pg.locator(".fe.ask").first.inner_text(), "the open question is in the feed")
     check("Get the baseline right" in pg.locator(".fe.step .ws").all_inner_texts()
           and "Get the baseline right" in pg.locator(".team .ws").all_inner_texts(),
@@ -3572,9 +3534,9 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.evaluate("localStorage.setItem('feedSeen:' + SEL, '0'); fdSeen = 0; loadFeed(true)")
     pg.wait_for_selector("#feed .fe.new", timeout=10000)
     check(pg.inner_text("#feed-new") == f"{pg.evaluate('FD.new_count')} new" and pg.is_visible("#feed-read"),
-          "The new-entry count sits beside Research Feed")
+          "The new-entry count sits beside Activity")
     pg.focus("#feed-new")
-    pg.wait_for_selector('#term-pop:has-text("last opened this project")')
+    pg.wait_for_selector('#term-pop:has-text("last marked the activity")')
     check("filters" in pg.inner_text("#term-pop"), "The badge explains which feed entries count on focus")
     pg.focus("#feed-read")
     pg.locator("#feedsec").scroll_into_view_if_needed()
@@ -3585,8 +3547,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "Marking the feed as read clears both the dots and the count")
 
     # Answers stay with the original question even when it has moved off the preview.
-    pg.click("#feed-more")
     pg.wait_for_selector("#feed .fe.ask", timeout=10000)
+    pg.click("#tab-overview")
     # answering an open question via a Research Advisor draft clears the blockage directly (no copy-paste)
     card.locator("[data-ask='request']").click()
     pg.wait_for_selector("#chat:not([hidden]) #chat-about:has-text('question')", timeout=10000)
@@ -3608,18 +3570,24 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and "Send answer to q1" in ans_draft.locator("[data-chans]").inner_text(),
           "Advisor ANSWER q1: draft renders a one-click Send answer to q1 action")
     ans_draft.locator("[data-chans]").click()
+    pg.click("#tab-timeline")
     pg.wait_for_selector(".fe.ask .fanswer:has-text('held-out benchmark')", timeout=60000)
     pg.wait_for_selector("#reqs .rq", state="detached", timeout=15000)
-    check("Answered q1 at" in pg.locator("#chat-msgs .draft").last.inner_text(),
+    # The answer and the draft receipt arrive in independent requests.
+    ans_draft.locator(".hint").filter(has_text="Answered q1 at").wait_for(timeout=15000)
+    check("Answered q1 at" in ans_draft.inner_text(),
           "sending an Advisor answer draft clears the open question blockage and records the answer in the feed")
     pg.click("#chat-close")
+    pg.click("#tab-overview")
     pg.wait_for_selector("#reqs [data-key^='o:'] [data-ack]", timeout=90000)
     check(True, "a fired order becomes a request")
     pg.screenshot(path=str(out / "fired.png"))
     pg.click("#reqs [data-key^='o:'] [data-ack]")
     pg.wait_for_selector("#reqs [data-key^='o:']", state="detached", timeout=10000)
+    pg.click("#tab-timeline")
     pg.wait_for_selector(".fe:has-text('Standing order')", timeout=10000)
     check(pg.locator(".fe:has-text('Standing order')").count() >= 1, "a fired order is acknowledged, and is in the feed")
+    pg.click("#tab-overview")
     # An agent stuck at a menu in its terminal: the request says what it asks, and the menu's options are buttons
     name = next(c["args"][0] for c in fake_calls(app)
                 if c.get("cmd") == "agent start" and c["args"][0].endswith("-t1-science"))
@@ -3644,21 +3612,16 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click(f'button.proj[data-proj="{toy}"]')
     pg.click("#tab-explorer")
     pg.wait_for_selector(".xdetail .research", timeout=20000)
-    check(pg.locator(".xprimary .xt").all_inner_texts() == ["Research","Plan","Experiments"]
-          and pg.locator(".browse-records:not([open])").count() == 1, "Research opens with three destinations and a secondary records index")
+    check(pg.locator(".xprimary .xt").all_inner_texts() == ["Research","Project details"]
+          and pg.locator(".browse-records:not([open])").count() == 1, "Research keeps planning and the secondary records index accessible")
     pg.click('[data-xsel="plan"]')
-    pg.wait_for_selector('[data-open="claims:M1"] > summary', timeout=20000)
-    check(pg.locator(".xi.sel").inner_text().startswith("M1"), "Plan opens on the active milestone")
-    check("2 claims" in pg.locator(".xi.sel").inner_text() and "a team on it now" in pg.locator(".xi.sel").inner_text(),
-          "The list counts M1's claims and current team")
-    check(pg.locator('[data-open="earlier:M1"]:not([open])').count() == 1
-          and pg.locator('[data-open="claims:M1"]:not([open])').count() == 1
-          and pg.locator('.claims-list .claim').count() == 2 and "Not under a finding" not in pg.inner_text(".xdetail"),
-          "All claims appear once. Both claim history and earlier interpretations start collapsed")
-    check(pg.locator('.crit .note-links [data-xexp="exp-1"]').count() == 1,
-          "Criterion links retain the source experiment")
+    pg.click('[data-xsel="unlinked"]')
+    pg.wait_for_selector('[data-open="claims:project"] > summary')
+    check(pg.locator('[data-open="claims:project"]:not([open])').count() == 1 and
+          pg.locator('.claims-list .claim[data-claim="base-acc"]').count() == 1,
+          "Project evidence has the supported claim once, in a collapsed drawer")
     check(pg.evaluate("""() => {
-        const m = XP.milestones[0], [a, b] = m.claims.map(id => XP.claims[id]);
+        const m = {id:"project", claims:["base-acc","split-clean"], findings:[], new_claims:[], new_findings:[]}, [a, b] = m.claims.map(id => XP.claims[id]);
         const old = a.status;
         try {
           a.status = 'contested';
@@ -3673,22 +3636,11 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
             && !node.querySelector('.claims-list').closest('details').open;
         } finally { a.status = old; a.history.pop(); b.pending.pop(); }
     }"""), "The newest objection stays visible above the collapsed claims with older concerns one click away")
-    now = pg.locator(".stands ul.now li")
-    check(now.count() == 1 and "Get the baseline right" in now.inner_text() and "Team 1" in now.inner_text()
-          and pg.locator(".stands .now-lbl .askit").count() == 1 and now.locator(".askit").count() == 0,
-          f"M1 shows current work cleanly as Team 1 with Ask on the 'Being worked on now' headline ({now.all_inner_texts()})")
-    check(pg.locator("#explorer .xdetail h3", has_text="Decisions").count() == 0,
-          "Decisions section is removed from individual milestone pages")
-    now.locator("[data-work]").click()
-    check(not pg.is_visible("#dlg") and "Objective" in now.locator(".x-inline").inner_text()
-          and "directive" not in now.locator(".x-inline").inner_text().lower(), "The work and criteria open in place")
-    now.locator("[data-work]").click()
-    check(not now.locator(".x-inline").count(), "Clicking the assignment again closes just that detail")
-    pg.click('[data-open="claims:M1"] > summary')
+    pg.click('[data-open="claims:project"] > summary')
     pg.select_option("#claim-status", "proposed")
     pg.fill("#claim-q", "split-clean")
     check(pg.locator(".claims-list .claim:visible").count() == 1, "Claim filters combine")
-    pg.click('.stands .note-links [data-xclaim="base-acc"]')
+    pg.evaluate("openClaim('base-acc')")
     pg.wait_for_selector('.claim[data-claim="base-acc"] details[open]')
     check(not pg.input_value("#claim-q") and pg.input_value("#claim-status") == "all", "A citation clears filters")
     claim = pg.locator('.claim[data-claim="base-acc"]')
@@ -3736,12 +3688,6 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("Hypothesis" in claim.locator(".x-inline").first.inner_text() and not pg.is_visible("#dlg"),
           "The experiment and its hypothesis open beneath their evidence")
     claim.locator(".src", has_text="experiment").first.click()
-    crit_txt = pg.locator("ul.crit").inner_text()
-    check("two more seeds are next" in pg.locator(".stands").inner_text().lower()
-          and pg.locator("ul.crit .ck-partly").count() == 1
-          and pg.locator("ul.crit .ck-open").count() == 1
-          and "no mark yet" not in crit_txt.lower(),
-          "M1 shows where it stands and uses clean criterion glyphs with no 'no mark yet' pills")
     claim.locator(".askit").click()
     check("About the claim" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
           "Ask on a claim opens the chat about it")
@@ -3756,25 +3702,25 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.wait_for_selector("#chat:not([hidden])", timeout=5000)
     check(pg.locator("#chat-about").is_hidden(),
           "closing the Advisor without chatting clears the attached reference bubble when reopening via Advisor")
-    pg.evaluate("""() => { const el = document.querySelector('.xdetail > .prose'), r = document.createRange();
-      r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r);
-      el.dispatchEvent(new MouseEvent('mouseup', {bubbles: true})); }""")
-    pg.wait_for_selector(".selask:not([hidden])", timeout=3000)
-    pg.click(".selask")
-    check("Measure the baseline" in pg.locator("#chat-about").inner_text(), "selected text can be asked about")
-    pg.click("#chat-close")
     pg.screenshot(path=str(out / "explorer.png"))
-    pg.click("[data-approve]")
-    pg.click("#dlg-ok")
-    pg.wait_for_function("() => !document.querySelector('[data-approve]')", timeout=10000)
-    check(held_events(toy, lambda e: e.get("do") == "milestones_replace" and e.get("proposal") == "mp1"),
-          "approving the proposal holds it for the next checkpoint")
+    pg.evaluate("renderExplorer()")
     check(claim.locator("details").get_attribute("open") is not None, "an opened claim stays open as the view refreshes")
     claim.locator("[data-challenge]").click()
     pg.fill("#dlg-input", "Only one seed so far.")
     pg.click("#dlg-ok")
     pg.wait_for_selector(".claim .pend", timeout=10000)
     check("Contested" in claim.locator(".pend").inner_text(), "challenging a claim holds 'contested' for the checkpoint")
+    if not pg.locator("#xp-ms-group[open]").count():
+        pg.click("#xp-ms-group > summary")
+    pg.click('[data-xsel="M1"]')
+    pg.wait_for_selector(".xh .mid:text('M1')")
+    check("split is checked for leakage" in pg.inner_text("ul.crit"), "historical success criteria remain readable")
+    pg.evaluate("""() => { const el = document.querySelector('.xdetail > .prose'), r = document.createRange();
+      r.selectNodeContents(el); getSelection().removeAllRanges(); getSelection().addRange(r);
+      el.dispatchEvent(new MouseEvent('mouseup', {bubbles: true})); }""")
+    pg.click(".selask")
+    check("Measure the baseline" in pg.locator("#chat-about").inner_text(), "selected text can be asked about")
+    pg.click("#chat-close")
     short = pg.add_style_tag(content="#explorer .xlist-nav{max-height:150px}")
     nav_top = "() => document.querySelector('#explorer .xlist-nav').scrollTop"
     pg.evaluate("() => { const n = document.querySelector('#explorer .xlist-nav'); n.scrollTop = n.scrollHeight; }")
@@ -3786,9 +3732,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(before > 0 and after == before,
           f"clicking a milestone keeps the list where it was scrolled (from {before} to {after})")
     short.evaluate("e => e.remove()")
-    now = pg.locator(".stands ul.now li").all_inner_texts()
-    check(pg.locator(".claim.pending-new").count() >= 1 and any("Team 2" in x for x in now),
-          f"M2 shows Team 2's waiting claims and its work ({pg.locator('.claim').count()} claims; {now})")
+    check(not pg.locator(".stands ul.now li").count(), "no team is assigned to a historical milestone")
     pg.screenshot(path=str(out / "explorer-m2.png"))
     q = pg.locator('.xi[data-xsel="goals"] .xq')
     check("beat the baseline on held-out data?" in q.inner_text() and q.locator(".katex").count() == 1,
@@ -3822,7 +3766,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
           "clicking Plan again expands the Plan sublist without losing the selected page")
     pg.click('[data-xsel="decisions"]')
     check(pg.locator(".decisions li").count() >= 2, "your decisions are listed")
-    pg.click('[data-xsel="experiments"]')
+    pg.click("#tab-timeline")
+    pg.click('[data-tl-mode="experiments"]')
     pg.wait_for_selector(".exp-card", timeout=5000)
     if pg.locator('[data-plain-ms="comparisons:recent"]').count():
         pg.click('[data-plain-ms="comparisons:recent"]')
@@ -3884,7 +3829,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.locator(".exp-card [data-preview-commit]").first.click()
         pg.wait_for_selector("#v-code:not([hidden]) .diff-view", timeout=10000)
         check(True, "clicking an experiment's commit opens its diff directly in the Code tab")
-        pg.click("#tab-explorer")
+        pg.click("#tab-timeline")
         pg.wait_for_selector('[data-expf="all"]', timeout=5000)
     pg.click('[data-expf="all"]')
     # Priority 3: Experiment comparison table, sorting, 2-run diff drawer, and no blind Best badge
@@ -3966,6 +3911,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
                              "interpretation": "Reconstructed", "evidence_ids": ["exp-1"]}],
         }) + "\n")
     pg.evaluate("() => loadExplorer(true)")
+    pg.click("#tab-explorer")
     pg.click(".browse-records > summary")
     pg.wait_for_selector('[data-xsel="hypotheses"]', timeout=5000)
     pg.click('[data-xsel="hypotheses"]')
@@ -3988,6 +3934,9 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     # Topics & cross-study findings (Stages A1, A2 & B): finding provenance chips, cross-milestone browser,
     # pinned staleness (Needs review), contrasts, View evidence cross-milestone links, Question this, Suspend/Restore
     _kb_claims = {c["id"]: c for c in [json.loads(l) for l in (toy / "research" / "claims.jsonl").read_text().splitlines() if l.strip()]}
+    (toy / "research" / "findings.jsonl").write_text(json.dumps(dict(
+        id="base-works", milestone="M1", text="Baseline is reliable.", claims=["base-acc"],
+        status="established", dropped=False, history=[])) + "\n")
     _kb_findings = {f["id"]: f for f in [json.loads(l) for l in (toy / "research" / "findings.jsonl").read_text().splitlines() if l.strip()]}
     _ba = _kb_claims["base-acc"]
     _ba_ev = sorted({f"{e.get('kind')}:{e.get('ref')}" for e in (_ba.get("evidence") or []) if e.get("ref")})
@@ -4019,6 +3968,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     (toy / "research" / "knowledge.jsonl").write_text(json.dumps(_cur_entry) + "\n" + json.dumps(_stale_entry) + "\n")
     pg.evaluate("() => loadExplorer(true)")
     check(not pg.locator('[data-xsel="topics"]').count(), "Research holds cross-study summaries without a second menu")
+    pg.wait_for_function("!xpLoading && XP.knowledge.some(t => t.id === 'stale-topic')")
     pg.evaluate("() => openTopic('stale-topic')")
     pg.wait_for_selector(".kb-card[data-topic='stale-topic']", timeout=5000)
     stale_txt = pg.locator(".kb-card[data-topic='stale-topic']").inner_text()
@@ -4058,7 +4008,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(pg.locator(".finding[data-finding='base-works'] .fprov .prov-chip").count() >= 1,
           "Finding cards render mechanical provenance chips and jump cleanly from Topics")
     pg.click('[data-xsel="research"]')
-    pg.wait_for_selector('.q-row[data-xquestion="baseline-topic"]')
+    pg.click('[data-open="all-questions"] > summary')
+    pg.wait_for_selector('[data-open="all-questions"] .q-row[data-xquestion="baseline-topic"]')
     check("A challenge is awaiting review" in pg.inner_text(".research") and "meets threshold" not in pg.inner_text(".research")
           and pg.locator("[data-organize]").count() == 1,
           "Research surfaces a pending challenge instead of repeating the disputed Knowledge takeaway")
@@ -4070,12 +4021,12 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     with (toy / "research" / "knowledge.jsonl").open("a") as fh:
         fh.write(QUESTION_FIXTURE)
     pg.evaluate("() => loadExplorer(true)")
-    pg.wait_for_selector('.q-row[data-xquestion="generalize"]')
-    check(pg.locator(".q-row:visible").count() == 1 and pg.locator("[data-organize]").inner_text() == "Review suggested links",
-          "Only major questions appear on the first page")
-    pg.click('.research > [data-plain-ms="research"]')
-    pg.wait_for_function("() => !XP.plain.busy && !!document.querySelector('.q-row .q-short')", timeout=20000)
-    check("nine in ten" in pg.inner_text(".q-short"), "The reviewed short answer appears in the research outline")
+    pg.wait_for_selector('[data-open="all-questions"] .q-row[data-xquestion="generalize"]', state="attached")
+    check(pg.locator("[data-organize]").inner_text() == "Review suggested links",
+          "Imported questions remain accessible as supporting records")
+    pg.click('.research > [data-plain-ms="chapters"]')
+    pg.wait_for_function("() => !XP.plain.busy && !!plainOf('research')", timeout=20000)
+    check("nine in ten" in pg.locator("#explorer .xdetail").inner_text(), "The reviewed overview appears on Research")
     notice = pg.evaluate("""() => {
       const saved = XP;
       try {
@@ -4096,16 +4047,15 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     }""")
     check(notice == [True, 0, 1, 1, 1, True], "One quiet correction notice links the current result and claim across questions")
     pg.screenshot(path=str(out / "research.png"))
-    pg.click('.research-focus [data-work]')
-    check(pg.locator(".research-focus .x-inline").count() == 1 and not pg.is_visible("#dlg"),
-          "Current focus expands in place without a dialog")
-    pg.click('.q-row[data-xquestion="generalize"]')
+    if not pg.locator('[data-open="all-questions"][open]').count():
+        pg.click('[data-open="all-questions"] > summary')
+    pg.click('[data-open="all-questions"] .q-row[data-xquestion="generalize"]')
     pg.click('.q-row[data-xquestion="accuracy"]')
     pg.click('.q-path [data-xquestion="generalize"]')
     check(not pg.locator(".q-back").count(), "Moving up never offers a return down into the child")
     pg.click('.q-row[data-xquestion="accuracy"]')
-    check("Why we’re uncertain" in pg.inner_text(".research") and "both checks" not in pg.inner_text(".research")
-          and "A challenge" in pg.inner_text(".research") and "Challenge awaiting review" in pg.inner_text(".research"),
+    check("Challenges and contrary evidence" in pg.inner_text(".research") and "both checks" not in pg.inner_text(".research")
+          and "Challenge awaiting review" in pg.inner_text(".research"),
           "A detailed answer keeps pending challenges visible")
     pg.click('[data-open="results:accuracy"] > summary')
     pg.screenshot(path=str(out / "research-question.png"))
@@ -4114,6 +4064,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click('.q-back')
     check("baseline" in pg.inner_text(".research h2").lower() and pg.locator(".q-path button").count() == 2,
           "Question opens its experiment with a return path to the exact subquestion")
+    pg.wait_for_function("!xpLoading")
     pg.evaluate("""() => {
       window.originalRecord = XP;
       XP = {...XP, capabilities:[{id:"C1",name:"Compare models",status:"partial",idea:"Check both methods.",
@@ -4121,6 +4072,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
       xpSel = "research"; renderExplorer();
     }""")
     pg.click('.q-row[data-xpart="C1"]')
+    pg.click('[data-open="part-more:C1"] > summary')
     pg.click('.q-row[data-xquestion="accuracy"]')
     pg.click('[data-xback]')
     check("Compare models" in pg.inner_text(".research h2") and pg.evaluate(
@@ -4133,6 +4085,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.evaluate("() => loadExplorer(true)")
 
     # Explorer summary toolbar: inline Writer/Reviewer model pickers + "Write summaries" before any exist, NO Original mode toggle
+    if not pg.locator("#xp-ms-group[open]").count():
+        pg.click("#xp-ms-group > summary")
     pg.click('[data-xsel="M1"]')
     pg.wait_for_selector(".plbar [data-plain='refresh']", timeout=5000)
     check(pg.locator(".pl-gist").count() == 0 and pg.locator(".plbar [data-plain='refresh']").inner_text().strip() == "Write summaries"
@@ -4155,21 +4109,18 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check(cold_calls and all(c["kind"] == "codex" and c["cwd"] != str(toy) and c["cwd_entries"] == [] and not c["saw_record"]
                              for c in cold_calls),
           f"Milestones blind cold read ran from an empty scratch folder with zero record text ({cold_calls})")
-    if pg.locator('[data-open="claims:M1"]').get_attribute("open") is None:
-        pg.click('[data-open="claims:M1"] > summary')
-    claim = pg.locator('.claim[data-claim="base-acc"]')
     sizes = pg.evaluate("""() => {
       const g = document.querySelector('.pl-lead .pl-gist'), w = document.querySelector('.pl-lead .pl-why');
       return g && w ? [getComputedStyle(g).fontSize, getComputedStyle(w).fontSize] : null;
     }""")
     check(sizes and sizes[0] == sizes[1], f"milestone lead gist and why share a consistent font size ({sizes})")
     check(pg.locator(".pl-gist").inner_text().startswith("In plain words: A trustworthy baseline")
-          and "Plain check 1" in pg.locator("ul.crit").first.inner_text()
-          and "Plainly, where it stands now." in pg.locator(".stands").inner_text()
-          and pg.locator('.stands .note-links [data-xclaim="base-acc"]').count() == 1
-          and "(clearer)" in claim.locator(".cstate").inner_text() and "simply" in claim.locator(".cwhy").inner_text(),
-          f"the milestone, its checks, where it stands, and the claim read in plain words with original links (the claim rewritten: "
-          f"{claim.locator('.cstate').inner_text()!r})")
+          and "Plain check 1" in pg.locator("ul.crit").first.inner_text(),
+          "Historical milestones and checks are still readable")
+    pg.evaluate("openClaim('base-acc')")
+    claim = pg.locator('.claim[data-claim="base-acc"]')
+    check("(clearer)" in claim.locator(".cstate").inner_text() and "simply" in claim.locator(".cwhy").inner_text(),
+          "The project claim was revised after independent review")
     check(pg.locator(".tw, .pl-toggle, [data-xplain]").count() == 0
           and "in the team's words" not in pg.locator("#explorer .xdetail").inner_text().lower(),
           "Original mode toggle and per-item 'In the team's words' dropdowns are completely removed")
@@ -4177,6 +4128,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         claim.locator("summary").click()
     check(claim.locator(".evid li").first.inner_text().startswith("Plain evidence"),
           "a claim's evidence reads in plain words")
+    pg.click('[data-xsel="M1"]')
     # with every summary current there is nothing to update: the bar says so, and offers only the from-scratch rewrites
     prev_calls = len(calls)
     rw_ms_btn = pg.locator('.plbar [data-plain="rewrite"][data-plain-ms="M1"]')
@@ -4268,20 +4220,23 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     }
     with feed_p.open("a", encoding="utf-8") as f:
         f.write(json.dumps(sw_entry) + "\n")
+    pg.click("#tab-timeline")
+    pg.click('[data-tl-mode="steps"]')
     if not pg.is_visible("#f-kind"):
         pg.click("#feed-filter")
     pg.select_option("#f-kind", "swarms")
+    pg.wait_for_function("!fdLoading && FD?.entries.filter(e => e.kind === 'swarm').length === 1 && !document.querySelector('article.fe.step')", timeout=10000)
     pg.wait_for_selector("article.fe.swarm", timeout=10000)
     sw_txt = pg.locator("article.fe.swarm").first.inner_text()
     check("Swarm Round 1/2" in sw_txt and "Promoted Explorer 2" in sw_txt and "Sparse L1" in sw_txt
           and pg.locator("article.fe.swarm tr.chosen").count() == 1
           and pg.locator("article.fe.swarm [data-preview-commit]").count() == 1,
-          f"Research Feed renders a single synthesized Swarm Comparison card with chosen row & commit link ({sw_txt[:140]!r})")
+          f"Timeline renders a single synthesized Swarm Comparison card with chosen row & commit link ({sw_txt[:140]!r})")
     pg.locator("article.fe.swarm").first.scroll_into_view_if_needed()
     pg.screenshot(path=str(out / "swarm-feed.png"))
     pg.select_option("#f-kind", "")
 
-    # Command Center checkpoints live in the feed, including planner and reviewer reports.
+    # Timeline keeps checkpoint actions with the original planner and reviewer reports.
     pg.click("#feed-checkpoints")
     pg.wait_for_selector('#feed-checkpoints[aria-pressed="true"]')
     pg.wait_for_selector('#feed [data-rollback]', state="attached", timeout=10000)
@@ -4348,8 +4303,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     }"""), "Displaced history is labeled and cannot borrow current actions or evidence")
     pg.click("#feed-checkpoints")
     pg.wait_for_selector('#feed-checkpoints[aria-pressed="false"]')
-    check(pg.input_value("#f-kind") == "" and pg.locator("#feed .fe").count() == 3,
-          "Leaving Checkpoints returns to the three-event preview")
+    check(pg.input_value("#f-kind") == "" and pg.locator("#feed .fe").count() > 3,
+          "Leaving Checkpoints returns to all activity")
 
 
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00"
@@ -4373,7 +4328,16 @@ def main() -> int:
         toy, fresh = tmp / "p" / "toy", tmp / "p" / "fresh"
         make_repo(toy, {"README.md": "# Toy project\nA baseline, then an ablation.\n",
                         "src/baseline.py": "def eval_baseline(seed=1):\n    score = 0.90\n    return score\n",
-                        "research/GOALS.md": GOALS, "research/MILESTONES.md": MILESTONES})
+                        "research/OBJECTIVE.md": GOALS, "research/MILESTONES.md": MILESTONES})
+        sys.path.insert(0, str(code))
+        from sloop.conversion import preview, convert
+        (toy / "research" / "decisions.jsonl").write_text(json.dumps(dict(
+            kind="answer", t=1, question="What baseline?", answer="Start with accuracy.")) + "\n")
+        inventory = preview(toy)
+        inventory["review"]["approved"] = True
+        convert(toy, inventory)
+        subprocess.run(["git", "add", "research"], cwd=toy, check=True)
+        subprocess.run(["git", "commit", "-qm", "Convert prior commitments"], cwd=toy, check=True)
         (toy / "figs").mkdir()
         (toy / "figs" / "plot.png").write_bytes(PNG)
         (toy / "figs" / "evil.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')

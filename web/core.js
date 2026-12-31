@@ -262,7 +262,7 @@ function showExplainPillForSelection() {
   const range = sel.getRangeAt(0), anc = range.commonAncestorContainer;
   const el = anc.nodeType === 3 ? anc.parentElement : anc;
   if (!el || el.closest("input, textarea, select, code, pre, #term-pop, #explain-pill, dialog, .side")) { hideExplainPill(); return; }
-  if (!el.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) { hideExplainPill(); return; }
+  if (!el.closest("#v-overview, #v-timeline, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) { hideExplainPill(); return; }
   const raw = sel.toString().trim();
   const termEl = el.closest(".term");
   if (termEl && raw.toLowerCase() === termEl.textContent.trim().toLowerCase()) { hideExplainPill(); return; }
@@ -343,7 +343,7 @@ document.addEventListener("click", e => {
   const t = e.target.closest(".term, [data-tip]");
   if (t && !t.matches("button, a")) { showTermPop(t); return; }
   if (e.altKey && !e.target.closest("a, button, input, textarea, select, code, pre, #term-pop, .side")
-      && e.target.closest("#v-overview, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) {
+      && e.target.closest("#v-overview, #v-timeline, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) {
     const hit = wordAtPoint(e.clientX, e.clientY);
     if (hit) { e.preventDefault(); explainTermAt(hit.term, hit.context, hit.rect); return; }
   }
@@ -544,7 +544,7 @@ document.addEventListener("change", async (e) => {
 });
 
 // ── state ──
-const VALID_VIEWS = new Set(["overview", "explorer", "slides", "viz", "memory", "code", "agents"]);
+const VALID_VIEWS = new Set(["overview", "timeline", "explorer", "slides", "viz", "memory", "code", "agents"]);
 let OV = null, SEL = SNAP ? SNAP.repo : store.get("sel", null), ST = null, startSig = "", seenQ = new Set(), firstLoad = true;
 function savedView(repo = SEL) {
   const v = repo ? store.get("view:" + repo, "overview") : "overview";

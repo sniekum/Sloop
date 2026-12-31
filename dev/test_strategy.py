@@ -36,6 +36,7 @@ class StrategyTests(unittest.TestCase):
         (p.repo / "docs/decisions/0054.md").write_text("## Decision\nRequire a broken-link comparison.")
         p.milestones.write_text("## M1: Autonomous discovery\n- Status: active\n"
                                 "- Done when:\n  - Apparatus ready\n  - Search tested\n")
+        p.capabilities.write_text("## C1: Discovery\n- Status: active\n- Success bar: Search tested\n")
         save_json(p.progress, {"M1": {"checks": {"Apparatus ready": {"state": "met"}}}})
         p.notebook.write_text("## Human constraints\nRespect the compute budget.\n")
         p.steering.write_text('{"prompt":"private direction"}\n')

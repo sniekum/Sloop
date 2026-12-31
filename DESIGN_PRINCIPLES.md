@@ -58,12 +58,9 @@ The interface is for a researcher steering science, not debugging the loop's int
 
 Never force the user to parse raw logs, flattened text walls, or mechanical counters to figure out what is going on.
 
-- **Lead with candid synthesis (`Current Status` + `Project Brief`).** Replace dry mechanical counts (*"6 steps · 1 checkpoint"*) with an independently refreshed **Current Status** summary directly above **Project Brief**, structured around:
-  1. **Big picture**: always-visible slow-changing context (the scientific goal and active milestone context)
-  2. **Strategic assessment**: independent recommendation on what the evidence suggests next, its strongest downside/stopping condition, and an optional editable Planner draft (never auto-sent)
-  3. **Recent progress**: the results behind it — plain, concrete bullets grounded in running examples, with caveats inline
-  4. **Sticking points & tensions**: bottlenecks, **overruled reviewer concerns**, and multi-round engineering/audit churn — audited independently from recent reviews, not just the planner's narrative
-  5. **Coming next**: what each team does now and next, and looming decisions
+- **Command Center is for decisions.** Show current activity, requests, independent strategic advice, objections and teams. Link to the source of a change in Timeline.
+- **Timeline is for reading progress.** Start at the newest chapter, read forward within an arc and reveal reports or measurements in place. The sidebar may abbreviate long titles. Show the complete chapter heading in the reader.
+- **Research is for understanding the method.** Present the objective, capabilities in slide order, and the end-to-end account. Keep historical records, decisions and exact evidence within reach. Story boundaries never determine agent assignments or completion.
   - **Say each thing once:** no section restates another or the Teams panel.
   - Each part is its own panel with a gentle tint (Current status blue, Recent progress green, Sticking points amber, the rest neutral), so a long brief is easy to scan. The tints belong to the sections and never change with what's in them, so they aren't alerts.
   - Auto-refresh in the background after checkpoints, always display clearly **which model** generated it, and let the user switch concrete models inline right beside `Refresh`.

@@ -43,7 +43,7 @@
      <button id="stop" disabled>Stop run</button>
     </div>
     <div class="controls" id="controls-off">
-     <button class="quiet" id="search-btn" title="Search milestones, claims, experiments, feed and slides (⌘K)">Search</button>
+     <button class="quiet" id="search-btn" title="Search Research, Timeline and Slides (⌘K)">Search</button>
      <button class="quiet" id="settings-btn" title="Edit Sloop settings (herdr_loop_config.py)">Settings</button>
      <button class="quiet" id="snapshot-btn" title="Save a read-only copy of this project in one file, to send to someone">Export snapshot</button>
      <button class="quiet" id="reveal">Show in Finder</button>
@@ -52,8 +52,9 @@
    <div class="tabs">
     <nav class="tab-list" role="tablist" aria-label="Project views">
      <button role="tab" id="tab-overview" aria-selected="true">Command Center</button>
-     <button role="tab" id="tab-slides" aria-selected="false">Overview Slides</button>
-     <button role="tab" id="tab-explorer" aria-selected="false">Research Record</button>
+     <button role="tab" id="tab-timeline" aria-selected="false">Timeline</button>
+     <button role="tab" id="tab-explorer" aria-selected="false">Research</button>
+     <button role="tab" id="tab-slides" aria-selected="false">Slides</button>
      <button role="tab" id="tab-memory" aria-selected="false">Agent Skills</button>
      <button role="tab" id="tab-viz" aria-selected="false">Visualization</button>
      <button role="tab" id="tab-code" aria-selected="false">File Explorer</button>
@@ -84,9 +85,23 @@
     </div>
     <div id="start" class="start" hidden></div>
     <div id="start-inst-slot" class="start-inst-slot" hidden></div>
+   </div>
+   <div id="v-timeline" class="view" hidden>
+    <div class="tl-bar">
+     <nav aria-label="Timeline views">
+      <button data-tl-mode="story">Story</button>
+      <button data-tl-mode="steps">Steps</button>
+      <button data-tl-mode="experiments">Experiments</button>
+     </nav>
+     <button class="link" id="tl-catch" hidden>Catch up</button>
+     <button class="link" id="tl-latest" hidden>Latest</button>
+    </div>
+    <div id="tl-story"></div>
+    <div id="tl-experiments" hidden></div>
+    <div id="tl-steps" hidden>
     <section id="feedsec" class="feedsec" hidden>
-     <div class="feedhead"><h2>Research Feed <span id="feed-new" tabindex="0" hidden
-       data-tip="Feed entries added since you last opened this project or marked the feed as read. The count follows your filters."></span></h2>
+     <div class="feedhead"><h2>Activity <span id="feed-new" tabindex="0" hidden
+       data-tip="Entries since you last marked the activity as read. The count follows your filters."></span></h2>
       <div class="feed-actions">
         <button type="button" class="link" id="feed-read" hidden>Mark all as read</button>
         <button type="button" class="link" id="feed-checkpoints" aria-pressed="false">Checkpoints</button>
@@ -100,8 +115,9 @@
        <select id="f-ms" aria-label="Milestone"></select><button type="button" class="link" id="feed-clear" hidden>Clear</button>
      </div>
      <div id="feed"></div>
-     <div class="row feed-controls"><button type="button" id="feed-more" class="link" hidden>Show more</button><button type="button" class="quiet" id="feed-less" hidden>Show latest 3</button></div>
+     <div class="row feed-controls"><button type="button" id="feed-more" class="link" hidden>Show more</button><button type="button" class="quiet" id="feed-less" hidden>Latest</button></div>
     </section>
+    </div>
    </div>
    <div id="v-explorer" class="view" hidden><div id="explorer"></div><div id="record-ed" hidden></div></div>
    <div id="v-slides" class="view" hidden><div id="slides"></div></div>
@@ -123,7 +139,8 @@
       </div>
       <div class="mem-bar">
        <div class="row mem-mode-row">
-        <label>Share skills with <select id="memory-mode"><option value="auto">All teams (automatic)</option><option value="pilot">One team</option><option value="inspect">Planner only</option><option value="off">Off</option></select></label>
+        <label class="check"><input type="checkbox" id="memory-learn" checked><span>Learn skills</span></label>
+        <label>Share skills with <select id="memory-mode"><option value="auto">All teams</option><option value="pilot">One team</option><option value="inspect">Planner only</option><option value="none">No one</option></select></label>
         <label id="memory-target">Team <select id="memory-team"></select></label>
         <button type="button" class="primary" id="memory-save">Apply</button>
         <span class="hint" id="memory-note" role="status"></span>
@@ -185,6 +202,7 @@
     <div id="planner-body">
      <div id="convo" class="convo" role="log" aria-label="Planner conversation" tabindex="0"></div>
      <button type="button" class="quiet" id="convo-latest" hidden>↓ Latest</button>
+     <details id="adopted-plan" hidden><summary>Research plan</summary><div class="prose"></div></details>
      <div id="planner-availability" class="hint"></div>
      <div id="draft-notice" class="hint" role="status" hidden></div>
      <form id="composer">
@@ -289,6 +307,7 @@
 <script src="/web/overview.js"></script>
 <script src="/web/feed.js"></script>
 <script src="/web/explorer.js"></script>
+<script src="/web/timeline.js"></script>
 <script src="/web/slides.js"></script>
 <script src="/web/viz.js"></script>
 <script src="/web/code.js"></script>

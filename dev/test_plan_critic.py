@@ -55,7 +55,7 @@ class CriticTests(unittest.TestCase):
                 self.assertTrue(critic.triggers(self.loop, dict(cp, **extra)))
         for extra in ("\n### Mode\nconfirmation", "\n## Workstream: extra\n### Objective\nRun probe."):
             self.assertTrue(critic.triggers(self.loop, dict(cp, validated_plan=cp["validated_plan"] + extra)))
-        self.assertTrue(critic.triggers(self.loop, dict(cp, validated_plan=cp["validated_plan"].replace("M1", "M2"))))
+        self.assertTrue(critic.triggers(self.loop, dict(cp, validated_plan=cp["validated_plan"] + "\n### Capabilities\nC2\n")))
         self.assertFalse(critic.triggers(self.loop, dict(self.cp, validated_plan=cp["validated_plan"] + "\n### Kind\nbuild")))
         self.loop.team("t1").update(directive_kind="scout")
         self.assertIn("change in research approach", critic.triggers(
@@ -161,6 +161,21 @@ class CriticTests(unittest.TestCase):
         self.assertIn("We added", self.report.read_text())
         self.assertEqual(self.p.notebook.read_text(), "Use a control")
         self.assertEqual((self.d / "draft/plan-draft.md").read_text(), before)
+
+    def test_revision_cannot_drop_a_spending_limit(self):
+        self.p.notebook.write_text("## Human constraints\nDo not spend.\n")
+        def revise(a, task, make, check, *args, **kwargs):
+            f = self.d / "revision"
+            (f / "NOTEBOOK.md").write_text("## Research plan\nRun a test.\n")
+            (f / "planner-revised.md").write_text(
+                "## For the human\nNew plan.\n## Critique decisions\n"
+                "1. REVISE: Added control.\n2. OVERRULE: Already fixed.\nPLAN: CONTINUE\n")
+            self.assertIsNone(check())
+            return None, True
+        self.challenge(revise)
+        critic.finalize(self.loop, self.cp)
+        self.assertEqual(self.cp["plan_critique"]["outcome"], "revision_failed_kept_draft")
+        self.assertIn("Do not spend.", self.p.notebook.read_text())
 
     def test_invalid_revision_publishes_nothing(self):
         original = self.p.notebook.read_text()
@@ -288,14 +303,14 @@ class CriticTests(unittest.TestCase):
         fire.assert_not_called()
         self.assertFalse(self.loop.pending_record())
         self.assertFalse(self.loop.st.get("proposals"))
-        self.assertTrue(self.cp["proposal_ready"])
+        self.assertFalse(self.cp["proposal_ready"])
         self.cp.update(stage="plan_critique")
         critic.critique(self.loop, self.cp)
         self.cp.update(stage="finalize_plan")
         critic.finalize(self.loop, self.cp)
         fire.assert_called_once()
         self.assertEqual(len(self.loop.pending_record()), 1)
-        self.assertEqual(len(self.loop.st["proposals"]), 1)
+        self.assertFalse(self.loop.st["proposals"])
 
 
 if __name__ == "__main__":

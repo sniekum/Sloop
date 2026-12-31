@@ -216,6 +216,12 @@ class ControlMixin:
             after = read_text(self.p.notebook)
             constraints = section(after, "Human constraints") != section(notebook, "Human constraints")
             if constraints:
+                # A direct instruction replaces the pre-turn copy even on a paused checkpoint.
+                with self.lock:
+                    cp = self.st.get("checkpoint")
+                    if cp and "protected_instructions" in cp:
+                        cp["protected_instructions"] = section(after, "Human constraints")
+                        self.save()
                 done.append("Updated human constraints in the planner notebook")
             if constraints or section(after, "Current assignment") != section(notebook, "Current assignment"):
                 self.request_advice("Updated project instructions")
@@ -622,6 +628,7 @@ class ControlMixin:
         s = self.status()
         with self.lock:
             pl = self.agents["planner"]
+            s["research_plan"] = self.st.get("research_plan") or {}
             s["planner_status"] = dict(busy=pl.lock.locked(), activity=pl.activity, paused=s.get("paused"),
                                        msg_seq=self.st.get("msg_seq", 0), revision=self.st.get("steering_rev", 0),
                                        run_id=self.st.get("run_id"))
@@ -732,14 +739,8 @@ class ControlMixin:
                     if args[0] == "finish":
                         if not self.st.get("waiting_checkin") or self.active_teams() or not self.record_on():
                             raise ValueError("Conclude the project at check-in after all jobs finish.")
-                        if self.pending_record() or self.unfinished_milestones():
-                            raise ValueError("Record edits or milestones are still open. You can stop without concluding.")
-                        ms, checks, claims = self.projected_record_state([])
-                        for m in ms:
-                            if m.get("status") == "done":
-                                problem = self.milestone_done_problem(m["id"], ms, checks, claims)
-                                if problem:
-                                    raise ValueError(problem)
+                        if self.pending_record():
+                            raise ValueError("Record edits are still pending. You can stop without concluding.")
                         self.st.pop("waiting_checkin")
                         self.st.update(phase="done", paused=False)
                         msg = "Project concluded."
@@ -798,7 +799,7 @@ class ControlMixin:
                         self.st["code_base"] = {"lines": sug.get("lines"), "files": sug.get("files"),
                                                 "why": "dismissed", "at": time.time()}
                     self.save()
-                yield ok("Sloop will ask again once a milestone is done or the code has grown more.")
+                yield ok("Sloop will ask again after the code has grown more.")
             elif cmd == "say":
                 text = " ".join(args).strip()
                 if not text:

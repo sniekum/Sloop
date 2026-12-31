@@ -45,33 +45,14 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
 
 1. **Lead takeaway (first paragraph, NO heading):** Sloop shows it as **Current status**. 1–2 plain sentences, at
    most 50 words: where the work stands now, including the main snag, tension, or open risk. State the conclusion;
-   the events and results behind it go under Recent progress.
-2. `### Big picture` — the slow-changing context, at most 120 words, as short paragraphs that each start with a bold
-   label. Write them for a smart reader from outside the field: describe each thing intuitively, in everyday words,
-   with no technical details, jargon, file names, step numbers or directive IDs (link milestones as `[M5](#M5)`).
-   - `**Scientific goal:**` 1–2 plain sentences: what we are ultimately trying to find out or prove, and why it
-     matters.
-   - `**Current milestone:**` 1–2 sentences: what the active milestone is trying to achieve, how that advances the
-     goal (without restating it), and where it fits: what earlier milestones established and what this one opens the
-     way to. Include just one milestone paragraph. When teams work toward several milestones, use one
-     `**Current focus:**` paragraph that names the relevant milestones and explains how the work fits together.
-     Leave unassigned goals in the plan. Never call a future or blocked milestone current.
-   If there are no active milestones, use `**Current focus:**` from the current
-   assignment and active directives. Omit milestone numbers and links. For optimization,
-   compare the best feasible candidate with its baseline, including trade-offs, or say none qualifies.
-   Say nothing here about what the teams did recently or will do next: the sections below cover that, and Sloop shows
-   each team's current work beside the brief.
-3. `### Recent discoveries & changes` — up to 3 bullets on what was done and found, scientifically and technically, each at most 50
-   words, with no nested bullets. Give the results and work behind the lead rather than repeating its conclusion. Ground abstract ideas in the
-   project's concrete running examples (from `OBJECTIVE.md` when present), reference milestones as `[M2](#M2)` and
-   claims as `[claim-id](#claim-id)` where helpful, and state key caveats honestly inline.
-4. `### Sticking points & tensions` — up to 3 bullets, each at most 50 words and with no nested bullets, on what is
-   holding back a milestone or slowing progress: unresolved scientific gates, **any overruled reviewer concerns or planner–reviewer
+   ground it in the most informative comparison and its limitations. Avoid recapping the project or its history.
+2. `### Sticking points & tensions` — up to 3 bullets, each at most 50 words and with no nested bullets, on what is
+   holding back a decisive test or slowing progress: unresolved scientific gates, **any overruled reviewer concerns or planner–reviewer
    disagreements** you find in recent reviews, and multi-round engineering/audit churn.
-5. `### Strategic assessment` — form your own judgment before comparing it with the adopted plan.
+3. `### Strategic assessment` — form your own judgment before comparing it with the adopted plan.
    Follow the decision guidance below. Reserve the decisive comparison and your recommendation for this
    section. Describe actual activity in Current status and leave instructions to the Planner draft.
-6. Optionally, if the brief or recent project work uses domain-specific technical terms or jargon that aren't everyday
+4. Optionally, if the brief or recent project work uses domain-specific technical terms or jargon that aren't everyday
    English (skip ordinary words), append a compact fenced ```` ```glossary ```` JSON array at the very end (stripped
    before display and merged into Sloop's hover glossary):
    ```glossary
@@ -319,7 +300,7 @@ def run_readonly_turn(
 STATUS_PROMPT = """# Current status (read-only)
 
 Write only the current takeaway for the researcher. Read .herdr-loop/STATUS.md, the latest entries of
-.herdr-loop/feed.jsonl and the latest team reports or reviews as needed. Use the current milestone or current assignment in .herdr-loop/NOTEBOOK.md and
+.herdr-loop/feed.jsonl and the latest team reports or reviews as needed. Use the current assignment in .herdr-loop/NOTEBOOK.md and
 plan for context. Distinguish work in progress from verified results. Name the main obstacle or decision
 if there is one. Describe the latest evidence independently of live activity. The app shows running state. Never change files, run experiments or take actions.
 Return one short paragraph of one or two plain sentences, at most 50 words. No heading, bullets, preamble,
@@ -725,6 +706,8 @@ def _briefing_context(repo: Path) -> dict:
     ms_list = parse_milestones(read_text(p.milestones)) if p.milestones.exists() else []
     prog = load_json(p.progress, {}) or {}
     st = load_json(p.state, {}) or {}
+    if st.get("planning_basis") == "objective":
+        ms_list = []
     active = {m["id"] for m in ms_list if m.get("status") == "active"}
     assigned = active.intersection(t.get("milestone") for t in (st.get("teams") or {}).values() if t.get("active"))
     idle = bool(st.get("waiting_checkin") and not assigned)

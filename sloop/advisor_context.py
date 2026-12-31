@@ -127,7 +127,7 @@ def public_reviews(p, state, events):
 
 
 def _team(p, tid, t, rows, checkpoint, version, lessons):
-    data = {"team": tid, **{k: t.get(k) for k in ("phase", "workstream", "milestone", "directive")}}
+    data = {"team": tid, **{k: t.get(k) for k in ("phase", "workstream", "capabilities", "milestone", "directive")}}
     wd = t.get("workdir", ".")
     if wd not in (".", f"{cfg.LOOP}/teams/{tid}") or not _local(p.repo / wd / cfg.LOOP):
         return dict(data, checkout="unavailable")

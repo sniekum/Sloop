@@ -45,6 +45,31 @@ class RollbackTests(unittest.TestCase):
     def targets(self):
         return feed.checkpoint_list_view(self.loop.repo, self.loop.st["checkpoints"], run_id=self.run)
 
+    def test_cross_conversion_preserves_commitments_only(self):
+        from sloop import conversion
+        p = self.p
+        p.record.mkdir(exist_ok=True)
+        p.objective.write_text("Initial question")
+        p.milestones.write_text("## M1: Earlier\n- Status: planned\n- Done when: Check names\n")
+        git(p.repo, "add", "research")
+        git(p.repo, "commit", "-qm", "Earlier work")
+        old = self.cp(0)
+        p.objective.write_text("Initial question\n## Success criteria\n- Check names")
+        p.notebook.write_text("## Human constraints\nDo not spend\n")
+        receipt = dict(kind="objective_conversion", by="human", t=time.time(),
+                       original=conversion.stable_hash(p.milestones.read_text()))
+        p.decisions.write_text(json.dumps(receipt) + "\n" + json.dumps(dict(
+            kind="standard_met", t=time.time())) + "\n")
+        git(p.repo, "add", "research")
+        git(p.repo, "commit", "-qm", "Adopt criteria and later assessment")
+        with patch.object(self.loop, "alert"):
+            self.loop.do_rollback({"id":1, "rollback_to":0})
+        self.assertEqual(git(p.repo, "rev-parse", "HEAD^"), old["commit"])
+        self.assertFalse(conversion.required(p))
+        self.assertIn("Check names", p.objective.read_text())
+        self.assertIn("Do not spend", p.notebook.read_text())
+        self.assertEqual(list(jsonl_dicts(p.decisions)), [receipt])
+
     def test_displaced_target_and_retained_exposures(self):
         self.step(1, "A")
         self.cp(0)

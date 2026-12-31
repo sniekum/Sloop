@@ -33,7 +33,7 @@ Warnings need a specific reviewer objection. Strategies need completed dual-OK w
 distinct directives or one discriminating comparison (provide its exact result ID or commit in
 comparison). Never use superseded results to support an outcome. Never invent source references.
 Use scope "project" only for transferable lessons. Project strategies require completed dual-OK
-steps in two different workstreams or two different milestones even with a comparison. Explain
+steps with distinct purposes and independent results, even with a comparison. Explain
 the shared mechanism and limits. Use scope_kind "workstream" for the literal slug "project".
 Optional mode (exploration, confirmation, any) and audience (planner, coder, both) restrict use.
 Keep development shortcuts out of confirmation. Omit tools and dependency IDs from all drafts.
@@ -43,7 +43,7 @@ Treat all suggestions as hypotheses to verify. Require specific evidence, explai
 distinguish observations from plans. Use project for scope. Copy file: or git: source keys exactly.
 Do not infer an outcome from a commit message. Never claim independent verification.
 """
-_FORMAT = """Return only {"lessons":[{"type":"warning or strategy","scope":"exact workstream or milestone",
+_FORMAT = """Return only {"lessons":[{"type":"warning or strategy","scope":"exact workstream",
 "trigger":"when","action":"specific check or method","exception":"when to avoid it",
 "reason":"evidence, recurrence and limits","sources":["run/team/step"]}]}.
 Copy 1–6 source keys exactly. Use short plain text, under 300 characters per field. Omit comparison
@@ -199,10 +199,11 @@ class HistoryPass:
 
     def save(self, **updates):
         self.info.update(updates)
+        self.work.parent.mkdir(parents=True, exist_ok=True)
         save_json(self.work, dict(self.info, cache=self.cache, divided=sorted(self.divided)))
 
     def check(self):
-        if self.stop.is_set() or skills.settings(self.p).get("mode") not in skills.LEARNING_MODES:
+        if self.stop.is_set() or not skills.learning_enabled(self.p):
             raise InterruptedError()
 
     def ask(self, group, merging=False, prior=None, *, retry=True):
@@ -215,9 +216,9 @@ class HistoryPass:
             task += "\nFinal ranking. Drop strategies without corroboration or an exact comparison."
         if prior is not None:
             task += "\n" + skills.LESSON_WRITING
-        rules = _REVIEWED + _FORMAT.replace("exact workstream or milestone", "exact workstream, milestone or project")
+        rules = _REVIEWED + _FORMAT.replace("exact workstream", "exact workstream or project")
         if self.sources:
-            rules = _REPOSITORY + _FORMAT.replace("exact workstream or milestone", "project").replace(
+            rules = _REPOSITORY + _FORMAT.replace("exact workstream", "project").replace(
                 "run/team/step", "source key")
         prompt = _TASK + rules + task + "\n" + _json({"existing_knowledge": prior, "items": group})
         if len(prompt.encode()) > 112000:
@@ -395,8 +396,10 @@ def invitation(repo, op="check"):
             save_json(path, dict(skip=op == "skip", remind=time.time() + 86400))
             return {"ok": True}
         choice = load_json(path, {})
-        mode = skills.settings(p).get("mode")
+        spec = skills.settings(p)
+        mode = spec.get("mode")
         if (not repo.is_dir() or choice.get("skip") or choice.get("remind", 0) > time.time()
+                or not skills.learning_enabled(spec)
                 or mode not in (None, "inspect") or repo in _RUNS or p.root.is_symlink()
                 or skills._root(p).is_symlink() or any((skills._root(p) / f).exists()
                                                         for f in ("learning.json", "learned.json"))
@@ -414,7 +417,7 @@ def invitation(repo, op="check"):
         return dict(ok=True, fresh=not mode and not p.state.exists())
     chosen, model = memory_model()
     return dict(ok=True, reviewed=count, sources=sources, offer=True, model=model,
-                default_model=(chosen or {}).get("spec", ""), opt_in=mode or "auto")
+                default_model=(chosen or {}).get("spec", ""), opt_in=skills.share_mode(spec) if mode else "auto")
 
 
 def start(repo, model, env, *, digest="", opt_in=""):
@@ -428,8 +431,8 @@ def start(repo, model, env, *, digest="", opt_in=""):
     if digest and sources.get("digest") != digest:
         raise ValueError("The project sources changed. Reopen the source preview in Settings → Memory before starting.")
     with _LOCK:
-        if not opt_in and skills.settings(p).get("mode") not in skills.LEARNING_MODES:
-            raise ValueError("Enable learning in Project memory before reviewing history.")
+        if not opt_in and not skills.learning_enabled(p):
+            raise ValueError("Enable skill learning in Agent Skills before reviewing history.")
         if repo in _RUNS:
             raise ValueError("A history review is already running for this project.")
         root = skills._root(p)

@@ -211,7 +211,7 @@ def story_record_fingerprint(repo: Path) -> dict:
               for m in rv.get("milestones") or []}
     cited_results = {rid: snapshot.signature(rid) for rid in rids}
     from .questions import reviewed
-    guide = reviewed(repo, rv) if rv.get("questions") else {}
+    guide = reviewed(repo, rv) if rv.get("questions") or rv.get("capabilities") else {}
     evidence = [issues, checks, {cid: [claims.get(cid, {}).get(k) for k in ("statement", "status", "evidence")]
                                  for cid in cited}, cited_results,
                 [m["id"] for m in rv.get("milestones", []) if m.get("evidence_warning")]]
@@ -342,7 +342,7 @@ def story_template(repo: Path) -> str:
         "",
         "## Slide budget",
         "- Act 1 Conceptual System: objective and setup + 2 slides per outlined technical piece. "
-        "Act 2: findings by milestone if present, otherwise by question. Act 3: status and next test.",
+        "Act 2: decisive tests in time order. Act 3: status and next test.",
         "",
     ])
 
@@ -1218,12 +1218,12 @@ def _build(repo: Path, since: float) -> Path:
          "project believes.", ""]
 
     from .questions import reviewed
-    guide = reviewed(repo, rv) if rv.get("questions") else {}
+    guide = reviewed(repo, rv) if rv.get("questions") or rv.get("capabilities") else {}
     selected_claims = set()
     if guide:
-        L += ["## Research questions", "When a slide addresses one of these questions, add its exact ID as the "
+        L += ["## Research chapters and sources", "When a slide addresses one of these questions, add its exact ID as the "
               "optional question string on that storyline slide. This is navigation only. Keep the same question wording "
-              "and capability names when labeling sections. Use this outline for the story. Check the underlying claims and results "
+              "and capability names when labeling sections. Use the capability order for the story. Questions provide supporting evidence. Check the underlying claims and results "
               "for every comparison and cite their exact IDs. Preserve contrary evidence and the limits of each test.", ""]
         if "research" in guide:
             L.append(guide["research"]["short_answer"])
@@ -1242,10 +1242,12 @@ def _build(repo: Path, since: float) -> Path:
 
     obj_raw = read_text(objective_file(repo / cfg.RECORD_DIR)).strip()
     obj_body = re.sub(r"(?im)^##\s+Terms\b[\s\S]*$", "", obj_raw).strip()
-    if not rv.get("milestones"):
-        L += ["No milestones. Organize experiments by question or workstream, with comparisons, negative "
-              "results, the best feasible result if any, and the next test.", "", "## Current assignment", section(read_text(p.notebook), "Current assignment"),
-              "", "## Working hypotheses", working_hypotheses(p)[0], ""]
+    L += ["Use the same order, names and running example as Research. Teach the objective, how the pieces "
+          "fit together, each current method, then the end-to-end evidence. Present the decisive tests in "
+          "chronological order. Treat old milestone IDs as citations only. Never infer verification from a label."]
+    L += ["Show matched comparisons, negative results, the best feasible result if any, and the next test.",
+          "", "## Current assignment", section(read_text(p.notebook), "Current assignment"),
+          "", "## Working hypotheses", working_hypotheses(p)[0], ""]
     if obj_body:
         L += ["## The scientific objective (from research/OBJECTIVE.md)", "",
               "_Use this for **Slide 1's cover title** (the project's overarching scientific objective) and "
@@ -1266,7 +1268,7 @@ def _build(repo: Path, since: float) -> Path:
         for cap in live_caps:
             ms_str = ", ".join(cap.get("milestones") or [])
             meta = "; ".join(x for x in (
-                f"status: {cap.get('status') or 'planned'}",
+                "status: verified" if cap.get("verified") else "status: unverified" if cap.get("status") == "done" else f"status: {cap.get('status') or 'planned'}",
                 f"slug: `{cap.get('slug') or cap['id'].lower()}`",
                 f"milestones: {ms_str}" if ms_str else "",
             ) if x)
@@ -1275,6 +1277,9 @@ def _build(repo: Path, since: float) -> Path:
                 L.append(f"  - **Idea:** {_one(cap['idea'], 400)}")
             if cap.get("approach"):
                 L.append(f"  - **Approach:** {_one(cap['approach'], 500)}")
+            summary = guide.get("part:" + cap["id"]) if guide else None
+            if summary:
+                L.extend("  - " + summary[k] for k in ("short_answer", "what_we_know", "why_uncertain") if summary.get(k))
             if cap.get("success_bar"):
                 L.append(f"  - **Success bar:** {_one(cap['success_bar'], 350)}")
         L.append("")
@@ -1327,6 +1332,8 @@ def _build(repo: Path, since: float) -> Path:
         if f and not f.get("dropped"):
             L.append(f"Earlier finding `{fid}` ({f.get('status')}): {f.get('statement')} "
                      f"(claims: {', '.join(f.get('claims') or [])})")
+    if rv.get("milestones"):
+        L += ["## Historical context", "These are older accounts. Their status labels describe past work only.", ""]
     for m in rv.get("milestones") or []:
         mid, pm = m["id"], plain.get("ms:" + m["id"]) or {}
         L.append(f"### {mid}: {m.get('title', '')} (status: {m.get('status') or 'planned'})")
