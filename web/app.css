@@ -1613,3 +1613,11 @@ button.q-row:hover{background:var(--sheet)}
 .tl-association input{flex:none;width:auto}
 .tl-association small{color:var(--soft)}
 .exp-match { font-weight: 600; color: var(--work); }
+.part-curated{margin:16px 0;padding:12px 14px;border:1px solid var(--rule);border-radius:8px;background:var(--sheet)}
+.part-curated h4{margin:0 0 8px;font-size:12.5px;font-weight:700;color:var(--soft);text-transform:uppercase;letter-spacing:.04em}
+.part-curated-list{list-style:none;margin:0 0 8px;padding:0;display:flex;flex-direction:column;gap:10px}
+.part-curated-list li{padding-top:8px;border-top:1px solid var(--rule)}
+.part-curated-list li:first-child{padding-top:0;border-top:none}
+.part-curated-head{display:flex;align-items:center;gap:8px;margin-bottom:2px}
+.part-curated-role{font-size:11.5px;font-weight:600;color:var(--soft)}
+.part-curated-list p.hint{margin:3px 0 0;line-height:1.45}

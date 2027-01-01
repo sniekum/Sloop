@@ -297,7 +297,7 @@ def _link_candidates(rv, groups, slides, *, repo=None, per_cap_limit=0):
             # Keep a diverse, bounded set (storyline-cited, wins, counterexamples, distinct steps)
             chosen, seen_steps = [], set()
             for _, cand in ranked:
-                st_key = (cand.get("step"), cand.get("group"))
+                st_key = cand.get("step") if cand.get("step") is not None else cand.get("group")
                 if st_key in seen_steps:
                     continue
                 seen_steps.add(st_key)
@@ -308,8 +308,83 @@ def _link_candidates(rv, groups, slides, *, repo=None, per_cap_limit=0):
                 yield cand
 
 
+CURATED_ROLES = ("win", "limit", "turning_point", "evidence")
+
+
+def save_curated_links(repo, entries):
+    """Validate and save explicit curated capability reading links to plain.json (never mutates research/)."""
+    from . import plain
+    from .summary_util import advisory_lock
+    from .util import save_json
+    if not isinstance(entries, list):
+        raise ValueError("Expected a list of curated capability links.")
+    cache = plain.plain_file(repo)
+    with advisory_lock(cache):
+        rv = record.record_view(repo)
+        caps = {c["id"]: c for c in rv.get("capabilities", []) if c.get("status") != "dropped"}
+        exps = {e["id"]: e for e in rv.get("experiments", [])}
+        claims = rv.get("claims") or {}
+        cleaned, seen = [], set()
+        for idx, raw in enumerate(entries):
+            if not isinstance(raw, dict):
+                raise ValueError(f"Curated entry {idx + 1} must be an object.")
+            cid = str(raw.get("part") or "").strip()
+            rid = str(raw.get("result") or "").strip()
+            test = " ".join(str(raw.get("test") or "").split()).strip()[:240]
+            why = " ".join(str(raw.get("why") or "").split()).strip()[:360]
+            role = str(raw.get("role") or "evidence").strip().lower()
+            if cid not in caps:
+                raise ValueError(f"Unknown or dropped capability: {cid!r}")
+            if rid not in exps:
+                raise ValueError(f"Unknown experiment result: {rid!r}")
+            if not test or not why:
+                raise ValueError(f"Curated link for {cid}/{rid} requires non-empty test and why.")
+            if role not in CURATED_ROLES:
+                role = "evidence"
+            key = (cid, rid)
+            if key in seen:
+                continue
+            seen.add(key)
+            item = {"part": cid, "result": rid, "role": role, "test": test, "why": why}
+            cl_id = str(raw.get("claim") or "").strip()
+            if cl_id and cl_id in claims:
+                item["claim"] = cl_id
+            cleaned.append(item)
+        store = load_json(cache, {})
+        store["curated_links"] = cleaned
+        save_json(cache, store)
+        return {"saved": len(cleaned), "by_part": dict(Counter(x["part"] for x in cleaned))}
+
+
 def attach_links(rv, cache, *, repo=None):
     """Private presentation overlay. Deliberately absent from controller and agent inputs."""
+    caps = {c["id"]: c for c in rv.get("capabilities", []) if c.get("status") != "dropped"}
+    exps = {e["id"]: e for e in rv.get("experiments", [])}
+    out, seen = [], set()
+    for raw in cache.get("curated_links") or ():
+        if not isinstance(raw, dict):
+            continue
+        cid = str(raw.get("part") or "").strip()
+        rid = str(raw.get("result") or "").strip()
+        e = exps.get(rid)
+        if cid not in caps or not e or (cid, rid) in seen:
+            continue
+        seen.add((cid, rid))
+        out.append({
+            "curated": True,
+            "part": cid,
+            "name": caps[cid]["name"],
+            "result": rid,
+            "group": e.get("group_key") or ("exp:" + rid),
+            "step": e.get("step"),
+            "milestone": e.get("milestone") or "",
+            "role": str(raw.get("role") or "evidence"),
+            "test": str(raw.get("test") or ""),
+            "why": str(raw.get("why") or ""),
+            "claim": str(raw.get("claim") or ""),
+            "evidence_status": e.get("evidence_status") or "current",
+            "review_status": e.get("review_status") or "awaiting",
+        })
     pins = set(cache.get("reading_links") or ())
     if pins:
         groups = record.experiment_groups(rv["experiments"])
@@ -320,7 +395,12 @@ def attach_links(rv, cache, *, repo=None):
                 if c["pin"] not in seen_pins:
                     choices.append(c)
                     seen_pins.add(c["pin"])
-        rv["reading_links"] = [c for c in choices if c["pin"] in pins]
+        for c in choices:
+            if c["pin"] in pins and (c["part"], c["result"]) not in seen:
+                seen.add((c["part"], c["result"]))
+                out.append(c)
+    if out:
+        rv["reading_links"] = out
 
 
 def review_links(repo, start="", end="", choices=None):

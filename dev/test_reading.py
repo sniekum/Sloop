@@ -874,3 +874,18 @@ class ReadingTests(unittest.TestCase):
         # Project-wide curated capability attribution (bounded, storyline-backed)
         curated = reading.review_links(self.repo)
         self.assertTrue(any(lk["part"] == "C1" and lk["result"] in ("r-direct", "r-claim") for lk in curated["links"]))
+
+        # Explicit save_curated_links validates live results & surfaces live review/evidence status
+        saved = reading.save_curated_links(self.repo, [{
+            "part": "C1", "result": "r-direct", "role": "win",
+            "test": "Direct head screen recovers active sites",
+            "why": "Demonstrates screening precision on the target benchmark.",
+            "claim": "c-real",
+        }])
+        self.assertEqual(saved["saved"], 1)
+        rv_cur = record.record_view(self.repo)
+        reading.attach_links(rv_cur, json.loads(plain.plain_file(self.repo).read_text()), repo=self.repo)
+        self.assertEqual(len(rv_cur.get("reading_links") or []), 1)
+        self.assertTrue(rv_cur["reading_links"][0]["curated"])
+        self.assertEqual(rv_cur["reading_links"][0]["evidence_status"], "current")
+        self.assertEqual(rv_cur["reading_links"][0]["step"], 1)

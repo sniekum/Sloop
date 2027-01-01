@@ -2425,6 +2425,23 @@ function partHtml(c) {
         : (!linked.size && !qs.length && !sharedIds.size ? '<p class="hint">No evidence has been linked yet.</p>'
            : !linked.size && !qs.length && sharedIds.size ? '<p class="hint">Tested in shared multi-capability experiments below alongside other system parts.</p>'
            : '<p class="hint">No reviewed plain-language summary yet. Inspect the linked comparisons below.</p>');
+  const curatedLinks = associations.filter(l => l.curated);
+  const otherLinks = associations.filter(l => !l.curated);
+  const CURATED_ROLE = {win: "What worked", limit: "Where it fell short", turning_point: "Turning point", evidence: "Key test"};
+  const curatedHtml = curatedLinks.length ? `<section class="part-curated">
+    <h4>Key experiments for this component</h4>
+    <ul class="part-curated-list">${curatedLinks.map(l => {
+      const roleLbl = CURATED_ROLE[l.role] || "Key test";
+      const statusNote = l.review_status === "disputed" ? ' <span class="q-warning">Challenged in review</span>'
+        : l.evidence_status && l.evidence_status !== "current" ? ` <span class="q-warning">Check evidence (${esc(l.evidence_status)})</span>` : "";
+      const stepBtn = l.step ? ` · <button class="link" data-story-result="${esc(l.result)}" data-from-part="${esc(c.id)}">Step ${esc(l.step)} in Progress</button>` : "";
+      const meta = [roleLbl, l.milestone].filter(Boolean).join(" · ");
+      return `<li><div class="part-curated-head"><span class="part-curated-role">${esc(meta)}</span>${statusNote}</div>
+        <div><button class="link" data-xexp="${esc(l.result)}" data-comparison>${esc(l.test)}</button>${stepBtn}</div>
+        <p class="hint">${esc(l.why)}</p></li>`;
+    }).join("")}</ul>
+    <p class="hint">Curated reading links for context. Original review status is checked live; links do not certify claims.</p>
+  </section>` : "";
   return `<article class="research"><div class="q-path"><button class="link" data-xsel="research">How it works</button></div>
     <h2 class="xh" tabindex="-1">${esc(c.id)} · ${esc(c.name)}</h2>
     <div class="hint">${esc(c.verified ? "Verified" : CAP_STATUS[c.status] || "Planned")} · <button class="link" data-open-records="capabilities">Specification</button> ${slideJump("part:"+c.id)}</div>
@@ -2435,9 +2452,10 @@ function partHtml(c) {
     ${lifecycle}
     ${learnedBody}
     ${partComparison(c)}
-    ${associations.length ? qDrawer("reading:"+c.id, "Related earlier tests ("+associations.length+")",
+    ${curatedHtml}
+    ${otherLinks.length ? qDrawer("reading:"+c.id, "Related earlier tests ("+otherLinks.length+")",
       '<p class="hint">Links you reviewed for context. These do not establish scientific support.</p>' +
-      associations.map(l => `<p><button class="link" data-xexp="${esc(l.result)}" data-comparison>${esc(l.test)}</button>
+      otherLinks.map(l => `<p><button class="link" data-xexp="${esc(l.result)}" data-comparison>${esc(l.test)}</button>
         <br><span class="hint">Step ${esc(l.step)} · ${esc(l.why)}</span></p>`).join("")) : ""}
     ${liveBits.length ? `<h3>What’s happening now</h3>${liveBits.join("")}` : ""}
     ${XP.plain?.outdated?.includes("part:" + c.id) ? '<p class="hint">This chapter has an update awaiting review.</p>' : ""}
