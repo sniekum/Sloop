@@ -48,7 +48,8 @@ Write valid JSON with these top-level keys:
   - Concepts cannot depend on each other in a loop.
   - Every concept used by a slide (`uses`) must be marked `"assumed": true` or taught (`teaches`) on that slide or an earlier slide.
 - `"eras"` (optional, strongly recommended for multi-day projects): 3–7 concise chronological research phases used by **Story → Progress** to summarize earlier completed history without relying on milestones:
-  `{"id": "era-slug", "title": "Short phase title (3–8 words)", "date_range": "Dec 14 – Dec 18", "question": "What scientific question this phase investigated", "takeaway": "What it established, ruled out, or why direction changed", "status": "completed | active", "evidence": ["claim:id", "result:id"]}`
+  `{"id": "era-slug", "title": "Can the method handle real examples?", "date_range": "Dec 14 – Dec 18", "motivation": "Why the project needed this whole phase", "question": "What test could resolve the uncertainty?", "takeaway": "What changed and what remained open", "status": "completed | active", "evidence": ["claim:id", "result:id"]}`
+  Title the entire pursuit in 3–9 familiar words. Leave model names, internal labels, apparatus and individual outcomes to the slides. In one or two sentences of motivation, link the previous phase’s unresolved problem (or the initial objective) to why this approach was worth trying. A reader seeing only the titles and motivations should understand the turns in the project. Preserve historical uncertainty and distinguish plans from results.
 - `"slides"`: ordered list of every slide in the deck (including cover and dividers), structured in **three clear acts**:
   ```json
   {

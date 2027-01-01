@@ -108,6 +108,47 @@ class NarrativeTests(unittest.TestCase):
         self.assertEqual(len(page["arcs"]),1)
         self.assertTrue(page["arcs"][0]["chapters"][-1]["events"][0]["restart"])
 
+    def test_intent_and_predecessor_are_scoped_to_published_work(self):
+        import hashlib
+        self.p.directives.mkdir()
+        path = self.p.directives / "D7-t1.md"
+        text = ("### In plain words\nWhy did the shortcut fail?\n"
+                "We need to know whether order matters.\n### Instructions\nPRIVATE\n")
+        assignment = dict(file=path.name, sha256=hashlib.sha256(text.encode()).hexdigest())
+        events = [step(1, directive="D7", assignment=assignment),
+                  step(2, team="t2", directive="D7"), step(3, directive="D7", assignment=assignment)]
+        snap = self.snapshot(events)
+        src0 = narrative.sources(snap)[0][2]
+        path.write_text(text)
+        src = narrative.sources(snap)[0][2]
+        self.assertEqual(src["events"][0]["purpose"]["summary"], "We need to know whether order matters.")
+        self.assertEqual(src["events"][2]["purpose_at"], 1)
+        self.assertEqual(src["events"][2]["follows_position"], 1)
+        self.assertNotIn("follows_position", src["events"][1])
+        self.assertNotIn("PRIVATE", json.dumps(src))
+        self.assertTrue(narrative.matches(src, stable_hash(narrative._without_purpose(src0))))
+        page = narrative.view(self.repo, snapshot=snap)
+        c = page["arcs"][0]["chapters"][0]
+        self.assertEqual(c["title"], "Why did the shortcut fail?")
+        first, other, last = c["events"]
+        self.assertNotIn("prior_ref", other)
+        self.assertEqual(last["prior_ref"], first["ref"])
+        limited = narrative.view(self.repo, snapshot=snap, included={last["ref"]})
+        self.assertNotIn(first["ref"], json.dumps(limited))
+        path.write_text(text.replace("shortcut", "other method"))
+        self.assertNotIn("purpose", narrative.sources(snap)[0][2]["events"][0])
+
+    def test_dates_are_from_published_steps_not_the_last_rewrite_or_run_log(self):
+        from sloop import record
+        self.p.capabilities.write_text("## C1: Generalize\n- Idea: Test unseen examples.\n")
+        data = [step(1, results=["r"]), step(2, capabilities=["C1"]),
+                step(3, capabilities=["C1"], finalized=False)]
+        row = dict(id="r", run="first", step=1, team="t1", capabilities=["C1"], t=90)
+        rv = record.record_view(self.repo, snapshot=self.snapshot(data, [row]))
+        self.assertEqual(rv["capabilities"][0]["last_progress_t"], 2)
+        self.assertEqual(rv["experiments"][0]["progress_t"], 1)
+        self.assertEqual(rv["experiments"][0]["t"], 90)
+
     def test_full_chapter_heading(self):
         long = "The simpler rule " + "only matched the main method on short sentences " * 3 + "with two names."
         snap = self.snapshot([step(1, summary=long + " A separate sentence.")])

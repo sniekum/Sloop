@@ -124,7 +124,13 @@ def attach(p, rv, entries=None, *, events=None):
     objections = {}
     if events is None:
         events, _ = reviewed_history(p)
+    # Use published work, including steps without measurements. Editing a
+    # specification or regenerating its explanation is not research progress.
+    latest = {}
     for event in events:
+        if event.get("kind") == "step" and isinstance(event.get("t"), (int, float)):
+            for cid in event.get("capabilities") or ():
+                latest[cid] = max(latest.get(cid, 0), event["t"])
         if event.get("kind") == "step" and event.get("objections"):
             for i in event.get("results") or []:
                 objections[str(i)] = {
@@ -281,6 +287,9 @@ def attach(p, rv, entries=None, *, events=None):
                 shared.append(i)
         cap["results"] = direct
         cap["shared_results"] = shared
+        cap["last_progress_t"] = max([latest.get(cap["id"], 0)] + [
+            results[i]["progress_t"] for i in direct + shared
+            if isinstance(results[i].get("progress_t"), (int, float))]) or None
         cap["concerns"] = {i: objections[i] for i in direct if objections.get(i)}
         cap["shared_concerns"] = {i: objections[i] for i in shared[:200] if objections.get(i)}
         if direct:

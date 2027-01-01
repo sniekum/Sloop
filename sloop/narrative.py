@@ -7,7 +7,8 @@ import re
 from . import comparisons
 from .evidence import EvidenceSnapshot
 from .summary_util import stable_hash, summary_sentence
-from .util import clip_words, jsonl_dicts, load_json, step_gist, read_text
+from .util import (assignment_source, clip_words, directive_plain_text, jsonl_dicts,
+                   load_json, step_gist, read_text)
 
 # Bound editorial inputs, not the length of a chapter. A chapter can span windows.
 WINDOW = 10
@@ -79,13 +80,65 @@ def _measurements(row, snapshot):
     return arms
 
 
-def _window(batch, previous, snapshot):
+def _purposes(snapshot):
+    """Resolve the public assignment once, never private instructions or a reused filename."""
+    runs, cache, purposes = {}, {}, {}
+    for e in snapshot.events:
+        if e.get("kind") == "step":
+            runs.setdefault((e.get("directive"), e.get("team")), set()).add(e.get("run"))
+    for e in snapshot.events:
+        d, team = e.get("directive"), e.get("team")
+        name = f"{d}-{team}.md"
+        if e["kind"] != "step" or not re.fullmatch(r"D\d+-t\d+\.md", name):
+            continue
+        pinned = e.get("assignment") or {}
+        digest = pinned.get("sha256")
+        if pinned.get("file", name) != name:
+            continue
+        if (name, digest) not in cache:
+            path = snapshot.p.directives / name
+            text = ""
+            if digest:
+                text = assignment_source(snapshot.p.repo, name, digest).get("text", "")
+            elif len(runs[d, team]) == 1 and not path.is_symlink() and not path.parent.is_symlink():
+                text = read_text(path)
+            plain = directive_plain_text(text)
+            if plain:
+                summary = plain["summary"]
+                if len(summary) > 385:
+                    plain["summary"] = summary_sentence(summary, 385)
+            cache[name, digest] = plain
+        if cache[name, digest]:
+            purposes[e["event_ref"]] = cache[name, digest]
+    return purposes
+
+
+def _work_key(e):
+    stream = e.get("workstream") or e.get("directive")
+    if e["kind"] == "step" and stream and e.get("team"):
+        return e.get("run"), e["team"], stream
+
+
+def _window(batch, previous, snapshot, purposes=None):
     rows, records = [], []
+    seen, earlier = {}, {}
     for i, e in enumerate(batch, 1):
         row = _entry(e, snapshot)
         rows.append(row)
         record = {k: v for k, v in row.items() if k not in ("ref", "results", "run", "t", "headline", "replacements") and v is not None}
         record["position"] = i
+        if thread := _work_key(e):
+            if thread in earlier:
+                record["follows_position"] = earlier[thread]
+            earlier[thread] = i
+        if purpose := (purposes or {}).get(row["ref"]):
+            row["purpose"] = purpose
+            key = (e.get("team"), e.get("directive"))
+            if key in seen:
+                record["purpose_at"] = seen[key]
+            else:
+                record["purpose"] = purpose
+                seen[key] = i
         record["summary"] = clip_words(row["summary"], 850)
         record["source"] = stable_hash([row["ref"], row["summary"],
                                         [snapshot.signature(r) for r in e.get("results") or []]])
@@ -119,21 +172,31 @@ def _window(batch, previous, snapshot):
 
 def _windows(snapshot):
     batch, previous = [], None
+    purposes = _purposes(snapshot)
     for e in snapshot.events:
         if batch and (e.get("run") != batch[-1].get("run") or len(batch) == WINDOW):
-            rows, src = _window(batch, previous, snapshot)
+            rows, src = _window(batch, previous, snapshot, purposes)
             yield rows, src, previous
             previous = rows[-1] if rows[-1]["run"] == e.get("run") else None
             batch = []
         batch.append(e)
     if batch:
-        rows, src = _window(batch, previous, snapshot)
+        rows, src = _window(batch, previous, snapshot, purposes)
         yield rows, src, previous
+
+
+def _without_purpose(src):
+    return dict(src, events=[{k: v for k, v in e.items() if k not in ("purpose", "purpose_at", "follows_position")}
+                             for e in src["events"]])
 
 
 def matches(src, digest):
     if not digest or stable_hash(src) == digest:
         return bool(digest)
+    # Preserve prose approved before we supplied public assignment context.
+    src = _without_purpose(src)
+    if stable_hash(src) == digest:
+        return True
     # Read pre-citation summaries while the original event and measurement
     # signatures still match. Never grant new citations to old prose.
     events = []
@@ -364,7 +427,12 @@ def _reports(batch):
     for i, e in enumerate(batch, 1):
         group.append(e)
         if e["kind"] == "checkpoint" or i == len(batch):
-            title = next((x["headline"] for x in reversed(group) if x["headline"]), "")
+            titles = {x["purpose"]["title"] for x in group if x.get("purpose")}
+            title = next(iter(titles)) if len(titles) == 1 else ""
+            if len(title) > 98 or title.endswith(("…", "...")):
+                title = ""
+            if not title:
+                title = next((x["headline"] for x in reversed(group) if x["headline"]), "")
             yield dict(title=title or "Research activity", story="", arc="", overview=""), group
             group = []
 
@@ -434,8 +502,9 @@ def _passages(batch, src, item):
             plain = item.get("plain") or {}
             parts = plain.get("chapters") or []
             if parts and len(parts) == len(item["pins"]):
-                for saved, actual, (part, group) in zip(item["pins"], pins(prefix, plain), _ranges(parts, batch[:n])):
-                    if saved == actual:
+                legacy = pins(_without_purpose(prefix), plain)
+                for saved, actual, old, (part, group) in zip(item["pins"], pins(prefix, plain), legacy, _ranges(parts, batch[:n])):
+                    if saved in (actual, old):
                         yield part, group
                     else:
                         group[0]["changed"] = True
@@ -721,7 +790,9 @@ def view(repo, *, snapshot=None, included=None, published_events=None):
     from .record import parse_capabilities
     caps = {c["id"]: c["name"] for c in parse_capabilities(read_text(snapshot.p.capabilities))
             if c["status"] != "dropped"}
-    arcs, old, jobs, ranges = [], [], {}, []
+    arcs, old, jobs, ranges, last_work = [], [], {}, [], {}
+    streams = {e["event_ref"]: _work_key(e)
+               for e in snapshot.events if e["kind"] == "step"}
     for batch, src, previous in _windows(snapshot):
         item = items.get("story:" + batch[0]["ref"]) or {}
         if included is None:
@@ -769,6 +840,12 @@ def view(repo, *, snapshot=None, included=None, published_events=None):
                     if labels:
                         row["comparison_labels"] = labels
                 key = row["run"], row["team"]
+                stream = streams.get(row["ref"])
+                if stream:
+                    prior = last_work.get(stream)
+                    if prior:
+                        row["prior_ref"] = prior
+                    last_work[stream] = row["ref"]
                 launch = jobs.get((*key, row.get("launch_step")))
                 if launch:
                     row["launch_ref"] = launch["ref"]

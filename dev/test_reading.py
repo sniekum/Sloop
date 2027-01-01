@@ -537,6 +537,7 @@ class ReadingTests(unittest.TestCase):
                 "pieces": [{"id": "c1", "name": "Find sites", "role": "Screen heads", "milestones": [], "status": "partial"}],
                 "concepts": [],
                 "eras": [{"id": "era-screen", "title": "Initial screening phase", "date_range": "Jan 1",
+                          "motivation": "We needed a cheap way to locate the relevant parts first.",
                           "question": "Can we screen heads?", "takeaway": "Yes, reached 0.7.", "status": "completed",
                           "evidence": ["result:r1"]}],
                 "slides": [
@@ -580,6 +581,7 @@ class ReadingTests(unittest.TestCase):
         pivots = [d for a in tl_live["arcs"] for c in a["chapters"] for d in (c.get("decisions") or [])]
         self.assertEqual([d["id"] for d in pivots], ["q99"])
         self.assertEqual(len(tl_live["eras"]), 1)
+        self.assertIn("a cheap way", tl_live["eras"][0]["motivation"])
         all_refs = {e["ref"] for a in tl_live["arcs"] for c in a["chapters"] for e in c["events"]}
         tl_snap = narrative.view(self.repo, included=all_refs)
         snap_pivots = [d for a in tl_snap["arcs"] for c in a["chapters"] for d in (c.get("decisions") or [])]

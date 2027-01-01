@@ -152,8 +152,9 @@ To update claims in a `## Record` section (full record rules in `PROTOCOL.md`):
         record += scope
         record_coder += scope
         record_reviewer += scope
-    plain_fmt = ("### In plain words (for the human: a title of a few words on the first line, then one or two sentences "
-                 "on what this work is for and what will come out of it; no codes, file names or thresholds)\n"
+    plain_fmt = ("### In plain words (for the human: a short title about the goal on the first line, then one or two "
+                 "sentences linking an earlier finding or open question to why this test matters for the goal. "
+                 "Use everyday words. Omit codes, file names and thresholds.)\n"
                  if rec else "")
     res_extra = ', "claims": ["<claim-id>", "..."]' if rec else ""
     res_note = "\n  Link results with CLAIM_EVIDENCE in your report." if rec else ""

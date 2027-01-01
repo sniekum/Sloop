@@ -50,6 +50,7 @@ You are critiquing the headlines-only storyline for an Overview Slides research 
 Evaluate the storyline strictly against the story contract and these five standards:
 1. **Pithy, intuitive, conceptual titles & scientific-objective cover:** Are titles short (3–9 words, zero semicolons, zero 15+ word mini-abstracts, zero "Continued" / "Part 2" labels, zero engineering plumbing) with the detailed verdict or bridge placed cleanly in `sub`? Does **Slide 1's cover title** summarize the project's **overarching scientific objective** (from `OBJECTIVE.md`) rather than a narrow implementation mechanism, milestone ID, or experimental result?
 2. **Smooth 3-act structure & logical flow (never a pile of unconnected slides):**
+   - Read the era titles and motivations in isolation. Can a newcomer see why each pursuit mattered to the objective, what previous obstacle prompted it and what changed? Flag a title about an incidental detail, an unexplained transition or a reason invented in hindsight.
    - **Act 1 (`system` — Conceptual System):** Slide 1 Cover (overarching scientific objective title) → **Slide 2 (`system:objective` — Scientific Objectives summary from `OBJECTIVE.md`: core scientific goal, gap, proof bar, motivating examples, with ZERO implementation details or experimental results)** → Full System Overview naming 3–5 core technical pieces → **2 consecutive slides per piece** in pipeline order: Slide 1 (`piece:<id>:idea`) explains the conceptual idea and role; Slide 2 (`piece:<id>:method`) explains how it is (or will be) implemented at a technical level that conveys the actual method/algorithm.
    - **Act 2 (`implementation` — Implementation & Milestones):** Milestone Map (`M1..Mn` in chronological order linked to the Act 1 pieces) → chronological milestone-by-milestone walkthrough (`M1 → Mn`) showing completed experiment results & interpretations AND clearly differentiating planned / not-yet-run experiments.
    - **Act 3 (`status` — System Status):** Final System Status Board returning directly to Act 1's exact named technical pieces, showing completion status, connected milestones, and what remains.
@@ -408,6 +409,7 @@ def storyline_eras(story: dict) -> list:
                 "title": title,
                 "date_range": " ".join(str(item.get("date_range") or "").split()).strip(),
                 "question": " ".join(str(item.get("question") or "").split()).strip(),
+                "motivation": " ".join(str(item.get("motivation") or "").split()).strip(),
                 "takeaway": " ".join(str(item.get("takeaway") or "").split()).strip(),
                 "status": str(item.get("status") or "completed").strip().lower(),
                 "evidence": [str(x) for x in (item.get("evidence") or []) if isinstance(x, str)],
@@ -1213,6 +1215,8 @@ def storyline_summary_text(storyline: dict) -> str:
             span = "..".join(x for x in (str(era.get("first_ref") or "").strip(), str(era.get("last_ref") or "").strip()) if x)
             meta = [x for x in (dr, st, f"refs={span}" if span else "", f"evidence={','.join(ev)}" if ev else "") if x]
             L.append(f"{idx}. [{eid}] {title}" + (f" ({'; '.join(meta)})" if meta else ""))
+            if era.get("motivation"):
+                L.append(f"   Motivation: {era['motivation']}")
             if q:
                 L.append(f"   Question: {q}")
             if tk:

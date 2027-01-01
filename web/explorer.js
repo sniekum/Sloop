@@ -390,7 +390,7 @@ function openExperiment(id, group = false) {
 }
 function openHypothesis(id, eid) { startReading(); xpSel = xpRecordSel = "hypotheses"; xpHypFocus = id ? {id, eid} : null; store.set("xpRecord:" + SEL, xpSel); if (inEvidenceRecords() && XP?._slices?.records) renderExplorer(); else showEvidence("records"); }
 function resetExplorer() {
-  xpEvent = null; xpExpMeta = null; xpExpPinned = ""; clearTimeout(xpExpQueryTimer);
+  xpSel = null; xpEvent = null; xpExpMeta = null; xpExpPinned = ""; clearTimeout(xpExpQueryTimer);
   xpStart = xpGroupFocus = false; xpTrail = []; xpPlanOpen = true;
   xpStorySel = "research"; xpRecordSel = "records";
   xpFocus = xpExpFocus = xpHypFocus = xpTopicFocus = xpFindingFocus = null;
@@ -930,7 +930,7 @@ function experimentStory(key, {single = false, partial = false, individual = fal
   const issue = verdicts.includes("CHANGES") ? "Reviewers requested changes at this step."
     : verdicts.includes("OFF_TRACK") ? "A reviewer questioned this approach." : "";
   const explain = !individual && !SNAP && XP.plain?.model_ok && XP.plain?.review_ok && !XP.plain.busy
-    ? `<button class="link exp-explain" data-plain="${reviewed ? "rewrite" : "refresh"}" data-plain-ms="comparison:${esc(key)}">${reviewed ? "Rewrite summary" : "Explain in plain language"}</button>` : "";
+    ? `<button class="link" data-plain="${reviewed ? "rewrite" : "refresh"}" data-plain-ms="comparison:${esc(key)}">${reviewed ? "Rewrite summary" : "Write reviewed summary"}</button>` : "";
   let story = "";
   if (reviewed) {
     story = `<h3 class="exp-plain-q">${esc(reviewed.question)}</h3><p class="exp-plain-t">${esc(reviewed.takeaway)}</p>
@@ -1051,6 +1051,10 @@ function comparisonBar() {
     ${!p.model_ok || !p.review_ok ? `<span class="hint">Choose an available writer and reviewer under Research summaries.</span>` : ""}
     ${p.last_error ? `<span class="busy err">${esc(p.last_error)}</span>` : ""}
   </div>`;
+}
+function explainButton(id, scope = "run") {
+  return SNAP ? "" : `<button type="button" class="link exp-explain" data-explain-exp="${esc(id)}"
+    data-explain-scope="${scope}" title="Ask the Research Advisor in a new conversation">Explain this experiment</button>`;
 }
 function experimentsHtml() {
   const all = XP.experiments || [];
@@ -1253,6 +1257,7 @@ function experimentsHtml() {
         `<div class="exp-values">${mHtml || (single && XP.experiment_reports?.[groupKey(e)] ? "" : "This run has no reviewed summary yet.")}</div>` : ""}
       ${e.review_status === "disputed" ? reviewConcernHtml(e.review_concerns) : ""}
       ${single ? experimentStory(groupKey(e), {single,rows:[e]}) : experimentStory(e.id, {individual:true})}
+      ${explainButton(e.id)}
       ${adviceLink("exp-" + e.id)}${(e.questions || []).map(id => {
         const q = XP.questions.find(q => q.id === id && !q.suspended);
         return q ? `<button class="link" data-xquestion="${esc(id)}">${esc(qTitle(q))}</button>` : "";
@@ -1317,6 +1322,7 @@ function experimentsHtml() {
       ${comparison && rows.length === total ? pairedMeasures(rows, {matchedIds: q ? searchMatched : null}) : ""}
       ${counts.length > 1 || rows.length !== total ? `<div class="hint">${counts.join(" · ")}</div>` : ""}
       <button type="button" class="link" data-exp-group="${esc(key)}" aria-expanded="${open}">${open ? "Hide" : "View"} experiments (${rows.length})</button>
+      ${explainButton(e.id, "comparison")}
       ${remaining ? `<button class="quiet" data-plain="refresh" data-plain-ms="runs:${esc(key)}">Summarize individual runs (${Math.min(remaining,20)})</button>` : ""}
       ${open ? rows.map(card).join("") : ""}`;
     return nested
@@ -1357,7 +1363,7 @@ function experimentsHtml() {
           <span>· ${bundled.length} distinct comparisons · ${totalRuns} runs</span>
           ${kinds.length ? `<span>· ${kinds.join(" / ")}</span>` : ""}
           ${first.milestone ? `<button class="link" data-xsel="${esc(first.milestone)}">${esc(first.milestone)}</button>` : ""}
-          ${storyBtn}</div>
+          ${storyBtn}${explainButton(first.id, "step")}</div>
         ${sharedReport?.headline ? `<h3 class="exp-plain-q">${esc(sharedReport.headline)}</h3>` : ""}
         <p class="hint">Each comparison below keeps its own evaluation basis and baseline.</p>
         ${bundled.map(([k, rs]) => renderComparisonGroup(k, rs, {nested: true})).join("")}
@@ -2424,6 +2430,8 @@ function partHtml(c) {
   const lifecycle = plainLifecycleNotices("part:" + c.id);
   const slideNotes = slidePartSummary(c.id);
   const associations = (XP.reading_links || []).filter(l => l.part === c.id);
+  const latest = Math.max(c.last_progress_t || 0, ...associations.filter(l => l.curated).map(l => l.progress_t || 0));
+  const stepDate = row => row.progress_t ? ` · ${esc(tlDate(row.progress_t))}` : "";
   const qs = XP.questions.filter(q => !q.suspended && c.questions?.includes(q.id));
   const linked = new Set([...(c.results || []), ...qs.flatMap(q => q.experiments)]);
   const rows = storyExperiments().filter(r => linked.has(r.id));
@@ -2452,7 +2460,7 @@ function partHtml(c) {
   ));
   const paragraph = v => v ? `<p>${mdInline(v)}</p>` : "";
   const runs = list => list.map(e => `<p><button class="link" data-xexp="${esc(e.id)}">${esc(runLabel(e))}</button>
-    ${e.step ? ` · <button class="link" data-story-result="${esc(e.id)}" data-from-part="${esc(c.id)}">Step ${esc(e.step)} in Progress</button>` : ""}
+    ${e.review_step || e.step ? ` · <button class="link" data-story-result="${esc(e.id)}" data-from-part="${esc(c.id)}">Step ${esc(e.review_step || e.step)} in Progress</button>${stepDate(e)}` : ""}
     ${e.review_status === "disputed" ? " · Challenged in review" : e.evidence_status !== "current" ? " · Check evidence" : ""}</p>`).join("");
   const caps = XP.capabilities.filter(k => k.status !== "dropped");
   const next = caps[caps.indexOf(c)+1];
@@ -2495,7 +2503,7 @@ function partHtml(c) {
         : (CURATED_ROLE[l.role] || "Key test");
       const issue = l.claim_issue || (l.evidence_status !== "current" ? `Evidence ${l.evidence_status}.` : "");
       const statusNote = stale && issue ? `<span class="q-warning">${esc(issue)}</span>` : "";
-      const stepBtn = l.step ? ` · <button class="link" data-story-result="${esc(l.result)}" data-from-part="${esc(c.id)}">Step ${esc(l.step)} in Progress</button>` : "";
+      const stepBtn = l.step ? ` · <button class="link" data-story-result="${esc(l.result)}" data-from-part="${esc(c.id)}">Step ${esc(l.step)} in Progress</button>${stepDate(l)}` : "";
       const claimBtn = stale && l.claim && XP.claims?.[l.claim] ? ` · <button class="link" data-xclaim="${esc(l.claim)}">Inspect claim</button>` : "";
       const meta = [roleLbl, l.milestone].filter(Boolean).join(" · ");
       const titleText = stale ? `Original experiment (${l.result})` : l.test;
@@ -2511,6 +2519,7 @@ function partHtml(c) {
   </section>` : "";
   return `<article class="research"><div class="q-path"><button class="link" data-xsel="research">How it works</button></div>
     <h2 class="xh" tabindex="-1">${esc(c.id)} · ${esc(c.name)}</h2>
+    ${latest ? `<div class="hint">Most recent progress made on ${esc(tlDate(latest))}.</div>` : ""}
     <div class="hint">${esc(c.verified ? "Verified" : CAP_STATUS[c.status] || "Planned")} · <button class="link" data-open-records="capabilities">Specification</button> ${slideJump("part:"+c.id)}</div>
     <h3>How it works</h3>
     ${howItWorks ? `<p class="q-lead">${mdInline(howItWorks)}</p>` : '<p class="hint">No plain-language overview written yet.</p>'}

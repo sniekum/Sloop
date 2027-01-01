@@ -1051,6 +1051,13 @@ def cached_comparison_checks(pg, app, repo):
                  primary_metric="score", metric_direction="max", comparison_group="older",
                  is_baseline=arm == "old-base") for arm, score in (("old-base", 9), ("old-arm", 10))]
     rows[1].update(capabilities=["C1"], command="run-test --arm", notes="Details of the older arm")
+    (state / "directives").mkdir(exist_ok=True)
+    (state / "directives/D1-t1.md").write_text("### In plain words\nDoes order matter?\n"
+                                              "The earlier test left word order unexplained.\n")
+    (state / "feed.jsonl").write_text(json.dumps(dict(
+        run="r", step=1, team="t1", kind="step", finalized=True, t=1704110400, directive="D1",
+        summary="A new ordering changed the score.", results=["old-arm","old-base"],
+        verdicts={"science":"OK", "bugs":"OK"})) + "\n")
     rows.extend(dict(run="r", step=i, team="t1", id=f"later-{i}", metrics={"score": i}) for i in range(2, 36))
     (state / "results.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows))
     (state / "plain.json").write_text(json.dumps({"curated_links": [
@@ -1062,12 +1069,32 @@ def cached_comparison_checks(pg, app, repo):
     pg.wait_for_selector("[data-exp-more]")
     open_story(pg, "how")
     pg.click('.q-row[data-xpart="C1"]')
+    pg.wait_for_selector('.part-curated [data-story-result="old-arm"]')
+    check("Most recent progress made on" in pg.inner_text(".research") and
+          "2024" in pg.inner_text(".part-curated"), "Capability and step dates refer to the published report")
     pg.click('.part-curated [data-xexp="old-arm"]')
     pg.wait_for_selector('.exp-group [data-exp-group]')
     pg.click('.exp-group [data-exp-group]')
     check(pg.locator('.exp-group [data-exp="old-base"]').count() == 1 and
           "run-test --arm" in pg.text_content('.exp-group [data-exp="old-arm"]'),
           "An earlier chapter link fetches the complete group and run details after visiting Experiments")
+    pg.evaluate("document.querySelector('#chat-text').value = 'Unsent question'")
+    pg.click('.exp-group [data-exp="old-arm"] [data-explain-exp]')
+    pg.wait_for_selector('#chat-msgs [data-experiment-chart]', timeout=25000)
+    about = pg.evaluate("CH.thread.msgs[0].about")
+    check(about["id"] == "old-arm" and "old-base" in about["detail"] and "run-test" not in about["detail"]
+          and pg.input_value("#chat-text") == "Unsent question",
+          "Advisor explains the exact earlier arm in context without sending or clearing the draft")
+    pg.click('#chat-msgs [data-experiment-chart]')
+    pg.wait_for_selector("#vz-prompt")
+    check("old-arm" in pg.input_value("#vz-prompt") and pg.evaluate("vzRef.id") == "old-arm",
+          "Visualization is an editable experiment draft")
+    pg.click("#chat-toggle")
+    open_story(pg, "progress")
+    pg.wait_for_selector(".tl-event")
+    check("Does order matter?" in pg.inner_text(".tl-reader") and
+          "earlier test left word order" in pg.inner_text(".tl-reader"),
+          "Progress shows the original motivation before the editorial pass")
 
 
 def system_part_checks(pg, app, repo, out):

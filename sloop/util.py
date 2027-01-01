@@ -253,7 +253,10 @@ def directive_plain(loop_dir: Path, directive, team) -> dict:
     a summary, or {} if it has none."""
     if not directive or not team:
         return {}
-    body = read_text(loop_dir / "directives" / f"{directive}-{team}.md")
+    return directive_plain_text(read_text(loop_dir / "directives" / f"{directive}-{team}.md"))
+
+
+def directive_plain_text(body: str) -> dict:
     plain = [x.strip().lstrip("-* ").strip() for x in heading_body(body, "In plain words").splitlines() if x.strip()]
     return {"title": plain[0].rstrip(".:"), "summary": " ".join(plain[1:])} if plain else {}
 

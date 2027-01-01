@@ -480,8 +480,13 @@ button.link:hover{text-decoration:underline}
 .sl-fresh{width:100%;margin-top:4px;font-size:13px}
 .tl-reader .tl-event.target{border-inline-start:3px solid var(--work);padding-inline-start:14px}
 .tl-event .prose{font-size:16px;margin:6px 0;overflow-wrap:anywhere}
+.tl-reader .tl-context{margin:8px 0 16px;padding-left:14px;border-left:2px solid var(--work);font:16px/1.5 var(--prose)}
+.tl-reader .tl-context p{margin:6px 0}
+.tl-reader .tl-context strong{display:block;font:600 14px var(--ui);color:var(--soft);margin-bottom:3px}
 .tl-evidence summary{cursor:pointer;color:var(--work);font-size:14px;margin:10px 0}
 .exp-paired{max-width:100%;overflow:auto;margin:10px 0}
+.exp-card .exp-explain{font-size:14px;margin:5px 0}
+.exp-group [data-exp-group]+.exp-explain{margin-inline-start:14px}
 .exp-paired table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
 .exp-paired th,.exp-paired td{text-align:right;padding:6px 8px;border-bottom:1px solid var(--rule);overflow-wrap:anywhere}
 .exp-paired th:first-child{text-align:left}

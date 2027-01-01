@@ -686,7 +686,8 @@ class CardsMixin:
         L += self.write_block(a, self.step_dir(tid, n) / "coder.md", "STATUS", [
             "`## For the human`: a short incremental summary (headline + 3-5 bullets, <=120 words). "
             "The headline also appears in Experiments. In one everyday sentence, say what you tested and what "
-            f"changed, failed or remains unknown. Put run names and metric keys in the team section. {self.reminder}",
+            "changed, failed or remains unknown. Connect the earlier finding or open question to why this test "
+            f"mattered for the goal, what it showed and any justified next move. Put IDs in the team section. {self.reminder}",
             "`## For the team`: Did · Commits · Ran · Results and evidence scope · Decisions · Next",
             "when closing a directive, approaching a context reset, or hitting a significant dead end: a brief "
             "free-form `## Handoff` (open question, decisive evidence & paths, failed approaches, latest surprise or unresolved prediction, next test, live job IDs)",

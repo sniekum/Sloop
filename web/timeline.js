@@ -279,7 +279,30 @@ function tlConcern(e) {
   if (e.partial) note.push("Review incomplete");
   return note.length ? `<p class="tl-concern">${eventLink(e)} · ${note.join(". ")}.</p>` : "";
 }
-function eventPassage(e, heading) {
+// Carry the actual investigation across chapters. A nearby step by another
+// team is not evidence for why this team changed course.
+function stepContext(e, heading, showPrior) {
+  const prior = showPrior && e.prior_ref && chapterFor(e.prior_ref)?.events.find(x => x.ref === e.prior_ref);
+  const earlier = prior?.headline && !prior.changed && !prior.partial && !prior.objections?.length
+    ? `<p><button class="link" data-chapter="${esc(prior.ref)}">Previously in step ${esc(prior.step)}</button> · ${esc(prior.headline)}</p>` : "";
+  const goal = e.purpose?.summary || (e.purpose?.title !== heading && e.purpose?.title);
+  if (!earlier && !goal) return "";
+  return `<div class="tl-context">${earlier}${goal ? `<p><strong>What we set out to learn</strong> ${mdInline(goal)}</p>` : ""}</div>`;
+}
+function reportProse(body) {
+  // Preserve qualifications in full. Read a headline and short bullet sentences
+  // as one account, leaving tables, code and other Markdown to the normal reader.
+  const lines = body.split("\n").map(x => x.trim()).filter(Boolean);
+  if (!/^\*\*.+\*\*$/.test(lines[0]) || lines.length < 2 ||
+      !lines.slice(1).every(x => /^[-*] .+[.!?]["”)]?$/.test(x))) return md(body);
+  const sentences = lines.slice(1).map(x => x.slice(2));
+  // Keep a stated next move distinct from what already happened.
+  const next = sentences.findIndex(x => /^(?:Next\b|We(?: will|’ll|'ll)\b|The next\b|Our next\b)/i.test(x));
+  const prose = list => list.map(x => mdInline(x)).join(" ");
+  return `<p>${mdInline(lines[0])} ${prose(next < 0 ? sentences : sentences.slice(0,next))}</p>` +
+    (next < 0 ? "" : `<p>${prose(sentences.slice(next))}</p>`);
+}
+function eventPassage(e, heading, context, reviewed) {
   const comparison = reportLinks(e);
   const detail = tlDetail?.event_ref === e.ref && tlDetail;
   let body = String(e.summary || "").trim();
@@ -288,7 +311,7 @@ function eventPassage(e, heading) {
     const lines = body.split("\n");
     if (norm(lines[0]) === norm(heading)) body = lines.slice(1).join("\n").trim();
   }
-  const text = !body && heading ? "" : md(body || "Open the report for details.");
+  const text = !body && heading ? "" : reportProse(body || "Open the report for details.");
   const navLinks = [
     comparison,
     e.launch_ref ? `<button class="link" data-chapter="${esc(e.launch_ref)}">See launch</button>` : "",
@@ -299,9 +322,10 @@ function eventPassage(e, heading) {
     ${(e.replacements || []).map(id => `<p><button class="link" data-xexp="${esc(id)}">See corrected measurement</button></p>`).join("")}
     ${e.previous_key && !SNAP ? `<button class="link" data-previous-summary="${esc(e.previous_key)}">Earlier wording</button>` : ""}
     ${e.earlier ? `<details><summary>Earlier account · ${esc(fdWhen(e.earlier.date))} · evidence changed</summary><p>${esc(e.earlier.account)}</p></details>` : ""}
-    ${detail ? `<button class="link" data-tl-collapse>← Back to the chapter</button> ${entryHtml(detail, true)}
+    ${detail ? `<button class="link" data-tl-collapse>← Back to the chapter</button>
+        ${reviewed ? `<p>${esc(reviewed)}</p>` : stepContext(e, "", true)}${entryHtml(detail, true)}
         ${(detail.tests || []).map(t => pairedMeasures(t.rows,{inline:true,total:t.total})).join("")}` :
-      `<div class="tl-meta">${eventLink(e)}${e.team ? " · " + esc(teamName(e.team)) : ""} · ${esc(fdWhen(e.t))}</div>
+      `${context}<div class="tl-meta">${eventLink(e)}${e.team ? " · " + esc(teamName(e.team)) : ""} · ${esc(fdWhen(e.t))}</div>
       ${text ? `<div class="prose">${text}</div>` : ""}`}${navLinks.length ? `<div class="tl-meta">${navLinks.join(" · ")}</div>` : ""}</section>`;
 }
 function chapterBody(c, arc, chapters) {
@@ -314,7 +338,15 @@ function chapterBody(c, arc, chapters) {
     const links = [...citations, target && reportLinks(target), ...related.filter(e => e.kind === "step").map(eventLink)].filter(Boolean);
     return `${related[0]?.restart ? '<div class="tl-meta">Research resumed in a new run</div>' : ""}<p>${esc(p)}</p>${links.length ? `<div class="tl-meta">${links.join(" · ")}</div>` : ""}`;
   }).join("");
-  const sources = c.events.map(e => eventPassage(e, c.events.length === 1 ? c.title : "")).join("");
+  const shown = new Set();
+  const sources = c.events.map(e => {
+    const same = c.events.some(x => x.ref === e.prior_ref);
+    const goal = e.team + ":" + (e.purpose?.title || "");
+    const context = e.kind === "step" && !narrative && !shown.has(goal) ? stepContext(e, c.title, !same) : "";
+    shown.add(goal);
+    const reviewed = c.paragraphs[c.sources?.findIndex(refs => refs.includes(e.ref))];
+    return eventPassage(e, c.title, context, reviewed);
+  }).join("");
   const part = tlOrigin?.part && tlData.capabilities?.[tlOrigin.part];
   const latest = !SNAP && !after && !narrative && c.events.some(e => e.summary);
   const update = tlData.canWrite ? '<button class="link" data-plain="refresh" data-plain-ms="timeline">Summarize recent activity</button>' : "";
@@ -333,6 +365,12 @@ function chapterBody(c, arc, chapters) {
     <div class="tl-meta"><strong>${esc(d.label || "Decision")}</strong>${d.t ? " · " + esc(fdWhen(d.t)) : ""}</div>
     <p>${esc(d.summary || "")}</p></div>`).join("");
   const ownerEra = (tlData?.eras || []).find(e => (e.chapter_refs || []).includes(c.ref));
+  // The next chapter may belong to another team. Only bridge to a documented
+  // change in this investigation, without claiming that one caused the other.
+  const prior = new Set(c.events.map(e => e.ref));
+  const follow = chapters.slice(i+1).flatMap(x => x.events).find(e =>
+    prior.has(e.prior_ref) && e.purpose?.title && e.purpose.title.length <= 98 &&
+    !c.events.some(x => x.purpose?.title === e.purpose.title));
   return `${tlOrigin?.fromOverview ? '<button class="link" data-return-overview>← Return to Overview</button>' : ""}
     ${tlOrigin?.fromReader ? `<button class="link" data-xback>← Return to ${tlOrigin.fromExperiment ? "Experiments" : tlOrigin.fromRecords ? "Records" : "How it works"}</button>` : ""}
     ${tlOrigin?.activity ? '<button class="link" data-return-activity>← Return to Activity</button>' : ""}
@@ -341,10 +379,11 @@ function chapterBody(c, arc, chapters) {
     <div class="tl-meta">${tlRange(c.events)}${mode.length === 1 ? " · " + esc(mode[0]) : ""}</div>
     ${arc.title ? `<div class="tl-arc-title">${esc(arc.title)}</div>` : ""}
     <h2>${esc(c.title)}</h2>
+    ${capLinks.length ? `<div class="tl-meta">Part of · ${capLinks.join(" · ")}</div>` : ""}
     ${arc.overview && arc.chapters[0] === c ? `<p class="hint">${esc(arc.overview)}</p>` : ""}${warnings}${pivots}
     ${narrative ? narrative + `<details class="tl-evidence"><summary>Read ${plural(c.events.length, "source report")}</summary>${sources}</details>` :
-      '<div class="tl-meta">Original reports</div>' + sources}
-    ${capLinks.length ? `<p class="tl-meta">In How it works · ${capLinks.join(" · ")}</p>` : ""}
+      sources}
+    ${follow ? `<p class="tl-meta">Next in this investigation · <button class="link" data-chapter="${esc(follow.ref)}">${esc(follow.purpose.title)} →</button></p>` : ""}
     ${!SNAP && tlData.writing ? `<p class="hint">Updating reading history · ${(tlData.progress || []).join(" of ")} <button class="link" data-plain="stop">Cancel generation</button></p>` :
       !SNAP && tlData.canWrite ? retries.map(r => `<p class="hint">Story review needs a retry. ${esc(r.reason)}
         <button class="link" data-tl-history="${esc(r.first)}">Preview retry</button></p>`).join("") +
@@ -398,8 +437,11 @@ function eraBody(era, eras, chapters) {
     era.derived ? "Summarized from the project outline" : "From the narrative outline"].filter(Boolean);
   return `<div class="tl-meta">${metaBits.map(esc).join(" · ")}</div>
     <h2>${esc(era.title)}</h2>
-    ${era.question ? `<p class="hint">${esc(era.question)}</p>` : ""}
-    ${era.takeaway ? `<p>${esc(era.takeaway)}</p>` : ""}
+    ${era.motivation ? `<h3>Why we took this direction</h3><p>${esc(era.motivation)}</p>` :
+      prev?.takeaway ? `<div class="tl-context"><p><button class="link" data-era="${esc(prev.id)}">Where the previous era left us</button> · ${esc(prev.takeaway)}</p></div>` : ""}
+    ${era.question ? `<h3>What we wanted to find out</h3><p>${esc(era.question)}</p>` : ""}
+    ${era.takeaway ? `<h3>What we learned</h3><p>${esc(era.takeaway)}</p>` : ""}
+    ${next?.question ? `<p class="tl-meta"><button class="link" data-era="${esc(next.id)}">The next question</button> · ${esc(next.question)}</p>` : ""}
     ${ev ? `<div class="tl-meta">${ev}</div>` : ""}
     ${beats}
     ${chBlock}
@@ -439,6 +481,7 @@ function renderTimeline() {
     const eraCards = eras.length ? `<h3 class="tl-eras-h">Earlier research eras</h3>` + [...eras].reverse().map(e => `<section class="tl-arc">
       <h3><button class="link" data-era="${esc(e.id)}">${esc(e.title)}</button></h3>
       ${e.date_range ? `<div class="tl-meta">${esc(e.date_range)}${e.beats?.length ? ` · ${plural(e.beats.length, "milestone beat")}` : ""}</div>` : ""}
+      ${e.motivation || e.question ? `<p>${esc(e.motivation || e.question)}</p>` : ""}
       ${e.takeaway ? `<p>${esc(e.takeaway)}</p>` : ""}</section>`).join("") : "";
     return "<h2>Project history</h2>" + (tlData.main_point ? `<p class="hint">${esc(tlData.main_point)}</p>` : "") + arcCards + eraCards;
   };

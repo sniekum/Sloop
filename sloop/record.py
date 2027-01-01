@@ -1411,6 +1411,7 @@ def experiments_view(repo: Path, claims: dict = None, *, snapshot=None) -> list:
             "review_status": snapshot.reviews.get(rid, "awaiting"),
             **({"review_concerns": concerns} if concerns else {}),
             **({"review_step": owner["step"]} if owner.get("step") else {}),
+            **({"progress_t": owner["t"]} if owner.get("kind") == "step" and owner.get("t") else {}),
             **{k: r[k] for k in ("swarm", "swarm_round", "swarm_slot", "original_id",
                                    "agent", "model", "arm", "method", "variant", "baseline_id", "unit", "denominator",
                                    "outcome", "label", "units") if k in r},
@@ -2192,6 +2193,7 @@ def _slim_experiment(e: dict) -> dict:
 
 
 _STORY_EXP_KEYS = (
+    "review_step", "progress_t",
     "id", "original_id", "arm", "method", "agent", "team", "step", "run", "mode", "split",
     "primary_metric", "metric_direction", "metrics", "paired_metrics", "unit", "units",
     "is_baseline", "eligible", "best_feasible", "highest_observed", "review_status",

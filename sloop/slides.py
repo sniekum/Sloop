@@ -1293,7 +1293,7 @@ def generate_outline(
         L.append("- Reuse the existing `story.md` unchanged (no ```story block needed).")
     L += [
         "- A fenced ```storyline block containing valid JSON (`main_point`, `pieces`, `concepts`, `eras`, `slides`).",
-        "  Include 3–7 concise chronological `eras` (`id`, `title`, `date_range`, `question`, `takeaway`, `status`, `evidence`, optional `first_ref`/`last_ref`) covering the project's historical phases without relying on milestones.",
+        "  Include 3–7 chronological `eras` (`id`, `title`, `date_range`, `motivation`, `question`, `takeaway`, `status`, `evidence`, optional `first_ref`/`last_ref`). Title each by its larger purpose in everyday language. In motivation, explain the project goal or earlier impasse that made this whole line of work worth trying. Put implementation details in individual slides.",
         "- Do NOT output slide HTML.",
         "",
     ]

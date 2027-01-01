@@ -191,6 +191,58 @@ function askAbout(a) {
   chAbout = {kind: a.kind || "other", id: a.id || "", label: a.label, detail: String(a.detail || "").slice(0, ABOUT_MAX)};
   renderAbout(); setDrawer("advisor");
 }
+// A filtered card may omit the control. Ask from the full comparison and
+// identify the specific arm or step the reader clicked, even after paging.
+function experimentAbout(data, scope, siblings) {
+  const e = data.experiment, rows = data.group_rows || [e];
+  const which = scope === "step" ? `the distinct comparisons in step ${e.step}` :
+    scope === "comparison" ? `the comparison including ${e.id}` : `the run ${e.id}`;
+  const lines = [`Focus on ${which}. Run ${e.run || "unknown"}, team ${e.team || "unknown"}, step ${e.step ?? "unknown"}.`,
+    `Selected experiment ID: ${e.id}`, `Comparison group: ${data.group_key} (${rows.length} runs).`];
+  if (scope === "step") lines.push(`Look up each separate comparison from this step. One ID per displayed group: ${clip(siblings.join(", "), 1300)}`);
+  if (data.report?.headline) lines.push(clip(data.report.headline, 450));
+  if (e.hypothesis || e.expected) lines.push(clip([e.hypothesis, e.expected].filter(Boolean).join(" "), 450));
+  lines.push("Selected group excerpt. Check the original records for missing values, corrections, controls and objections.");
+  const ordered = [e, ...rows.filter(r => r.id !== e.id).sort((a,b) => Number(!!b.is_baseline) - Number(!!a.is_baseline))];
+  for (const r of ordered.slice(0, 12)) {
+    const fields = Object.fromEntries(["id","arm","is_baseline","mode","split","review_status","evidence_status",
+      "superseded_by","primary_metric","metric_direction","denominator","unit","constraints","budget"].map(k => [k, r[k]]));
+    if (r.primary_metric) fields.value = r.metrics?.[r.primary_metric];
+    lines.push(clip(JSON.stringify({...fields,metrics:r.metrics}), 900));
+  }
+  return {kind:"experiment", id:e.id, label:clip(which, 190), detail:lines.join("\n").slice(0, ABOUT_MAX)};
+}
+const explaining = new Set();
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("[data-explain-exp]");
+  if (!b || SNAP || !SEL) return;
+  const repo = SEL, id = b.dataset.explainExp, scope = b.dataset.explainScope;
+  if (explaining.has(repo)) return;
+  const siblings = [...(b.closest(".exp-step-group")?.querySelectorAll('[data-explain-scope="comparison"]') || [])]
+    .map(x => x.dataset.explainExp);
+  explaining.add(repo);
+  b.disabled = true;
+  b.textContent = "Asking Advisor…";
+  try {
+    const data = await readSelected("/api/record/experiment?" + new URLSearchParams({repo, id}));
+    if (!data || repo !== SEL) return;
+    if (!data.ok || data.experiment?.id !== id) throw new Error(data.msg || "Experiment unavailable.");
+    const about = experimentAbout(data, scope, siblings);
+    const text = "Explain this experiment in plain language. Why did we run it, how did it work, and what did we learn? Walk me through the decisive numbers and baseline, what remains uncertain, and how this affects the larger goal. Keep distinct comparisons separate. If a chart would help, suggest one using a VIZ: draft with the exact experiment IDs.";
+    // Use a separate thread. Never submit or clear a draft in the composer.
+    const r = await post("/api/chat", {repo, op:"ask", thread:"", depth:"plain", text, about, looking:"Evidence · Experiments"});
+    if (repo !== SEL) return;
+    setDrawer("advisor", {focus:false});
+    if (!r.ok) throw new Error(r.msg || "Could not ask the Advisor.");
+    delete $("#chat-msgs").dataset.seen;
+  } catch (err) {
+    if (repo === SEL) toast(err.message);
+  } finally {
+    explaining.delete(repo);
+    b.disabled = false;
+    b.textContent = "Explain this experiment";
+  }
+});
 function renderAbout() {
   const box = $("#chat-about"), ta = $("#chat-text");
   box.hidden = !chAbout;
@@ -458,7 +510,9 @@ function renderChat() {
          ${(m.terminal_sources || []).map(s => `<div class="hint">Provisional terminal output from ${esc(s.agent)} at ${esc(clock(s.t))}</div>`).join("")}
          ${m.busy ? `<div class="hint thinking">Reading the project and thinking. This can take a minute. <button class="quiet" data-chstop>Stop</button></div>`
            : m.text ? `<div class="prose">${md(m.text, {repo: SEL, base: ""})}</div>` : `<div class="err">${esc(m.error || "No reply.")}</div>`}
-         ${(m.drafts || []).map((d, j) => draftHtml(d, i, j)).join("")}</div>`).join("");
+         ${(m.drafts || []).map((d, j) => draftHtml(d, i, j)).join("")}
+         ${m.text && !m.busy && msgs[i-1]?.about?.kind === "experiment" && !m.drafts?.some(d => d.kind === "viz")
+           ? `<button class="quiet" data-experiment-chart="${i-1}">Visualize this experiment</button>` : ""}</div>`).join("");
   const box = $("#chat-msgs");
   if (chSig !== html) {
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
@@ -511,9 +565,14 @@ $("#chat-text").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.
 $("#chat-msgs").addEventListener("click", async (e) => {
   const b = e.target.closest("button"); if (!b || !CH) return;
   if (b.dataset.chstop !== undefined) { b.disabled = true; await post("/api/chat", {repo: SEL, op: "stop", thread: CH.current}); return; }
-  if (b.dataset.chviz) {
-    const [i, j] = b.dataset.chviz.split(":").map(Number), d = CH.thread.msgs[i].drafts[j];
-    if (d && typeof openVisualization === "function") openVisualization({prompt: d.text});
+  if (b.dataset.chviz || b.hasAttribute("data-experiment-chart")) {
+    const [i, j] = b.dataset.chviz ? b.dataset.chviz.split(":").map(Number) : [+b.dataset.experimentChart + 1];
+    const about = CH.thread.msgs[i-1]?.about, draft = CH.thread.msgs[i]?.drafts?.[j];
+    const ref = about?.kind === "experiment" ? {
+      kind:"experiment", id:about.id, label:about.label, detail:about.detail, files:[".herdr-loop/results.jsonl"]
+    } : null;
+    const prompt = draft?.text || (ref && `Explain ${about.label} (${about.id}) visually. Show the main outcome and matched controls. Keep separate comparisons in separate panels.`);
+    if (prompt && typeof openVisualization === "function") openVisualization({ref, prompt});
     return;
   }
   if (b.dataset.chans || b.dataset.cheditAns) {

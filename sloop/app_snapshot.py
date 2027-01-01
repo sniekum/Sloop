@@ -95,7 +95,7 @@ def _snap_strings(obj):
 SNAP_CAP_KEYS = (
     "id", "name", "status", "idea", "approach", "success_bar", "milestones",
     "verified", "verification_issue", "questions", "results", "shared_results",
-    "comparison", "comparison_shared",
+    "comparison", "comparison_shared", "last_progress_t",
 )
 SNAP_PLAIN_ITEM_KEYS = (
     "plain", "state", "as_of", "design_ok", "cited_evidence",
@@ -106,7 +106,7 @@ SNAP_EXP_KEYS = (
     "command", "seed", "config", "hypothesis", "declared_hypotheses",
     "planner_citations", "hypothesis_ids", "expected", "mode", "capabilities",
     "capabilities_uses", "result_kind", "directive_kind", "run", "registration",
-    "registration_state", "review_status", "review_step", "swarm", "swarm_round",
+    "registration_state", "review_status", "review_step", "progress_t", "swarm", "swarm_round",
     "swarm_slot", "agent", "model", "arm", "method", "variant", "baseline_id",
     "unit", "denominator", "outcome", "label", "units", "t",
     "registration_verified", "_comparison", "comparison_group", "primary_metric",
