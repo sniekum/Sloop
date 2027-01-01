@@ -85,7 +85,7 @@ def _drafts(streams):
         else:
             fields = [(k, heading_body(body, k)) for k in (
                 "Objective", "Hypotheses & test", "Constraints", "Out of scope", "Done when", "Guidance",
-                "Mode", "Kind", "Milestone", "Why")]
+                "Mode", "Kind", "Capabilities", "Milestone", "Why")]
             fields = [(k, text) for k, text in fields if text]
             left = share - sum(len(k) + 3 for k, _ in fields)
             brief = "\n".join(f"{k}: {_clip(text, left // len(fields))}" for k, text in fields)
@@ -337,7 +337,7 @@ def _validate_revision(loop, cp, folder):
     if cp["validated_draft"]["NOTEBOOK.md"] and not selected["NOTEBOOK.md"]:
         raise ValueError("Missing revised notebook")
     prior = section(read_text(loop.p.notebook), "Human constraints")
-    if prior and prior != section(read_text(folder / "NOTEBOOK.md"), "Human constraints"):
+    if prior != section(read_text(folder / "NOTEBOOK.md"), "Human constraints"):
         raise ValueError("Keep the human instructions unchanged during plan revision.")
     changed = (marker[0] != cp["plan_value"] or
                any(selected[n] != v for n, v in cp["validated_draft"].items() if n != "planner.md") or
@@ -463,7 +463,10 @@ def finalize(loop, cp):
 
 
 def stale(loop, cp):
-    if (("goal_edits" in cp and cp["goal_edits"] != loop.goal_edit_ids())
+    if "protected_instructions" in cp:
+        research_plan.protect_instructions(loop.p, cp)
+    changed = "planned_instructions" in cp and cp["planned_instructions"] != cp.get("protected_instructions")
+    if (changed or ("goal_edits" in cp and cp["goal_edits"] != loop.goal_edit_ids())
             or ("record_revision" in cp and cp["record_revision"] != strategy.record_revision(loop.p))):
         restart_planning(loop, cp)
         return True

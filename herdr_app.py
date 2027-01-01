@@ -944,6 +944,13 @@ def plain_post(repo: Path, body: dict) -> dict:
     key = H.loop_key(repo)
     if op == "stop":
         return cancel_generation(repo, "plain")
+    from sloop import reading
+    if op == "preview_history":
+        try:
+            return dict(ok=True, **reading.prepare(repo, str(body.get("first")), str(body.get("last")),
+                                                   str(body.get("mode") or "both")))
+        except ValueError as exc:
+            return {"ok": False, "msg": str(exc)}
     if op not in ("refresh", "rewrite", "resume"):
         return {"ok": False, "msg": "unknown op"}
     is_resume = op == "resume"
@@ -953,7 +960,18 @@ def plain_post(repo: Path, body: dict) -> dict:
     milestone = str(job.get("scope") if is_resume else (body.get("milestone") or "")).strip()
     experiment_scope = re.fullmatch(
         r"comparisons:(?:recent|older)|(?:comparison|runs):(?:cg|step):[a-f0-9]{24}|comparison:exp:[\w.:-]{1,200}", milestone)
-    if milestone and milestone != "timeline:older" and not experiment_scope and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", milestone):
+    historical = reading.SCOPE.fullmatch(milestone)
+    if historical:
+        try:
+            preview = reading.prepare(repo, *historical.groups()[:3])
+        except ValueError as exc:
+            return {"ok": False, "msg": str(exc)}
+        if (not reading.same_inputs(preview["scope"], milestone)
+                or not is_resume and preview["scope"] != milestone):
+            return {"ok": False, "msg": "This range or its settings changed. Preview again."}
+        if not preview["calls"]:
+            return {"ok": True, "up_to_date": True}
+    if milestone and not historical and milestone != "timeline:older" and not experiment_scope and not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", milestone):
         return {"ok": False, "msg": "invalid milestone id"}
     force = bool(job.get("force", True)) if is_resume else (op == "rewrite")
     writer, reviewer = H.plain_models()
@@ -963,7 +981,7 @@ def plain_post(repo: Path, body: dict) -> dict:
         return {"ok": False, "msg": "Choose an available reviewer before writing experiment summaries."}
     if milestone in ("research", "chapters", "timeline", "timeline:older") and not reviewer:
         return {"ok": False, "msg": "Choose an available reviewer before writing research answers."}
-    if op == "refresh":
+    if op == "refresh" and not historical:
         rv = H.record_view(repo)
         counts = H.plain_view(repo, rv) if rv.get("on") else {}
         if not counts or not (milestone in ("timeline", "timeline:older") or experiment_scope or counts.get("stale") or counts.get("comparisons", {}).get("recent")):
@@ -1013,7 +1031,9 @@ def plain_post(repo: Path, body: dict) -> dict:
             log_error(traceback.format_exc())
         finally:
             try:
-                H.plain_busy_file(repo).unlink()
+                marker = H.plain_busy_file(repo)
+                if (H.load_json(marker, {}) or {}).get("pid") == os.getpid():
+                    marker.unlink()
             except OSError:
                 pass
             with PLAIN_LOCK:
@@ -1526,7 +1546,9 @@ def make_handler(conf: dict):
                     repo = known_project(q.get("repo", ""))
                     busy = H.is_plain_busy(repo)
                     return self._json(dict(view(repo), canWrite=not busy and H.has_record(repo),
-                                           writing=busy.get("scope") in ("timeline", "timeline:older")))
+                                           writing=busy.get("scope") in ("timeline", "timeline:older")
+                                           or str(busy.get("scope")).startswith("history:"),
+                                           progress=[busy.get("done", 0), busy.get("total", 0)]))
                 if u.path == "/api/feed":  # the Research Feed (from files)
                     return self._json(H.feed_view(known_project(q.get("repo", "")), q.get("team", ""),
                                                   q.get("kind", ""), q.get("milestone", ""),

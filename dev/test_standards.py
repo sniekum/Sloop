@@ -32,6 +32,23 @@ class ResearchStandards(unittest.TestCase):
         self.snap.signature = lambda r:"changed"
         self.assertTrue(self.audit.outstanding("C1"))
 
+    def test_scope_keeps_related_definitions_and_preserves_old_checks_only_on_exact_match(self):
+        decision = self.audit.accept(self.row)
+        self.snap.decisions = [decision]
+        def issue(text):
+            return standards.Assessment(self.snap, {"claim":self.claim}, text, self.caps).outstanding("C1")
+        extra = self.goal + "\n## Glossary\n- Unused: extra wording.\n## Running example\nExample only."
+        self.assertFalse(issue(extra))
+        self.assertTrue(issue(extra + "\n## Limits\nNo new data."))
+        related = self.goal + "\n## Terms\n- **chance**: uniform choice."
+        self.assertTrue(issue(related))
+        self.assertTrue(issue(self.goal.replace("Find a mechanism", "Test another method")))
+        old = dict(decision, criterion=next(iter(standards.criteria(extra, self.caps, legacy=True)["C1"])))
+        del old["scope_version"]
+        self.snap.decisions = [old]
+        self.assertFalse(issue(extra))
+        self.assertTrue(issue(extra + " Altered."))
+
     def test_missing_attestation_never_verifies(self):
         decision = self.audit.accept(self.row)
         del decision["source"]

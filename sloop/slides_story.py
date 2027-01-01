@@ -1380,8 +1380,8 @@ def _build(repo: Path, since: float) -> Path:
         latest = _latest_checkpoint(repo)
         L += [f"## The big picture (from the Project Brief{', ' + label if label else ''})", ""]
         if latest and f"checkpoint {latest}" not in label:
-            L += [f"_The latest checkpoint is {latest}, so this may be out of date. Where it disagrees with the "
-                  "milestones above, they win._", ""]
+            L += [f"_The latest checkpoint is {latest}, so this may be out of date. Use the current objective, "
+                  "standards and reviewed evidence above for any disputed details._", ""]
         if big:
             L += [strip_markers(big).strip(), ""]
         if nxt:
@@ -1402,7 +1402,7 @@ def inputs_note(repo: Path, f: Path) -> str:
         rel = Path(f).relative_to(Path(repo))
     except ValueError:
         rel = Path(f)
-    return (f"- `{rel}`: **start here.** The story contract, milestones and claims in checked plain words, "
+    return (f"- `{rel}`: **start here.** The story contract, objective, capabilities and claims in checked plain words, "
             "with each claim's status and how firmly a slide may state it, what changed since the last deck, active "
             "work in outcome terms, the project's terms, and the big picture. Write the slides' words from it.")
 

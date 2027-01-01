@@ -532,7 +532,8 @@ def _reviewed_fallback(repo, *, snapshot=None):
         if (event.get("summary") and event.get("results") and all(status(r) == "current" for r in event["results"])
                 and all(event.get("verdicts", {}).get(role) == "OK" for role in cfg.REVIEW_ROLES)):
             sentence = summary_sentence(event["summary"]) or "The latest measurements passed both step reviews."
-            return {"text": "Last reviewed step · " + sentence, "t": event.get("t")}
+            return {"text": "Last reviewed step · " + sentence, "t": event.get("t"),
+                    "ref": event.get("event_ref"), "step": event["step"]}
     return {"text": "No current reviewed result is available."}
 
 
@@ -828,6 +829,8 @@ def briefing_view(repo: Path, since: float = 0.0, *, snapshot=None) -> dict:
         "dated": bool(stale and brief),
         "reviewed_update": fallback.get("text", ""),
         "reviewed_t": fallback.get("t"),
+        "reviewed_ref": fallback.get("ref"),
+        "reviewed_step": fallback.get("step"),
         "status": _current_status(repo, brief, fallback, snapshot=snapshot) or
                   (fallback if stale or (not brief and fallback.get("t")) else {}),
         "status_busy": status_busy(repo),

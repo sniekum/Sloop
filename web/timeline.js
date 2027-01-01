@@ -1,9 +1,26 @@
 // Reading state belongs to a source event. Rewording or regrouping it keeps the reader's place.
 let tlMode = "story", tlData = null, tlRef = "", tlRequest = 0;
-let tlJump = null, tlOrigin = null;
+let tlJump = null, tlOrigin = null, tlDetail = null;
+function storyPosition() {
+  const reader = $("#tl-story .tl-reader");
+  return {story: tlRef || timelineChapters().at(-1)?.events.at(-1)?.ref || "",
+    scroll:reader?.scrollTop || 0, expanded:!!reader?.querySelector(".tl-evidence")?.open,
+    focus:reader ? [...reader.querySelectorAll("button,a")].indexOf(document.activeElement) : -1,
+    origin:tlOrigin, detail:tlDetail};
+}
+function returnToStory(page) {
+  tlOrigin = page.origin; tlDetail = page.detail;
+  tlJump = null; tlRef = page.story;
+  showTimeline("story");
+  const reader = $("#tl-story .tl-reader");
+  if (!reader) return;
+  if (page.expanded && $(".tl-evidence")) $(".tl-evidence").open = true;
+  reader.scrollTop = page.scroll;
+  reader.querySelectorAll("button,a")[page.focus]?.focus({preventScroll:true});
+}
 const inTimelineExperiments = () => VIEW === "timeline" && tlMode === "experiments";
 function resetTimeline() {
-  tlJump = tlOrigin = null;
+  tlJump = tlOrigin = tlDetail = null;
   tlMode = "story"; tlData = null; tlRef = ""; tlRequest++;
   $("#tl-story").innerHTML = "";
   $("#v-explorer").prepend($("#explorer"));
@@ -17,7 +34,7 @@ function mountResearch() {
   }
 }
 function showTimeline(mode, ref) {
-  if (ref !== undefined) { tlRef = ref; tlOrigin = tlJump = null; }
+  if (ref !== undefined) { tlRef = ref; tlOrigin = tlJump = tlDetail = null; }
   tlMode = mode;
   setView("timeline");
 }
@@ -47,18 +64,34 @@ async function refreshTimeline(force = false) {
     if (!data.arcs) throw Error("No timeline");
     if (!tlJump && tlData && sigOf(data) === sigOf(tlData)) return;
     tlData = data;
+    const direct = tlJump;
     if (tlJump) {
-      const target = timelineChapters().flatMap(c => c.events).find(e => e.results.includes(tlJump.result));
+      const matches = timelineChapters().flatMap(c => c.events).filter(e =>
+        tlJump.through ? e.kind === "step" && e.run === tlJump.run && String(e.step) === tlJump.through :
+        tlJump.ref ? e.ref === tlJump.ref && (!tlJump.run || tlJump.run === e.run) : e.results.includes(tlJump.result));
+      const target = matches.length === 1 ? matches[0] : null;
       const jump = tlJump; tlJump = null;
       if (!target) {
+        if (jump.through) {
+          renderTimeline();
+          return toast("No unique published step was found for that assessment.");
+        }
+        if (jump.ref) return openFeedEvent(jump.ref, jump.run);
         toast("The comparison has no published chapter here. Opening its experiment.");
         return openExperiment(jump.result);
       }
-      tlOrigin = jump;
+      tlOrigin = jump; tlDetail = null;
       tlRef = target.ref;
     }
+    if (tlDetail && !chapterFor(tlDetail.event_ref)) tlDetail = null;
     renderTimeline();
+    if (direct) await expandStoryStep(tlRef);
+    else if (tlDetail) await expandStoryStep(tlDetail.event_ref, false);
   } catch (error) {
+    if (tlJump?.ref && request === tlRequest) {
+      const {ref, run} = tlJump; tlJump = null;
+      return openFeedEvent(ref, run);
+    }
     if (request === tlRequest && !tlData) $("#tl-story").innerHTML =
       '<p class="empty-state">Couldn’t load this history. <button class="link" data-tl-retry>Retry</button></p>';
   }
@@ -101,51 +134,90 @@ function eventTitle(e) {
   return e.kind === "step" ? `Step ${esc(e.step)}` : e.kind === "swarm" ? "Swarm" : `Checkpoint ${esc(e.checkpoint)}`;
 }
 function eventLink(e) {
-  return `<button class="link" data-feed-ref="${esc(e.ref)}">${eventTitle(e)}</button>`;
+  const link = e.kind === "step" ? "data-story-step" : "data-feed-ref";
+  return `<button class="link" ${link}="${esc(e.ref)}">${eventTitle(e)}</button>`;
+}
+function selectedComparison(e) {
+  if (e.comparisons?.length === 1) return e.comparisons[0];
+  return e.results.length === 1 ? e.results[0] : "";
+}
+function reportLinks(e) {
+  const links = e.comparisons || [];
+  if (!links.length && e.results.length === 1)
+    return `<button class="link" data-xexp="${esc(e.results[0])}">See the result</button>`;
+  return links.map((id,i) => `<button class="link" data-xexp="${esc(id)}" data-comparison>${
+    links.length === 1 ? "See how the methods compared" : "See comparison " + (i+1)}</button>`).join(" · ");
+}
+async function expandStoryStep(ref, focus = true) {
+  const repo = SEL;
+  const find = () => $("#tl-story")?.querySelector(`[data-tl-event="${CSS.escape(ref)}"]`);
+  if (!find()) return;
+  const entry = tlDetail?.event_ref === ref && focus ? tlDetail :
+    (await readSelected("/api/feed?repo="+encodeURIComponent(repo)+"&limit=3&around="+encodeURIComponent(ref)))
+      ?.entries?.find(e => e.event_ref === ref && e.kind === "step" && !e.rolled_back);
+  if (repo !== SEL || VIEW !== "timeline" || tlMode !== "story" || !find() || tlRef !== ref) return;
+  if (!entry) return openFeedEvent(ref);
+  tlDetail = entry;
+  renderTimeline();
+  const node = find();
+  if (focus && node) {
+    node.focus({preventScroll:true});
+    node.scrollIntoView({block:"start"});
+  }
 }
 function tlConcern(e) {
   const note = [];
-  if (e.objections.length) note.push("Reviewers raised concerns");
+  if (e.objections.length) note.push(e.missing_reason ?
+    "Reviewers raised concerns. Some explanations are unavailable" : "Reviewers raised concerns");
   if (e.changed) note.push("Some results have changed or need review");
   if (e.partial) note.push("Review incomplete");
   return note.length ? `<p class="tl-concern">${eventLink(e)} · ${note.join(". ")}.</p>` : "";
 }
 function eventPassage(e, heading) {
-  const runs = e.results.length;
-  const comparison = runs ? `<button class="link" data-xexp="${esc(e.results[0])}">${runs > 1 ? "Compare runs" : "Inspect result"}</button>` : "";
+  const comparison = reportLinks(e);
+  const detail = tlDetail?.event_ref === e.ref && tlDetail;
   const text = e.summary.trim() === heading ? "" : md(e.summary || "Open the report for details.");
-  return `<section class="tl-event${tlOrigin && tlRef === e.ref ? " target" : ""}">
-    <div class="tl-meta">${eventLink(e)}${e.team ? " · " + esc(teamName(e.team)) : ""} · ${esc(fdWhen(e.t))}</div>
-    <div class="prose">${text}</div>${comparison}
+  return `<section tabindex="-1" data-tl-event="${esc(e.ref)}" class="tl-event${detail || tlOrigin && tlRef === e.ref ? " target" : ""}">
+    ${detail ? `<button class="link" data-tl-collapse>← Back to the chapter</button> ${entryHtml(detail, true)}` :
+      `<div class="tl-meta">${eventLink(e)}${e.team ? " · " + esc(teamName(e.team)) : ""} · ${esc(fdWhen(e.t))}</div>
+      <div class="prose">${text}</div>`}${comparison}
     ${e.launch_ref ? `<button class="link" data-chapter="${esc(e.launch_ref)}">See launch</button>` : ""}
     ${e.result_ref ? `<button class="link" data-chapter="${esc(e.result_ref)}">See follow-up</button>` : ""}</section>`;
 }
 function chapterBody(c, arc, chapters) {
   const i = chapters.indexOf(c), before = chapters[i-1], after = chapters[i+1];
-  const narrative = c.paragraphs.map(p => `<p>${esc(p)}</p>`).join("");
+  const narrative = c.paragraphs.map((p,i) => {
+    const related = c.events.filter(e => c.sources?.[i]?.includes(e.ref));
+    const target = related.find(e => selectedComparison(e));
+    const links = [target && reportLinks(target), ...related.filter(e => e.kind === "step").map(eventLink)].filter(Boolean);
+    return `<p>${esc(p)}</p>${links.length ? `<div class="tl-meta">${links.join(" · ")}</div>` : ""}`;
+  }).join("");
   const sources = c.events.map(e => eventPassage(e, c.events.length === 1 ? c.title : "")).join("");
-  const part = tlOrigin && XP?.capabilities?.find(c => c.id === tlOrigin.part);
+  const part = tlOrigin?.part && tlData.capabilities?.[tlOrigin.part];
   const latest = !SNAP && !after && !narrative && c.events.some(e => e.summary);
-  const update = tlData.writing ? '<span class="hint">Writing recent chapters…</span> <button class="link" data-plain="stop">Cancel generation</button>'
-    : tlData.canWrite ? '<button class="link" data-plain="refresh" data-plain-ms="timeline">Summarize recent activity</button>' : "";
+  const update = tlData.canWrite ? '<button class="link" data-plain="refresh" data-plain-ms="timeline">Summarize recent activity</button>' : "";
   const warnings = c.events.map(tlConcern).join("");
+  const retries = !SNAP && tlData.ranges?.filter(r => r.reason && c.events.some(e =>
+    e.ref === r.first || e.ref === (r.retry_end || r.last))) || [];
   const firstUnread = !SNAP && unreadEvent();
   const mark = firstUnread && c.events.some(e => e.ref === firstUnread.ref);
   const mode = [...new Set(c.events.map(e => e.mode).filter(Boolean))];
-  return `${part ? `<button class="link" data-xpart="${esc(part.id)}">← ${esc(part.name)}</button>` : ""}
+  return `${tlOrigin?.fromReader ? `<button class="link" data-xback>← Return to ${tlOrigin.fromExperiment ? "Experiments" : "Research"}</button>` : ""}
+    ${part ? `<button class="link" data-xpart="${esc(tlOrigin.part)}">← ${esc(part)}</button>` : ""}
     <div class="tl-meta">${tlRange(c.events)}${mode.length === 1 ? " · " + esc(mode[0]) : ""}</div>
     ${arc.title ? `<div class="tl-arc-title">${esc(arc.title)}</div>` : ""}
     <h2>${esc(c.title)}</h2>
     ${arc.overview ? `<p class="hint">${esc(arc.overview)}</p>` : ""}${warnings}
-    ${narrative ? narrative + `<details class="tl-evidence"><summary>Read ${plural(c.events.length, "source report")}</summary>${sources}</details>` : sources}
+    ${narrative ? narrative + `<details class="tl-evidence"><summary>Read ${plural(c.events.length, "source report")}</summary>${sources}</details>` :
+      '<div class="tl-meta">Original reports</div>' + sources}
     ${[...new Set(c.events.flatMap(e => e.capabilities || []))].map(id => {
-      const cap = XP?.capabilities?.find(c => c.id === id && c.status !== "dropped");
-      return cap ? `<p><button class="link" data-xpart="${esc(id)}">${esc(cap.name)} in Research →</button></p>` : "";
+      const cap = tlData.capabilities?.[id] || XP?.capabilities?.find(c => c.id === id && c.status !== "dropped")?.name;
+      return cap ? `<p><button class="link" data-xpart="${esc(id)}">${esc(cap)} in Research →</button></p>` : "";
     }).join("")}
-    ${latest ? update : ""}
-    ${!SNAP && tlData.backlog && tlData.canWrite ? `<details class="tl-history-cost"><summary>Summarize older reports</summary>
-      <p>${plural(tlData.backlog, "batch")} remaining. The next ${plural(Math.min(2, tlData.backlog), "batch")} includes about ${Math.ceil(tlData.batch_bytes/1024)} KB of source material. Uses the writer and reviewer, including possible retries.</p>
-      <button class="tool" data-plain="refresh" data-plain-ms="timeline:older">Write up to 20 older reports</button></details>` : ""}
+    ${!SNAP && tlData.writing ? `<p class="hint">Updating reading history · ${(tlData.progress || []).join(" of ")} <button class="link" data-plain="stop">Cancel generation</button></p>` :
+      !SNAP && tlData.canWrite ? retries.map(r => `<p class="hint">Story review needs a retry. ${esc(r.reason)}
+        <button class="link" data-tl-history="${esc(r.first)}">Preview retry</button></p>`).join("") +
+      (latest && !retries.length ? update : "") + '<p><button class="link" data-tl-history="">Update reading history</button></p>' : ""}
     <div class="tl-actions">
       ${before ? `<button class="link" data-chapter="${esc(before.ref)}">← Earlier</button>` : ""}
       ${mark ? `<button class="link" data-tl-read="${esc(c.events.at(-1).ref)}">Mark chapter as read</button>` : ""}
@@ -177,7 +249,8 @@ function renderTimeline() {
     <button class="link tl-contents" aria-controls="tl-index" aria-expanded="false">Show chapters</button>
     <div class="xlist-nav" id="tl-index">${timelineNav(arcs, current, active)}</div></nav>
     <div class="tl-reader"><article>${warning}${history ? overview() : chapterBody(current, active, chapters)}</article></div>`;
-  if ((expanded || tlOrigin) && $(".tl-evidence")) $(".tl-evidence").open = true;
+  if ((expanded || tlOrigin || tlDetail) && $(".tl-evidence")) $(".tl-evidence").open = true;
+  for (const d of box.querySelectorAll(".tl-event .step details[data-open]")) d.open = true;
   const nav = box.querySelector(".xlist-nav"), selected = nav.querySelector(".sel");
   function reveal() {
     if (selected) nav.scrollTop = Math.max(0, selected.offsetTop + selected.offsetHeight - nav.clientHeight + 20);
@@ -192,11 +265,12 @@ function renderTimeline() {
   reveal();
   const reader = box.querySelector(".tl-reader");
   markTerms(reader);
+  syncAdviceLinks(reader);
   reader.scrollTop = top;
   updateCatchUp();
 }
 function chooseChapter(ref) {
-  tlJump = tlOrigin = null;
+  tlJump = tlOrigin = tlDetail = null;
   tlRef = ref;
   renderTimeline();
 }
@@ -206,6 +280,25 @@ document.addEventListener("click", e => {
   const button = e.target.closest("button");
   if (!button) return;
   const d = button.dataset;
+  if (d.tlHistory !== undefined) return previewReadingHistory(d.tlHistory).catch(() => toast("Couldn’t load the history update."));
+  if (d.tlCollapse !== undefined) {
+    tlDetail = null; renderTimeline();
+    if ($(".tl-evidence")) $(".tl-evidence").open = false;
+    const link = $("#tl-story").querySelector(`[data-story-step="${CSS.escape(tlRef)}"]`);
+    link?.focus(); return;
+  }
+  if (d.storyThrough) {
+    tlJump = {through:d.storyThrough, run:d.run}; return showTimeline("story");
+  }
+  if (d.storyStep) {
+    if (tlMode === "story" && VIEW === "timeline" && chapterFor(d.storyStep)) {
+      tlRef = d.storyStep;
+      return expandStoryStep(tlRef).catch(() => openFeedEvent(d.storyStep));
+    }
+    if (button.closest(".xdetail")) rememberReading(button);
+    tlJump = {ref:d.storyStep, fromExperiment:inTimelineExperiments(), fromReader:!!button.closest(".xdetail")};
+    return showTimeline("story");
+  }
   if (d.storyResult) {
     tlJump = {result:d.storyResult, part:d.fromPart};
     return showTimeline("story");
@@ -214,8 +307,9 @@ document.addEventListener("click", e => {
     const c = chapterFor(tlRef);
     if (c && d.tlMode === "steps") return openFeedEvent(tlRef);
     if (c && d.tlMode === "experiments") {
-      const rid = c.events.find(e => e.ref === tlRef)?.results[0] || c.events.find(e => e.results.length)?.results[0];
-      if (rid) return openExperiment(rid);
+      const source = c.events.find(e => e.ref === tlRef);
+      const rid = source && selectedComparison(source);
+      if (rid) return openExperiment(rid, !!source.comparisons?.length);
     }
   }
   if (d.tlMode) return showTimeline(d.tlMode);
@@ -227,3 +321,45 @@ document.addEventListener("click", e => {
     chooseChapter(unreadEvent()?.ref || "");
   }
 });
+
+// A range is picked and priced locally. Only the second confirmation starts a paid job.
+async function previewReadingHistory(retry) {
+  const ranges = tlData?.ranges;
+  if (SNAP || !tlData?.canWrite || !ranges?.length) return;
+  const repo = SEL, version = selectionVersion;
+  const current = () => repo === SEL && version === selectionVersion;
+  const events = timelineChapters().flatMap(c => c.events);
+  const byRef = new Map(events.map(e => [e.ref,e]));
+  const range = ranges.find(r => r.first === retry) || ranges.at(-4) || ranges[0];
+  const option = (e, chosen, note) => `<option value="${esc(e.ref)}"${chosen ? " selected" : ""}>${eventTitle(e)} · ${esc(fdWhen(e.t))}${note}</option>`;
+  const starts = ranges.map(r => option(byRef.get(r.first), r === range, " · "+esc(r.state))).join("");
+  const ends = events.map(e => option(e, e.ref === (retry ? range.retry_end || range.last : events.at(-1).ref), "")).join("");
+  if (!await ask({title:"Update reading history", ok:"Preview", body:`
+    <p>Fill missing and changed summaries or retry a failed review. Choose up to 100 entries, starting at a Story batch boundary.</p>
+    <div class="tl-picker"><label>From<select id="tl-from">${starts}</select></label>
+    <label>Through<select id="tl-through">${ends}</select></label>
+    <label>Include<select id="tl-scope"><option value="story">Story</option>
+    <option value="both">Story and Experiments</option></select></label></div>
+    <p class="hint">Previewing uses no model calls. This never reruns an experiment.</p>`}) || !current()) return;
+  const first = $("#tl-from").value, last = $("#tl-through").value, mode = $("#tl-scope").value;
+  const r = await post("/api/plain", {repo, op:"preview_history", first, last, mode});
+  if (!current()) return;
+  if (!r.ok) return tell("Couldn’t preview this range", esc(r.msg));
+  const n = r.counts;
+  const scope = `<p>${eventTitle(byRef.get(first))} through ${eventTitle(byRef.get(last))} · ${r.events} entries</p>
+    <p>${n.story || 0} Story batches and ${n.experiment || 0} experiment groups to update.</p>
+    <p>${n.missing||0} missing · ${n.changed||0} changed · ${n.failed||0} failed · ${n.current||0} current</p>
+    ${n.disputed ? `<p>${n.disputed} measurements have unresolved objections.</p>` : ""}
+    ${n.unavailable ? `<p>${n.unavailable} measurements lack current support or are unavailable.</p>` : ""}
+    ${n.review_gaps ? `<p>${n.review_gaps} review objections have a verdict but no surviving explanation.</p>` : ""}
+    ${n.later || n.outside ? `<p>${(n.later || 0) + (n.outside || 0)} groups or chapters extend beyond this selection and will be left alone.</p>` : ""}`;
+  if (!r.calls) return tell("No updates needed", scope);
+  if (!await ask({title:"Review this update", ok:"Start update", body:scope + `
+    <p>Send about ${Math.ceil(r.size/1024)} KiB of summaries, review excerpts and measurements plus project context to ${esc(r.writer)} and ${esc(r.reviewer)}.</p>
+    <p>Estimated ${r.calls} model turns, up to ${r.max_calls} with revisions. Provider retries may add calls. Dollar cost is unknown.</p>`}) || !current()) return;
+  const result = await post("/api/plain", {repo, op:"refresh", milestone:r.scope});
+  if (!current()) return;
+  if (!result.ok) return tell("Couldn’t start this update", esc(result.msg));
+  toast(result.up_to_date ? "Already up to date." : "Updating reading history…");
+  refreshTimeline(true);
+}

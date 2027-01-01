@@ -107,7 +107,7 @@ def _published_feed(repo, *, snapshot=None):
                 r.get("outcome") == "applied" for r in e.get("receipts", [])):
             continue
         if kind == "step":
-            for key in ("record", "record_ids", "receipts", "objections"):
+            for key in ("record", "record_ids", "receipts", "objections", "science_note"):
                 e.pop(key, None)
         if kind == "checkpoint" and e.get("outcomes"):
             e["outcomes"] = [r for r in e["outcomes"] if r.get("outcome") == "applied"]
@@ -158,6 +158,12 @@ def snapshot_data(repo: Path) -> tuple:
         items[it["id"]] = {"latest": d0["v"], "v": views}
     viz["items"] = [it for it in viz.get("items") or [] if it["id"] in items]
     rec = record_payload(repo, applied_only=True, snapshot=snapshot)
+    # A single objection is projected onto several records. Only publish its status.
+    for cap in rec.get("capabilities", []):
+        cap.pop("concerns", None)
+    for item in (rec.get("plain") or {}).get("items", {}).values():
+        (item.get("review") or {}).pop("notes", None)
+        item.pop("failure", None)
     for e in rec.get("experiments", []):
         e.pop("review_concerns", None)
     for h in rec.get("hypotheses", []):

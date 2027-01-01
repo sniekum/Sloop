@@ -2734,7 +2734,7 @@ def unit(code: Path) -> None:
             "team", "team_dir", "is_isolated", "loop_dir", "step_dir", "cp_dir",
             "agent_of", "active_teams", "R", "header", "directive_label", "record_lines", "record_part",
             "rule_lines", "orders_block", "write_block", "coder_card", "turn", "_prepare_assignments", "cp_apply", "queue_publication", "flush_steps", "cp_planner",
-            "plan_milestones_problem", "local_replan_team", "local_replan_card", "new_team_state", "add_team", "role_spec",
+            "plan_milestones_problem", "_local_instructions_changed", "local_replan_team", "local_replan_card", "new_team_state", "add_team", "role_spec",
             "reminder", "last_tag", "code_base", "request_about", "compact_supported", "_coder_compaction_healthy",
         ):
             setattr(FakeCtxLoop, mname, getattr(H.Loop, mname))

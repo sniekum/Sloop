@@ -455,6 +455,15 @@ button.link:hover{text-decoration:underline}
 .tl-reader .tl-event.target{border-inline-start:3px solid var(--work);padding-inline-start:14px}
 .tl-event .prose{font-size:16px;margin:6px 0;overflow-wrap:anywhere}
 .tl-evidence summary{cursor:pointer;color:var(--work);font-size:14px;margin:10px 0}
+.exp-paired{max-width:100%;overflow:auto;margin:10px 0}
+.exp-paired table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+.exp-paired th,.exp-paired td{text-align:right;padding:6px 8px;border-bottom:1px solid var(--rule);overflow-wrap:anywhere}
+.exp-paired th:first-child{text-align:left}
+.tl-reader .tl-meta button,.tl-reader .tl-event button.link{font-size:14px}
+.tl-event:focus-visible,.exp-card:focus-visible{outline:2px solid var(--work)}
+.tl-picker{display:grid;gap:12px}
+.tl-picker label{display:grid;gap:4px}
+.tl-picker select{min-width:0;width:100%}
 .tl-actions{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--rule);margin-top:16px;padding-top:16px;font-size:14px}
 #tl-experiments .xlist{display:none}
 #tl-experiments .xp{display:block}

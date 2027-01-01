@@ -1265,6 +1265,13 @@ def experiment_reports(p, experiments, feed, *, events=None):
     events = {(e.get("run"), e.get("team"), e.get("step")): e for e in (published(p, feed) if events is None else events)
               if e["kind"] == "step" and e.get("run") and e.get("summary") and e.get("results")
               and not e.get("timeline_warning")}
+    # Verify completeness against the whole step *before* grouping. A split
+    # group may use that context, but a filtered or superseded step may not.
+    complete = {}
+    for r in experiments:
+        slot = (r.get("run"), r.get("team"), r.get("step"))
+        if r.get("evidence_status") == "current":
+            complete.setdefault(slot, []).append(r["id"])
     reports = {}
     for r in experiments:
         step = events.get((r.get("run"), r.get("team"), r.get("step")))
@@ -1274,11 +1281,14 @@ def experiment_reports(p, experiments, feed, *, events=None):
         slots = {(r.get("run"), r.get("team"), r.get("step")) for r in rows}
         if len(slots) != 1 or any(r.get("evidence_status") != "current" for r in rows):
             continue
-        event = events.get(next(iter(slots)))
-        if not event or {r["id"] for r in rows} != {str(i) for i in event["results"]}:
+        slot = next(iter(slots))
+        event = events.get(slot)
+        ids = complete.get(slot, [])
+        if not event or len(ids) != len(set(ids)) or set(ids) != {str(i) for i in event["results"]}:
             continue
         headline = summary_sentence(event["summary"]) or "The team recorded these measurements together."
-        reports[key] = dict(headline=headline, summary=event["summary"], verdicts=event.get("verdicts", {}))
+        reports[key] = dict(headline=headline, summary=event["summary"], verdicts=event.get("verdicts", {}),
+                            shared=len(ids) != len(rows), event_ref=event.get("event_ref", ""))
     return reports
 
 
@@ -1362,6 +1372,9 @@ def experiments_view(repo: Path, claims: dict = None, *, snapshot=None) -> list:
             "_comparison": bool(str(r.get("comparison_group") or "").strip()),
             "comparison_group": str(r.get("comparison_group") or r.get("protocol") or ""),
             "primary_metric": str(r.get("primary_metric") or ""),
+            "comparison_role": str(r.get("comparison_role") or ""),
+            "paired_metrics": [k for k in (r.get("paired_metrics") or []) if isinstance(k, str)]
+                              if isinstance(r.get("paired_metrics"), list) else [],
             "metric_direction": str(r.get("metric_direction") or r.get("direction") or "").lower(),
             "is_baseline": r.get("is_baseline") is True or r.get("baseline") is True,
             "feasible": r.get("feasible") if isinstance(r.get("feasible"), bool) else None,

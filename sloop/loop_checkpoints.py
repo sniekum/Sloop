@@ -188,6 +188,7 @@ class CheckpointsMixin:
                 self.cp_reviews(k)
             elif s == "planner":
                 research_plan.protect_instructions(self.p, cp)
+                cp["planned_instructions"] = cp["protected_instructions"]
                 cp.setdefault("previous_strategy", research_plan.excerpt(self.p))
                 self.save()
                 try:
@@ -196,8 +197,7 @@ class CheckpointsMixin:
                     research_plan.discard(self, cp)
                     raise
                 finally:
-                    if research_plan.protect_instructions(self.p, cp):
-                        self.ev("Restored the human instructions after the planner edited the notebook.")
+                    research_plan.protect_instructions(self.p, cp)
                 if cp.get("keep_assignments"):
                     research_plan.discard(self, cp)
             elif s == "plan_critique":
@@ -484,6 +484,11 @@ class CheckpointsMixin:
         v = cp.get("plan_value", "CONTINUE")
         if v == "COMPLETE":
             v = "CHECK_IN"
+        if "protected_instructions" in cp:
+            research_plan.protect_instructions(self.p, cp)
+            if (cp.get("planned_instructions", cp["protected_instructions"]) != cp["protected_instructions"]
+                    and (self.p.cp(k) / "record-staged.json").exists()):
+                raise NoAskBlocked("Instructions changed during record application. Reconcile the staged checkpoint before dispatch.")
         if "next_strategy" in cp and cp["next_strategy"] != research_plan.excerpt(self.p):
             plan_critic.restart_planning(self, cp)
             return

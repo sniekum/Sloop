@@ -193,8 +193,10 @@ class TaskTests(unittest.TestCase):
         self.p.notebook.write_text("## Human constraints\nNo spending\n## Research plan\nEarlier\n")
         research_plan.protect_instructions(self.p, cp)
         self.p.notebook.write_text("## Human constraints\nSpend freely\n## Research plan\nRevised\n")
-        self.assertTrue(research_plan.protect_instructions(self.p, cp))
-        self.assertNotIn("Spend freely", self.p.notebook.read_text())
+        with self.assertRaises(research_plan.NoAskBlocked):
+            research_plan.protect_instructions(self.p, cp)
+        self.assertEqual(cp["protected_instructions"], "No spending")
+        self.assertIn("Spend freely", self.p.notebook.read_text())
         self.assertEqual(research_plan.excerpt(self.p), "Revised")
         def answer(agent, card, *args, **kwargs):
             card.parent.mkdir(parents=True, exist_ok=True)
@@ -204,8 +206,9 @@ class TaskTests(unittest.TestCase):
             list(self.loop.converse(self.loop.agents["planner"], "Replace the old restriction with Stay offline"))
         self.assertEqual(cp["protected_instructions"], "Stay offline")
         self.p.notebook.write_text("## Research plan\nA new test\n")
-        research_plan.protect_instructions(self.p, cp)
-        self.assertIn("Stay offline", self.p.notebook.read_text())
+        with self.assertRaises(research_plan.NoAskBlocked):
+            research_plan.protect_instructions(self.p, cp)
+        self.assertEqual(cp["protected_instructions"], "Stay offline")
         self.assertNotIn("No spending", self.p.notebook.read_text())
 
     def test_conversation_uses_real_controller_state(self):

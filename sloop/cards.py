@@ -849,7 +849,8 @@ class CardsMixin:
             L.append(strategy.planning(self))
             L.append("Keep one short paragraph under ## Research plan in NOTEBOOK.md. Start from the objective and "
                      "human constraints. Revise only when the route changes. Explain why, the next decisive test, "
-                     "what to do if it fails, and deferred commitments. Keep private conversations out. PLAN.md "
+                     "what to do if it fails, and deferred commitments. When it changes, explain what changed your "
+                     "mind in the first sentence of For the human. Keep private conversations out. PLAN.md "
                      "contains only the upcoming assignments. Neither file may relax a human restriction.")
             if self.st.get("research_plan"):
                 L += ["Last adopted research plan:", *_quote_block(self.st["research_plan"]["text"])]

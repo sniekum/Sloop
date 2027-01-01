@@ -383,6 +383,16 @@ def sources(rv):
         out.append(("research", "research", dict(question=objectives[:1400], project_overview=True,
                     system=context[:12], branches=[_digest(x) for x in roots[:8]],
                     source_hash=stable_hash([roots, context])), "Project overview"))
+    elif objectives.strip() and any(comparisons.cleared(r) for r in exps.values()):
+        # A small, objective-only project has no chapter to contribute a digest.
+        ordered = sorted(exps.values(), key=lambda r: r.get("t") or 0, reverse=True)
+        latest = next(r for r in ordered if comparisons.cleared(r))
+        pool = comparisons_by_group.get(latest.get("group_key")) or [latest]
+        chosen = comparisons.select(pool, 5, priority=[latest["id"]])
+        out.append(("research", "research", dict(question=objectives[:1400], project_overview=True,
+                    system=[], branches=[], recent=[comparisons.compact_arm(r) for r in chosen],
+                    source_hash=stable_hash([objectives, [comparisons.compact_arm(r) for r in pool]])),
+                    "Project overview"))
     out.extend(parts)
     return out
 

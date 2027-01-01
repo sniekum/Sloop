@@ -612,7 +612,11 @@ if m:
         sh("git", "add", "-A"); sh("git", "commit", "-q", "-m", f"fake {rk}")
         body += HUMAN.format(what=f"{who} did {rk}") + "\n## For the team\nDid stuff.\n\n"
     if role == "planner":
-        write(".herdr-loop/NOTEBOOK.md", f"# Notebook\nupdated at {rk}\n## Research plan\nTry a baseline before the harder comparison.\n")
+        notebook = cwd / ".herdr-loop/NOTEBOOK.md"
+        old = notebook.read_text() if notebook.exists() else ""
+        keep = re.search(r"(?ms)^## Human constraints\b.*?(?=^## |\Z)", old)
+        instructions = keep[0].rstrip() + "\n\n" if keep else ""
+        write(".herdr-loop/NOTEBOOK.md", f"# Notebook\nupdated at {rk}\n{instructions}## Research plan\nTry a baseline before the harder comparison.\n")
         pno = re.search(r"plan \*\*(P\d{3})\*\*", card).group(1)
         ws = plan_part.split(":", 1)[1].split(",") if plan_part else ["baseline"]
         if rule not in ("COMPLETE", "CHECK_IN"):

@@ -6,25 +6,27 @@ import tempfile
 from pathlib import Path
 
 from .util import read_text, section
+from .prompts import NoAskBlocked
+from .summary_util import summary_sentence
 
 _PLAN = re.compile(r"^##[ \t]+Research plan[ \t]*\n(.*?)(?=^#{1,2}[ \t]|\Z)", re.I | re.M | re.S)
 
 
-_CONSTRAINTS = re.compile(r"^## +Human constraints[^\n]*(?:\n|\Z).*?(?=^## |\Z)", re.I | re.M | re.S)
+def instructions(p):
+    return section(read_text(p.notebook), "Human constraints")
 
 
 def protect_instructions(p, cp):
-    """Ordinary planning cannot remove instructions, even when resuming a partial notebook rewrite."""
-    before = read_text(p.notebook)
-    current = section(before, "Human constraints")
-    protected = cp.setdefault("protected_instructions", current)
-    if not protected or current == protected:
-        return False
-    block = "## Human constraints\n" + protected + "\n\n"
-    after = (_CONSTRAINTS.sub(lambda _: block, before, count=1) if _CONSTRAINTS.search(before)
-             else block + before)
-    _publish(p, before, after)
-    return True
+    """Only Direct the Planner can replace the persisted baseline during a checkpoint.
+
+    Rewriting the shared notebook here would lose an intervening human edit.
+    Preserve both versions and hold the assignment until they agree, even after
+    a crash between the planner's write and validation.
+    """
+    current = instructions(p)
+    if cp.setdefault("protected_instructions", current) != current:
+        raise NoAskBlocked("Human constraints changed during planning. Restore the approved instructions "
+                           "in NOTEBOOK.md or revise them in Direct the Planner, then resume.")
 
 
 def excerpt(p):
@@ -66,7 +68,10 @@ def adopt(loop, cp, entry):
     proposed = cp.get("next_strategy")
     if proposed and not cp.get("keep_assignments") and not loop.st.get("code_cleanup"):
         if proposed != old.get("text"):
-            old = dict(text=proposed, checkpoint=entry["id"], at=entry["at"], reason=entry["reason"])
+            report = read_text(loop.p.cp(entry["id"]) / "planner.md")
+            account = summary_sentence(section(report, "For the human"))
+            old = dict(text=proposed, checkpoint=entry["id"], at=entry["at"], trigger=entry["reason"],
+                       reason=account or "No explanation was recorded for this change.")
             loop.st["research_plan"] = old
     elif "previous_strategy" in cp:
         restore(loop.p, cp["previous_strategy"])

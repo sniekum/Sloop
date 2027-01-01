@@ -600,6 +600,7 @@ def memory_scope_checks(pg, prior, out):
     (root / "skills/run/c2.json").write_text(json.dumps(bank))
     pg.evaluate("() => loadMemory(true)")
     pg.click('[data-skill-view="all"]')
+    pg.wait_for_selector('[data-sk-page="1"]')
     check(pg.locator(".mem-card").count() == 30, "A large library renders one page at a time")
     pg.click('[data-sk-page="1"]')
     pg.fill("#skill-search", "old59")
@@ -856,6 +857,29 @@ def long_history_checks(pg, app, repo, out):
     check(pg.inner_text(".tl-reader h2") == title and pg.locator(".tl-reader h2").evaluate(
         "h => h.scrollHeight <= h.clientHeight + 1 && h.scrollWidth <= h.clientWidth + 1"),
         "Long Timeline titles wrap in full in the reading pane")
+    pg.click(".tl-reader [data-tl-history]")
+    pg.wait_for_selector("#tl-from")
+    pg.click("#dlg-ok")
+    pg.wait_for_function("document.querySelector('#dlg-title').textContent.includes('Review this update')")
+    check("model turns" in pg.inner_text("#dlg-body") and not (state/"plain.json").exists(),
+          "Reading history shows scope and cost before starting a model")
+    pg.click("#dlg-cancel")
+    old = pg.evaluate("""pairedMeasures([1,2].map(i => ({primary_metric:'success', arm:'candidate '+i,
+        metrics:{success:i, stable_count:3-i}, ranking_unknown:true})))""")
+    check("Stable count" in old and "ranking" in old and "Required" not in old,
+          "Older comparisons show both measures without inventing eligibility")
+    pg.locator(".tl-reader [data-story-step]").last.press("Enter")
+    pg.wait_for_selector('.tl-event.target [data-step-key="t2:650"] details[open]')
+    check(pg.evaluate("document.activeElement.classList.contains('tl-event')"), "The requested source gets focus")
+    pg.click('.tl-event.target > [data-xexp="final"]')
+    pg.wait_for_selector('.exp-card[data-exp="final"]')
+    pg.click('.exp-card[data-exp="final"] [data-story-step]')
+    pg.wait_for_selector('.tl-event.target [data-step-key="t2:650"] details[open]')
+    pg.click('.tl-reader [data-xback]')
+    pg.wait_for_selector('.exp-card[data-exp="final"]')
+    pg.click('.xdetail [data-xback]')
+    pg.wait_for_selector('.tl-event.target [data-step-key="t2:650"]')
+    check("treatment 650" in pg.inner_text(".tl-event.target"), "Experiment and Story share one step and restore the reader")
     pg.click("#tl-catch")
     check("early shortcut" in pg.inner_text(".tl-reader"), "Catch up finds the first unread development")
     pg.click("[data-tl-read]")
@@ -889,10 +913,12 @@ def long_history_checks(pg, app, repo, out):
     pg.click("#search-btn")
     pg.fill("#search-q", "cinnamon")
     pg.locator('#search-res button.s-hit[data-stab="feed"]').first.click()
-    pg.wait_for_selector('#feed [data-step-key="t1:1"] details[open]')
-    check("cinnamon" in pg.inner_text('#feed [data-step-key="t1:1"]') and
-          pg.evaluate("document.activeElement.dataset.stepKey") == "t1:1",
-          "Search opens the exact objection beyond 500 events, even after filtering")
+    pg.wait_for_selector('.tl-event.target [data-step-key="t1:1"] details[open]')
+    check("cinnamon" in pg.inner_text('.tl-event.target') and
+          pg.evaluate("document.activeElement.classList.contains('tl-event')"),
+          "Search opens the exact Story objection beyond 500 events, even after filtering")
+    pg.click('[data-tl-mode="steps"]')
+    pg.wait_for_function("!fdLoading && document.activeElement.dataset.stepKey === 't1:1'")
     pg.click("#feed-less")
     pg.wait_for_function("!fdLoading && document.querySelectorAll('#feed .fe').length===60")
     check(pg.locator('#feed [data-step-key="t2:650"]').count() == 1, "Latest returns to the live preview")
@@ -903,6 +929,9 @@ def long_history_checks(pg, app, repo, out):
         sp.goto(dest.as_uri())
         sp.click("#tab-timeline")
         sp.wait_for_selector(".tl-reader h2")
+        sp.locator(".tl-reader [data-story-step]").last.click()
+        sp.wait_for_selector('.tl-event.target [data-step-key="t2:650"]')
+        check(not sp.locator("[data-tl-history]").count(), "Offline step inspection has no model controls")
         sp.click('[data-tl-mode="steps"]')
         sp.wait_for_selector("#feed .fe")
         check("latest 500" in sp.inner_text("#feed") and "Private" not in sp.inner_text("#feed"),
@@ -2160,6 +2189,9 @@ def viz_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#tab-explorer")
     pg.click("#tab-timeline")
     pg.click('[data-tl-mode="experiments"]')
+    details = pg.locator(".exp-card .exp-details").first
+    if not details.evaluate("d => d.open"):
+        details.locator(":scope > summary").click()
     pg.wait_for_selector(".exp-card [data-viz='experiment']", timeout=10000)
     pg.locator(".exp-card [data-viz='experiment']").first.click()
     pg.wait_for_selector("#v-viz:not([hidden]) .vz-refbar", timeout=10000)
@@ -2405,6 +2437,9 @@ def code_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#tab-explorer")
     pg.click("#tab-timeline")
     pg.click('[data-tl-mode="experiments"]')
+    details = pg.locator(".exp-card .exp-details").first
+    if not details.evaluate("d => d.open"):
+        details.locator(":scope > summary").click()
     pg.wait_for_selector(".exp-card [data-code='experiment']", timeout=10000)
     pg.locator(".exp-card [data-code='experiment']").first.click()
     pg.wait_for_selector("#v-code:not([hidden]) .cd-ctx:has-text('experiment')", timeout=10000)

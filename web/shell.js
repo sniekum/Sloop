@@ -1108,7 +1108,13 @@ $("#search-res")?.addEventListener("click", async (e) => {
     if (target.startsWith("file:") && typeof openCode === "function") return openCode({file: target.slice(5)});
     return setView("code");
   }
-  if (tab === "feed" && hit) return openFeedEvent(hit.event_ref || target, hit.run);
+  if (tab === "feed" && hit) {
+    if (hit.kind === "step" && hit.event_ref) {
+      tlJump = {ref:hit.event_ref, run:hit.run};
+      return showTimeline("story");
+    }
+    return openFeedEvent(hit.event_ref || target, hit.run);
+  }
 });
 document.addEventListener("keydown", (e) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !e.altKey) {

@@ -59,7 +59,7 @@ The interface is for a researcher steering science, not debugging the loop's int
 Never force the user to parse raw logs, flattened text walls, or mechanical counters to figure out what is going on.
 
 - **Command Center is for decisions.** Show current activity, requests, independent strategic advice, objections and teams. Link to the source of a change in Timeline.
-- **Timeline is for reading progress.** Start at the newest chapter, read forward within an arc and reveal reports or measurements in place. The sidebar may abbreviate long titles. Show the complete chapter heading in the reader.
+- **Timeline is for reading progress.** Start at the newest chapter, read forward within an arc and reveal reports or measurements in place. The sidebar may abbreviate long titles. Show the complete chapter heading in the reader. Search, Story and experiment links to a step share the same detail in its chapter. Keep unanswered objections visible. Display decisive measurements together with their limits and distinguish diagnostic subsets from required tests. Preview historical writing costs before using model quota.
 - **Research is for understanding the method.** Present the objective, capabilities in slide order, and the end-to-end account. Keep historical records, decisions and exact evidence within reach. Story boundaries never determine agent assignments or completion.
   - **Say each thing once:** no section restates another or the Teams panel.
   - Each part is its own panel with a gentle tint (Current status blue, Recent progress green, Sticking points amber, the rest neutral), so a long brief is easy to scan. The tints belong to the sections and never change with what's in them, so they aren't alerts.

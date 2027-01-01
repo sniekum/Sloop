@@ -8,13 +8,47 @@ from .summary_util import stable_hash
 from .util import read_text
 
 
-def criteria(objective, capabilities):
+def _governing_text(objective, scope):
+    """Ignore only designated examples and unused glossary definitions.
+
+    Unknown sections, limits and unstructured definitions remain binding. Retain
+    referenced definitions transitively, including terms used in capability notes.
+    """
+    headings = re.split(r"(?m)(?=^#{1,2}[ \t]+)", objective)
+    fixed, terms = [], []
+    for block in headings:
+        title, _, body = block.partition("\n")
+        if title.strip().lower() in ("## running example", "## running examples"):
+            continue
+        if title.strip().lower() not in ("## glossary", "## terms"):
+            fixed.append(block)
+            continue
+        for line in body.splitlines():
+            term = re.fullmatch(r"\s*[-*] +(?:\*\*([^*]+)\*\*|([^:]+?))\s*[:—–-]\s*.+", line)
+            if term:
+                terms.append(((term[1] or term[2]).strip().casefold(), line))
+            elif line.strip():
+                fixed.append(line + "\n")
+    text = "".join(fixed).rstrip()
+    seen = set()
+    while terms:
+        source = (text + " " + str(scope)).casefold()
+        relevant = [line for word, line in terms if line not in seen and word in source]
+        if not relevant:
+            break
+        text += "\n" + "\n".join(relevant)
+        seen.update(relevant)
+    return text
+
+
+def criteria(objective, capabilities, *, legacy=False):
     """A reference is disposable. Both the wording and the surrounding scope must still match."""
     rows = {}
     def add(owner, text, scope):
         text = text.strip()
         if text:
-            pin = stable_hash([owner, objective, scope, text])[:16]
+            governing = objective if legacy else _governing_text(objective, (scope, text))
+            pin = stable_hash([owner, governing, scope, text])[:16]
             rows.setdefault(owner, {})[pin] = text
 
     section = re.search(r"(?im)^##[ \t]+Success criteria[ \t]*\n([\s\S]*?)(?=^#{1,2}\s|\Z)", objective)
@@ -44,8 +78,21 @@ class Assessment:
         self.snap = snapshot
         self.claims = claims
         self.criteria = criteria(objective, caps)
-        self.decisions = {(d.get("owner"), d.get("criterion")): d for d in snapshot.decisions
-                          if d.get("kind") == "standard_met"}
+        self.decisions = {}
+        prior = criteria(objective, caps, legacy=True)
+        for d in snapshot.decisions:
+            if d.get("kind") != "standard_met":
+                continue
+            owner, pin = d.get("owner"), d.get("criterion")
+            # Only migrate exact old fingerprints. Never give a stale approval
+            # the new, narrower scope solely because its text looks similar.
+            if not d.get("scope_version"):
+                wording = prior.get(owner, {}).get(pin)
+                if not wording:
+                    continue
+                pin = next(k for k, text in self.criteria[owner].items() if text == wording)
+                d = dict(d, criterion=pin)
+            self.decisions[owner, pin] = d
 
     def issue(self, d):
         if not d:
@@ -90,7 +137,8 @@ class Assessment:
         issue = self.issue(change)
         if issue:
             raise ValueError(issue)
-        decision = dict(change, kind="standard_met", source=self.source(change))
+        decision = dict(change, kind="standard_met", source=self.source(change), scope_version=2,
+                        wording=self.criteria[change["owner"]][change["criterion"]])
         self.decisions[change["owner"], change["criterion"]] = decision
         return decision
 

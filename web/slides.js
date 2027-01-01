@@ -396,8 +396,14 @@ function renderSlides() {
   }
   const navSec = s && s.section ? `<span class="slnav-sec slsec-${esc(s.section.color)}">${esc(s.section.label)}</span>` : "";
 
-  const target = SL.links?.[s?.id]?.[0] || "research";
-  const action = SNAP && !SNAP.tabs.includes("explorer") ? "" : `<button type="button" class="link" data-slresearch="${esc(target)}">Explore in Research ↗</button>`;
+  const targets = SL.links?.[s?.id] || [];
+  const target = targets.find(t => t.startsWith("part:")) || targets.find(t => t.startsWith("q:")) ||
+    targets.find(t => t.startsWith("claim:")) || targets.find(t => t.startsWith("milestone:")) || "research";
+  const results = targets.filter(t => t.startsWith("result:"));
+  const action = (SNAP && !SNAP.tabs.includes("explorer") ? "" :
+    `<button type="button" class="link" data-slresearch="${esc(target)}">${target === "research" ? "Research overview" : "Explore in Research"} ↗</button>`) +
+    (SNAP && !SNAP.tabs.includes("timeline") ? "" : results.map((id,i) =>
+      `<button type="button" class="link" data-slresearch="${esc(id)}">Follow the experiment${results.length > 1 ? " " + (i+1) : ""} ↗</button>`).join(""));
   const dated = (cur?.t ? `<span class="hint">Saved ${esc(slWhen(cur.t))}${SL.research_changed ? " · Research has changed since this version" : ""}</span>` : "")
     + (live?.summary_fallback && (loopQueued || loopBusy) ? `<p class="hint">Using the last available summaries. ${esc(live.summary_fallback)}</p>` : "");
   const navBar = slViewMode === "slides"

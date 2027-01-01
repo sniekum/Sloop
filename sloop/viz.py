@@ -443,20 +443,24 @@ def starter_suggestions(repo: Path, catalog=None) -> list:
     exps = (catalog or viz_data_catalog(repo))["experiments"]
     exps = [e for e in exps if not _experiment_problem(e)]
     p = Paths(repo)
-    ms_list = parse_milestones(read_text(p.milestones)) if p.milestones.exists() else []
-    active_ms = [m for m in ms_list if m.get("status") == "active"]
-    if exps:
-        names = ", ".join(e["id"] for e in exps[:3])
+    groups = {}
+    for row in exps:
+        if row.get("group_key") and row.get("review_status") == "reviewed":
+            groups.setdefault(row["group_key"], []).append(row)
+    comparison = next((g for g in groups.values() if len(g) > 1), [])
+    if comparison:
+        names = ", ".join(e["id"] for e in comparison[:3])
         out.append({
             "label": "Compare experiment metrics",
-            "prompt": f"Plot a clean comparison of the measured metrics across our experiments ({names}) against any expected targets or baselines.",
+            "prompt": f"Show the test that includes {names}. Include its matched controls, limits and contrary "
+                      "evidence. Plot required measures together. Withhold a ranking if eligibility is unclear.",
         })
-    if active_ms:
-        m0 = active_ms[0]
-        out.append({
-            "label": f"Explain {m0['id']} visually",
-            "prompt": f"Create an interactive visual explanation of {m0['id']} ({m0['title']}): show how our current experiments and evidence connect to its criteria and where the main gap or bottleneck is.",
-        })
+    elif exps:
+        out.append({"label": "Explain a recent result",
+                    "prompt": f"Explain the measurement in {exps[0]['id']} and the limits on its interpretation."})
+    if p.objective.exists():
+        out.append({"label": "Explain the research objective",
+                    "prompt": "Illustrate the objective, the evidence so far and what remains unresolved."})
     # Look for a likely data file if no experiments yet
     if not exps:
         data_hits = []

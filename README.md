@@ -195,7 +195,11 @@ Sloop requests read-only access for Advisor calls. On macOS with `sandbox-exec`,
 
 **Story** opens at the latest chapter. Read forward with **Next chapter** or select an earlier chapter in the outline. When there are several research arcs, **Project history** gives the overview. **Catch up** opens the first unread chapter. **Mark chapter as read** advances that position on this device. Jumping straight to **Latest** keeps your place in unread work.
 
-Published steps and checkpoints appear immediately. The usual post-checkpoint summary job can write and independently review chapters from the two most recent groups of up to ten reports. For an existing project, **Summarize recent activity** uses the configured writer and reviewer on that same small window. Earlier work stays available as dated reports. For older work, expand **Summarize older reports** to see the remaining batches and request up to 20 reports at a time. Opening Timeline spends no model quota. A warning beside a story links to the affected step.
+Published steps and checkpoints appear immediately. The usual post-checkpoint summary job can write and independently review chapters from the two most recent groups of up to ten reports. For an existing project, **Summarize recent activity** uses the configured writer and reviewer on that same small window. Earlier work stays available as dated reports. Select a step beneath a paragraph to read its assignment, measurements and reviews in the chapter. Search and experiment cards open the same step. Follow a comparison to inspect the measures and return to the passage.
+
+**Update reading history** previews up to 100 published entries at a time. Select a starting batch and a final entry, then choose Story alone or Story and Experiments. The preview shows the models, source size, review gaps, expected calls and an estimate with revisions. Opening Timeline or previewing a range uses no model quota. Starting the update sends the selected evidence and project context to those models. It leaves experiments and scientific records untouched.
+
+Each finished batch is saved independently. Cancel and preview the range again to pick up unfinished work. **Preview retry** opens a failed Story batch. The updater skips unchanged approved material and leaves comparison groups that cross the selection boundary alone. A failed review keeps the original reports available.
 
 **Experiments** shows the complete registry, including early tests. Use **Scouting or no question** to find work outside the outline.
 
@@ -221,7 +225,7 @@ The deck introduces the scientific objective and any outlined capabilities, expl
 
 After checkpoints, automatic updates normally wait up to 15 minutes for refreshed Research Record summaries. The reporter prepares a story and headlines, then builds the deck. Sloop checks structure, numbers, citations, and wording. A separate reviewer can read the deck without project context, check it against the record, and inspect rendered slides when a browser is available. Incremental updates focus visual review on changed pages. Inspect any remaining warnings in the deck.
 
-Use **Explore in Research** to go from a saved slide to the related system part, question or evidence. **Return to Overview Slides** takes you back to that version and position. When a slide has no reliable match, the link opens Research.
+Use **Explore in Research** to go from a saved slide to the related system part or question. **Follow the experiment** leads to linked evidence when available. **Return to Overview Slides** takes you back to that version and position. If there is no reliable chapter match, use **Research overview**.
 
 Open **Models** in the toolbar to pick the writer and reviewer. **Export HTML** saves a standalone deck. Storyline also offers an export with a **Check yourself** quiz. Use **Print / PDF** to print through your browser. The live deck and versions are under `.herdr-loop/slides/`. The copy in `research/slides/` reflects the most recent checkpoint that saved it.
 
@@ -265,8 +269,8 @@ Only the science reviewer can mark a claim supported or refuted, and it cannot c
 #### Compare experiments
 
 1. Open **Timeline → Experiments**. Use **Key evidence** for cited or designated results, or filter by milestone, hypothesis, team, mode, kind, registration or search text. When only some runs match, choose **Show full comparison** to inspect the others. **Back** restores your filters.
-2. A reviewed writeup explains the question, the outcome and what it means. While a summary is missing, Sloop can show the original step headline when the published step covers exactly those runs and all remain current. Choose **Explain in plain language** for just that experiment or group. Expand **Run details and original evidence** for the predictions, measurements, linked claims, commit and files. A group from a single step can contain different tests. Check the data split, units, and workload before comparing values.
-3. For experiments with a shared comparison group, measure, direction and conditions, Sloop distinguishes the best eligible result that passed both reviews from the highest observed score. Check stronger disputed or unreviewed runs alongside the matched baseline. A development result stays exploratory even when both reviewers agree.
+2. A reviewed writeup explains the question, the outcome and what it means. While a summary is missing, Sloop can show the original step headline. When one step covered several tests the heading refers to the whole step. Choose **Explain in plain language** for just that experiment or group. Expand **Run details and original evidence** for the predictions, measurements, linked claims, commit and files. A group from a single step can contain different tests. Check the data split, units, and workload before comparing values.
+3. Read paired measures and required limits together. A shortcut can score highly on one measure by failing another. Where ranking conditions are missing, Sloop shows the measurements without choosing a winner. Check any disputed or unreviewed result alongside the matched baseline. A development result stays exploratory even when both reviewers agree.
 4. Switch to **Table**, sort by a metric, and select two runs to see the differences, including **B − A** for shared numeric metrics. The comparison uses recorded data and requires no model call.
 5. Follow the evidence back to the code, or ask the Advisor about an unexpected difference.
 

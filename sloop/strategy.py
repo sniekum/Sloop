@@ -144,6 +144,11 @@ def progress_key(p, *, snapshot=None):
     progress = snapshot.progress if snapshot else load_json(p.progress, {})
     criteria = {mid: _digest({k: v.get("state") for k, v in (info.get("checks") or {}).items()
                               if isinstance(v, dict)})[:12] for mid, info in progress.items() if isinstance(info, dict)}
+    # On objective-led projects, a reviewed standard has an owner instead of a milestone.
+    standards = {}
+    for d in (snapshot.decisions if snapshot else jsonl_dicts(p.decisions)):
+        if d.get("kind") == "standard_met":
+            standards.setdefault(d.get("owner"), {})[d.get("criterion")] = d.get("source")
     beliefs, tests = {}, {}
     for h in (snapshot.hypotheses if snapshot else jsonl_dicts(p.hypotheses)):
         hid, scope = h.get("id"), h.get("scope") or "project"
@@ -153,7 +158,8 @@ def progress_key(p, *, snapshot=None):
         tr = (h.get("transitions") or [{}])[-1]
         if h.get("next_test") and h.get("status") in ("active", "favored", "weakened") and not tr.get("retrospective"):
             tests[hid] = _digest([scope, h["next_test"], tr.get("evidence_ids"), tr.get("observation")])[:12]
-    return dict(criteria=criteria, beliefs={s: _digest(rows)[:12] for s, rows in beliefs.items()}, tests=tests)
+    return dict(criteria=criteria, beliefs={s: _digest(rows)[:12] for s, rows in beliefs.items()}, tests=tests,
+                standards={s: _digest(rows)[:12] for s, rows in standards.items()})
 
 
 def signals(p, state, events=None, *, snapshot=None):
@@ -175,17 +181,19 @@ def signals(p, state, events=None, *, snapshot=None):
                 and e.get("status") != "WAITING" and not e.get("launch_step") and not e.get("single_reviewed")]
         if not rows:
             continue
-        scopes = {mid, team.get("workstream"), "project"}
+        scopes = {mid, team.get("workstream"), "project", "objective", *(team.get("capabilities") or [])} - {None}
+        active_tests = [hid for hid, h in live.items() if (h.get("scope") or "project") in scopes]
         def same(old):
             return (old and old.get("criteria", {}).get(mid) == key["criteria"].get(mid)
-                    and all(old.get("beliefs", {}).get(s) == key["beliefs"].get(s) for s in scopes))
+                    and all(old.get("beliefs", {}).get(s) == key["beliefs"].get(s)
+                            and old.get("standards", {}).get(s) == key["standards"].get(s) for s in scopes)
+                    and all(old.get("tests", {}).get(h) == key["tests"][h] for h in active_tests))
 
-        if len(before) == 3 and mid in key["criteria"] and all(
-                x.get("criteria", {}).get(mid) == key["criteria"][mid] for x in before):
+        if len(before) == 3 and mid in key["criteria"] and all(same(x) for x in before):
             hints.append(f"{tid}: no recorded criterion change in {mid} across three checkpoints. What was learned?")
-        elif (mid in key["criteria"] or scopes.intersection(key["beliefs"])) and all(
+        elif (mid in key["criteria"] or scopes.intersection(key["beliefs"]) or scopes.intersection(key["standards"])) and all(
                 same(x) for x in before[-2:]) and len({x["directive"] for x in rows if x.get("directive")}) >= 2:
-            hints.append(f"{tid}: criteria and recorded beliefs unchanged across directives. Check for repeated calibration.")
+            hints.append(f"{tid}: What did these assignments teach us beyond the recorded tests and beliefs? Check for repeated calibration.")
         for hid, h in live.items():
             if (h.get("scope") or "project") in scopes and all(
                     x.get("tests", {}).get(hid) == key["tests"][hid] for x in before[-2:]):

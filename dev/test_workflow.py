@@ -616,6 +616,20 @@ class CheckpointDeferralTests(unittest.TestCase):
                 self.assertIsNotNone(loop.st.get("checkpoint"))
                 self.assertIsNone(loop.st.get("deferred_checkpoint"))
 
+    def test_bad_local_plan_cannot_authorize_a_changed_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = _make_loop(Path(tmp) / "repo", teams=2, every=2)
+            self.addCleanup(loop.pool.shutdown)
+            loop.p.notebook.write_text("## Human constraints\nSpend at most 10")
+            def turn(*args):
+                loop.p.notebook.write_text("## Human constraints\nSpend at most 2")
+                return "CONTINUE", "", True
+            with patch.object(loop, "marker_turn", side_effect=turn), patch.object(loop, "alert"),                     patch.object(loop, "resolve_human", return_value=("CONTINUE","")):
+                self.assertFalse(loop.local_replan_team("t1"))
+            self.assertTrue(loop.st["paused"])
+            self.assertIn("at most 2", loop.p.notebook.read_text())
+            self.assertEqual(loop.st["checkpoint"]["protected_instructions"], "Spend at most 10")
+
     def test_global_request_wins_over_deferral_and_local_replan_rechecks_under_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             loop = _make_loop(Path(tmp) / "repo", teams=2, every=2)

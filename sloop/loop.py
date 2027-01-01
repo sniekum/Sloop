@@ -1929,6 +1929,18 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             self._reconcile_deferred_checkpoint()
             return bool(self.st.get("deferred_checkpoint"))
 
+    def _local_instructions_changed(self, before):
+        from . import research_plan
+        with self.lock:
+            if research_plan.instructions(self.p) == before:
+                return False
+            cp = self._queue_checkpoint("Check changed human instructions")
+            cp.setdefault("protected_instructions", before)
+            self.st["paused"] = True
+            self.save()
+        self.alert("Human constraints changed during local planning. Check the instructions before resuming.")
+        return True
+
     def local_replan_team(self, tid: str) -> bool:
         """Replan a completed or stalled assignment locally while a peer is on a long wait/turn.
         Returns True if a new directive was assigned, False to fall back to a global checkpoint."""
@@ -1937,15 +1949,26 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             seq = self.st.get("local_replan_seq", 0) + 1
             self.st["local_replan_seq"] = seq
             self.save()
+        from . import research_plan
+        instructions = research_plan.instructions(self.p)
         replan_dir = self.p.root / "local-replans"
         replan_dir.mkdir(parents=True, exist_ok=True)
         card = replan_dir / f"lr{seq:03d}-{tid}.task.md"
         out = replan_dir / f"lr{seq:03d}-{tid}.md"
         dir_out = replan_dir / f"lr{seq:03d}-{tid}.directive.md"
-        v, det, bad = self.marker_turn(a, card, lambda f: self.local_replan_card(tid, out, dir_out, f),
-                                       out, "PLAN", "CONTINUE", f"local replan for {tid}")
-        v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
-        if bad or v != "CONTINUE" or not dir_out.exists():
+        with self.lock:
+            self.st.setdefault("local_instructions", {})[tid] = instructions
+            self.save()
+        try:
+            v, det, bad = self.marker_turn(a, card, lambda f: self.local_replan_card(tid, out, dir_out, f),
+                                           out, "PLAN", "CONTINUE", f"local replan for {tid}")
+            v, det = self.resolve_human(a, card, out, "PLAN", v, det, "CONTINUE")
+        finally:
+            with self.lock:
+                changed = self._local_instructions_changed(instructions)
+                self.st["local_instructions"].pop(tid, None)
+                self.save()
+        if changed or bad or v != "CONTINUE" or not dir_out.exists():
             return False
         ws = parse_plan(read_text(dir_out))
         if len(ws) != 1:
@@ -1972,6 +1995,9 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         ms_changed = bool(old_ms and new_ms and new_ms != old_ms)
         no_ms_switch = slug_changed and not old_ms and not new_ms
         with self.lock:
+            # A local replan may adapt tactics but cannot authorize new constraints.
+            if self._local_instructions_changed(instructions):
+                return False
             # Recheck eligibility under lock after the planner turn returns and before writing/assigning work.
             stop_req = getattr(self, "stop_req", None)
             if (self.st.get("checkpoint") or self.st.get("paused") or (stop_req and stop_req.is_set())
@@ -2505,6 +2531,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         signal.signal(signal.SIGINT, signal.default_int_handler)
         signal.signal(signal.SIGTERM, lambda *_: self.hard_exit(143))
         self.prepare_files()
+        for before in self.st.pop("local_instructions", {}).values():
+            self._local_instructions_changed(before)
         self.flush_steps(recover=True)
         self.start_server()  # before the agents, so the app can show "starting"
         hard, code = False, 0

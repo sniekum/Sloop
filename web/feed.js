@@ -149,7 +149,7 @@ function renderFeed() {
   for (const d of box.querySelectorAll("details[data-open]")) d.ontoggle = () => { d.open ? fdOpen.add(d.dataset.open) : fdOpen.delete(d.dataset.open); };
 }
 
-const msChip = (id) => id ? `<button class="link mschip" data-xms="${esc(id)}" title="${esc(FD.milestones[id] || id)}">${esc(id)}</button>` : "";
+const msChip = (id) => id ? `<button class="link mschip" data-xms="${esc(id)}" title="${esc(FD?.milestones?.[id] || id)}">${esc(id)}</button>` : "";
 const det = (key, summary, body) => `<details data-open="${esc(key)}"${fdOpen.has(key) ? " open" : ""}><summary>${summary}</summary>${body}</details>`;
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 function longProse(key, text, opts) {
@@ -354,8 +354,8 @@ function checkpointHtml(e, isNew, key, time) {
   </details></article>`;
 }
 
-function entryHtml(e) {
-  const isNew = e.t > fdSeen ? " new" : "", key = "e" + (e.event_ref || e.n);
+function entryHtml(e, inStory = false) {
+  const isNew = inStory !== true && e.t > fdSeen ? " new" : "", key = "e" + (e.event_ref || e.n);
   const time = (e.rolled_back ? '<span class="hint">Rolled back</span>' : "")
     + `<span class="ftime">${esc(fdWhen(e.t))}</span>`;
   switch (e.kind) {
@@ -390,7 +390,7 @@ function entryHtml(e) {
           ${msChip(e.milestone)}${e.status === "WAITING" ? '<span class="hint">Job launched</span>' : ""}${time}</div>
         ${single || v ? `<div class="f-alert">${v || "Only one review completed"}</div>` : ""}
         ${e.result_conflicts?.length ? `<div class="f-alert">Unclear ownership or conflicting measurements. Withheld ${esc(e.result_conflicts.join(", "))} from this step’s results.</div>` : ""}
-        ${longProse(key, e.summary || title)}
+        ${inStory === true ? `<div class="prose fsum">${md(e.summary || title)}</div>` : longProse(key, e.summary || title)}
         ${e.science_note ? `<div class="f-science"><strong>Science review</strong> ${md(e.science_note)}</div>` : ""}
         ${e.rolled_back ? "" : adviceLink(`step:${e.run}:${e.team}:${e.step}`)}
         ${detail || !SNAP ? det(key + "d", "Step details", `<div class="feed-detail">${detail}${askBtn("step", e.n)}</div>`) : ""}

@@ -21,13 +21,12 @@ def _constraints_ok(metrics: dict, constraints) -> bool:
         val = _num_val(metrics.get(k))
         if val is None:
             return False
-        if isinstance(bound, dict):
-            lo = _num_val(bound.get("min"))
-            hi = _num_val(bound.get("max"))
-            if lo is not None and val < lo:
-                return False
-            if hi is not None and val > hi:
-                return False
+        if not isinstance(bound, dict) or not bound or set(bound) - {"min", "max"}:
+            return False
+        if any(_num_val(b) is None for b in bound.values()):
+            return False
+        if val < bound.get("min", val) or val > bound.get("max", val):
+            return False
     return True
 
 _COMPARISON_BASIS = ("run", "mode", "milestone", "comparison_group", "dataset", "split", "target", "budget",
@@ -55,6 +54,9 @@ def _mark_best_feasible(exps):
         limits = [r["constraints"] for r in group if r.get("constraints")]
         if limits and any(c != limits[0] for c in limits):
             continue
+        # A primary score alone cannot rank a multi-measure trial. An older row
+        # may be a shortcut, a diagnostic, or a candidate that missed another bar.
+        multi = any(isinstance(r.get("metrics"), dict) and len(r["metrics"]) > 1 for r in group)
         direction = basis(group[0])[-1]
         scored = []
         for row in group:
@@ -64,12 +66,19 @@ def _mark_best_feasible(exps):
                 row["eligible"] = False
             elif row["is_baseline"]:
                 row["eligible"] = "baseline"
+            elif row.get("comparison_role") in ("control", "diagnostic"):
+                row["eligible"] = "control"
+            elif multi and not limits and row.get("feasible") is None:
+                row["ranking_unknown"] = True
             elif row.get("feasible") is False or not _constraints_ok(metrics, limits[0] if limits else None):
                 row["eligible"] = False
             else:
                 row["eligible"] = True
                 scored.append((value if direction == "max" else -value, row))
-        if not scored:
+        if limits:
+            for row in group:
+                row["comparison_limits"] = limits[0]
+        if not scored or any(r.get("ranking_unknown") for r in group):
             continue
         observed = max(v for v, _ in scored)
         best = max((v for v, r in scored if cleared(r)), default=None)
@@ -131,6 +140,23 @@ def select(rows, limit, priority=()):
     return chosen
 
 
+def metric_facts(row, limit=12):
+    """Keep required metrics together. Never silently omit a constraint value."""
+    metrics = row.get("metrics")
+    if not isinstance(metrics, dict):
+        return {}
+    limits = row.get("comparison_limits") or row.get("constraints") or {}
+    required = [row.get("primary_metric")]
+    if isinstance(limits, dict):
+        required.extend(limits)
+    paired = row.get("paired_metrics")
+    if isinstance(paired, list):
+        required.extend(k for k in paired if isinstance(k, str))
+    numbers = {k: v for k, v in metrics.items() if _num_val(v) is not None}
+    order = dict.fromkeys([k for k in required if isinstance(k, str) and k in numbers] + sorted(numbers))
+    return {k: numbers[k] for k in list(order)[:max(limit, len(required))]}
+
+
 def compact_arm(row):
     """Preserve zero values, review state and the primary measure ahead of optional narrative."""
     keys = ("id", "mode", "arm", "comparison_group", "primary_metric", "metric_direction", "unit", "units",
@@ -140,12 +166,17 @@ def compact_arm(row):
             for k in keys if row.get(k) or (k in ("budget", "denominator") and row.get(k) == 0)}
     if row.get("feasible") is False or row.get("eligible") is False:
         item["eligible"] = False
-    metrics, metric = row.get("metrics"), row.get("primary_metric")
-    if isinstance(metrics, dict):
-        keys = sorted(metrics, key=lambda k: (k != metric, k))
-        numeric = {str(k)[:70]: metrics[k] for k in keys[:4] if _num_val(metrics[k]) is not None}
-        if numeric:
-            item["metrics"] = numeric
+    metrics = row.get("metrics")
+    numeric = metric_facts(row)
+    if numeric:
+        item["metrics"] = numeric
+        if len(numeric) < len(metrics):
+            item["other_metrics"] = len(metrics) - len(numeric)
+    for key in ("comparison_role", "ranking_unknown", "comparison_limits", "paired_metrics"):
+        if row.get(key):
+            item[key] = row[key]
+    if row.get("constraints") and "comparison_limits" not in item:
+        item["comparison_limits"] = row["constraints"]
     if "metrics" not in item and (metrics or row.get("raw_metrics") is not None):
         item["measures"] = str(metrics or row.get("raw_metrics"))[:200]
     if row.get("review_concerns"):

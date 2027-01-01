@@ -22,6 +22,7 @@ class SnapshotPrivacyTests(unittest.TestCase):
             p.record.mkdir()
             p.objective.write_text("# Objective\nA public objective\n")
             p.milestones.write_text("## M1: Test\n- Status: active\n")
+            p.capabilities.write_text("## C1: Test transfer\n")
             p.claims.write_text(json.dumps(dict(id="real", milestone="M1", statement="Published", status="contested")))
             loop.st["proposals"] = [dict(id="mp1", status="pending", why="DRAFT proposal", text="DRAFT move")]
             loop.save()
@@ -39,13 +40,14 @@ class SnapshotPrivacyTests(unittest.TestCase):
             events[-1].update(record=["DRAFT private"], objections={"science":["PRIVATE objection"]})
             events[-1].update(verdicts={"bugs":"OK","science":"CHANGES"}, results=["flagged"])
             p.results.write_text(json.dumps(dict(id="flagged", team="t1", step=650, run=loop.st["run_id"],
-                                               metrics={"value":.8})))
+                                               capabilities=["C1"], metrics={"value":.8})))
             events.insert(-1, dict(kind="rollback", t=649, retained={"observations":["PRIVATE rollback"]}))
             events += [dict(kind="proposal", id="mp1", t=651, why="DRAFT pending"),
                        dict(kind="human_change", eid="unapplied", line="DRAFT instruction", t=652)]
             p.feed.write_text("".join(json.dumps(e) + "\n" for e in events))
             live = herdr_app.record_payload(loop.repo)
             self.assertIn("DRAFT", json.dumps(live))
+            self.assertIn("PRIVATE objection", json.dumps(live["capabilities"]))
             with patch.object(app_snapshot, "project_text_preview", side_effect=AssertionError("read a pending file")):
                 data, summary = app_snapshot.snapshot_data(loop.repo)
             encoded = json.dumps(data)

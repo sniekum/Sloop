@@ -87,7 +87,7 @@ function statusPanelHtml(lead) {
     : `<p class="br-dig">${esc(teamText(BR.latest_digest || "No status yet."))}</p>`;
   return `<section class="br-now" aria-labelledby="status-title">
     <div class="br-now-head"><h2 class="br-title" id="status-title">Current Status</h2>${label && label !== text ? esc(label) : ""}${stamp}${action}</div>
-    ${summary}<button type="button" class="link tl-bridge" data-tl-latest>Follow the research →</button>${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
+    ${summary}${BR.reviewed_ref ? `<button type="button" class="link tl-bridge" data-story-step="${esc(BR.reviewed_ref)}">Last reviewed result · Step ${esc(BR.reviewed_step)} →</button>` : ""}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
 }
 function updateStatusPanel() {
   const slot = $("#status-slot"), panel = slot?.querySelector(".br-now");
@@ -245,7 +245,8 @@ function renderBriefing() {
       <span class="br-acts">${actions}</span>
     </div>
     ${assessmentHtml()}
-    <button type="button" class="link" data-tl-latest>Latest developments in Timeline →</button>
+    ${BR.assessment?.coverage?.step && BR.assessment.coverage.run ?
+      `<button type="button" class="link" data-story-through="${esc(BR.assessment.coverage.step)}" data-run="${esc(BR.assessment.coverage.run)}">Work covered through step ${esc(BR.assessment.coverage.step)} →</button>` : ""}
     <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div></section>`;
   syncAdviceLinks();
   const steer = slot.querySelector("[data-brief-steer]");

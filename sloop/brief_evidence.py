@@ -70,7 +70,7 @@ def _claims(rv, sup, anchors):
 def _comparisons(repo, rv, anchors, *, summaries=True, limit=4):
     from .plain import _experiment_source, plain_file
     from .summary_util import stable_hash
-    from .comparisons import cleared, select
+    from .comparisons import cleared, select, metric_facts
     cache = load_json(plain_file(repo), {}).get("items") if summaries else {}
     groups = experiment_groups(rv.get("experiments", []))
     out, seen = [], set()
@@ -97,7 +97,9 @@ def _comparisons(repo, rv, anchors, *, summaries=True, limit=4):
         seen.add(identity)
         entry = dict(kind=label, question=_short(question, 140), mode=focus.get("mode"), reviewed=len(live),
                      arms=[], disputed=[], awaiting=[])
-        if not live or (label == "comparison" and not any(r.get("best_feasible") for r in live)):
+        if label == "comparison" and any(r.get("ranking_unknown") for r in available):
+            entry["warning"] = "Multiple measures without complete eligibility rules. Do not rank these records."
+        elif not live or (label == "comparison" and not any(r.get("best_feasible") for r in live)):
             entry["warning"] = "No reviewed comparison yet"
         elif label == "comparison" and not any(r["is_baseline"] and cleared(r) and
                 (not focus.get("baseline_id") or r["id"] == focus["baseline_id"]) for r in chosen):
@@ -108,15 +110,16 @@ def _comparisons(repo, rv, anchors, *, summaries=True, limit=4):
                 continue
             link = "#exp-" + r["id"]
             anchors.add(link)
-            metric = r.get("primary_metric")
-            measures = {metric: r["metrics"][metric]} if metric and metric in (r.get("metrics") or {}) else r["metrics_text"]
-            arm = dict(ref=link, baseline=r["is_baseline"], measures=_short(measures, 130),
+            measures = metric_facts(r, 6) or _short(r["metrics_text"], 130)
+            arm = dict(ref=link, baseline=r["is_baseline"], measures=measures,
                        notes=_short(r["notes"], 110), review=r["review_status"])
             if r.get("best_feasible"):
                 arm["best_feasible"] = True
             if r.get("eligible") is False:
                 arm["eligible"] = False
-            for name in ("arm", "unit", "units", "denominator", "metric_direction", "split", "target",
+            if r.get("comparison_limits"):
+                arm["limits"] = r["comparison_limits"]
+            for name in ("comparison_role", "arm", "unit", "units", "denominator", "metric_direction", "split", "target",
                          "dataset", "budget", "registration_state"):
                 if r.get(name) not in ("", None):
                     arm[name] = _short(r[name], 65)

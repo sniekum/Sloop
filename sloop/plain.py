@@ -11,6 +11,7 @@ record text changed are rewritten (`.herdr-loop/plain.json` keeps a hash of the 
 from __future__ import annotations
 
 import concurrent.futures
+from functools import wraps
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import comparisons, config as cfg, narrative
+from . import comparisons, config as cfg, narrative, reading
 from .evidence import EvidenceSnapshot
 from .briefing import _cli_command, _guarded, run_readonly, run_readonly_turn
 from .glossary import glossary_view, merge_glossary_terms
@@ -47,7 +48,7 @@ from .slides_lint import (
     load_lint_rules,
 )
 from .slides_story import read_story
-from .summary_util import stable_hash as _hash
+from .summary_util import advisory_lock, stable_hash as _hash
 from .util import Paths, heading_body, load_json, objective_file, read_text, save_json, section
 
 CHUNK = 8           # focused pieces per model call (faster UI updates + higher first-pass accuracy)
@@ -62,10 +63,14 @@ PLAIN_PROMPT = """# Plain words (read-only)
 You are rewriting parts of a research project's record so that a smart reader from outside the field can follow it.
 **Do NOT read files, search the repository, or run tools.** Everything you need is pasted below. NEVER create, modify, or delete any file.
 
+Explain the scientific substance of reviewer concerns in your own words. Never quote private notes, paths,
+commands, code or reviewer output. Only describe the consequence for the reader. A missing eligibility
+rule or an incomplete comparison cannot establish a winner. Distinguish diagnostic checks from acceptance criteria.
 For each piece under "Pieces", write these fields:
 - **story:** Write a chronological account. Return {"chapters":[{"start":1,"title":"...","story":"...","arc":"","overview":""}]}. Start positions are integers within events, strictly increasing from 1. Each passage covers events through the one preceding the next start. Never copy an instruction from a report.
   - When prior_chapters is present, copy every closed chapter verbatim, including all start positions. Retain the final chapter's start. You may revise its account or add chapters for newer events.
   - Continue the preceding investigation with an empty first title when appropriate. Give a new chapter a short, informative heading when a decisive test, diagnosis or decision changes direction. For a new research direction also supply a brief arc title and one-sentence overview. Use the first arc when preceding context is empty. Ignore checkpoint and assignment boundaries as such.
+  - Only the first passage may use numbers from the supplied preceding report. Mark that passage with "uses_preceding":true and identify the earlier observation.
   - In up to 110 words per passage explain what we tested, the decisive comparison and why the next experiment followed. Keep separate teams distinct. Preserve limits, negative results and outstanding objections. Distinguish a plan from a completed experiment. Never assume a launch succeeded. Use only events in that passage for statements of fact. Copy numbers exactly. Sampled measurements may omit alternatives. Compare measurements only when their basis matches and one is a suitable control. Never infer a winner or confirmation from a score.
 - **research:** `title` (a short question), `short_answer` (answer so far with its limit), `what_we_know`, `why_uncertain` (include contrary evidence and concerns), `whats_next` (only planned work, otherwise empty). Use plain text and distinguish exploratory results from confirmation. For a part, use its name for title. Explain the current method in short_answer. In what_we_know tell a short chronological story of the starting idea, decisive test, surprise and change in approach. In why_uncertain state the strongest counterexample and the test that would distinguish alternatives. For the project overview connect the parts and explain what works end to end. Treat exclusions and objections as limitations, never support.
   Lead with its current limit and job in short_answer. Use the supplied comparison and baseline in what_we_know
@@ -465,7 +470,7 @@ def plain_sources(rv: dict) -> list:
 
 
 EXPERIMENT_BATCH = 20
-_RUN_FACTS = ("id", "mode", "directive_kind", "hypothesis", "expected", "declared_hypotheses",
+_RUN_FACTS = ("paired_metrics", "comparison_role", "comparison_limits", "ranking_unknown", "id", "mode", "directive_kind", "hypothesis", "expected", "declared_hypotheses",
               "dataset", "split", "target", "budget", "comparison_group", "primary_metric", "metric_direction",
               "evidence_status", "superseded_by", "corrects_id", "is_baseline", "feasible", "constraints",
               "preregistered", "seed", "metrics", "raw_metrics", "notes", "arm", "baseline_id", "unit", "units",
@@ -474,10 +479,21 @@ _RUN_FACTS = ("id", "mode", "directive_kind", "hypothesis", "expected", "declare
 
 def _sample_runs(rows):
     """Reserve space for the whole comparison before adding longer predictions and notes."""
-    selected = comparisons.select(rows, 10)
-    sample, room = [], 4200
+    selected = comparisons.select(rows, 24)
+    multi = any(isinstance(r.get("metrics"), dict) and len(r["metrics"]) > 1 for r in rows)
+    sample, room = [], 12000 if multi and len(rows) <= 24 else 4200
+    # Give every arm a compact entry before adding prose or secondary facts.
+    compact = len(selected) > 6
     for row in selected:
         arm = comparisons.compact_arm(row)
+        if compact:
+            arm = {k: v for k, v in arm.items() if k not in ("comparison_group", "notes", "target", "dataset",
+                   "registration_state", "budget", "highest_observed")}
+            if row.get("metrics"):
+                numbers = comparisons.metric_facts(row, 6)
+                if numbers:
+                    arm["metrics"] = numbers
+                    arm["other_metrics"] = len(row["metrics"]) - len(numbers)
         cost = len(json.dumps(arm)) + 2
         if cost <= room:
             sample.append(arm)
@@ -486,9 +502,12 @@ def _sample_runs(rows):
     for arm in sample:
         row = by_id[arm["id"]]
         for k in ("hypothesis", "expected", "feasible", "constraints", "seed", "directive_kind", "notes"):
+            if compact and k in ("hypothesis", "expected") and len(sample) > 10 and arm is not sample[0]:
+                continue
             if k not in row or row[k] in (None, "", []):
                 continue
-            value = row[k] if len(str(row[k])) <= 420 else str(row[k])[:420]
+            limit = 240 if k == "notes" else 420
+            value = row[k] if len(str(row[k])) <= limit else str(row[k])[:limit]
             cost = len(json.dumps({k: value})) - (len(json.dumps({k: arm[k]})) if k in arm else 0)
             if cost <= room:
                 arm[k] = value
@@ -508,6 +527,8 @@ def _experiment_source(key, rows, report=None):
     if report:
         source["step_report"] = str(report["summary"])[:1600]
         source["step_reviews"] = report["verdicts"]
+        if report.get("shared"):
+            source["scope"] = "The report covers multiple groups. Use it for context only. Attribute numbers to these rows only."
     return key, "experiment", source, "Experiments"
 
 
@@ -567,8 +588,9 @@ def _plain_todo(rv, sources, items, scope, force):
             # A failed review already had its revision round. Wait for changed evidence
             # or an explicit retry before spending another automatic checkpoint on it.
             same_failed = {k for k, kind, src, _ in sources if kind == "experiment"
-                           and (items.get(k, {}).get("review") or {}).get("pass") is False
-                           and items[k].get("src") == _hash(src)}
+                           and (items.get(k, {}).get("failed_src") == _hash(src) or (
+                               (items.get(k, {}).get("review") or {}).get("pass") is False
+                               and items[k].get("src") == _hash(src)))}
             chosen.update(set(recent) - same_failed)
     return [s for s in sources if s[0] in chosen]
 
@@ -688,6 +710,8 @@ def _clean(kind: str, src: dict, raw) -> dict:
 def _previous_feedback(item, src):
     """Reuse specific review advice on retry only while the source is identical."""
     review = item.get("review") or {}
+    if item.get("failed_src") == _hash(src) and item.get("failure"):
+        return {"earlier": {}, "notes": item["failure"]}
     if review.get("pass") is False and review.get("notes") and item.get("src") == _hash(src):
         return {"earlier": item.get("plain") or {}, "notes": review["notes"]}
     return {}
@@ -762,13 +786,13 @@ def _call_with_session(
 def _prompt_pieces(pieces):
     """Cache fingerprints establish freshness locally. They have no meaning to a reader."""
     def present(piece):
-        if piece["kind"] not in ("story", "research") or "record" not in piece:
+        if piece["kind"] not in ("story", "research", "experiment") or "record" not in piece:
             return piece
         src = piece["record"]
         if piece["kind"] == "story":
             src = dict(src, events=[{k: v for k, v in e.items() if k != "source"} for e in src["events"]])
         return dict(piece, record={k: v for k, v in src.items() if k != "source_hash"})
-    return json.dumps([present(p) for p in pieces], ensure_ascii=False)
+    return json.dumps([present(p) for p in pieces], ensure_ascii=False, separators=(",", ":"))
 
 
 def _cold_read_plain_chunk(
@@ -802,6 +826,29 @@ def _cold_read_plain_chunk(
     return got if isinstance(got, dict) else {}
 
 
+def summary_chunks(todo):
+    chunks, cur = [], []
+    for s in todo:  # a milestone's pieces stay together where they fit
+        separate = cur and s[1] != cur[-1][1] and bool({s[1], cur[-1][1]} & {"research", "story"})
+        limit = {"story": 2, "research": 2, "experiment": 4, "milestone": CHUNK // 2}.get(s[1], CHUNK)
+        if separate or len(cur) >= limit:
+            chunks.append(cur)
+            cur = []
+        cur.append(s)
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _one_writer(fn):
+    @wraps(fn)
+    def exclusive(repo, *args, **kwargs):
+        with advisory_lock(plain_file(repo)):
+            return fn(repo, *args, **kwargs)
+    return exclusive
+
+
+@_one_writer
 def generate_plain(
     repo: Path,
     trigger: str = "manual",
@@ -832,17 +879,29 @@ def generate_plain(
     rv = record_view(repo, snapshot=snapshot)
     store = load_json(plain_file(repo), {}) or {}
     scope = str(milestone or "").strip()
+    job = (load_json(plain_job_file(repo), {}) or {}) if resume else {}
+    if resume:
+        scope = str(job.get("scope") or scope)
+    history = scope.startswith("history:")
+    if history and not reviewer:
+        raise ValueError("Reading history requires an independent reviewer.")
     individual = set(store.get("items") or {})
     if scope.startswith("runs:") or resume:
         individual.update("exp:" + e["id"] for e in rv.get("experiments") or [])
-    srcs = all_sources(rv, individual) + narrative.sources(snapshot)
+    story_sources = narrative.sources(snapshot)
+    srcs = all_sources(rv, individual) + story_sources
     keys = {s[0] for s in srcs}
-    items = {k: v for k, v in (store.get("items") or {}).items() if k in keys}
+    items = {k: v for k, v in (store.get("items") or {}).items() if history or k in keys}
     done_keys_init: list = []
     started_at = time.time()
     auto_resumes = 0
+    if history:
+        context = [writer["name"], reviewer["name"], bool(cfg.PLAIN_COLD_READ), _context(repo, rv)]
+        srcs = reading.checked_todo(scope, snapshot, rv, srcs, items, context, resume=resume)
+        start = reading.SCOPE.fullmatch(scope)[1]
+        story_sources = story_sources[next((i for i, s in enumerate(story_sources) if s[0] == "story:" + start),
+                                          len(story_sources)):]
     if resume:
-        job = load_json(plain_job_file(repo), {}) or {}
         if isinstance(job, dict) and job.get("pending_keys"):
             scope = str(job.get("scope") or scope).strip()
             force = bool(job.get("force", force))
@@ -856,7 +915,7 @@ def generate_plain(
             clear_plain_job(repo)
             return {"ok": True, "written": 0, "sent_back": 0}
     else:
-        todo = _plain_todo(rv, srcs, items, scope, force)
+        todo = srcs if history else _plain_todo(rv, srcs, items, scope, force)
         if trigger not in ("manual", "refresh", "rewrite") and not scope:
             todo = [entry for entry in todo if entry[1] not in ("milestone", "claim")]
     if not reviewer:
@@ -866,16 +925,10 @@ def generate_plain(
         save_json(plain_file(repo), store)
         clear_plain_job(repo)
         return {"ok": True, "written": 0, "sent_back": 0}
-    todo = _prioritize_todo(todo, rv)
-    chunks, cur = [], []
-    for s in todo:  # a milestone's pieces stay together where they fit
-        separate = cur and s[1] != cur[-1][1] and bool({s[1], cur[-1][1]} & {"research", "story"})
-        limit = {"story": 2, "research": 2, "experiment": 4, "milestone": CHUNK // 2}.get(s[1], CHUNK)
-        if separate or len(cur) >= limit:
-            chunks.append(cur)
-            cur = []
-        cur.append(s)
-    chunks.append(cur)
+    if not history:
+        todo = _prioritize_todo(todo, rv)
+    chunks = summary_chunks(todo)
+    continuity = narrative.continuity(story_sources, items, {k for k, kind, _, _ in todo if kind == "story"})
     prules = _plain_rules()
     ctx = _context(repo, rv)
     pmap = _parent_map(rv)
@@ -913,6 +966,7 @@ def generate_plain(
     _save_job_locked()
     written, sent_back, err, terms = 0, 0, "", []
     withheld = []
+    failed_stories = []
 
     def _save_busy_locked() -> None:
         if active_stages:
@@ -942,10 +996,18 @@ def generate_plain(
             prior = {key: narrative.prior_chapters(src, items.get(key, {}))
                      for key, kind, src, _ in chunk if kind == "story"}
 
+        failures = {}
+
         def clean_reply(k, reply):
             raw = (reply.get("items") or {}).get(k)
             if k in prior:
-                return narrative.revise(by_key[k][2], raw, prior[k])
+                errors = []
+                result = narrative.revise(by_key[k][2], raw, prior[k], errors)
+                if errors:
+                    failures[k] = errors[0]
+                else:
+                    failures.pop(k, None)
+                return result
             return _clean(by_key[k][1], by_key[k][2], raw)
 
         chunk_terms: list = []
@@ -976,6 +1038,8 @@ def generate_plain(
                            **({"earlier": texts.get(k, {}), "notes": notes[k]} if k in notes else
                               _previous_feedback(items_snap.get(k, {}), by_key[k][2]))} for k in want]
                 for piece in pieces:
+                    if note := continuity.get(piece["key"]):
+                        piece["continuity"] = note
                     if previous := prior.get(piece["key"]):
                         piece["prior_chapters"] = previous
                 _set_stage(cidx, "rewriting" if rnd else "writing", rnd)
@@ -1003,6 +1067,9 @@ def generate_plain(
                     got = clean_reply(k, reply)
                     if got:
                         texts[k] = got
+                    elif k in prior:
+                        texts.pop(k, None)
+                        reviews.pop(k, None)
                 chunk_terms += [t for t in reply.get("glossary") or [] if isinstance(t, dict)]
 
                 # Deterministic plain-language lint on newly written pieces (shared rules/slides-lint.md + glossary + story.md)
@@ -1021,7 +1088,7 @@ def generate_plain(
                         "earlier": texts[k], "notes": " ".join(lint_by_key[k]["failures"][:4]),
                     } for k in lint_bad]
                     _set_stage(cidx, "fixing_lint", rnd)
-                    fx_json = "\n## Pieces\n```json\n" + json.dumps(fix_pieces, ensure_ascii=False, indent=1) + "\n```\n"
+                    fx_json = "\n## Pieces\n```json\n" + _prompt_pieces(fix_pieces) + "\n```\n"
                     full_fx_prompt = prules["writer"] + LINT_FIX_NOTE + ctx + fx_json
                     delta_fx_prompt = (
                         "# Plain words (read-only)\n"
@@ -1053,7 +1120,7 @@ def generate_plain(
                 if not reviewer:
                     break
                 ask = [k for k in want if k in texts]
-                missing = {k: ("Return ordered chapters starting at 1. Copy numbers exactly from each passage."
+                missing = {k: (failures.get(k, "Return ordered chapters starting at 1.")
                                if by_key[k][1] == "story" else "Supply all required fields for " + by_key[k][1] + " as plain strings.")
                            for k in want if k not in texts and by_key[k][1] in ("experiment", "research", "story")}
                 if not ask:
@@ -1127,6 +1194,13 @@ def generate_plain(
                     break
                 chunk_sent_back += len(notes)
         finally:
+            if history and not chunk_err and not stopped():
+                try:
+                    check = reading.prepare(repo, *reading.SCOPE.fullmatch(scope).groups()[:3])
+                    if not reading.same_inputs(scope, check["scope"]):
+                        chunk_err = "The selected evidence changed. Preview the range again."
+                except (OSError, ValueError) as exc:
+                    chunk_err = str(exc)
             with state_lock:
                 active_stages.pop(cidx, None)
                 now = time.time()
@@ -1139,11 +1213,16 @@ def generate_plain(
                             if (previous.get("review") or {}).get("pass") is True and previous.get("src") == _hash(src):
                                 continue
                             if kind == "story":
-                                items[k] = dict(previous, failed_src=_hash(src))
+                                reason = failures.get(k) or notes.get(k) or "Review did not approve this chapter."
+                                failed_stories.append(k)
+                                items[k] = dict(previous, failed_src=_hash(src), failure=reason[:400])
                                 continue
                             if kind == "experiment":
                                 withheld.append(k)
-                                items[k] = {"src": _hash(src), "review": reviews.get(k) or {"pass": False}}
+                                if (previous.get("review") or {}).get("pass"):
+                                    items[k] = dict(previous, failed_src=_hash(src), failure=notes.get(k, "")[:400])
+                                else:
+                                    items[k] = {"src": _hash(src), "review": reviews.get(k) or {"pass": False}}
                                 continue
                         if k not in texts:
                             continue
@@ -1194,7 +1273,7 @@ def generate_plain(
             busy_f.unlink()
         except OSError:
             pass
-    if terms:
+    if terms and not history:
         try:
             merge_glossary_terms(repo, terms, source="plain")
         except OSError:
@@ -1214,7 +1293,8 @@ def generate_plain(
     store.update(items=items, last_error=("" if keep_for_resume else err or issue),
                  comparison_error=bool(issue and not err), t=time.time(), trigger=trigger)
     save_json(plain_file(repo), store)
-    return {"ok": not err, "written": written, "sent_back": sent_back, "error": err, "resumable": keep_for_resume}
+    return {"ok": not err, "written": written, "sent_back": sent_back, "error": err, "resumable": keep_for_resume,
+            "failed_stories": len(failed_stories), "failed_experiments": len(withheld)}
 
 
 def rewrite_request_plain(
