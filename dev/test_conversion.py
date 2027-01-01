@@ -79,6 +79,46 @@ class Conversion(TestCase):
         conversion.convert(self.repo, restore=True)
         self.assertEqual(conversion._inputs(self.p), self.before)
 
+    def test_changed_dependency_is_not_accounted_for_by_an_unrelated_instruction(self):
+        self.p.milestones.write_text(self.p.milestones.read_text().replace(
+            "- Status: active", "- Status: active\n- Depends on: M2"))
+        self.preview = conversion.preview(self.repo)
+        self.approve()
+        self.assertTrue(self.preview["review"]["instructions"])
+        self.preview["review"]["instructions"] = ["Something else"]
+        with self.assertRaisesRegex(ValueError, "dependency"):
+            conversion.convert(self.repo, self.preview)
+
+    def test_event_replacement_does_not_also_accept_a_planner_marker(self):
+        self.approve()
+        self.preview["review"]["replace_orders"]["O1"] = "directive_done"
+        conversion.convert(self.repo, self.preview)
+        state = json.loads(self.p.state.read_text())
+        order = state["orders"][0]
+        self.assertEqual(order["event"], "directive_done")
+        self.assertFalse(order.get("when"))
+        self.assertFalse(conversion.hold(self.p))
+        order["event"] = "step_done"
+        self.p.state.write_text(json.dumps(state))
+        self.assertIn("order-O1", conversion.inventory(self.p)["blocking"])
+
+    def test_private_conversion_review_and_restore(self):
+        self.approve()
+        conversion.convert(self.repo, self.preview)
+        report = conversion.inventory(self.p)
+        self.assertIn("order-O1", report["blocking"])
+        self.assertNotIn("Do not spend", self.p.decisions.read_text())
+        with self.assertRaises(ValueError):
+            conversion.reconcile(self.p, report)
+        report["resolutions"]["order-O1"] = "Reviewed and replaced with the explicit condition."
+        conversion.reconcile(self.p, report)
+        self.assertFalse(conversion.hold(self.p))
+        (self.p.root / conversion.JOURNAL).rename(self.repo / "backup")
+        self.assertTrue(conversion.hold(self.p))
+        self.assertIn("local", conversion.inventory(self.p)["blocking"])
+        with self.assertRaises(ValueError):
+            conversion.reconcile(self.p, report)
+
     def test_archived_stages_stay_archived_without_a_local_recovery_copy(self):
         from sloop import briefing
         self.approve()

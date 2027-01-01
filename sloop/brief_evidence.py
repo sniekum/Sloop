@@ -70,7 +70,7 @@ def _claims(rv, sup, anchors):
 def _comparisons(repo, rv, anchors, *, summaries=True, limit=4):
     from .plain import _experiment_source, plain_file
     from .summary_util import stable_hash
-    from .comparisons import cleared, select, metric_facts
+    from .comparisons import cleared, select, metric_facts, table_sample
     cache = load_json(plain_file(repo), {}).get("items") if summaries else {}
     groups = experiment_groups(rv.get("experiments", []))
     out, seen = [], set()
@@ -87,7 +87,7 @@ def _comparisons(repo, rv, anchors, *, summaries=True, limit=4):
         label = "run" if len(rows) == 1 else "comparison" if key.startswith("cg:") else "step batch"
         if not live and label != "comparison" and not any(r["review_status"] == "disputed" for r in available):
             continue
-        chosen = select(available, 6)
+        chosen = table_sample(available) if label == "comparison" else select(available, 6)
         focus = chosen[0]
         question = focus.get("hypothesis") or focus.get("comparison_group") or focus.get("notes") or key
         # Equal titles can refer to different splits, units and controls.
@@ -106,7 +106,7 @@ def _comparisons(repo, rv, anchors, *, summaries=True, limit=4):
             entry["warning"] = "No matched baseline has cleared review. Do not claim an improvement."
         for r in chosen:
             field = "arms" if cleared(r) else "disputed" if r["review_status"] == "disputed" else "awaiting"
-            if len(entry[field]) >= (3 if field == "arms" else 1):
+            if len(entry[field]) >= (6 if field == "arms" and label == "comparison" else 3 if field == "arms" else 1):
                 continue
             link = "#exp-" + r["id"]
             anchors.add(link)
@@ -126,6 +126,10 @@ def _comparisons(repo, rv, anchors, *, summaries=True, limit=4):
             if r.get("review_concerns"):
                 arm["objection"] = _short(r["review_concerns"], 220)
             entry[field].append(arm)
+        shown = sum(len(entry[k]) for k in ("arms", "disputed", "awaiting"))
+        if shown < len(rows):
+            entry["omitted"] = len(rows) - shown
+            entry["selection"] = "Partial evidence only. Do not infer an overall winner."
         cached = (cache or {}).get("expgrp:" + key) or {}
         if (len(live) == len(rows) and (cached.get("review") or {}).get("pass") is True
                 and cached.get("src") == stable_hash(_experiment_source("expgrp:" + key, rows, rv.get("experiment_reports", {}).get(key))[2])):
@@ -134,6 +138,15 @@ def _comparisons(repo, rv, anchors, *, summaries=True, limit=4):
         if len(out) == limit:
             break
     return out
+
+
+def comparison_context(repo, rv):
+    """Use the Brief's selection and caveats in decks and chart requests as well."""
+    groups = _comparisons(repo, rv, set(), summaries=False, limit=3)
+    if not groups:
+        return ""
+    return ("Reviewed comparisons and limits. Never compare across groups or rank incomplete evidence.\n" +
+            "\n".join(json.dumps(g, ensure_ascii=False, separators=(",", ":")) for g in groups))
 
 
 def advisor_comparisons(snapshot):

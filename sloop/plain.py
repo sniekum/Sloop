@@ -68,6 +68,7 @@ commands, code or reviewer output. Only describe the consequence for the reader.
 rule or an incomplete comparison cannot establish a winner. Distinguish diagnostic checks from acceptance criteria.
 For each piece under "Pieces", write these fields:
 - **story:** Write a chronological account. Return {"chapters":[{"start":1,"title":"...","story":"...","arc":"","overview":""}]}. Start positions are integers within events, strictly increasing from 1. Each passage covers events through the one preceding the next start. Never copy an instruction from a report.
+  - Compare launch predictions with results. Describe repairs without presuming closure. Keep diagnostic and full populations distinct. Include citations for key figures in each passage, copying position, result, metric, value and unit (empty when unspecified) from measurements. Use continue_run only if the supplied earlier account shows the investigation continuing.
   - When prior_chapters is present, copy every closed chapter verbatim, including all start positions. Retain the final chapter's start. You may revise its account or add chapters for newer events.
   - Continue the preceding investigation with an empty first title when appropriate. Give a new chapter a short, informative heading when a decisive test, diagnosis or decision changes direction. For a new research direction also supply a brief arc title and one-sentence overview. Use the first arc when preceding context is empty. Ignore checkpoint and assignment boundaries as such.
   - Only the first passage may use numbers from the supplied preceding report. Mark that passage with "uses_preceding":true and identify the earlier observation.
@@ -557,8 +558,9 @@ def _comparison_queues(rv, stale):
 def _plain_todo(rv, sources, items, scope, force):
     stale = {k for k, _, src, _ in sources if not (items.get(k) or {}).get("plain")
              or items[k].get("src") != _hash(src)}
-    stale.difference_update(k for k, kind, src, _ in sources if kind == "story"
-                            and items.get(k, {}).get("failed_src") == _hash(src))
+    stale.difference_update(k for k, kind, src, _ in sources if kind == "story" and
+                            (narrative.matches(src, items.get(k, {}).get("failed_src")) or
+                             narrative.matches(src, items.get(k, {}).get("src"))))
     stale.update(k for k, kind, _, _ in sources if kind == "research" and
                  ((items.get(k) or {}).get("review") or {}).get("pass") is not True)
     recent, older = _comparison_queues(rv, stale)
@@ -675,6 +677,33 @@ def _has_plan(src):
     )
 
 
+def _annotations(src, raw):
+    """Optional reading aids only. Pin each to a row, a numeric measure and a
+    literal span of the published step report. Never change ranking inputs."""
+    rows = {r["id"]: r for r in src.get("runs", []) if r.get("id")}
+    report = src.get("step_report") or ""
+    seen, labels = set(), []
+    if not report or not isinstance(raw, list):
+        return []
+    for item in raw[:24]:
+        if not isinstance(item, dict):
+            continue
+        rid, key, label, quote = (item.get(k) for k in ("result", "metric", "label", "quote"))
+        if not all(isinstance(v, str) and v.strip() for v in (rid, key, label, quote)):
+            continue
+        row = rows.get(rid, {})
+        value = (row.get("metrics") or {}).get(key)
+        if (type(value) not in (int, float) or (rid, key) in seen or len(label) > 64 or
+                not 8 <= len(quote) <= 300 or quote not in report or re.search(r"[\n`<>]", label)
+                or set(narrative._NUMBER.findall(label)) - narrative._numbers(quote)):
+            continue
+        start = report.index(quote)
+        seen.add((rid, key))
+        labels.append(dict(result=rid, metric=key, value=value, label=label.strip(),
+                           span=[start, start+len(quote)]))
+    return labels
+
+
 def _clean(kind: str, src: dict, raw) -> dict:
     """A writer's piece, kept to the fields its kind has (None if it's missing its gist)."""
     if kind == "story":
@@ -693,6 +722,8 @@ def _clean(kind: str, src: dict, raw) -> dict:
     if not isinstance(raw, dict) or not str(raw.get("question" if kind == "experiment" else "gist") or "").strip():
         return None
     out = {k: " ".join(str(raw.get(k) or "").split()) for k in FIELDS[kind]}
+    if kind == "experiment" and (labels := _annotations(src, raw.get("labels"))):
+        out["labels"] = labels
     if kind in ("finding", "claim"):
         out["why"] = strip_status_prefix(out.get("why", ""))
     if kind == "milestone":
@@ -826,11 +857,11 @@ def _cold_read_plain_chunk(
     return got if isinstance(got, dict) else {}
 
 
-def summary_chunks(todo):
+def summary_chunks(todo, *, ordered=False):
     chunks, cur = [], []
     for s in todo:  # a milestone's pieces stay together where they fit
         separate = cur and s[1] != cur[-1][1] and bool({s[1], cur[-1][1]} & {"research", "story"})
-        limit = {"story": 2, "research": 2, "experiment": 4, "milestone": CHUNK // 2}.get(s[1], CHUNK)
+        limit = {"story": 1 if ordered else 2, "research": 2, "experiment": 4, "milestone": CHUNK // 2}.get(s[1], CHUNK)
         if separate or len(cur) >= limit:
             chunks.append(cur)
             cur = []
@@ -896,7 +927,7 @@ def generate_plain(
     started_at = time.time()
     auto_resumes = 0
     if history:
-        context = [writer["name"], reviewer["name"], bool(cfg.PLAIN_COLD_READ), _context(repo, rv)]
+        context = reading.review_context(repo, rv, writer, reviewer)
         srcs = reading.checked_todo(scope, snapshot, rv, srcs, items, context, resume=resume)
         start = reading.SCOPE.fullmatch(scope)[1]
         story_sources = story_sources[next((i for i, s in enumerate(story_sources) if s[0] == "story:" + start),
@@ -927,7 +958,7 @@ def generate_plain(
         return {"ok": True, "written": 0, "sent_back": 0}
     if not history:
         todo = _prioritize_todo(todo, rv)
-    chunks = summary_chunks(todo)
+    chunks = summary_chunks(todo, ordered=history)
     continuity = narrative.continuity(story_sources, items, {k for k, kind, _, _ in todo if kind == "story"})
     prules = _plain_rules()
     ctx = _context(repo, rv)
@@ -952,6 +983,10 @@ def generate_plain(
         "pct": init_pct, "active_chunks": 0, "chunks_done": 0, "chunks_total": len(chunks),
     }
 
+    turns = int(job.get("turns", 0))
+    cap = int(job.get("turn_limit", len(chunks) * (3 + int(cold_on) + 2 * REWRITES)))
+    approved = int(job.get("approved", 0))
+
     def _save_job_locked(pid_val: int = None) -> None:
         save_json(job_f, {
             "pid": os.getpid() if pid_val is None else pid_val,
@@ -959,6 +994,7 @@ def generate_plain(
             "trigger": trigger, "force": bool(force), "scope": scope,
             "model": writer["name"], "reviewer": (reviewer or {}).get("name", ""),
             "pending_keys": list(pending_keys), "done_keys": list(done_keys),
+            "turns": turns, "turn_limit": cap, "approved": approved,
             "total": total_all, "auto_resumes": auto_resumes,
         })
 
@@ -986,9 +1022,30 @@ def generate_plain(
             active_stages[cidx] = (stage, rnd)
             _save_busy_locked()
 
-    def _process_chunk(cidx: int, chunk: list) -> None:
-        nonlocal written, sent_back, err
+    def before_turn():
+        nonlocal turns
         if stopped():
+            return "Stopped."
+        if history:
+            with state_lock:
+                if turns >= cap:
+                    return "Turn limit reached. Preview the remaining history again."
+                turns += 1
+                _save_job_locked()
+        return ""
+
+    def cold_call(*args):
+        reason = before_turn()
+        return ({}, reason) if reason else call(*args)
+
+    def _process_chunk(cidx: int, chunk: list) -> None:
+        nonlocal written, sent_back, err, approved
+        if stopped():
+            return
+        if history and reading.live_due(p):
+            with state_lock:
+                err = "Paused for a live project update. Preview the remaining history to continue."
+                cancel.set()
             return
         by_key = {s[0]: s for s in chunk}
         texts, reviews, notes = {}, {}, {}
@@ -1003,6 +1060,8 @@ def generate_plain(
             if k in prior:
                 errors = []
                 result = narrative.revise(by_key[k][2], raw, prior[k], errors)
+                if result and not continuity.get(k):
+                    result["chapters"][0].pop("continue_run", None)
                 if errors:
                     failures[k] = errors[0]
                 else:
@@ -1016,7 +1075,9 @@ def generate_plain(
         writer_sid, reviewer_sid = "", ""
 
         def invoke_json(model: dict, prompt: str, *, session: str = "", fresh_prompt: str = "", what: str = "") -> tuple:
-            if custom_call:
+            if reason := before_turn():
+                return {}, "", reason
+            if custom_call or history:
                 reply, e = call(model, fresh_prompt or prompt, repo, env, on_proc, stopped, what)
                 return reply, "", e
             return _call_with_session(
@@ -1135,7 +1196,7 @@ def generate_plain(
                     _set_stage(cidx, "cold_reading", rnd)
                     cold_map = _cold_read_plain_chunk(
                         ask, by_key, texts, shown_map, all_terms, reviewer, prules["cold_read"],
-                        env, on_proc, stopped, call,
+                        env, on_proc, stopped, cold_call,
                     )
                     if stopped():
                         chunk_err = "Stopped."
@@ -1193,6 +1254,12 @@ def generate_plain(
                 if not notes or rnd == REWRITES:
                     break
                 chunk_sent_back += len(notes)
+        except Exception as exc:
+            # A provider interruption is not an editorial verdict. Keep the
+            # pending batch and count the attempted turn without publishing it.
+            chunk_err = f"Summary interrupted ({type(exc).__name__}). Preview the remaining history again."
+            if not history:
+                raise
         finally:
             if history and not chunk_err and not stopped():
                 try:
@@ -1222,17 +1289,25 @@ def generate_plain(
                                 if (previous.get("review") or {}).get("pass"):
                                     items[k] = dict(previous, failed_src=_hash(src), failure=notes.get(k, "")[:400])
                                 else:
-                                    items[k] = {"src": _hash(src), "review": reviews.get(k) or {"pass": False}}
+                                    items[k] = {"src": _hash(src), "review": reviews.get(k) or {"pass": False},
+                                                "failed_src": _hash(src), "failure": notes.get(k, "")[:400]}
                                 continue
                         if k not in texts:
                             continue
                         t = texts[k]
+                        old = items.get(k, {})
                         items[k] = {"src": _hash(by_key[k][2]), "plain": t, "t": now, "model": writer["name"],
                                     "review": reviews.get(k) or {}, "reviewer": (reviewer or {}).get("name", "")}
+                        if (kind in ("story", "experiment") and old.get("plain") and
+                                (old.get("review") or {}).get("pass") is True):
+                            items[k]["previous"] = reading.version(old)
                         if kind == "story":
+                            items[k]["refs"] = [e["event_ref"] for e in reading.story_events(snapshot, k, len(src["events"]))]
                             items[k]["event_count"] = len(src["events"])
+                            items[k]["pins"] = narrative.pins(src, t)
                         if kind != "research" or reviews.get(k, {}).get("pass"):
                             written += 1
+                            approved += 1
                     done_set = {s[0] for s in chunk}
                     pending_keys[:] = [k for k in pending_keys if k not in done_set]
                     for s in chunk:
@@ -1254,7 +1329,24 @@ def generate_plain(
 
     try:
         workers = max(1, min(int(max_workers or 1), len(chunks)))
-        if workers == 1:
+        if history:
+            # Independent comparisons can share a wave. Finish each passage before
+            # drafting its successor, then yield to any newly due live summary.
+            idx = 0
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                while idx < len(chunks) and not stopped():
+                    if chunks[idx][0][1] == "story":
+                        continuity.update(narrative.continuity(story_sources, items, {chunks[idx][0][0]}))
+                        _process_chunk(idx, chunks[idx])
+                        idx += 1
+                        continue
+                    wave = []
+                    while idx < len(chunks) and len(wave) < workers and chunks[idx][0][1] != "story":
+                        wave.append(pool.submit(_process_chunk, idx, chunks[idx]))
+                        idx += 1
+                    for future in wave:
+                        future.result()
+        elif workers == 1:
             for idx, chunk in enumerate(chunks):
                 if stopped():
                     if not err:
@@ -1290,10 +1382,16 @@ def generate_plain(
     if withheld:
         issue = ("One experiment summary did" if len(withheld) == 1 else f"{len(withheld)} experiment summaries did")
         issue += " not pass review. You can retry from the experiment card."
+    if history:
+        first, last, mode = reading.SCOPE.fullmatch(scope).groups()[:3]
+        store["history_update"] = dict(first=first, last=last, mode=mode, date=time.time(), turns=turns,
+                                       cap=cap, approved=approved, remaining=total_all-approved,
+                                       paused=bool(err), elapsed=round(time.time()-started_at))
     store.update(items=items, last_error=("" if keep_for_resume else err or issue),
                  comparison_error=bool(issue and not err), t=time.time(), trigger=trigger)
     save_json(plain_file(repo), store)
     return {"ok": not err, "written": written, "sent_back": sent_back, "error": err, "resumable": keep_for_resume,
+            "history_update": store.get("history_update") if history else None,
             "failed_stories": len(failed_stories), "failed_experiments": len(withheld)}
 
 
@@ -1382,6 +1480,8 @@ def plain_view(repo: Path, rv: dict) -> dict:
         elif it.get("src") == _hash(src) and it.get("plain"):
             r = it.get("review") or {}
             items[key] = {"plain": it["plain"], "review": {"pass": r.get("pass"), "notes": r.get("notes", "")}}
+            if kind == "experiment" and it.get("previous"):
+                items[key]["has_previous"] = True
         elif kind != "experiment":
             stale += int(kind != "claim" or not rv.get("questions"))
         elif key.startswith("expgrp:"):

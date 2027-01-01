@@ -95,6 +95,7 @@ def _decorate(entries, snapshot):
             final = eligible.get(e["n"])
             if not final:
                 continue
+            e["in_story"] = True
             for key in ("objections", "corrections"):
                 if final.get(key):
                     e[key] = final[key]
@@ -119,7 +120,7 @@ def _decorate(entries, snapshot):
 
 
 def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", limit: int = 60, *,
-              since: float | None = None, before=None, after=None, around=None, snapshot=None) -> dict:
+              query: str = "", since: float | None = None, before=None, after=None, around=None, snapshot=None) -> dict:
     """Return a bounded window of the full Research Feed, anchored by a public event reference."""
     from .evidence import EvidenceSnapshot
     paths = Paths(repo)
@@ -135,11 +136,22 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
     teams = sorted({e["team"] for e in rows if e.get("team")})
     want = cfg.FEED_KINDS.get(kind, ())
 
+    terms = query.casefold().split()[:12]
+    reviewed = {e["n"]: e for e in snapshot.events} if terms else {}
+
     def keep(e):
         k = e.get("kind")
+        if kind == "issues" and not (e.get("rolled_back") or e.get("result_conflicts") or
+                e.get("single_reviewed") or k == "rollback" or e.get("status") == "NEEDS_HUMAN" or
+                any(v and v != "OK" for v in (e.get("verdicts") or {}).values())):
+            return False
+        if terms:
+            text = json.dumps([e, reviewed.get(e["n"], {}).get("objections")], ensure_ascii=False).casefold()
+            if not all(term in text for term in terms):
+                return False
         if k in ("checkpoint", "rollback"):
             return not want or k in want or kind in ("steps", "swarms", "questions")
-        if want and k not in want:
+        if want and k not in want and not (kind == "decisions" and e.get("answered_t") is not None):
             return False
         if team and e.get("team") != team and team_of(e.get("agent")) != team:
             return False
@@ -160,10 +172,33 @@ def feed_view(repo: Path, team: str = "", kind: str = "", milestone: str = "", l
             coverage[(event.get("assignment") or {}).get("kind") or "unknown"] += 1
     page = _feed_page(rows[::-1], limit, before, after, around)
     _decorate(page["entries"], snapshot)
+    if around:
+        target = next((e for e in page["entries"] if e.get("in_story") and e["event_ref"] == around), None)
+        if target and target.get("results"):
+            target["tests"] = _step_tests(snapshot, target)
     return dict(page, revision=key, assignment_coverage=coverage, new_count=new_count,
                 newest=rows[-1].get("t") if rows else 0,
                 timeline_warning=" ".join(snapshot.timeline.warnings.values()), teams=teams,
                 milestones={m["id"]: m["title"] for m in ms}, total=len(snapshot.feed), matching=len(rows))
+
+
+def _step_tests(snapshot, entry):
+    """Fetch measurements only on opening a report. Never borrow a later step's controls."""
+    from .record import experiments_view, experiment_groups
+    from .comparisons import table_sample, metric_facts
+    rows = [r for r in experiments_view(snapshot.p.repo, snapshot=snapshot)
+            if (snapshot.owners.get(r["id"]) or {}).get("event_ref") == entry["event_ref"]]
+    out = []
+    for key, group in experiment_groups(rows).items():
+        if len(group) < 2 or not key.startswith("cg:"):
+            continue
+        fields = ("id", "arm", "is_baseline", "comparison_role", "primary_metric", "paired_metrics",
+                  "unit", "units", "denominator", "eligible", "ranking_unknown", "limit_conflict",
+                  "comparison_limits", "evidence_status", "review_status", "group_key")
+        picked = table_sample(group)
+        out.append(dict(total=len(group), rows=[dict({k:r[k] for k in fields if k in r},
+                                                      metrics=metric_facts(r)) for r in picked]))
+    return out
 
 
 def _checkpoint_headline(digest: str, teams: list, record: list, plan: str) -> str:

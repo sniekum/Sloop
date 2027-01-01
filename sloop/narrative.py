@@ -21,7 +21,10 @@ def _entry(e, snapshot):
                    if v in ("CHANGES", "OFF_TRACK") and role not in (e.get("corrections") or {})]
     results = [rid for rid in e.get("results") or () if snapshot.status(rid) == "current"
                and snapshot.owners.get(rid, {}).get("event_ref") == ref]
-    return dict(ref=ref, run=e.get("run"), t=e.get("t"), kind=e["kind"], team=e.get("team"),
+    from .record import result_lineage_head
+    replacements = [result_lineage_head(r, snapshot.sup) for r in e.get("results") or []
+                    if snapshot.status(r) == "corrected"]
+    return dict(ref=ref, replacements=[k for k in replacements if snapshot.status(k) == "current"], run=e.get("run"), t=e.get("t"), kind=e["kind"], team=e.get("team"),
                 step=e.get("step"), checkpoint=e.get("id"), mode=e.get("mode"), status=e.get("status"),
                 capabilities=e.get("capabilities") or [], launch_step=e.get("launch_step"),
                 headline=_headline(summary),
@@ -36,6 +39,27 @@ def _measurements(row, snapshot):
     candidate = [dict(snapshot.results[rid], id=rid, evidence_status="current", review_status="reviewed")
                  for rid in row["results"] if snapshot.reviews[rid] == "reviewed"]
     picked = comparisons.select(candidate, 3, (r["id"] for r in candidate if r["id"] in snapshot.linked))
+    # Keep the old three-item prefix readable, then supply the same contrasting
+    # examples the table shows. Group within this step only, never across dates.
+    if len(candidate) > len(picked):
+        groups = {}
+        for r in candidate:
+            if r.get("comparison_group") and r.get("primary_metric"):
+                groups.setdefault(stable_hash(comparisons.basis(r)), []).append(r)
+        seen = {r["id"] for r in picked}
+        for group in sorted(groups.values(), key=len, reverse=True):
+            if len(group) < 2:
+                continue
+            for r in group:
+                r.setdefault("run", "")
+                r.setdefault("is_baseline", False)
+                r["key_evidence"] = r["id"] in snapshot.linked
+                r["_comparison"] = True
+            comparisons._mark_best_feasible(group)
+            for r in comparisons.table_sample(group):
+                if r["id"] not in seen and len(picked) < 9:
+                    picked.append(r)
+                    seen.add(r["id"])
     arms = []
     for r in picked:
         values = comparisons.compact_arm(r)
@@ -43,7 +67,10 @@ def _measurements(row, snapshot):
             continue
         arm = {k: values[k] for k in ("arm", "is_baseline", "split", "mode", "primary_metric",
                "metric_direction", "unit", "denominator", "eligible", "metrics", "comparison_role",
-               "paired_metrics", "comparison_limits", "budget") if k in values}
+               "paired_metrics", "comparison_limits", "budget", "ranking_unknown") if k in values}
+        arm["result"] = r["id"]
+        if r.get("units"):
+            arm["units"] = r["units"]
         # A shared step alone says nothing about whether two arms may be compared.
         if r.get("comparison_group") and r.get("primary_metric"):
             arm["basis"] = stable_hash(comparisons.basis(r))
@@ -56,13 +83,27 @@ def _window(batch, previous, snapshot):
     for i, e in enumerate(batch, 1):
         row = _entry(e, snapshot)
         rows.append(row)
-        record = {k: v for k, v in row.items() if k not in ("ref", "results", "run", "t", "headline") and v is not None}
+        record = {k: v for k, v in row.items() if k not in ("ref", "results", "run", "t", "headline", "replacements") and v is not None}
         record["position"] = i
         record["summary"] = clip_words(row["summary"], 850)
         record["source"] = stable_hash([row["ref"], row["summary"],
                                         [snapshot.signature(r) for r in e.get("results") or []]])
         if row["results"]:
             record["measurements"] = _measurements(row, snapshot)
+            omitted = len(row["results"]) - len(record["measurements"])
+            if omitted:
+                record["results_not_shown"] = omitted
+        assignment = e.get("assignment") or {}
+        if assignment.get("kind") == "expected" and assignment.get("excerpt"):
+            record["predicted_before_launch"] = clip_words(str(assignment["excerpt"]), 400)
+        if e["kind"] == "checkpoint":
+            if e.get("strategy_changed"):
+                record["strategy_changed"] = True  # The public digest carries the reason. Never copy notebook text.
+            verdict = (e.get("plan_critique") or {}).get("outcome")
+            if verdict in ("accepted", "revised", "revised_partial", "overruled", "skipped", "unchanged", "approved"):
+                record["critic_outcome"] = verdict
+            if e.get("plan") in ("CONTINUE", "CHECK_IN", "COMPLETE"):
+                record["adopted"] = e["plan"]
         if row["objections"]:
             excerpts = e.get("objections") or {}
             record["concern"] = clip_words(" ".join(
@@ -89,6 +130,21 @@ def _windows(snapshot):
         yield rows, src, previous
 
 
+def matches(src, digest):
+    if not digest or stable_hash(src) == digest:
+        return bool(digest)
+    # Read pre-citation summaries while the original event and measurement
+    # signatures still match. Never grant new citations to old prose.
+    events = []
+    for row in src["events"]:
+        event = {k: v for k, v in row.items() if k not in ("predicted_before_launch", "critic_outcome", "adopted", "results_not_shown")}
+        if "measurements" in row:
+            event["measurements"] = [{k: v for k, v in m.items() if k not in ("result", "units", "ranking_unknown")}
+                                     for m in row["measurements"][:3]]
+        events.append(event)
+    return stable_hash(dict(src, events=events)) == digest
+
+
 def sources(snapshot):
     return [("story:" + rows[0]["ref"], "story", src, "Timeline in time order. Use preceding context only for continuity.")
             for rows, src, _ in _windows(snapshot) if any(r["summary"] for r in rows)]
@@ -112,7 +168,7 @@ def _unsupported(text, group, preceding):
                   lambda m: "" if m[1] in ids else m[0], text)
     facts = [preceding]
     for event in group:
-        facts.extend(event.get(k, "") for k in ("summary", "review", "concern"))
+        facts.extend(event.get(k, "") for k in ("summary", "review", "concern", "predicted_before_launch"))
         for arm in event.get("measurements", []):
             facts.extend(str(v) for v in arm["metrics"].values())
             facts.extend(str(arm[k]) for k in ("denominator", "budget", "comparison_limits") if k in arm)
@@ -149,9 +205,29 @@ def clean(src, raw, errors=None):
             if last or not src.get("preceding"):
                 return reject("Only the first passage may cite a supplied preceding report.")
             row["uses_preceding"] = True
+        citations = part.get("citations", [])
+        if not isinstance(citations, list) or len(citations) > 12:
+            return reject("Supply at most twelve result citations per passage.")
+        if citations:
+            row["citations"] = citations
+        if part.get("continue_run") is True and not last and not row["arc"]:
+            row["continue_run"] = True
         out.append(dict(row, start=n))
         last = n
     for part, group in _ranges(out, src["events"]):
+        for citation in part.get("citations", []):
+            if not isinstance(citation, dict) or set(citation) != {"position", "result", "metric", "value", "unit"}:
+                return reject("Each citation needs position, result, metric, value and unit.")
+            metric = citation["metric"]
+            arm = next((r for e in group if type(citation["position"]) is int and e.get("position") == citation["position"]
+                        for r in e.get("measurements", []) if r.get("result") and r["result"] == citation["result"]), None)
+            if not arm or not isinstance(metric, str) or metric not in arm["metrics"]:
+                return reject("Cite a supplied result and metric within this passage.")
+            units = arm.get("units")
+            unit = (units.get(metric) if isinstance(units, dict) else "") or (
+                arm.get("unit") if arm.get("primary_metric") == metric else "") or ""
+            if type(citation["value"]) not in (int, float) or citation["value"] != arm["metrics"][metric] or citation["unit"] != unit:
+                return reject("Copy the exact measurement and unit for each citation.")
         text = " ".join(part[k] for k in TEXT)
         missing = _unsupported(text, group, src["preceding"] if part.get("uses_preceding") else "")
         if missing:
@@ -190,16 +266,18 @@ def continuity(sources, items, wanted):
     """
     notes = {}
     for previous, current in zip(sources, sources[1:]):
-        if current[0] not in wanted or not current[2]["preceding"]:
+        if current[0] not in wanted:
             continue
         key, _, src, _ = previous
         item = items.get(key) or {}
-        if (item.get("review") or {}).get("pass") is not True or item.get("src") != stable_hash(src):
+        if (item.get("review") or {}).get("pass") is not True or not matches(src, item.get("src")):
             continue
         checked = clean(src, item.get("plain"))
         if checked:
             part = checked["chapters"][-1]
-            notes[current[0]] = clip_words(" ".join(part[k] for k in ("arc", "title", "story") if part[k]), 500)
+            overview = next((p["overview"] for p in reversed(checked["chapters"]) if p["overview"]), "")
+            boundary = "New run. " if not current[2]["preceding"] else ""
+            notes[current[0]] = boundary + clip_words(" ".join((overview, part["title"], part["story"])), 650)
     return notes
 
 
@@ -209,7 +287,7 @@ def prior_chapters(src, item):
     if type(n) is not int or not 0 < n < len(src["events"]) or (item.get("review") or {}).get("pass") is not True:
         return []
     prefix = dict(src, events=src["events"][:n])
-    if stable_hash(prefix) != item.get("src"):
+    if not matches(prefix, item.get("src")):
         return []
     return (clean(prefix, item.get("plain")) or {}).get("chapters", [])
 
@@ -227,23 +305,42 @@ def revise(src, raw, prior, errors=None):
     return proposal
 
 
+def pins(src, plain):
+    """A change in one closed passage need not erase its unaffected neighbors."""
+    return [stable_hash([part, rows, src["preceding"] if part.get("uses_preceding") else ""])
+            for part, rows in _ranges(plain["chapters"], src["events"])]
+
+
 def _passages(batch, src, item):
     # A new arrival does not hide the approved prefix. Edits, displaced events and changed
     # measurements invalidate it even if step numbers and the text of the reports match.
     n = item.get("event_count", len(batch))
     if (item.get("review") or {}).get("pass") is True and type(n) is int and 0 < n <= len(batch):
         prefix = dict(src, events=src["events"][:n])
-        approved = clean(prefix, item.get("plain")) if item.get("src") == stable_hash(prefix) else None
+        approved = clean(prefix, item.get("plain")) if matches(prefix, item.get("src")) else None
         if approved:
             yield from _ranges(approved["chapters"], batch[:n])
             batch = batch[n:]
+        elif item.get("pins") and item.get("refs") == [e["ref"] for e in batch[:n]]:
+            plain = item.get("plain") or {}
+            parts = plain.get("chapters") or []
+            if parts and len(parts) == len(item["pins"]):
+                for saved, actual, (part, group) in zip(item["pins"], pins(prefix, plain), _ranges(parts, batch[:n])):
+                    if saved == actual:
+                        yield part, group
+                    else:
+                        group[0]["changed"] = True
+                        group[0]["earlier"] = dict(date=item.get("t"), account=part["story"])
+                        yield from _reports(group)
+                batch = batch[n:]
     yield from _reports(batch)
 
 
 def view(repo, *, snapshot=None, included=None):
     """Exports only include passages whose entire input is in the public snapshot."""
     snapshot = snapshot or EvidenceSnapshot(repo)
-    items = load_json(snapshot.p.root / "plain.json", {}).get("items") or {}
+    store = load_json(snapshot.p.root / "plain.json", {})
+    items = store.get("items") or {}
     from .record import parse_capabilities
     caps = {c["id"]: c["name"] for c in parse_capabilities(read_text(snapshot.p.capabilities))
             if c["status"] != "dropped"}
@@ -251,14 +348,15 @@ def view(repo, *, snapshot=None, included=None):
     for batch, src, previous in _windows(snapshot):
         item = items.get("story:" + batch[0]["ref"]) or {}
         if included is None:
-            digest = stable_hash(src)
-            current = (item.get("review") or {}).get("pass") and item.get("src") == digest
+            if item.get("previous"):
+                batch[0]["previous_key"] = "story:" + batch[0]["ref"]
+            current = (item.get("review") or {}).get("pass") and matches(src, item.get("src"))
             old.append(0 if current else len(str(src).encode("utf8")))
             # A manual pass can deliberately end inside this window. A later
             # arrival must not hide its failure or silently enlarge a retry.
             failed = item.get("failed_src")
-            n = next((i for i in range(len(batch), 0, -1) if failed == stable_hash(
-                dict(src, events=src["events"][:i]))), 0) if failed and not current else 0
+            n = next((i for i in range(len(batch), 0, -1) if matches(
+                dict(src, events=src["events"][:i]), failed)), 0) if failed and not current else 0
             partial = not current and bool(prior_chapters(src, item))
             ranges.append(dict(first=batch[0]["ref"], last=batch[-1]["ref"], count=len(batch),
                                state="current" if current else "failed" if n else "partial" if partial else
@@ -267,8 +365,12 @@ def view(repo, *, snapshot=None, included=None):
                                reason=(item.get("failure") or "No reason was saved. Retry this batch.") if n else ""))
         if included is not None:
             visible = [e for e in batch if e["ref"] in included]
+            for row in visible:
+                row["replacements"] = [r for r in row["replacements"]
+                                       if (snapshot.owners.get(r) or {}).get("event_ref") in included]
             if len(visible) != len(batch) or (previous and previous["ref"] not in included):
                 item = {}
+            item = {k: v for k, v in item.items() if k != "pins"}
             batch = visible
         for row in batch:
             if row["kind"] == "step":
@@ -287,9 +389,14 @@ def view(repo, *, snapshot=None, included=None):
                     launch["result_ref"] = row["ref"]
                 jobs[(*key, row["step"])] = row
         for part, rows in _passages(batch, src, item):
-            if not arcs or part["arc"] or rows[0]["run"] != arcs[-1]["run"]:
+            if not arcs or part["arc"] or (rows[0]["run"] != arcs[-1]["run"] and
+                    not (part.get("continue_run") and arcs[-1]["chapters"][-1]["paragraphs"])):
+
                 arcs.append(dict(title=part["arc"], overview=part["overview"], ref=rows[0]["ref"],
                                  run=rows[0]["run"], chapters=[]))
+            if rows[0]["run"] != arcs[-1]["run"]:
+                rows[0]["restart"] = True
+                arcs[-1]["run"] = rows[0]["run"]
             chapters = arcs[-1]["chapters"]
             if part["title"] or not chapters or not chapters[-1]["paragraphs"]:
                 chapters.append(dict(title=part["title"] or rows[0]["headline"] or "Research activity",
@@ -298,6 +405,7 @@ def view(repo, *, snapshot=None, included=None):
             chapter["events"].extend(rows)
             if part["story"]:
                 chapter["paragraphs"].append(part["story"])
+                chapter.setdefault("citations", []).append(part.get("citations", []))
                 chapter.setdefault("sources", []).append([r["ref"] for r in rows])
     earlier = [size for size in reversed(old[:-2]) if size]
-    return dict(arcs=arcs, ranges=ranges, capabilities=caps, backlog=len(earlier), batch_bytes=sum(earlier[:2]), warning=" ".join(snapshot.timeline.warnings.values()))
+    return dict(arcs=arcs, ranges=ranges, update=store.get("history_update") if included is None else None, capabilities=caps, backlog=len(earlier), batch_bytes=sum(earlier[:2]), warning=" ".join(snapshot.timeline.warnings.values()))

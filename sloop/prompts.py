@@ -22,7 +22,7 @@ NO_ASK_GUIDANCE = (
 )
 
 
-_COMPARISON = """For multiple measures, include the applicable numeric bounds in `constraints` (metric to min/max), or record `feasible` when known. List important companion metrics in `paired_metrics`. Use `comparison_role` of `control` or `diagnostic` for non-contenders, and `is_baseline` for the reference. Keep diagnostics separate from acceptance criteria.
+_COMPARISON = """For multiple measures, include the applicable numeric bounds in `constraints` (metric to min/max), or record `feasible` when known. List important companion metrics in `paired_metrics`. Set comparison_role to candidate, control, broken, shortcut, diagnostic or accounting when applicable. Use is_baseline for the reference and baseline_id to name the matching reference. Give each metric its units and indicate which population each denominator covers. Keep diagnostics separate from acceptance criteria.
 ```jsonl
 {"id":"example-order","team":"t1","step":17,"mode":"exploration","commit":"abc123","command":"python trial.py order","seed":7,"comparison_group":"order-test","arm":"order","is_baseline":true,"primary_metric":"accuracy","metric_direction":"max","dataset":"names","split":"dev","target":"choice","budget":"100 trials","unit":"fraction","denominator":100,"metrics":{"accuracy":0.60}}
 {"id":"example-model","team":"t1","step":17,"mode":"exploration","commit":"abc123","command":"python trial.py model","seed":7,"comparison_group":"order-test","arm":"model","is_baseline":false,"primary_metric":"accuracy","metric_direction":"max","dataset":"names","split":"dev","target":"choice","budget":"100 trials","unit":"fraction","denominator":100,"metrics":{"accuracy":0.70}}

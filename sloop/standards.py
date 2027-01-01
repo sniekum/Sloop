@@ -154,6 +154,19 @@ class Assessment:
                 out.setdefault(owner, []).append(row)
         return out
 
+    def invalidated(self, objective, caps):
+        """Preview sign-offs that would cease to match the proposed wording or its scope."""
+        after = criteria(objective, caps)
+        losses = []
+        for (owner, pin), decision in self.decisions.items():
+            text = self.criteria.get(owner, {}).get(pin)
+            if text and pin not in after.get(owner, {}) and not self.issue(decision):
+                why = ("Its governing scope or a referenced definition changed." if text in after.get(owner, {}).values()
+                       else "The requirement changed or was removed.")
+                losses.append(dict(owner=owner, text=text, reason=why, previous=decision.get("why"),
+                                   date=decision.get("t"), before=pin, after=list(after.get(owner, {}))))
+        return losses
+
     def outstanding(self, owner):
         if owner not in self.criteria:
             return "No approved success standard."

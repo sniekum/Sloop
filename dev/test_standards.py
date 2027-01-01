@@ -66,6 +66,14 @@ class ResearchStandards(unittest.TestCase):
         self.snap.registered = lambda r: False
         self.assertTrue(self.audit.outstanding("C1"))
 
+    def test_preview_signoffs(self):
+        self.audit.accept(self.row)
+        self.assertEqual(self.audit.invalidated(self.goal+"\n## Running example\nExample.", self.caps), [])
+        lost, = self.audit.invalidated(self.goal, self.caps.replace("chance", "a stronger baseline"))
+        self.assertEqual(lost["text"], "[confirmation] Must beat chance.")
+        self.assertEqual(lost["previous"], self.row["why"])
+        self.assertNotIn(lost["before"], lost["after"])
+
     def test_links_survive_disqualification(self):
         self.audit.accept(self.row)
         self.assertFalse(self.audit.details()["C1"][0]["issue"])
@@ -78,11 +86,15 @@ class ResearchStandards(unittest.TestCase):
         from sloop import skills
         skill = dict(type="strategy", scope="project", sources=["first", "second"])
         a = dict(status="STEP_DONE", workstream="names", verdicts=dict(science="OK", bugs="OK"),
+                 directive="D1", application={"dataset":["a"]},
                  capabilities=["C1"], assignment={"excerpt":"Swap names"}, current_results=["r1"])
         b = dict(a, workstream="renamed", capabilities=["C2"], current_results=["r2"])
         cases = {"first": a, "second": b}
         self.assertFalse(skills._valid(skill, cases))
         b["assignment"] = {"excerpt":"Swap positions"}
+        b["directive"] = "D2"
+        self.assertFalse(skills._valid(skill, cases))
+        b["application"] = {"dataset":["b"]}
         self.assertTrue(skills._valid(skill, cases))
         b["current_results"] = ["r1"]
         self.assertFalse(skills._valid(skill, cases))

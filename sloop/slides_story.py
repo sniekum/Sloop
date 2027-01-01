@@ -1245,7 +1245,9 @@ def _build(repo: Path, since: float) -> Path:
     L += ["Use the same order, names and running example as Research. Teach the objective, how the pieces "
           "fit together, each current method, then the end-to-end evidence. Present the decisive tests in "
           "chronological order. Treat old milestone IDs as citations only. Never infer verification from a label."]
-    L += ["Show matched comparisons, negative results, the best feasible result if any, and the next test.",
+    from .brief_evidence import comparison_context
+    L += [comparison_context(repo, rv),
+          "Show matched comparisons, negative results, and the next test. Distinguish diagnostics from success criteria.",
           "", "## Current assignment", section(read_text(p.notebook), "Current assignment"),
           "", "## Working hypotheses", working_hypotheses(p)[0], ""]
     if obj_body:

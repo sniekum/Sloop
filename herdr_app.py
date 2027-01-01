@@ -538,6 +538,8 @@ def start_run(repo: Path, body: dict) -> dict:
         if not repo.is_dir():
             raise ValueError(f"The folder {repo} doesn't exist any more.")
         from sloop import conversion
+        if reason := conversion.hold(H.Paths(repo)):
+            raise ValueError(reason)
         if conversion.required(H.Paths(repo)):
             raise ValueError("Review this project's earlier milestones before starting. "
                              "The record remains available. Run herdr_loop.py convert-record --repo "
@@ -904,7 +906,13 @@ def record_payload(repo: Path, *, editor=False, applied_only=False, snapshot=Non
     rv = H.record_view(repo, applied_only=applied_only, snapshot=snapshot)
     if rv.get("on") and not editor:
         from sloop.slides import latest_navigation
+        from sloop.record import comparison_previews
         rv["slide_nav"] = latest_navigation(repo)
+        rv["comparison_previews"] = comparison_previews(rv.get("experiments") or [])
+        if not applied_only:
+            from sloop.reading import attach_links
+            from sloop.plain import plain_file
+            attach_links(rv, H.load_json(plain_file(repo), {}))
     if editor:
         rv["reserved_milestones"] = sorted(H.reserved_milestones(H.Paths(repo), {m["id"] for m in rv.get("milestones", [])}))
     return dict(rv, plain=H.plain_view(repo, rv)) if rv.get("on") else rv
@@ -945,6 +953,18 @@ def plain_post(repo: Path, body: dict) -> dict:
     if op == "stop":
         return cancel_generation(repo, "plain")
     from sloop import reading
+    if op == "previous_summary":
+        try:
+            return dict(ok=True, **reading.previous_version(repo, str(body.get("key")), body.get("restore")))
+        except (ValueError, BlockingIOError) as exc:
+            return dict(ok=False, msg=str(exc))
+    if op == "reading_links":
+        try:
+            return dict(ok=True, **reading.review_links(repo, str(body.get("first")), str(body.get("last")),
+                                                         body.get("choices")))
+        except (ValueError, BlockingIOError) as exc:
+            return dict(ok=False, msg="A summary is being written. Try again shortly." if isinstance(
+                exc, BlockingIOError) else str(exc))
     if op == "preview_history":
         try:
             return dict(ok=True, **reading.prepare(repo, str(body.get("first")), str(body.get("last")),
@@ -1172,7 +1192,8 @@ def resume_interrupted_jobs() -> dict:
         if not repo.is_dir():
             continue
         try:
-            if H.resumable_plain_job(repo):
+            job = H.resumable_plain_job(repo)
+            if job and not str(job.get("scope", "")).startswith("history:"):
                 r = plain_post(repo, {"op": "resume"})
                 if r.get("resumed"):
                     resumed["plain"].append(str(repo))
@@ -1552,7 +1573,7 @@ def make_handler(conf: dict):
                 if u.path == "/api/feed":  # the Research Feed (from files)
                     return self._json(H.feed_view(known_project(q.get("repo", "")), q.get("team", ""),
                                                   q.get("kind", ""), q.get("milestone", ""),
-                                                  int(q.get("limit") or 60),
+                                                  int(q.get("limit") or 60), query=q.get("query", ""),
                                                   before=q.get("before"), after=q.get("after"), around=q.get("around"),
                                                   since=float(q["since"]) if q.get("since") else None))
                 if u.path == "/api/file":  # an image in a project, for agent content (see web/render.js)
@@ -1752,6 +1773,14 @@ def make_handler(conf: dict):
                     if str(body.get("kind") or "").lower() == "capabilities":
                         return self._json(H.capabilities_parts(str(body.get("text", ""))))
                     return self._json(H.milestones_parts(str(body.get("text", ""))))
+                if path == "/api/record/assessments":
+                    from sloop.evidence import EvidenceSnapshot
+                    from sloop.standards import Assessment
+                    snap = EvidenceSnapshot(repo)
+                    assessment = Assessment(snap, {c["id"]: c for c in snap.claims if c.get("id")},
+                                            H.read_text(snap.p.objective), H.read_text(snap.p.capabilities))
+                    return self._json(dict(ok=True, losses=assessment.invalidated(
+                        str(body.get("goals", "")), str(body.get("capabilities", "")))))
                 if path == "/api/record/initialize":
                     return self._json(initialize_project(repo, body))
                 if path == "/api/record/save":

@@ -308,7 +308,8 @@ def _part_sources(rv, material):
         current = [r for r in linked if comparisons.cleared(r)]
         warnings = [dict(id=r["id"], status=r.get("evidence_status"), review=r.get("review_status"))
                     for r in linked if not comparisons.cleared(r)]
-        src = dict(recent=[comparisons.compact_arm(r) for r in reversed(current[:5])],
+        chosen = comparisons.select(current, 5, c.get("comparison") or ())
+        src = dict(recent=[comparisons.compact_arm(r) for r in reversed(chosen)],
                    exclude=warnings[:5], concerns=list(c.get("concerns", {}).values())[:3],
                    part=_pick(c, "id name status idea approach success_bar verification_issue"),
                    branches=[_digest(item) for item in related[:5]],

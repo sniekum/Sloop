@@ -898,6 +898,10 @@ def long_history_checks(pg, app, repo, out):
           "Older moves one page without a repeated boundary")
     pg.click("[data-feed-newer]")
     pg.wait_for_selector('[data-step-key="t2:650"]')
+    pg.fill("#f-query", "cinnamon")
+    pg.wait_for_function("FD?.matching === 1")
+    check(pg.is_visible('#feed [data-step-key="t1:1"]'), "Activity search reaches older reviewer explanations")
+    pg.fill("#f-query", "")
     pg.click("#feed-filter")
     pg.select_option("#f-team", "t2")
     pg.wait_for_function("FD?.matching === 325")
@@ -2772,6 +2776,7 @@ def record_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.fill("#re-goals", pg.input_value("#re-goals") + "\n## Success criteria\n- Replication by hand")
     pg.wait_for_selector("#re-status:not(.err)")
     pg.click("#re-save")
+    pg.wait_for_selector("#dlg[open]")
     check("Replication by hand" in pg.inner_text("#dlg"), "reviewing the changed standard shows the exact new text")
     pg.click("#dlg-ok")
     pg.fill("#dlg-input", "We need to check the numbers by hand.")
@@ -3540,6 +3545,15 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#tab-timeline")
     pg.click('[data-tl-mode="story"]')
     pg.wait_for_selector(".tl-reader h2")
+    # Capture the reviewed chapter, even when a newer launch is still unwritten.
+    if pg.is_visible("#planner-close"):
+        pg.click("#planner-close")
+    reviewed = pg.locator(".tl-nav details").filter(has_text="The first comparison").first
+    if reviewed.count():
+        if not reviewed.evaluate("d => d.open"):
+            reviewed.locator("summary").first.click()
+        reviewed.locator("[data-chapter]").first.click()
+        pg.wait_for_selector(".tl-reader .tl-evidence")
     pg.screenshot(path=str(out / "timeline.png"))
     pg.click('[data-tl-mode="steps"]')
     pg.wait_for_selector("#feedsec:not([hidden]) .fe.step", timeout=10000)
@@ -3553,8 +3567,14 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(not pg.is_visible("#f-team") and not pg.is_visible("#f-kind"), "The Feed starts without a row of filters")
     pg.locator(".fe.step").first.evaluate("el => el.scrollIntoView({block:'start'})")
     pg.screenshot(path=str(out / "feed-steps.png"))
-    pg.locator(".fe.step details > summary").first.click()
-    check(pg.locator(".fe.step .feed-detail:visible").count() == 1, "A single details control holds the step's sources")
+    row = pg.locator("#feed [data-from-activity]").first
+    target = row.get_attribute("data-story-step")
+    row.press("Enter")
+    pg.wait_for_selector(".tl-event.target .feed-detail:visible")
+    check(pg.locator(".tl-event.target").get_attribute("data-tl-event") == target,
+          "All activity opens the exact step in Story")
+    pg.click("[data-return-activity]")
+    pg.wait_for_selector("#feedsec:visible")
     pg.click("#feed-filter")
     pg.select_option("#f-team", "t2")
     pg.wait_for_function("() => [...document.querySelectorAll('.fe.step .fteam')].every(x => x.textContent === 'Team 2')",
@@ -3850,7 +3870,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     check("1 of 2 runs match" in pg.inner_text(".exp-subset") and "0.8" in pg.inner_text(".exp-subset"),
           "Partial search results show the matched measurement and scope")
     pg.click("[data-full-group]")
-    check(pg.locator(".exp-group [data-exp]").count() == 2, "Full comparison opens both runs")
+    check(pg.locator(".exp-group [data-exp]").count() == 2 and pg.locator(".exp-match").count() == 1,
+          "Full comparison opens both runs and identifies the one that matched the query")
     pg.click("[data-xback]")
     check(pg.input_value("#exp-q") == "branch-a", "Back restores the filtered comparison")
     pg.evaluate("() => { XP=window.beforeFilter; delete window.beforeFilter; xpExpQuery=''; renderExplorer() }")

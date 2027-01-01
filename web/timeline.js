@@ -63,6 +63,12 @@ async function refreshTimeline(force = false) {
     if (request !== tlRequest || !data || tlMode !== "story") return;
     if (!data.arcs) throw Error("No timeline");
     if (!tlJump && tlData && sigOf(data) === sigOf(tlData)) return;
+    // A refresh must not take a reader to a new chapter while they are reading.
+    if (!tlRef && !tlJump && tlData && $("#tl-story .tl-reader")) {
+      const last = timelineChapters().at(-1)?.events.at(-1)?.ref;
+      if (last && data.arcs.some(a => a.chapters.some(c => c.events.some(e => e.ref === last))) &&
+          data.arcs.at(-1)?.chapters.at(-1)?.events.at(-1)?.ref !== last) tlRef = last;
+    }
     tlData = data;
     const direct = tlJump;
     if (tlJump) {
@@ -101,7 +107,9 @@ const chapterFor = (ref) => timelineChapters().find(c => c.events.some(e => e.re
 function unreadEvent() {
   const seen = store.get("tlSeen:" + SEL, "");
   const all = timelineChapters().flatMap(c => c.events);
-  return all[all.findIndex(e => e.ref === seen) + 1];
+  const read = new Set(store.get("tlRead:" + SEL, []));
+  const prior = all.findIndex(e => e.ref === seen);
+  return all.find((e,i) => i > prior && !read.has(e.ref));
 }
 function updateCatchUp() {
   const reading = tlMode === "story" && tlData?.arcs.length;
@@ -178,7 +186,12 @@ function eventPassage(e, heading) {
   const detail = tlDetail?.event_ref === e.ref && tlDetail;
   const text = e.summary.trim() === heading ? "" : md(e.summary || "Open the report for details.");
   return `<section tabindex="-1" data-tl-event="${esc(e.ref)}" class="tl-event${detail || tlOrigin && tlRef === e.ref ? " target" : ""}">
-    ${detail ? `<button class="link" data-tl-collapse>← Back to the chapter</button> ${entryHtml(detail, true)}` :
+    ${e.restart ? '<p class="tl-meta">Research resumed in a new run</p>' : ""}
+    ${(e.replacements || []).map(id => `<p><button class="link" data-xexp="${esc(id)}">See corrected measurement</button></p>`).join("")}
+    ${e.previous_key && !SNAP ? `<button class="link" data-previous-summary="${esc(e.previous_key)}">Earlier wording</button>` : ""}
+    ${e.earlier ? `<details><summary>Earlier account · ${esc(fdWhen(e.earlier.date))} · evidence changed</summary><p>${esc(e.earlier.account)}</p></details>` : ""}
+    ${detail ? `<button class="link" data-tl-collapse>← Back to the chapter</button> ${entryHtml(detail, true)}
+        ${(detail.tests || []).map(t => pairedMeasures(t.rows,{inline:true,total:t.total})).join("")}` :
       `<div class="tl-meta">${eventLink(e)}${e.team ? " · " + esc(teamName(e.team)) : ""} · ${esc(fdWhen(e.t))}</div>
       <div class="prose">${text}</div>`}${comparison}
     ${e.launch_ref ? `<button class="link" data-chapter="${esc(e.launch_ref)}">See launch</button>` : ""}
@@ -189,8 +202,10 @@ function chapterBody(c, arc, chapters) {
   const narrative = c.paragraphs.map((p,i) => {
     const related = c.events.filter(e => c.sources?.[i]?.includes(e.ref));
     const target = related.find(e => selectedComparison(e));
-    const links = [target && reportLinks(target), ...related.filter(e => e.kind === "step").map(eventLink)].filter(Boolean);
-    return `<p>${esc(p)}</p>${links.length ? `<div class="tl-meta">${links.join(" · ")}</div>` : ""}`;
+    const citations = (c.citations?.[i] || []).map(v =>
+      `<button class="link" data-xexp="${esc(v.result)}">${esc(expMetricLabel(v.metric))} ${esc(v.value)} ${esc(v.unit)}</button>`);
+    const links = [...citations, target && reportLinks(target), ...related.filter(e => e.kind === "step").map(eventLink)].filter(Boolean);
+    return `${related[0]?.restart ? '<div class="tl-meta">Research resumed in a new run</div>' : ""}<p>${esc(p)}</p>${links.length ? `<div class="tl-meta">${links.join(" · ")}</div>` : ""}`;
   }).join("");
   const sources = c.events.map(e => eventPassage(e, c.events.length === 1 ? c.title : "")).join("");
   const part = tlOrigin?.part && tlData.capabilities?.[tlOrigin.part];
@@ -200,9 +215,11 @@ function chapterBody(c, arc, chapters) {
   const retries = !SNAP && tlData.ranges?.filter(r => r.reason && c.events.some(e =>
     e.ref === r.first || e.ref === (r.retry_end || r.last))) || [];
   const firstUnread = !SNAP && unreadEvent();
-  const mark = firstUnread && c.events.some(e => e.ref === firstUnread.ref);
+  const read = new Set(store.get("tlRead:" + SEL, []));
+  const mark = firstUnread && chapters.indexOf(chapterFor(firstUnread.ref)) <= i && c.events.some(e => !read.has(e.ref));
   const mode = [...new Set(c.events.map(e => e.mode).filter(Boolean))];
   return `${tlOrigin?.fromReader ? `<button class="link" data-xback>← Return to ${tlOrigin.fromExperiment ? "Experiments" : "Research"}</button>` : ""}
+    ${tlOrigin?.activity ? '<button class="link" data-return-activity>← Return to All activity</button>' : ""}
     ${part ? `<button class="link" data-xpart="${esc(tlOrigin.part)}">← ${esc(part)}</button>` : ""}
     <div class="tl-meta">${tlRange(c.events)}${mode.length === 1 ? " · " + esc(mode[0]) : ""}</div>
     ${arc.title ? `<div class="tl-arc-title">${esc(arc.title)}</div>` : ""}
@@ -230,7 +247,7 @@ function renderTimeline() {
     (tlData.truncated ? '<p class="hint">This snapshot contains only recent history.</p>' : "");
   if (!chapters.length) {
     box.innerHTML = `<div class="empty-state">${warning}<h2>No published research yet</h2>
-      <p>Reviewed work will appear here. Steps includes questions and other activity.</p></div>`;
+      <p>Reviewed work will appear here. All activity includes questions and other events.</p></div>`;
     updateCatchUp(); return;
   }
   const history = tlRef === "history" && arcs.length > 1;
@@ -280,12 +297,20 @@ document.addEventListener("click", e => {
   const button = e.target.closest("button");
   if (!button) return;
   const d = button.dataset;
+  if (d.previousSummary && !SNAP) return compareSummary(d.previousSummary).catch(() => toast("Couldn’t load that earlier version."));
   if (d.tlHistory !== undefined) return previewReadingHistory(d.tlHistory).catch(() => toast("Couldn’t load the history update."));
   if (d.tlCollapse !== undefined) {
     tlDetail = null; renderTimeline();
     if ($(".tl-evidence")) $(".tl-evidence").open = false;
     const link = $("#tl-story").querySelector(`[data-story-step="${CSS.escape(tlRef)}"]`);
     link?.focus(); return;
+  }
+  if (d.returnActivity !== undefined) {
+    const ref = tlOrigin.ref;
+    tlOrigin = tlDetail = null; renderTimeline();
+    showTimeline("steps");
+    $("#feed").querySelector(`[data-story-step="${CSS.escape(ref)}"]`)?.focus();
+    return;
   }
   if (d.storyThrough) {
     tlJump = {through:d.storyThrough, run:d.run}; return showTimeline("story");
@@ -296,7 +321,7 @@ document.addEventListener("click", e => {
       return expandStoryStep(tlRef).catch(() => openFeedEvent(d.storyStep));
     }
     if (button.closest(".xdetail")) rememberReading(button);
-    tlJump = {ref:d.storyStep, fromExperiment:inTimelineExperiments(), fromReader:!!button.closest(".xdetail")};
+    tlJump = {ref:d.storyStep, activity:d.fromActivity !== undefined, fromExperiment:inTimelineExperiments(), fromReader:!!button.closest(".xdetail")};
     return showTimeline("story");
   }
   if (d.storyResult) {
@@ -304,12 +329,16 @@ document.addEventListener("click", e => {
     return showTimeline("story");
   }
   if (d.tlMode && tlMode === "story" && tlRef && tlRef !== "history") {
-    const c = chapterFor(tlRef);
-    if (c && d.tlMode === "steps") return openFeedEvent(tlRef);
+    const c = tlRef ? chapterFor(tlRef) : timelineChapters().at(-1);
+    if (tlRef && c && d.tlMode === "steps") return openFeedEvent(tlRef);
     if (c && d.tlMode === "experiments") {
-      const source = c.events.find(e => e.ref === tlRef);
-      const rid = source && selectedComparison(source);
-      if (rid) return openExperiment(rid, !!source.comparisons?.length);
+      const source = tlRef ? c.events.find(e => e.ref === tlRef) : c.events.slice().reverse().find(e => e.results.length);
+      if (source?.kind === "step") {
+        openExperiment(null);
+        xpEvent = {ref:source.ref, step:source.step, ids:source.results, grouped:!!source.comparisons?.length};
+        if (XP) renderExplorer();
+        return;
+      }
     }
   }
   if (d.tlMode) return showTimeline(d.tlMode);
@@ -317,10 +346,28 @@ document.addEventListener("click", e => {
   if (d.tlRetry !== undefined) return refreshTimeline(true);
   if (d.chapter) return chooseChapter(d.chapter);
   if (d.tlRead && !SNAP) {
-    store.set("tlSeen:" + SEL, d.tlRead);
+    const read = new Set(store.get("tlRead:" + SEL, []));
+    for (const e of chapterFor(d.tlRead)?.events || []) read.add(e.ref);
+    store.set("tlRead:" + SEL, [...read]);
     chooseChapter(unreadEvent()?.ref || "");
   }
 });
+
+async function compareSummary(key) {
+  const args = {repo:SEL, op:"previous_summary", key}, version = selectionVersion;
+  const before = await post("/api/plain", args);
+  if (version !== selectionVersion) return;
+  if (!before.ok) return tell("Couldn’t load earlier wording", esc(before.msg));
+  const body = before.text.map(t => `<p>${esc(t)}</p>`).join("");
+  const title = "Earlier wording · " + fdWhen(before.date);
+  if (!before.token) return tell(title, "<p>The source changed. This account is for reference only.</p>" + body);
+  if (!await ask({title, body, ok:"Restore this wording"}) || version !== selectionVersion) return;
+  const r = await post("/api/plain", {...args,restore:before.token});
+  if (version !== selectionVersion) return;
+  if (!r.ok) return tell("Couldn’t restore the earlier version", esc(r.msg));
+  toast("Earlier wording restored.");
+  if (tlMode === "story") refreshTimeline(true); else loadExplorer(true);
+}
 
 // A range is picked and priced locally. Only the second confirmation starts a paid job.
 async function previewReadingHistory(retry) {
@@ -330,18 +377,41 @@ async function previewReadingHistory(retry) {
   const current = () => repo === SEL && version === selectionVersion;
   const events = timelineChapters().flatMap(c => c.events);
   const byRef = new Map(events.map(e => [e.ref,e]));
-  const range = ranges.find(r => r.first === retry) || ranges.at(-4) || ranges[0];
+  const prior = tlData.update;
+  const resume = !retry && prior?.remaining && byRef.has(prior.last) && ranges.find(r => r.first === prior.first);
+  const range = resume || ranges.find(r => r.first === retry) || ranges.at(-4) || ranges[0];
   const option = (e, chosen, note) => `<option value="${esc(e.ref)}"${chosen ? " selected" : ""}>${eventTitle(e)} · ${esc(fdWhen(e.t))}${note}</option>`;
   const starts = ranges.map(r => option(byRef.get(r.first), r === range, " · "+esc(r.state))).join("");
-  const ends = events.map(e => option(e, e.ref === (retry ? range.retry_end || range.last : events.at(-1).ref), "")).join("");
+  const ends = events.map(e => option(e, e.ref === (resume ? prior.last : retry ? range.retry_end || range.last : events.at(-1).ref), "")).join("");
   if (!await ask({title:"Update reading history", ok:"Preview", body:`
     <p>Fill missing and changed summaries or retry a failed review. Choose up to 100 entries, starting at a Story batch boundary.</p>
+    ${prior ? `<p>Last update · ${esc(fdWhen(prior.date))} · ${prior.turns} of ${prior.cap} model turns used · ${prior.approved} approved · ${prior.remaining} unfinished.${resume ? " The same range is selected for retry." : ""}</p>` : ""}
     <div class="tl-picker"><label>From<select id="tl-from">${starts}</select></label>
     <label>Through<select id="tl-through">${ends}</select></label>
     <label>Include<select id="tl-scope"><option value="story">Story</option>
-    <option value="both">Story and Experiments</option></select></label></div>
+    <option value="both" ${resume && prior.mode === "both" ? "selected" : ""}>Story and Experiments</option>
+    <option value="links">Review links to Research (no model calls)</option></select></label></div>
     <p class="hint">Previewing uses no model calls. This never reruns an experiment.</p>`}) || !current()) return;
   const first = $("#tl-from").value, last = $("#tl-through").value, mode = $("#tl-scope").value;
+  if (mode === "links") {
+    const args = {repo, op:"reading_links", first, last};
+    const result = await post("/api/plain", args);
+    if (!current()) return;
+    if (!result.ok) return tell("Couldn’t load links", esc(result.msg));
+    if (!result.links.length) return tell("Research links", "No complete reviewed groups in this range have suggested links.");
+    const choices = result.links.map(l => `<label class="tl-association"><input type="checkbox"
+        data-reading-link="${esc(l.pin)}" ${l.selected ? "checked" : ""}>
+        <span><strong>${esc(l.name)}</strong> · Step ${esc(l.step)}<br>${esc(l.test)}
+        <br><small>${esc(l.why)} · ${esc(l.result)}</small></span></label>`).join("");
+    if (!await ask({title:"Review links to Research", ok:"Save selected links", body:`<p>Select only tests that help explain the named part. These local reading links never establish support or modify the original assignments.</p>${choices}`}) || !current()) return;
+    const selected = Object.fromEntries([...document.querySelectorAll("#dlg [data-reading-link]")].map(
+      b => [b.dataset.readingLink, b.checked]));
+    const done = await post("/api/plain", {...args, choices:selected});
+    if (!current()) return;
+    if (!done.ok) return tell("Couldn’t save links", esc(done.msg));
+    toast(`Saved ${plural(done.saved,"Research link")}.`);
+    return loadExplorer(true);
+  }
   const r = await post("/api/plain", {repo, op:"preview_history", first, last, mode});
   if (!current()) return;
   if (!r.ok) return tell("Couldn’t preview this range", esc(r.msg));
@@ -349,6 +419,10 @@ async function previewReadingHistory(retry) {
   const scope = `<p>${eventTitle(byRef.get(first))} through ${eventTitle(byRef.get(last))} · ${r.events} entries</p>
     <p>${n.story || 0} Story batches and ${n.experiment || 0} experiment groups to update.</p>
     <p>${n.missing||0} missing · ${n.changed||0} changed · ${n.failed||0} failed · ${n.current||0} current</p>
+    ${n.partial ? `<p>${n.partial} of the changed batches already have a reviewed beginning.</p>` : ""}
+    ${n.failed ? `<p>Needs another pass · ${Object.entries(r.failure_reasons).map(([k,v])=>esc(k)+" ("+v+")").join(" · ")}</p>` : ""}
+    ${n.missing_reviews ? `<p>${n.missing_reviews} steps lack a complete review.</p>` : ""}
+    <p>Research across this project · ${r.research.current || 0} current · ${r.research.changed || 0} changed · ${r.research.missing || 0} missing. This pass leaves Research unchanged.</p>
     ${n.disputed ? `<p>${n.disputed} measurements have unresolved objections.</p>` : ""}
     ${n.unavailable ? `<p>${n.unavailable} measurements lack current support or are unavailable.</p>` : ""}
     ${n.review_gaps ? `<p>${n.review_gaps} review objections have a verdict but no surviving explanation.</p>` : ""}

@@ -164,6 +164,7 @@ def snapshot_data(repo: Path) -> tuple:
     for item in (rec.get("plain") or {}).get("items", {}).values():
         (item.get("review") or {}).pop("notes", None)
         item.pop("failure", None)
+        item.pop("has_previous", None)
     for e in rec.get("experiments", []):
         e.pop("review_concerns", None)
     for h in rec.get("hypotheses", []):

@@ -1,4 +1,4 @@
-// Steps in Timeline: every step, checkpoint, question and decision, newest first, from
+// All activity in Timeline: every step, checkpoint, question and decision, newest first, from
 // .herdr-loop/feed.jsonl (through /api/feed, so it works when no loop is running). Entries since you last looked are
 // marked new; pre-registered experiments show compact Predict -> Observe cards.
 
@@ -29,10 +29,10 @@ async function loadFeed(force = false) {
       fdRepo = SEL; fdPage = ""; fdOpen = new Set();
       fdSeen = SNAP ? null : store.get("feedSeen:" + SEL, null);
       for (const f of ["#f-team", "#f-ms"]) { $(f).innerHTML = ""; delete $(f).dataset.sig; }
-      $("#f-kind").value = ""; showFilters(false); force = true;
+      $("#f-query").value = $("#f-kind").value = ""; showFilters(false); force = true;
     }
     const q = `repo=${encodeURIComponent(SEL)}&team=${encodeURIComponent($("#f-team").value || "")}&kind=${encodeURIComponent($("#f-kind").value)}`
-      + `&milestone=${encodeURIComponent($("#f-ms").value || "")}&limit=60${fdPage}`
+      + `&milestone=${encodeURIComponent($("#f-ms").value || "")}&query=${encodeURIComponent($("#f-query").value.trim())}&limit=60${fdPage}`
       + (Number.isFinite(fdSeen) ? "&since=" + fdSeen : "");
     const r = await readSelected("/api/feed?" + q);
     if (want !== SEL || fdAgain || !r || !r.entries) return;
@@ -55,7 +55,7 @@ function showFeedPage(direction, ref, run) {
 }
 function openFeedEvent(ref, run) {
   showTimeline("steps");
-  $("#f-team").value = $("#f-kind").value = $("#f-ms").value = "";
+  $("#f-query").value = $("#f-team").value = $("#f-kind").value = $("#f-ms").value = "";
   showFilters(false);
   showFeedPage("around", ref, run);
 }
@@ -93,7 +93,7 @@ function syncFeedState() {
 }
 function feedRows() {
   const rows = FD.entries;
-  if (fdPage || !ST?.running || !["", "checkpoints"].includes($("#f-kind").value)) return rows;
+  if (fdPage || $("#f-query").value.trim() || !ST?.running || !["", "checkpoints"].includes($("#f-kind").value)) return rows;
   // A saved checkpoint can predate the feed or be saved just before the feed append.
   const missing = (ST.state.checkpoint_list || []).filter(c => c.feed_n === null &&
     !rows.some(e => e.kind === "checkpoint" && e.run === ST.state.run && e.id === c.id));
@@ -338,6 +338,7 @@ function checkpointHtml(e, isNew, key, time) {
     </summary>
     <div class="cp-body">
       ${c.reason ? `<span class="cp-reason">${esc(teamText(c.reason))}</span>` : ""}
+      ${e.strategy_changed ? '<strong>Why the research plan changed</strong>' : ""}
       ${c.digest ? `<div class="prose cp-digest">${md(c.digest)}</div>` : `<p class="hint cp-empty">No planner summary was recorded for this checkpoint.</p>`}
       ${e.rolled_back ? "" : adviceLink(`cp:${e.run}:${c.id}`)}
       ${actHtml}${critiqueHtml(c.plan_critique, live?.critique_file)}${revHtml}${teamsHtml}${recHtml}${mergeHtml}
@@ -366,6 +367,14 @@ function entryHtml(e, inStory = false) {
       const v = Object.entries(e.verdicts || {}).filter(([, x]) => x && x !== "OK").map(([r, x]) => {
         const [w, c] = VERDICT[x] || [String(x).toLowerCase(), ""]; return `<span class="vpill ${c}">${esc(nice[r] || r)}: ${esc(w)}</span>`; }).join("");
       const single = e.single_reviewed || Object.values(e.verdicts || {}).some(x => ["SKIPPED", "MISSING", "UNAVAILABLE"].includes(x));
+      if (e.in_story && !e.rolled_back && inStory !== true) {
+        const title = e.plain || e.workstream;
+        return `<article class="fe step${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-step-key="${esc(e.team)}:${esc(e.step)}">
+          <div class="fhead"><button class="link" data-story-step="${esc(e.event_ref)}" data-from-activity>Step ${esc(e.step)}</button>
+          <span class="fteam">${esc(teamName(e.team))}</span><span class="ws">${esc(teamText(title || ""))}</span>${time}</div>
+          ${v || single || e.result_conflicts?.length ? `<div class="f-alert">${v || "Review incomplete or measurements in dispute"}</div>` : ""}
+          <div class="activity-gist">${esc(e.summary || st || "")}</div></article>`;
+      }
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
       const reviews = Object.entries(e.objections || {}).filter(([, items]) => items.length).map(([role, items]) =>
@@ -466,7 +475,7 @@ function entryHtml(e, inStory = false) {
       </article>`;
     }
     case "rollback":
-      return `<article class="fe cp${isNew}"><div class="fhead"><span class="cpmark">Rolled back to ${esc(cpName(e.to))}</span><span class="hint">the work after it is kept under git tags</span>${e.recovery ? `<span>${esc(e.displaced)} decisions saved in <code>${esc(e.recovery)}</code>. ${esc(e.jobs)} external jobs may still be running.</span>` : ""}${time}</div></article>`;
+      return `<article data-event="event:${esc(e.n)}" class="fe cp${isNew}"><div class="fhead"><span class="cpmark">Rolled back to ${esc(cpName(e.to))}</span><span class="hint">the work after it is kept under git tags</span>${e.recovery ? `<span>${esc(e.displaced)} decisions saved in <code>${esc(e.recovery)}</code>. ${esc(e.jobs)} external jobs may still be running.</span>` : ""}${time}</div></article>`;
   }
   return "";
 }
@@ -478,8 +487,11 @@ function showFilters(open) {
 $("#feed-filter").onclick = () => showFilters($("#feed-filters").hidden);
 $("#feed-clear").onclick = () => {
   $("#f-team").value = $("#f-kind").value = $("#f-ms").value = "";
+  $("#f-query").value = "";
   filterFeed();
 };
+let activityTimer;
+$("#f-query").oninput = () => { clearTimeout(activityTimer); activityTimer = setTimeout(filterFeed, 180); };
 function filterFeed() { fdPage = ""; fdJump = null; loadFeed(true); }
 for (const id of ["#f-team", "#f-kind", "#f-ms"]) $(id).onchange = filterFeed;
 $("#feed-checkpoints").onclick = () => {

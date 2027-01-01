@@ -754,6 +754,7 @@ class CheckpointsMixin:
             cp_entry["event_id"] = self.queue_publication({
                            "kind": "checkpoint", "id": k, "reason": cp["reason"], "plan": v, "tag": tag, "commit": commit,
                            "strategy_progress": strategy.progress_key(self.p),
+                           "strategy_changed": (cp_entry.get("research_plan") or {}).get("checkpoint") == k,
                            "teams": {tid: {"workstream": w[0], "capabilities": self.team(tid).get("capabilities", []),
                                            "mode": self.team(tid).get("mode", "exploration"),
                                            "directive": self.team(tid).get("directive"), "new_directive": w[2] is not None}

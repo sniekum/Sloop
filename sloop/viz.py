@@ -786,11 +786,13 @@ def viz_data_catalog(repo: Path, *, snapshot=None) -> dict:
         })
     files_out.sort(key=lambda x: (0 if x["linked"] else 1, -(x["mtime"] or 0), x["path"]))
 
+    from .brief_evidence import comparison_context
     active_ms = [m["id"] for m in ms_list if m.get("status") == "active"]
     latest_ms = (active_ms[0] if active_ms else (exps_out[0]["milestone"] if exps_out else (ms_list[-1]["id"] if ms_list else "")))
     return {
         "milestones": [{"id": m["id"], "title": m.get("title") or "", "status": m.get("status") or "planned"} for m in ms_list],
         "experiments": exps_out,
+        "comparison_context": comparison_context(root, {"experiments": exps_raw}),
         "files": files_out,
         "active_milestones": active_ms,
         "latest_milestone": latest_ms,
@@ -892,7 +894,8 @@ def _viz_scope_prompt(repo: Path, scope: dict, catalog: dict) -> str:
     # Compact catalog of recent experiments & linked files so the model picks current valid data reliably
     exps = catalog.get("experiments") or []
     if exps:
-        L.append("\n### Recorded experiments (newest first — check status & milestone before combining)")
+        L.append(catalog.get("comparison_context", ""))
+        L.append("\n### Recorded experiments. Check review, task, measurement and evaluation scope before combining.")
         for e in sorted(exps, key=lambda row: not row.get("best_feasible"))[:18]:
             flags = []
             if e["milestone"]:

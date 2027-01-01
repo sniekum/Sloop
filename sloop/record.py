@@ -429,7 +429,7 @@ def plan_capabilities(body: str, known=None) -> list:
         return []
     if len(headers) > 1:
         raise ValueError("use one ### Capabilities section per workstream")
-    text = re.split(r"(?m)^#{1,3}\s", body[headers[0].end():], 1)[0].strip()
+    text = re.split(r"(?m)^#{1,3}\s", body[headers[0].end():], maxsplit=1)[0].strip()
     ids = [i.upper() for i in re.split(r"[\s,]+", text) if i]
     if not ids or any(not re.fullmatch(r"C[0-9]+", i) or known is not None and i not in known for i in ids):
         raise ValueError("list only existing active IDs under ### Capabilities (C1, C2), or omit it")
@@ -1249,6 +1249,12 @@ def _group_experiments(exps):
         e["key_evidence"] = e["evidence_status"] == "current" and bool(
             e["preregistered"] or e["best_feasible"] or e["is_baseline"] or e["planner_citations"]
             or any(c["status"] != "retracted" for c in e["claims"]))
+
+
+def comparison_previews(experiments):
+    from .comparisons import table_sample
+    return {k: [r["id"] for r in table_sample(rows)] for k, rows in experiment_groups(experiments).items()
+            if k.startswith("cg:") and len(rows) > 6}
 
 
 def experiment_groups(experiments):

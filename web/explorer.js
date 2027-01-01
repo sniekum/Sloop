@@ -11,8 +11,11 @@ let xpStart = false, xpGroupFocus = false;
 function startReading() {
   xpStart = true;
   if (VIEW === "explorer" || inTimelineExperiments()) return;
-  xpTrail = VIEW === "slides" && SL ? [{slide:currentSlideRef()}] :
-    VIEW === "timeline" && tlMode === "story" ? [storyPosition()] : [];
+  if (VIEW === "timeline" && tlMode === "story") {
+    if (!tlOrigin?.fromReader) xpTrail = [];
+    xpTrail.push(storyPosition());
+    xpTrail = xpTrail.slice(-24);
+  } else xpTrail = VIEW === "slides" && SL ? [{slide:currentSlideRef()}] : [];
 }
 function readingReturn(question) {
   const page = xpTrail[xpTrail.length - 1];
@@ -44,6 +47,8 @@ function rememberReading(button) {
   if (!host?.contains(button)) return;
   xpTrail.push({sel:xpSel, scroll:host.scrollTop, index:[...host.querySelectorAll("button,a")].indexOf(button),
     filters:[xpExpFilter,xpExpKind,xpExpHyp,xpExpMode,xpExpMs,xpExpTeam,xpExpQuery,xpExpLimit,xpExpView],
+    sort:{...xpExpSort}, compare:[...xpExpCompare], event:xpEvent,
+    matches:new Set(JSON.parse(button.dataset.matches || "[]")),
     claims:[xpClaimQuery,xpClaimStatus,xpClaimMs,xpClaimSort], opened:new Set(xpOpen)});
   if (xpTrail.length > 24) xpTrail.shift();
 }
@@ -55,6 +60,7 @@ function readingBack() {
   xpStart = false;
   xpSel = xpClaimScope = page.sel;
   xpOpen = page.opened;
+  xpExpSort = page.sort; xpExpCompare = page.compare; xpEvent = page.event;
   [xpExpFilter,xpExpKind,xpExpHyp,xpExpMode,xpExpMs,xpExpTeam,xpExpQuery,xpExpLimit,xpExpView] = page.filters;
   [xpClaimQuery,xpClaimStatus,xpClaimMs,xpClaimSort] = page.claims;
   if (xpSel === "experiments" && !inTimelineExperiments()) showTimeline("experiments");
@@ -161,7 +167,7 @@ async function loadExplorer(force = false) {
   }
 }
 function openMilestone(id) { startReading(); xpPlanOpen = true; xpSel = id; store.set("xp:" + SEL, id); setView("explorer"); }
-let xpFocus = null, xpExpFocus = null, xpHypFocus = null, xpTopicFocus = null, xpFindingFocus = null;
+let xpEvent = null, xpFocus = null, xpExpFocus = null, xpHypFocus = null, xpTopicFocus = null, xpFindingFocus = null;
 function openClaim(id) { startReading(); xpPlanOpen = true; xpFocus = id; if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
 function openFinding(id) { startReading(); xpPlanOpen = true; xpFindingFocus = id; if (VIEW === "explorer" && XP) renderExplorer(); else setView("explorer"); }
 function openTopic(id) {
@@ -170,13 +176,14 @@ function openTopic(id) {
   openQuestion(q?.id || "");
 }
 function openExperiment(id, group = false) {
-  startReading(); xpGroupFocus = group;
+  startReading(); xpEvent = null; xpGroupFocus = group;
   xpExpFilter = xpExpMode = xpExpMs = xpExpTeam = xpExpKind = xpExpHyp = "all";
   xpExpQuery = ""; xpExpView = "cards"; xpSel = "experiments"; xpExpFocus = id;
   if (inTimelineExperiments() && XP) renderExplorer(); else showTimeline("experiments");
 }
 function openHypothesis(id, eid) { startReading(); xpSel = "hypotheses"; xpHypFocus = id ? {id, eid} : null; store.set("xp:" + SEL, xpSel); setView("explorer"); }
 function resetExplorer() {
+  xpEvent = null;
   xpStart = xpGroupFocus = false; xpTrail = []; xpPlanOpen = true;
   xpFocus = xpExpFocus = xpHypFocus = xpTopicFocus = xpFindingFocus = null;
   XP = null; xpSig = ""; xpRepo = null; $("#explorer").innerHTML = ""; }
@@ -619,7 +626,7 @@ function experimentStory(key, {single = false, partial = false, individual = fal
   if (partial) {
     const title = plainOf("expgrp:" + key)?.question;
     return `<div class="exp-subset">${title ? `<h3 class="exp-plain-q">${esc(title)}</h3>` : ""}
-      <span class="hint">${rows.length} of ${total} runs match</span> · <button class="link" data-full-group="${esc(rows[0].id)}">Show full comparison</button>
+      <span class="hint">${rows.length} of ${total} runs match</span> · <button class="link" data-full-group="${esc(rows[0].id)}" data-matches="${esc(JSON.stringify(rows.map(r => r.id)))}">Show full comparison</button>
       ${rows.slice(0,3).map(runLine).join("")}</div>`;
   }
   const cacheKey = (individual ? "exp:" : "expgrp:") + key;
@@ -650,26 +657,37 @@ function experimentStory(key, {single = false, partial = false, individual = fal
     `<button class="link" data-story-step="${esc(report.event_ref)}">Step ${esc(rows[0]?.step || "")} in Story${report.shared ? " · covers several tests" : ""}</button>` :
     body ? qDrawer("exp-report:"+key, "Read the step report", `<div class="prose">${md(body)}</div>`) : "";
   return story + (issue ? `<p class="exp-review-note">${esc(issue)}</p>` : "") +
-    (original || explain ? `<div class="exp-story-actions">${original}${explain}</div>` : "");
+    (original || explain ? `<div class="exp-story-actions">${original}${explain}
+    ${!SNAP && XP.plain?.items?.[cacheKey]?.has_previous ? `<button class="link" data-previous-summary="${esc(cacheKey)}">Earlier wording</button>` : ""}</div>` : "");
 }
 
-function pairedMeasures(rows) {
+function pairedMeasures(rows, {inline=false, total=rows.length} = {}) {
   const first = rows[0], metric = first.primary_metric;
   if (!metric || rows.length < 2) return "";
   const limits = first.comparison_limits || {};
-  const required = [...new Set([metric, ...Object.keys(limits), ...rows.flatMap(r => r.paired_metrics || [])])];
-  if (required.length === 1 && !Object.keys(limits).length && !rows.some(r => r.ranking_unknown)) return "";
+  const cache = !inline && XP?.plain?.items?.["expgrp:"+first.group_key];
+  const labels = cache?.review?.pass ? cache.plain.labels || [] : [];
+  const required = [...new Set([metric, ...Object.keys(limits), ...rows.flatMap(r => r.paired_metrics || []),
+    ...labels.filter(l => rows.some(r => r.id === l.result && r.metrics?.[l.metric] === l.value)).map(l => l.metric)])];
+  if (!inline && required.length === 1 && !Object.keys(limits).length && !rows.some(r => r.ranking_unknown)) return "";
   // Older experiments can report paired outcomes without saying which are requirements.
   const unknown = rows.some(r => r.ranking_unknown);
   if (unknown && required.length === 1) {
     const common = Object.keys(first.metrics || {}).filter(k => k !== metric &&
       rows.every(r => Number.isFinite(r.metrics?.[k])));
-    required.push(...common);
+    // Put similarly named columns side by side. Column order implies no acceptance rule.
+    const stem = metric.split("_").slice(0,-1).join("_");
+    required.push(...common.sort((a,b) => Number(b.startsWith(stem)) - Number(a.startsWith(stem))));
   }
-  const caveat = unknown ?
-    "The records don’t specify all the conditions for ranking these methods. Compare the measurements together." :
+  const caveat = [
+    rows.some(r => r.limit_conflict) ? "The reported requirements disagree. No ranking is possible." :
+      unknown ? "The records don’t specify all the conditions for ranking these methods. Compare the measurements together." : "",
     rows.some(r => r.evidence_status !== "current" || r.review_status !== "reviewed") ?
-    "Some results are unresolved or haven’t cleared both reviews." : "";
+      "Some results are unresolved or haven’t cleared both reviews." : "",
+    total > rows.length ? `Showing ${rows.length} of ${total} methods. Open the comparison for the remaining measurements.` : "",
+    !rows.some(r => r.is_baseline && r.review_status === "reviewed" && r.evidence_status === "current") ?
+      "No reviewed baseline is shown." : ""
+  ].filter(Boolean).join(" ");
   const label = k => {
     const unit = first.units?.[k] || (k === metric && first.unit);
     return esc(expMetricLabel(k)) + (k === metric && first.denominator ? " out of " + esc(first.denominator) : "") +
@@ -680,19 +698,27 @@ function pairedMeasures(rows) {
   const headers = required.map(k => `<th scope="col">${label(k)}</th>`).join("");
   const bars = Object.keys(limits).length ? `<tr><th scope="row">Required</th>${required.map(k =>
     `<td>${bound(k)}</td>`).join("")}</tr>` : "";
-  const tr = rows.map(r => {
+  const preview = !inline && XP?.comparison_previews?.[first.group_key];
+  const rowHtml = r => {
     const role = r.is_baseline ? " · baseline" : r.comparison_role ? " · " + esc(r.comparison_role) : "";
     const state = r.evidence_status !== "current" || r.review_status !== "reviewed" ? " · check review" :
       r.eligible === false ? " · excluded" : "";
     const name = String(r.arm || r.id).replaceAll("_", " ");
     return `<tr><th scope="row"><button class="link" data-xexp="${esc(r.id)}">${esc(name)}</button>${role}${state}</th>${
-      required.map(k => `<td>${esc(fmtExpNum(r.metrics?.[k]))}</td>`).join("")}</tr>`;
-  }).join("");
-  const table = `<div class="exp-paired"><table><thead><tr><th scope="col">Method</th>${headers}</tr></thead>
-    <tbody>${bars}${tr}</tbody></table></div>`;
+      required.map(k => {
+        const annotation = labels.find(l => l.result === r.id && l.metric === k && l.value === r.metrics?.[k]);
+        const value = Number.isFinite(r.metrics?.[k]) ? fmtExpNum(r.metrics[k]) : "—";
+        return `<td>${esc(value)}${annotation ? `<div class="hint">${esc(annotation.label)}</div>` : ""}</td>`;
+      }).join("")}</tr>`;
+  };
+  const table = list => `<div class="exp-paired"><table><thead><tr><th scope="col">Method</th>${headers}</tr></thead>
+    <tbody>${bars}${list.map(rowHtml).join("")}</tbody></table></div>`;
+  const previewRows = preview && preview.map(id => rows.find(r => r.id === id)).filter(Boolean);
+  const selected = previewRows?.length && previewRows.length < rows.length;
   return (caveat ? `<p class="exp-review-note">${esc(caveat)}</p>` : "") +
-    (rows.length > 6 || required.length > 6 || required.length === 1 && caveat ?
-      qDrawer("paired:"+first.group_key, `Inspect measurements for ${rows.length} methods`, table) : table);
+    (selected ? `<p class="hint">Selected measurements · ${previewRows.length} of ${rows.length} methods</p>${table(previewRows)}` : "") +
+    (!inline && (rows.length > 6 || required.length > 6 || required.length === 1 && caveat) ?
+      qDrawer("paired:"+first.group_key, `Inspect measurements for ${rows.length} methods`, table(rows)) : table(rows));
 }
 function comparisonBar() {
   const p = XP.plain, q = p?.comparisons;
@@ -722,6 +748,7 @@ function experimentsHtml() {
   const teams = [...new Set(all.map(e => e.team).filter(Boolean))].sort();
   const q = xpExpQuery.trim().toLowerCase();
   const filtered = all.filter(e => {
+    if (xpEvent && !xpEvent.ids.includes(e.id)) return false;
     if (xpExpFilter === "key" && !e.key_evidence) return false;
     if (xpExpKind !== "all" && xpExpKind !== e.directive_kind) return false;
     if (xpExpHyp !== "all" && !e.hypothesis_ids?.includes(xpExpHyp)) return false;
@@ -750,7 +777,9 @@ function experimentsHtml() {
     xpExpHyp, xpExpMode, xpExpKind].filter(v => v && v !== "all");
   const toggle = (name, label) => `<button type="button" class="link exp-toggle" data-exp-toggle="${name}"
     aria-expanded="${xpOpen.has(name)}" aria-controls="${name}">${label}</button>`;
-  const toolbar = `<h2 class="xh">Experiments${summary ? toggle("exp-summaries", "Summaries") : ""}</h2>
+  const toolbar = `${xpEvent ? `<div class="exp-applied">Step ${esc(xpEvent.step)} · ${xpEvent.grouped ? "Linked experiments" :
+    xpEvent.ids.length ? "Individual records. No matched comparison was identified." : "No experiment was recorded."}
+    <button class="link" data-exp-clear>All experiments</button></div>` : ""}<h2 class="xh">Experiments${summary ? toggle("exp-summaries", "Summaries") : ""}</h2>
   ${summary ? `<div id="exp-summaries" class="exp-extra${xpOpen.has("exp-summaries") ? " show" : ""}">${summary}</div>` : ""}
   <div class="exp-toolbar">
     <div class="exp-filters">
@@ -864,6 +893,7 @@ function experimentsHtml() {
     const techObj = {metrics: e.metrics ?? e.raw_metrics ?? null, notes: e.notes || undefined, command: e.command, seed: e.seed, config: e.config, commit: e.commit, run: e.run, comparison_group: e.comparison_group, dataset: e.dataset, split: e.split, target: e.target, budget: e.budget, constraints: e.constraints, artifacts: e.artifacts};
     return `<article class="exp-card${e.superseded_by ? " exp-card-sup" : ""}" data-exp="${esc(e.id)}">
       <div class="exp-h">
+        ${xpTrail.at(-1)?.matches?.has(e.id) ? '<span class="exp-match">Matched your filters</span>' : ""}
         ${label ? `<strong>${esc(label)}</strong>` : ""}<span class="hint">${expContext(e)}</span>
         ${badges}
         ${slideJump("result:"+e.id)}
@@ -1472,7 +1502,7 @@ function decisionsHtml(ds) {
   const text = (d) => d.kind === "steering" ? `<strong>Direct the Planner · ${esc(d.id)}</strong><p>${esc(d.prompt)}</p>${esc(d.done.join(" · "))}`
     : d.kind === "proposal" ? `Proposal ${esc(d.proposal)} · ${esc(d.status)} ${esc(d.why || "")}`
     : d.kind === "objective_conversion" ? "You reviewed the earlier milestones and moved current commitments to the objective and research plan."
-    : d.kind === "standard_met" ? `Science review of ${esc(d.owner)} · ${esc(d.why || "")} <button class="link" data-xexp="${esc(d.result)}">Original evidence</button>`
+    : d.kind === "standard_met" ? `Science review of ${esc(d.owner)} · ${d.wording ? esc(d.wording) + " · " : ""}${esc(d.why || "")} <button class="link" data-xexp="${esc(d.result)}">Original evidence</button>`
     : d.kind === "capability_approach" ? `${esc(d.capability)} · ${mdInline(d.text || "")}`
     : d.kind === "answer" ? `${d.question ? "<p>"+esc(d.question)+"</p>" : ""}You answered ${esc(d.agent ? whoIs(d.agent) : "an agent")}${d.qid ? ` (${esc(d.qid)})` : ""}: ${esc(d.answer || "")}`
     : d.kind === "milestone_status" ? `${esc(whoName(d.by))} set ${esc(d.milestone)} to ${esc(MS_STATUS[d.status] || d.status)}${d.why ? ": " + esc(d.why) : ""}`
@@ -1561,6 +1591,8 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (d.expClear !== undefined) {
+    if (xpEvent) { xpExpQuery = ""; xpExpFilter = "all"; }
+    xpEvent = null;
     xpExpKind = xpExpHyp = xpExpMode = xpExpTeam = xpExpMs = "all";
     if (xpExpFilter !== "key") xpExpFilter = "all";
     renderExplorer();
@@ -1869,6 +1901,7 @@ function partComparison(c) {
 }
 function partHtml(c) {
   const a = plainOf("part:" + c.id) || {};
+  const associations = (XP.reading_links || []).filter(l => l.part === c.id);
   const qs = XP.questions.filter(q => !q.suspended && c.questions?.includes(q.id));
   const linked = new Set([...(c.results || []), ...qs.flatMap(q => q.experiments)]);
   const rows = XP.experiments.filter(r => linked.has(r.id)).reverse();
@@ -1887,6 +1920,10 @@ function partHtml(c) {
     ${a.short_answer || a.what_we_know || rows.length ? "<h3>The story so far</h3>" : ""}
     ${paragraph(a.short_answer)}${a.what_we_know !== a.short_answer ? paragraph(a.what_we_know) : ""}
     ${partComparison(c)}
+    ${associations.length ? qDrawer("reading:"+c.id, "Related earlier tests ("+associations.length+")",
+      '<p class="hint">Links you reviewed for context. These do not establish scientific support.</p>' +
+      associations.map(l => `<p><button class="link" data-xexp="${esc(l.result)}" data-comparison>${esc(l.test)}</button>
+        <br><span class="hint">Step ${esc(l.step)} · ${esc(l.why)}</span></p>`).join("")) : ""}
     ${!a.what_we_know && !c.comparison?.length ? runs(rows.slice(0, 3)) : ""}
     <h3>Where it stands</h3>
     ${qs.length && qs.every(q => q.dev_only) ? "<p>The linked experiments cover only development data.</p>" : ""}

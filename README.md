@@ -30,7 +30,7 @@ Sloop keeps the work and the decisions together. The **Project Brief** explains 
 | Answer a question | [Command Center](#command-center) → Requests |
 | Explain the project to a collaborator | [Overview Slides](#overview-slides) |
 | Understand a method or check a conclusion | [Research](#research) |
-| Check a prediction, comparison or objection | [Timeline](#timeline) → Experiments or Steps |
+| Check a prediction, comparison or objection | [Timeline](#timeline) → Experiments or All activity |
 | See what agents have learned to do or avoid | [Agent Skills](#agent-skills) |
 | Plot results or illustrate how a method works | [Visualization](#visualization) |
 | Inspect changes, refactor code, or free disk space | [File Explorer](#file-explorer) |
@@ -193,19 +193,21 @@ Sloop requests read-only access for Advisor calls. On macOS with `sandbox-exec`,
 
 ### Timeline
 
-**Story** opens at the latest chapter. Read forward with **Next chapter** or select an earlier chapter in the outline. When there are several research arcs, **Project history** gives the overview. **Catch up** opens the first unread chapter. **Mark chapter as read** advances that position on this device. Jumping straight to **Latest** keeps your place in unread work.
+**Story** opens at the latest chapter. Read forward with **Next chapter** or select an earlier chapter in the outline. When there are several research arcs, **Project history** gives the overview. **Catch up** opens the first unread chapter. **Mark chapter as read** marks only the events in that chapter on this device. **Catch up** still finds earlier gaps. Jumping straight to **Latest** keeps your place in unread work.
 
 Published steps and checkpoints appear immediately. The usual post-checkpoint summary job can write and independently review chapters from the two most recent groups of up to ten reports. For an existing project, **Summarize recent activity** uses the configured writer and reviewer on that same small window. Earlier work stays available as dated reports. Select a step beneath a paragraph to read its assignment, measurements and reviews in the chapter. Search and experiment cards open the same step. Follow a comparison to inspect the measures and return to the passage.
 
 **Update reading history** previews up to 100 published entries at a time. Select a starting batch and a final entry, then choose Story alone or Story and Experiments. The preview shows the models, source size, review gaps, expected calls and an estimate with revisions. Opening Timeline or previewing a range uses no model quota. Starting the update sends the selected evidence and project context to those models. It leaves experiments and scientific records untouched.
 
-Each finished batch is saved independently. Cancel and preview the range again to pick up unfinished work. **Preview retry** opens a failed Story batch. The updater skips unchanged approved material and leaves comparison groups that cross the selection boundary alone. A failed review keeps the original reports available.
+Each finished batch is saved independently. If you cancel, restart Sloop or a live summary takes priority, open the preview again. It shows the last update’s model turns, approvals and remaining work. **Preview retry** selects a failed Story batch. The updater skips unchanged approved material and leaves comparison groups that cross the selection boundary alone. A failed review keeps the original reports available. **Earlier wording**, when available, lets you compare the previous approved version and restore it if the sources still match.
+
+To connect older comparisons to system components, choose **Update reading history → Review links to Research**. Inspect why each link was suggested and save the ones that help explain the method. These links are local reading aids. They use no model calls, leave the original assignment intact and confer no scientific approval.
 
 **Experiments** shows the complete registry, including early tests. Use **Scouting or no question** to find work outside the outline.
 
-**Steps** shows the underlying activity newest first. Use **Show older** and **Show newer** to page through history. Search can take you directly to an old step or checkpoint. Select **Filter** to narrow the results by team, entry type, or milestone. **Mark all as read** clears the activity count and dots independently of your Story position.
+**All activity** lists events newest first. Search the reports and review objections or narrow the list to issues. Use **Show older** and **Show newer** to page through history. Search can take you directly to an old step or checkpoint. Select **Filter** to narrow the results by team, entry type, or milestone. **Mark all as read** clears the activity count and dots independently of your Story position.
 
-- Each step shows the team's summary and any review warnings. Open **Step details** for the assignment, predictions, measurements, review objections, commits, and proposed record changes. Follow a commit or **View step code** into File Explorer.
+- Select a published step to open the same report inside Story. **Return to All activity** brings you back to the index. Displaced steps retain their dated records. Open a report for the assignment, predictions, measurements, review objections and commits. Follow a commit or **View step code** into File Explorer.
 - Select **Checkpoints** to see checkpoints and rollbacks. Expand a checkpoint for the planner’s decision, reviewer verdicts, Plan Critic objections, assignments, merge notes, and record changes. For the current run’s 20 most recent checkpoints, Sloop also links available reports and offers rollback where the checkpoint, run and Git tag still agree. **Rolled back** marks earlier work outside the current history. Select **Checkpoints** again to return to recent events.
 - Swarm rounds, questions, answers, and decisions have their own entries.
 - When evaluating a prediction, distinguish the expectation in the assignment at launch, the prediction the coder reported with the result, and the planner’s later explanation. Only the first is known to have been in that assignment before the step.
@@ -268,9 +270,9 @@ Only the science reviewer can mark a claim supported or refuted, and it cannot c
 
 #### Compare experiments
 
-1. Open **Timeline → Experiments**. Use **Key evidence** for cited or designated results, or filter by milestone, hypothesis, team, mode, kind, registration or search text. When only some runs match, choose **Show full comparison** to inspect the others. **Back** restores your filters.
+1. Open **Timeline → Experiments**. Use **Key evidence** for cited or designated results, or filter by milestone, hypothesis, team, mode, kind, registration or search text. When only some runs match, choose **Show full comparison** to see the others alongside the marked matches. **Back** restores your filters.
 2. A reviewed writeup explains the question, the outcome and what it means. While a summary is missing, Sloop can show the original step headline. When one step covered several tests the heading refers to the whole step. Choose **Explain in plain language** for just that experiment or group. Expand **Run details and original evidence** for the predictions, measurements, linked claims, commit and files. A group from a single step can contain different tests. Check the data split, units, and workload before comparing values.
-3. Read paired measures and required limits together. A shortcut can score highly on one measure by failing another. Where ranking conditions are missing, Sloop shows the measurements without choosing a winner. Check any disputed or unreviewed result alongside the matched baseline. A development result stays exploratory even when both reviewers agree.
+3. Read paired measures and required limits together. Larger groups open with selected measurements. Expand the table for all methods. A shortcut can score highly on one measure by failing another. Where ranking conditions are missing, Sloop shows the measurements without choosing a winner. Check any disputed or unreviewed result alongside the matched baseline. A development result stays exploratory even when both reviewers agree.
 4. Switch to **Table**, sort by a metric, and select two runs to see the differences, including **B − A** for shared numeric metrics. The comparison uses recorded data and requires no model call.
 5. Follow the evidence back to the code, or ask the Advisor about an unexpected difference.
 
@@ -483,7 +485,7 @@ The **Plan Critic** is on by default. It checks the draft against the human’s 
 - **Who decides.** Approval lets the plan proceed immediately. A challenge raises up to three specific objections. The planner gets one revision round and can revise or overrule each objection with a reason. The planner retains the final decision. Sloop waits to publish record edits and standing-order actions until the plan is final.
 - **What happens on failure.** If the critic is missing, times out, or returns an unusable verdict, Sloop records the failure and keeps the validated draft. An invalid revision gets one format correction attempt. If it still fails, Sloop keeps the draft. Stopping the controller preserves the checkpoint stage so completed reviews can be reused on resume.
 
-Open **Timeline → Steps → Checkpoints** and expand a checkpoint to see the trigger, model, elapsed time, outcome, objections, and planner responses. **Open critique** shows the saved report when available. Overruled concerns are available to the Project Brief writer.
+Open **Timeline → All activity → Checkpoints** and expand a checkpoint to see the trigger, model, elapsed time, outcome, objections, and planner responses. **Open critique** shows the saved report when available. Overruled concerns are available to the Project Brief writer.
 
 In **Settings**, choose a model, turn off **Review plans independently**, or change the default 480-second timeout. Auto prefers Astra High for a Neon planner and Neon High for an Astra planner. Other combinations use the available providers. A same-provider critique is labeled in checkpoint history. An Antigravity critique needs the macOS read-only wrapper. If that protection is unavailable, Sloop records the review as unavailable and keeps the validated plan.
 
@@ -539,7 +541,7 @@ That targets Team 1. To choose Team 2, use `Run a 3-explorer swarm on t2 for red
 
 1. **Propose independently.** Explorers start fresh with the same brief and different starting questions. Each proposes three approaches. By default Sloop seeks a mix of available providers. The planner groups anonymous proposals by mechanism and picks distinct approaches. If you specified all the approaches, it can go straight to building them.
 2. **Build and compare.** Each explorer works in a separate checkout. The team’s reviewers compare the results. The planner can choose one, ask a synthesizer to combine approaches, run another round, or stop without a winner.
-3. **Inspect the decision.** Timeline → Steps shows swarm rounds. Briefs, candidates, and comparisons are under `.herdr-loop/swarms/`. Sloop retains candidates for retry if a decision remains invalid after a repair attempt.
+3. **Inspect the decision.** Timeline → All activity shows swarm rounds. Briefs, candidates, and comparisons are under `.herdr-loop/swarms/`. Sloop retains candidates for retry if a decision remains invalid after a repair attempt.
 
 Defaults allow up to three explorers and two rounds. Direct launch commands authorize one heavy local task at a time. Configure explorer count, models, effort, synthesizer, and whether the planner can suggest swarms in Settings.
 
@@ -597,6 +599,25 @@ python3 herdr_loop.py convert-record --repo /path/to/project --apply ~/sloop-rev
 ```
 
 Inspect the research file changes before resuming. If interrupted, repeat the same apply command. Before resuming you can use `--restore` instead of `--apply ~/sloop-review.json`. Restore refuses to overwrite later edits. The private recovery copy is `.herdr-loop/objective-conversion.json`. Keep it out of shared exports. Conversion keeps past records, never reruns an experiment and makes no model calls.
+
+#### Check an already converted project
+
+If the private recovery copy is missing or a scheduled stop needs review, inspect the existing conversion locally. Keep the inventory private. You can run this check without converting the project again.
+
+```sh
+umask 077
+python3 herdr_loop.py convert-record --repo /path/to/project --inventory > ~/sloop-inventory.json
+```
+
+Check the instructions, dependencies, success criteria and schedules against the approved mapping. Sloop lists later instruction edits separately. A required local commitment that cannot be verified can prevent startup. Restore the private project data or resolve the missing commitments while stopped. For a new conversion, `next_checkpoint`, `directive_done` and `step_done` are exact event replacements. A prose replacement needs a human check.
+
+To acknowledge a reviewed hold, fill in each entry under `resolutions` in a fresh inventory, leaving all other fields unchanged. If a condition still matters, put its enforcement in place first. The command below records your decision locally and leaves the scientific record and scheduled actions unchanged.
+
+```sh
+python3 herdr_loop.py convert-record --repo /path/to/project --reconcile ~/sloop-inventory.json
+```
+
+When you edit an objective or capability, inspect the sign-offs the change would invalidate before saving. Earlier decisions preserve the original wording and the reviewer's reason when available.
 
 While the loop is running, changes made in the record editor wait for the next checkpoint. With no loop running, saving in the editor writes the record and commits it when possible. Older projects using `research/GOALS.md` are migrated to `research/OBJECTIVE.md` on startup.
 

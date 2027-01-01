@@ -20,6 +20,19 @@ from .record import plan_capabilities, directive_fields, milestones_problem
 from .util import heading_body, parse_plan, read_marker, read_text, rel, section, strip_markers
 
 
+def _assignment(body):
+    # Compare the substance of named sections. The directive's generated header,
+    # partner summaries, presentation markup and the slug are not a change of scope.
+    body = re.split(r"(?m)^##\s", body)[0]
+    parts = re.split(r"(?m)^###\s+([^\n]+)\n", body)
+    fields = []
+    for name, value in zip(parts[1::2], parts[2::2]):
+        name = name.strip(" *#:").casefold()
+        if name not in ("mode", "kind", "capabilities", "milestone") and value.strip():
+            fields.append((name, " ".join(value.strip().split())))
+    return sorted(fields)
+
+
 def triggers(loop, cp):
     """Use decisions, not rewritten prose, to decide when to challenge a plan."""
     if (not cfg.PLAN_CRITIC_ENABLED or cp.get("plan_value") != "CONTINUE"
@@ -27,6 +40,8 @@ def triggers(loop, cp):
         return []
     teams = [loop.team(tid) for tid in loop.active_teams()]
     active = {t["workstream"]: t for t in teams if t.get("workstream")}
+    scopes = {loop.team(tid).get("workstream"): _assignment(read_text(loop.loop_dir(tid) / "DIRECTIVE.md"))
+              for tid in loop.active_teams()}
     reasons = strategy.signals(loop.p, loop.st)
     k = cp["id"]
     if "previous_strategy" in cp and research_plan.excerpt(loop.p) != cp["previous_strategy"]:
@@ -45,7 +60,15 @@ def triggers(loop, cp):
             continue
         mode, kind, _ = directive_fields(body)
         research |= kind != "build"
-        old = active.get(slug, {})
+        scope = _assignment(body)
+        prior_slug = slug
+        if slug not in active and scope:
+            equivalent = [s for s in active if scopes.get(s) == scope and s not in {x[0] for x in ws}]
+            if len(equivalent) == 1:
+                prior_slug = equivalent[0]
+        old = active.get(prior_slug, {})
+        if old and scopes.get(prior_slug) and scope != scopes[prior_slug]:
+            reasons.append("assignment terms changed")
         if mode == "confirmation" and old.get("mode") != mode:
             reasons.append("entering confirmation")
         if k and not old and (kind != "build" or len(ws) > len(active)):
@@ -156,7 +179,11 @@ def packet(loop, cp):
         path = loop.loop_dir(tid) / "DIRECTIVE.md"
         body = read_text(path)
         if body:
-            add(path, "\n".join(heading_body(body, h) for h in ("Hypotheses & test", "Objective")), share // 3)
+            fields = ("Capabilities", "Objective", "Constraints", "Out of scope", "Done when", "Hypotheses & test")
+            parts = [(h, heading_body(body, h)) for h in fields]
+            parts = [(h, text) for h, text in parts if text]
+            budget = share // (3 * max(1, len(parts)))
+            add(path, "\n".join(_clip(f"{h}: {text}", budget) for h, text in parts), share // 3)
         if not cp.get("planner_only"):
             for role in cfg.REVIEW_ROLES:
                 path = loop.cp_dir(tid, k) / f"review-{role}.md"

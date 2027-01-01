@@ -53,6 +53,9 @@ def _mark_best_feasible(exps):
             continue
         limits = [r["constraints"] for r in group if r.get("constraints")]
         if limits and any(c != limits[0] for c in limits):
+            for row in group:
+                row["ranking_unknown"] = True
+                row["limit_conflict"] = True
             continue
         # A primary score alone cannot rank a multi-measure trial. An older row
         # may be a shortcut, a diagnostic, or a candidate that missed another bar.
@@ -66,8 +69,10 @@ def _mark_best_feasible(exps):
                 row["eligible"] = False
             elif row["is_baseline"]:
                 row["eligible"] = "baseline"
-            elif row.get("comparison_role") in ("control", "diagnostic"):
+            elif row.get("comparison_role") in ("control", "diagnostic", "broken", "accounting", "shortcut"):
                 row["eligible"] = "control"
+            elif row.get("comparison_role") not in ("", None, "candidate", "method"):
+                row["ranking_unknown"] = True
             elif multi and not limits and row.get("feasible") is None:
                 row["ranking_unknown"] = True
             elif row.get("feasible") is False or not _constraints_ok(metrics, limits[0] if limits else None):
@@ -124,6 +129,8 @@ def select(rows, limit, priority=()):
          or first(lambda r: matched(r) and r.get("review_status") == "disputed")
          or first(lambda r: r.get("review_status") == "disputed"))
     take(first(lambda r: matched(r) and r.get("highest_observed") and not cleared(r)))
+    take(first(lambda r: matched(r) and r.get("comparison_role") in ("control", "broken", "shortcut")))
+    take(first(lambda r: matched(r) and r.get("eligible") is False and cleared(r)))
     take(first(lambda r: r.get("is_correction") or r.get("corrects_id")))
     take(first(lambda r: r["id"] in priority))
     take(first(lambda r: r.get("superseded_by") or r.get("evidence_status") in ("withdrawn", "rolled_back")))
@@ -138,6 +145,38 @@ def select(rows, limit, priority=()):
             if test(r):
                 take(r)
     return chosen
+
+
+def table_sample(rows, limit=6):
+    """Show extremes *and* contrary outcomes in a single unrankable group.
+
+    Preserve reviewed controls and tied results. The sort only chooses rows
+    for display. It never infers who qualified, or which examples overlapped.
+    """
+    if len(rows) <= limit or not any(r.get("ranking_unknown") for r in rows):
+        return select(rows, limit)
+    # Registry order is arbitrary. Prefer cited rows to break ties between
+    # otherwise equivalent outcomes, then use a stable result identifier.
+    rows = sorted(rows, key=lambda r: (not r.get("key_evidence"), str(r["id"])))
+    chosen = select(rows, limit)
+    metric = rows[0].get("primary_metric")
+    scored = [r for r in rows if _num_val((r.get("metrics") or {}).get(metric)) is not None]
+    if not scored:
+        return chosen
+    sign = -1 if basis(rows[0])[-1] == "min" else 1
+    levels = {}
+    for r in sorted(scored, key=lambda x: -sign*x["metrics"][metric]):
+        levels.setdefault(r["metrics"][metric], []).append(r)
+    protected = [r for r in chosen if r.get("is_baseline") or r.get("review_status") == "disputed"
+                 or r.get("comparison_role") in ("broken", "control", "shortcut")]
+    ends = [v for v in list(levels.values())[:2] for v in v[:2]]
+    selected = {}
+    other_end = [r for r in list(levels.values())[-1] if r not in protected]
+    for row in protected + ends + other_end + chosen + scored:
+        selected[row["id"]] = row
+        if len(selected) == limit:
+            break
+    return list(selected.values())
 
 
 def metric_facts(row, limit=12):

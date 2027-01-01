@@ -12,6 +12,7 @@ from .util import Paths, jsonl_dicts, read_text, section, sock_path
 
 VERSION = 1
 JOURNAL = "objective-conversion.json"
+RECONCILED = "objective-reconciliation.json"
 
 
 def _paths(p):
@@ -93,7 +94,8 @@ def _checked(p, draft):
     for key in ("criteria", "replace_orders", "resolve_proposals"):
         if set(review[key]) != set(expected["review"][key]):
             raise ValueError(f"Missing or unknown {key}.")
-    if len(review["instructions"]) < len(expected["review"]["instructions"]):
+    if not set(expected["review"]["instructions"]).issubset(
+            t for t in review["instructions"] if isinstance(t, str)):
         raise ValueError("Account for each dependency in the binding instructions.")
     for text in [*review["replace_orders"].values(), *review["resolve_proposals"].values(),
                  *review["instructions"]]:
@@ -154,7 +156,9 @@ def _updated(data, draft):
         state["planning_basis"] = "objective"
         for order in state.get("orders", []):
             if order["id"] in review["replace_orders"]:
-                order.update(when=review["replace_orders"][order["id"]], event="", prior_event=order["event"])
+                replacement = review["replace_orders"][order["id"]]
+                event = replacement if replacement in ("next_checkpoint", "directive_done", "step_done") else ""
+                order.update(when="" if event else replacement, event=event, prior_event=order["event"])
         for proposal in state.get("proposals", []):
             if proposal["id"] in review["resolve_proposals"]:
                 proposal.update(status="superseded", disposition=review["resolve_proposals"][proposal["id"]])
@@ -169,7 +173,9 @@ def _updated(data, draft):
         updated["state"] = json.dumps(state, indent=2)
     receipt = dict(kind="objective_conversion", version=VERSION, by="human", t=now,
                    previous_revision=draft["revision"], criteria=review["criteria"],
-                   original=stable_hash(data["milestones"]))
+                   original=stable_hash(data["milestones"]),
+                   local_review_required=bool(review["instructions"] or draft["human_instructions"] or
+                                              draft["orders"] or draft["proposals"] or draft.get("legacy_notes")))
     prior = data["decisions"] or ""
     updated["decisions"] = prior + ("\n" if prior and not prior.endswith("\n") else "") + json.dumps(receipt) + "\n"
     return updated
@@ -185,6 +191,96 @@ def required(p):
     digest = stable_hash(files._read(p.milestones).decode("utf8"))
     return not any(d.get("kind") == "objective_conversion" and d.get("original") == digest
                    for d in jsonl_dicts(p.decisions))
+
+
+def _receipt(p):
+    return next((d for d in reversed(jsonl_dicts(p.decisions))
+                 if d.get("kind") == "objective_conversion"), None)
+
+
+def inventory(p):
+    """Inspect a stopped copy locally. No private text goes into the tracked receipt."""
+    from .standards import criteria
+    receipt = _receipt(p)
+    raw = files._read(p.root / JOURNAL)
+    journal = json.loads(raw or "{}")
+    original = journal.get("before") or {}
+    mapped = journal.get("after") or {}
+    verified = bool(receipt and journal.get("finished") and journal.get("direction") == "after"
+                    and stable_hash(original) == receipt.get("previous_revision"))
+    current = section(read_text(p.notebook), "Human constraints")
+    state = json.loads(read_text(p.state) or "{}")
+    orders = {o["id"]: o for o in state.get("orders", [])}
+    tests = criteria(read_text(p.objective), read_text(p.capabilities))
+    issues, rows, changes = {}, [], {}
+    if receipt and not verified and receipt.get("local_review_required", True):
+        issues["local"] = "Local conversion record missing. Restore or review all restrictions, dependencies and stops."
+    if verified:
+        review = journal["review"]
+        limits = section(original.get("notebook") or "", "Human constraints")
+        for i, line in enumerate([*limits.splitlines(), *review["instructions"]]):
+            if not line.strip():
+                continue
+            if line.strip() not in {s.strip() for s in current.splitlines()} and "- " + line.strip() not in current.splitlines():
+                # An edited live notebook supersedes a historical snapshot. Only
+                # loss of the local constraints altogether blocks a later start.
+                (changes if current.strip() else issues)[f"instruction-{i}"] = line
+        if original.get("notes") and original["notes"] != read_text(p.notes):
+            issues["legacy"] = "Legacy project restrictions have changed."
+        previous = json.loads(original.get("state") or "{}")
+        for before in previous.get("orders", []):
+            if not before.get("active"):
+                continue
+            oid = before["id"]
+            order = orders.get(oid, {})
+            replacement = review["replace_orders"].get(oid)
+            if not order or order.get("then") != before.get("then"):
+                issues["order-" + oid] = "Missing or changed action."
+            elif order.get("active"):
+                if replacement and (order.get("event") != replacement or order.get("when")):
+                    issues["order-" + oid] = "Confirm the replacement condition and how it will be enforced."
+                elif not replacement and any(order.get(k) != before.get(k) for k in ("event", "when")):
+                    issues["order-" + oid] = "The scheduled condition has changed."
+            rows.append(dict(original=before, replacement=replacement, current=order))
+        saved = json.loads(mapped.get("state") or "{}")
+        for key, why in review["resolve_proposals"].items():
+            if not any(a["id"] == key and a.get("status") == "superseded" and a.get("disposition") == why
+                       for a in saved.get("proposals", [])):
+                issues["proposal-" + key] = "Proposal disposition missing."
+    # An explicit local resolution is pinned to the receipt and to the reviewed
+    # constraints and active orders. A branch change cannot reuse that decision.
+    key = stable_hash([receipt, current, read_text(p.notes), issues, [v for v in orders.values() if v.get("active")]])
+    approved = json.loads(files._read(p.root / RECONCILED) or "{}")
+    if approved.get("revision") == key and all(approved.get("resolutions", {}).get(i) for i in issues):
+        issues = {}
+    return dict(changed_since_conversion=changes, converted=bool(receipt), local_copy=verified, instructions=current,
+                approved_mapping=journal.get("review") if verified else None, orders=rows,
+                standards=tests, blocking=issues, revision=key, resolutions={k:"" for k in issues})
+
+
+def hold(p):
+    receipt = _receipt(p)
+    if receipt and receipt.get("local_review_required", True) and inventory(p)["blocking"]:
+        return ("Review missing or changed local commitments before starting. "
+                f"Use herdr_loop.py convert-record --inventory --repo {p.repo}")
+    return ""
+
+
+def reconcile(p, draft):
+    from .team_checkout import checkout_lock
+    with checkout_lock(p.repo):
+        if sock_path(p.repo).exists():
+            raise ValueError("Stop the controller before reviewing local commitments.")
+        expected = inventory(p)
+        replies = draft.get("resolutions") or {}
+        if (not expected["blocking"] or dict(draft, resolutions=expected["resolutions"]) != expected
+                or set(replies) != set(expected["blocking"])
+                or not all(isinstance(r, str) and r.strip() for r in replies.values())):
+            raise ValueError("Review the current inventory and document a resolution for every hold.")
+        path = p.root / RECONCILED
+        files._publish(path, files._digest(files._read(path)),
+                       json.dumps(dict(revision=draft["revision"], resolutions=replies, t=time.time())))
+    return "Recorded the local review. Existing research and schedules are unchanged."
 
 
 def convert(repo, draft=None, *, restore=False):

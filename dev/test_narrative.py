@@ -56,6 +56,39 @@ class NarrativeTests(unittest.TestCase):
                     plain={"chapters": list(parts)})
         plain.plain_file(self.repo).write_text(json.dumps({"items": {key: item}}))
 
+    def test_citations_are_local_to_a_passage_and_require_exact_units(self):
+        row = dict(id="x", run="first", team="t1", step=1, primary_metric="right", unit="cases", metrics={"right":4})
+        snap = self.snapshot([step(1, results=["x"], assignment=dict(kind="expected", excerpt="Five")),
+                              step(2)], [row])
+        src = narrative.sources(snap)[0][2]
+        self.assertIn("predicted_before_launch", src["events"][0])
+        cite = dict(position=1, result="x", metric="right", unit="cases", value=4)
+        def check(c):
+            return narrative.clean(src, {"chapters":[passage(citations=[c]),passage(2)]})
+        self.assertTrue(check(cite))
+        for change in (dict(position=2),dict(result="y"),dict(metric="wrong"),dict(unit="percent"),dict(value=5)):
+            self.assertFalse(check(dict(cite, **change)))
+
+    def test_correction_withdraws_one_passage_and_retains_neighbors(self):
+        snap = self.snapshot([step(1), step(2)])
+        batch, src, _ = next(narrative._windows(snap))
+        parts = narrative.clean(src, dict(chapters=[passage(),passage(2, story="Another check.")]))
+        item = dict(review={"pass":True}, plain=parts, refs=[e["ref"] for e in batch], src=stable_hash(src), pins=narrative.pins(src, parts))
+        src["events"][0]["summary"] = "Correction."
+        kept = list(narrative._passages(batch, src, item))
+        self.assertEqual(kept[0][0]["story"], "")
+        self.assertIn("earlier", kept[0][1][0])
+        self.assertEqual(kept[1][0]["story"], "Another check.")
+
+    def test_reviewed_restart_keeps_arc_and_marks_boundary(self):
+        snap = self.snapshot([step(1),step(1,run="new")])
+        items = {key:dict(src=stable_hash(src),review={"pass":True},plain=dict(chapters=[passage(continue_run=True)]))
+                 for key,_,src,_ in narrative.sources(snap)}
+        plain.plain_file(self.repo).write_text(json.dumps({"items":items}))
+        page = narrative.view(self.repo,snapshot=snap)
+        self.assertEqual(len(page["arcs"]),1)
+        self.assertTrue(page["arcs"][0]["chapters"][-1]["events"][0]["restart"])
+
     def test_full_chapter_heading(self):
         long = "The simpler rule " + "only matched the main method on short sentences " * 3 + "with two names."
         snap = self.snapshot([step(1, summary=long + " A separate sentence.")])
@@ -132,6 +165,18 @@ class NarrativeTests(unittest.TestCase):
         self.assertEqual(plain._plain_todo({}, sources, {}, "", False), sources[-2:])
         self.assertEqual(plain._plain_todo({}, sources, {}, "research", True), [])
         self.assertEqual(len(narrative.view(self.repo, snapshot=snap)["arcs"]), 2)
+
+    def test_story_includes_extremes_and_caveats_from_the_comparison(self):
+        rows = [dict(step=1, team="t1", run="first", id=str(i), split="dev", is_baseline=i == 0,
+                     mode="exploration", comparison_group="tests", primary_metric="switches",
+                     metric_direction="max", metrics=dict(switches=14 if i in (6, 7) else i, stable=0))
+                for i in range(14)]
+        snap = self.snapshot([step(1, results=[r["id"] for r in rows])], rows)
+        event = narrative.sources(snap)[0][2]["events"][0]
+        shown = {r["result"] for r in event["measurements"]}
+        self.assertTrue({"0", "6", "7"}.issubset(shown))
+        self.assertEqual(len(shown) + event["results_not_shown"], len(rows))
+        self.assertTrue(any(r.get("ranking_unknown") for r in event["measurements"]))
 
     def test_a_failed_comparison_and_a_second_launch(self):
         feed = [step(1, summary="Test whether a rule beats a shortcut.", results=["rule", "shortcut"]),

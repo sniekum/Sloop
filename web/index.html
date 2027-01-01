@@ -90,8 +90,8 @@
     <div class="tl-bar">
      <nav aria-label="Timeline views">
       <button data-tl-mode="story">Story</button>
-      <button data-tl-mode="steps">Steps</button>
       <button data-tl-mode="experiments">Experiments</button>
+      <button class="link" data-tl-mode="steps">All activity</button>
      </nav>
      <button class="link" id="tl-catch" hidden>Catch up</button>
      <button class="link" id="tl-latest" hidden>Latest</button>
@@ -107,11 +107,12 @@
         <button type="button" class="link" id="feed-checkpoints" aria-pressed="false">Checkpoints</button>
         <button type="button" class="link" id="feed-filter" aria-controls="feed-filters" aria-expanded="false">Filter</button>
       </div></div>
+     <input type="search" id="f-query" aria-label="Search all activity" placeholder="Search steps, objections and decisions">
      <div class="row filters" id="feed-filters" hidden>
        <select id="f-team" aria-label="Team"></select><select id="f-kind" aria-label="Kind">
         <option value="">Everything</option><option value="steps">Steps</option><option value="swarms">Swarm rounds</option>
         <option value="checkpoints">Checkpoints</option><option value="questions">Questions and answers</option>
-        <option value="decisions">Decisions and changes</option></select>
+        <option value="issues">Issues</option><option value="decisions">Decisions and changes</option></select>
        <select id="f-ms" aria-label="Milestone"></select><button type="button" class="link" id="feed-clear" hidden>Clear</button>
      </div>
      <div id="feed"></div>

@@ -73,16 +73,18 @@ class ReadingTests(unittest.TestCase):
     def test_resume_only_unfinished_windows(self):
         refs = self.feed(*(step(i) for i in range(1, 26)))
         preview = reading.prepare(self.repo, refs[0], refs[-1], "story")
-        self.assertEqual(preview["calls"], 4)
+        self.assertEqual(preview["calls"], 6)
         first = plain.generate_plain(self.repo, milestone=preview["scope"], max_workers=1, call=self.fake,
                                      is_stopped=lambda: len(self.calls) >= 3, keep_job_on_stop=lambda: True)
         self.assertTrue(first["resumable"])
-        self.assertEqual(first["written"], 2)
+        self.assertEqual(first["written"], 1)
         resumed = plain.generate_plain(self.repo, resume=True, call=self.fake)
-        self.assertEqual(resumed["written"], 1)
-        self.assertEqual(len(self.calls), 5)
+        self.assertEqual(resumed["written"], 2)
+        self.assertEqual(len(self.calls), 7)
+        self.assertEqual(resumed["history_update"]["turns"], 7)
+        self.assertEqual(resumed["history_update"]["remaining"], 0)
         self.assertIn('"continuity":', self.calls[3])
-        self.assertNotIn('"continuity":', self.calls[2])
+        self.assertNotIn('"continuity":', self.calls[0])
         self.assertEqual(reading.prepare(self.repo, refs[0], refs[-1])["calls"], 0)
 
     def test_change_during_review_does_not_publish(self):
@@ -117,6 +119,130 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(plain.generate_plain(self.repo, milestone=preview["scope"], call=self.fake)["written"], 3)
         self.assertEqual(reading.prepare(self.repo, first, first)["calls"], 0)
         self.assertEqual(self.p.results.read_bytes(), raw)
+
+    def test_diagnostic_labels_require_exact_report_and_row(self):
+        report = "The short diagnostic used 24 examples. Full evaluation used 179."
+        src = dict(runs=[dict(id="probe", metrics={"stays":18})], step_report=report)
+        item = dict(result="probe", metric="stays", quote=report.split(".")[0], label="Diagnostic of 24 examples")
+        labels = plain._annotations(src, [dict(item, result="other"), dict(item, label="All 179"),
+                                           dict(item, quote="A fabricated quote."), item])
+        self.assertEqual([r["value"] for r in labels], [18])
+        self.assertNotIn("quote", labels[0])
+        self.assertNotIn("labels", src)
+
+    def test_unranked_preview_preserves_cited_ties_regardless_of_registry_order(self):
+        from random import Random
+        rows = [dict(id=str(i), primary_metric="changes", metric_direction="max", ranking_unknown=True,
+                     key_evidence=i in (0, 2, 19), is_baseline=i == 0, review_status="reviewed",
+                     evidence_status="current", metrics={"changes": 14 if i in (3, 6) else 5 if i in (2, 4) else 0})
+                for i in range(20)]
+        for seed in range(10):
+            Random(seed).shuffle(rows)
+            self.assertEqual([r["id"] for r in comparisons.table_sample(rows)], ["0","3","6","2","4","19"])
+            self.assertEqual(len(rows), 20)
+
+    def test_conflicting_limits_and_known_shortcut(self):
+        case = dict(_comparison=True, comparison_group="test", primary_metric="switches", run="A",
+                    evidence_status="current", review_status="reviewed", is_baseline=False,
+                    metric_direction="max", constraints={"unchanged":{"min":53}})
+        rows = [dict(case, id="method", metrics={"switches":5, "unchanged":54}),
+                dict(case, id="always", comparison_role="shortcut", metrics={"switches":14, "unchanged":0}),
+                dict(case, id="average", is_baseline=True, metrics={"switches":5, "unchanged":56})]
+        comparisons._mark_best_feasible(rows)
+        self.assertEqual(rows[1]["eligible"], "control")
+        self.assertFalse(rows[1]["best_feasible"])
+        rows[1]["constraints"] = {"unchanged":{"min":2}}
+        comparisons._mark_best_feasible(rows)
+        self.assertTrue(all(r["ranking_unknown"] and not r["best_feasible"] for r in rows))
+
+    def test_unexpected_reviewer_interruption_does_not_publish_or_reject_a_draft(self):
+        ref, = self.feed(step(1))
+        preview = reading.prepare(self.repo, ref, ref)
+        def interrupted(model, *args):
+            if model["name"] == "Reviewer":
+                raise OSError("Temporary loss of connection")
+            return self.fake(model, *args)
+        result = plain.generate_plain(self.repo, milestone=preview["scope"], call=interrupted)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["history_update"]["turns"], 2)
+        self.assertEqual(result["history_update"]["remaining"], 1)
+        self.assertEqual(reading.prepare(self.repo, ref, ref)["counts"].get("missing"), 1)
+        self.assertEqual(result["failed_stories"], 0)
+
+    def test_history_yields_and_counts_interrupted_calls(self):
+        refs = self.feed(*(step(n) for n in range(1,16)))
+        preview = reading.prepare(self.repo, refs[0], refs[-1])
+        self.p.state.write_text(json.dumps(dict(report_pending=dict(stage="plain", plain=True))))
+        self.assertFalse(reading.live_due(self.p))
+        with patch.object(plain, "REWRITES", plain.REWRITES + 1):
+            with self.assertRaisesRegex(ValueError, "settings changed"):
+                plain.generate_plain(self.repo, milestone=preview["scope"], call=self.fake)
+        with patch.object(reading, "sock_path", return_value=self.p.state):
+            result = plain.generate_plain(self.repo, milestone=preview["scope"], call=self.fake)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["history_update"]["turns"], 0)
+        self.assertEqual(result["history_update"]["remaining"], 2)
+        self.assertFalse(self.calls)
+        self.p.state.write_text("{}")
+        with patch.object(plain.cfg, "PLAIN_COLD_READ", True):
+            post = reading.prepare(self.repo, refs[0], refs[-1])
+            result = plain.generate_plain(self.repo, milestone=post["scope"], call=self.fake)
+            self.assertEqual(result["history_update"]["turns"], len(self.calls))
+            self.assertLessEqual(len(self.calls), post["max_calls"])
+
+    def test_review_links_are_local_and_rechecked(self):
+        self.p.capabilities.write_text("## C1: Compare\n- Success bar: Beat chance.\n")
+        self.p.results.write_text(json.dumps(dict(id="trial", run="first", team="t1", step=1, metrics={"n":2}))+"\n")
+        ref, = self.feed(step(1, results=["trial"]))
+        links = dict(v=3, links={"s1":["part:C1","result:trial"]})
+        with patch("sloop.slides.latest_navigation", return_value=links):
+            choices = reading.review_links(self.repo, ref, ref)["links"]
+            self.assertEqual(len(choices), 1)
+            self.assertFalse(choices[0]["selected"])
+            chosen = {choices[0]["pin"]:True}
+            reading.review_links(self.repo, ref, ref, chosen)
+            self.assertTrue(reading.review_links(self.repo, ref, ref)["links"][0]["selected"])
+            self.assertFalse(record.record_view(self.repo)["capabilities"][0]["results"])
+            self.p.results.write_text(self.p.results.read_text().replace('"n": 2', '"n": 3'))
+            with self.assertRaisesRegex(ValueError, "changed"):
+                reading.review_links(self.repo, ref, ref, chosen)
+
+    def test_activity_search_and_lazy_step_details(self):
+        from sloop.feed import feed_view
+        rows = [dict(id=i, run="first", team="t1", step=1, metrics={"hits":3, "miss":0},
+                     primary_metric="hits", comparison_group="x", metric_direction="max") for i in ("a","b")]
+        self.p.results.write_text("".join(json.dumps(r)+"\n" for r in rows))
+        ref, _ = self.feed(step(1, results=["a","b"]), step(2, verdicts=dict(science="CHANGES", bugs="OK"),
+                           objections={"science":["Check the small population."]}))
+        result = feed_view(self.repo, kind="issues", query="population Small", limit=1)
+        self.assertEqual(result["matching"], 1)
+        self.assertNotIn("tests", result["entries"][0])
+        page = feed_view(self.repo, around=ref)
+        entry = next(e for e in page["entries"] if e["event_ref"] == ref)
+        self.assertEqual(entry["tests"][0]["total"], 2)
+
+    def test_earlier_wording_only_restores_matching_approved_sources(self):
+        ref, = self.feed(step(1))
+        for _ in range(2):
+            plain.generate_plain(self.repo, milestone="timeline", force=True, call=self.fake)
+        key = "story:"+ref
+        prior = reading.previous_version(self.repo, key)
+        self.assertTrue(prior["token"])
+        self.assertTrue(reading.previous_version(self.repo, key, prior["token"])["restored"])
+        self.feed(step(1, summary="Changed observation."))
+        with self.assertRaises(ValueError):
+            reading.previous_version(self.repo, key, prior["token"])
+
+    def test_show_extremes_and_ties_without_ranking(self):
+        rows = [dict(id=f"r{i}", metrics={"score":a,"stays":b}, primary_metric="score",
+                     metric_direction="max", ranking_unknown=True, is_baseline=i==0,
+                     evidence_status="current", review_status="reviewed")
+                for i,(a,b) in enumerate([(0,58),(5,58),(5,58),(1,56),(0,58),(14,0),(14,0),(0,58)])]
+        for data in (rows, list(reversed(rows))):
+            sample = comparisons.table_sample(data)
+            self.assertLessEqual(len(sample), 6)
+            self.assertTrue({"r0","r1","r2","r5","r6"} <= {r["id"] for r in sample})
+            self.assertFalse(any(r.get("best_feasible") for r in sample))
 
     def test_objective_only_overview_needs_reviewed_evidence(self):
         row = dict(id="r", metrics=dict(score=4), review_status="awaiting", evidence_status="current")

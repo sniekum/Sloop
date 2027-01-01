@@ -174,7 +174,12 @@ async function reSave() {
   if (before.goals && (before.goals.trim() !== RE.goals.trim() || before.capabilities.trim() !== after.trim())) {
     const delta = (old, value) => old.trim() === value.trim() ? "" :
       `<details><summary>Before</summary><pre>${esc(old)}</pre></details><pre>${esc(value)}</pre>`;
-    if (!await ask({title:"Review the revised project", body:"<p>Changing an objective or a success standard requires fresh independent review for the affected conclusions.</p>" +
+    const preview = await post("/api/record/assessments", {repo, goals:RE.goals, capabilities:after});
+    if (!preview.ok) return tell("Couldn’t check existing assessments", esc(preview.msg));
+    const losses = preview.losses.map(r => `<p><strong>${esc(r.owner)} · ${esc(fdWhen(r.date))}</strong><br>
+      ${esc(r.text)}<br>${esc(r.reason)} ${r.previous ? "Earlier assessment — " + esc(r.previous) : ""}</p>`).join("");
+    if (!await ask({title:"Review the revised project", body:(losses ?
+        "<p>These sign-offs will need fresh independent review.</p>" + losses : "<p>No current sign-off will be lost.</p>") +
         delta(before.goals,RE.goals) + delta(before.capabilities,after), ok:"Keep these changes"})) return;
   }
   if (ST && ST.running) {

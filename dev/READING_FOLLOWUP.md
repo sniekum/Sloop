@@ -1,66 +1,69 @@
-# Reading history • next work
+# Checking Timeline and Research
 
-The first delivery keeps Story, Steps and Experiments available. A Story passage now links its
-published reports and a step opens in the chapter. Steps still owns activity filters, questions,
-swarm decisions and rollback. Keep those actions reachable during any further simplification.
+Use this checklist after changing the reading experience or before expanding a historical update.
+Keep the test project separate from a live run. These commands use temporary projects, saved
+fixtures and stand-in agents. The browser test needs Playwright and Chrome.
 
-## 1. Make the next historical pass worth its cost
+```sh
+python3 -m unittest discover -s dev -p 'test_*.py'
+python3 dev/test_record.py
+python3 dev/test_phone.py
+python3 dev/test_ui.py --out /tmp/sloop-reading-check
+```
 
-- **Review the first sample before expanding the range.** Check four cutoffs in sequence.
-  Can a reader explain why the first attempt failed and why another was justified, what the
-  control ruled out, why the next experiment was proposed, and what the newest measurement
-  still leaves open? Compare original reports, the corrected renderer and approved prose
-  against the dated sources. Repeat on a build and a project with no system parts.
-- **Reduce failed writes first.** Separate missing input, bad format, excess length, jargon
-  and scientific disagreement in the retry preview. Reuse the saved review advice.
-  Show the actual call count, approval count and remaining groups. Test with a rejected
-  revision whose retry must keep the data exposure caveat. Do not waive review to fill a gap.
-- **Protect the budget.** Check interruption in each model phase, late project edits and a
-  live summary becoming due. Let the live job take the next batch. Reconfirm changed costs.
-  Never automatically expand a manual range. Skip unchanged approved work on every retry.
-  Estimate older ranges separately and obtain approval before sending them.
+## Follow a result
 
-## 2. Teach the hard comparisons
+1. Start with a chapter containing a prediction, a review objection and a retry. Confirm
+   that Timeline opens the newest chapter, long titles wrap in full and earlier chapters
+   stay unread after jumping to the latest. Marking all activity read has its own effect.
+2. Open a published step from All activity, search, Research and a comparison. Each route
+   should identify the same dated event in Story, including after a restart that reuses a
+   step number. Follow a comparison and return to the passage. Check keyboard focus, the
+   saved search, open drawers and scroll position. Check displaced events separately.
+3. Filter Experiments to a single arm. Open the full group. Look for the matched row, both
+   measures, the baseline, qualifications and omitted methods. Test a shortcut that wins on
+   one measure and fails a second, tied scores on different examples, a missing control,
+   a disputed result and incompatible thresholds. A display label cannot qualify a result.
+4. Check the same group in Research, the briefing and the offline snapshot. Follow a saved
+   slide to its chapter and return to the same slide. Repeat at phone width. Inspect the
+   exported data for private reviews, steering, older wording and unapproved drafts.
+5. Use **Update reading history → Review links to Research**. Confirm the reasons, choose
+   links and change an underlying result. Old choices must lose effect. Verify that no
+   scientific evidence or original assignments changed.
 
-- Older records can have denominators, control roles and thresholds only in reports. Offer
-  reviewed display labels with citations to the relevant report and row. Make secondary
-  diagnostics visibly distinct from acceptance tests. A label must never change eligibility,
-  the registry, or a review. Test an always-switch shortcut, a matched average, equal totals
-  on different examples, and separate diagnostic and full evaluation populations.
-- Share one concise comparison in Story, Research and Experiments. Link each key value to a
-  result, unit and metric. Keep paired values visible at phone width. Check the same group
-  in Brief, Advisor, Visualization and an offline export. Preserve contrary results and
-  never infer a winner when a condition is missing.
-- Preview historical capability associations with reasons from reviewed references and
-  saved slides. Require review for ambiguous links. Distinguish a reading aid from an
-  original assignment or scientific support. Show the same test once with a short account
-  of its relevance to each system part. Do not rerun project conversion.
+## Check a bounded update
 
-## 3. Finish the reading path
+- Use **Update reading history** to preview a range. Record the boundaries, models, review
+  gaps, affected summaries, estimated input and maximum model turns. Previewing and reviewing
+  links are local. Starting a summary job uses the configured providers.
+- Test interruptions during writing, cold reading and accuracy review. Check the count of
+  attempted calls, remaining groups and saved approvals. A live summary should take priority
+  between batches. After restart, preview the unfinished range and verify that it stays
+  within the selection. An unchanged completed range needs zero calls.
+- Check that a rejected revision retains the original data exposure caveat in the next
+  request. Keep the failed batch visible beside later successful work. Change a cited
+  measurement and check that the affected passage loses current support while unrelated
+  passages stay readable. Try restoring earlier reviewed wording after a source change.
 
-- Cite exact rows within passages and bridge decisions, predictions, critic feedback and
-  follow-ups. Test a correction in an older batch without invalidating unrelated passages.
-  Keep closed chapter boundaries. Allow one story across restarts when evidence supports
-  continuity, keeping the run boundary visible. Test two teams with repeated step numbers.
-- Replace Steps with **All activity** only after search, keyboard navigation, questions,
-  decisions, unchaptered work, rollback and older snapshot links pass the same checks. Keep
-  the reader's position on the return from Slides, Research, Planner and filtered results.
-  Decide how marking all activity read should affect Story catch-up before merging markers.
-- Measure record response size and latency by field on a long project before adding endpoints.
-  Preserve fast access to a chapter when the research record has not loaded.
+## Check the safeguards independently
 
-## 4. Separate safeguards
+Use a stopped copy to check `convert-record --inventory` before and after removing the local
+recovery journal from that copy. Compare the original constraints, dependencies, orders and
+proposal dispositions with their approved mapping. A missing local commitment should hold
+startup. Review the proposed resolutions before recording them. Never repeat conversion to
+refresh summaries.
 
-These may ship independently. A failed check affecting a live run takes priority.
+Inspect sign-offs before and after changing a requirement, a referenced definition and an
+unrelated example. Check that a changed assignment reaches the critic even if the name stays
+the same. Test skill promotion with a renamed assignment and multiple result IDs from the
+same study. Neither supplies a second independent application.
 
-- Compare each converted instruction, order, proposal and dependency with its approved
-  disposition. Detect missing local obligations when only the Git receipt survives. Show
-  what cannot be enforced and hold affected work for reconciliation. Test on a restored
-  copy, with no second conversion of a working project.
-- Preview lost assessments and give the exact prior wording and rationale. Compare old and
-  new fingerprints. A scope change or ambiguous edit must require review. Test revisions
-  that change the assignment without changing its kind or system parts, and finish the
-  audit of legacy milestone controls while preserving old lookup and receipts.
-- Check skill promotion independently. Renaming one assignment and splitting a single test
-  into multiple result IDs must not count as distinct reviewed applications. Preserve
-  restricted trials and keep reviewers and blind explorers independent.
+## What still needs a reader
+
+Automated checks verify routing and sources. To judge the narrative, give someone unfamiliar
+with a project four successive stopping points in one investigation. Ask what failed, why the
+team tried again, which alternative the control ruled out and what remains undecided.
+Check each answer against the reports available at that date. Repeat on an engineering task
+and a project with no capabilities. A replay of current files can check event order but cannot
+recover every earlier evidence state. Keep broader historical generation opt-in until the
+reader can answer from Story and the supporting comparisons.

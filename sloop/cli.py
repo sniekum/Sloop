@@ -122,7 +122,7 @@ def archive_previous(p: Paths) -> list:
                           file=sys.stderr)
         dest = p.archive / f"run-{old}"
         dest.mkdir(exist_ok=True)
-        keep = {"objective-conversion.json", "NOTES.md", "no-ask", "guards.json", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "steering.jsonl", "slides", "storage.json", "storage-config.json",
+        keep = {"objective-conversion.json", "objective-reconciliation.json", "NOTES.md", "no-ask", "guards.json", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "steering.jsonl", "slides", "storage.json", "storage-config.json",
                 CHECKOUT_LOCK, "glossary.json", p.results.name if p.results.parent == p.root else ""}
         for f in list(p.root.iterdir()):
             if f.name not in keep:
@@ -316,7 +316,9 @@ def cmd_run(args) -> int:
         sys.exit("herdr not found on PATH")
     repo = find_repo(args.repo)
     p = Paths(repo)
-    from .conversion import required
+    from .conversion import required, hold
+    if reason := hold(p):
+        sys.exit(reason)
     if required(p):
         sys.exit(f"Review earlier commitments before starting. Preview with herdr_loop.py convert-record --repo {repo}")
     pf = cfg.preflight_roles(include_reporter=bool(cfg.SLIDES_AFTER_CHECKPOINT and (has_record(repo) or args.create_objective or args.objective is not None)))
@@ -355,6 +357,8 @@ def cmd_run(args) -> int:
             if cur != st["branch"] and ask_yes(f"You're on '{cur}' but this run works on '{st['branch']}'. "
                                                "Switch?", args.yes):
                 git(repo, "checkout", st["branch"])
+                if reason := hold(p):
+                    sys.exit(reason)
                 if required(p):
                     sys.exit("The run branch still has commitments to review. Use convert-record before resuming.")
         st["pending"] = []
@@ -583,12 +587,18 @@ def main() -> int:
         ap = argparse.ArgumentParser(description="Preview conversion to objective-led research. No model calls.")
         ap.add_argument("--repo", type=Path, default=Path.cwd())
         choice = ap.add_mutually_exclusive_group()
+        choice.add_argument("--inventory", action="store_true", help="inspect the current local commitments privately")
+        choice.add_argument("--reconcile", type=Path, help="accept local resolutions from a reviewed inventory")
         choice.add_argument("--apply", type=Path, help="apply a reviewed JSON preview to a stopped project")
         choice.add_argument("--restore", action="store_true", help="undo a conversion before work resumes")
         args = ap.parse_args(argv[1:])
         repo = args.repo.expanduser().resolve(strict=True)
         try:
-            if args.apply or args.restore:
+            if args.inventory:
+                print(json.dumps(conversion.inventory(Paths(repo)), indent=2))
+            elif args.reconcile:
+                print(conversion.reconcile(Paths(repo), json.loads(args.reconcile.read_text())))
+            elif args.apply or args.restore:
                 print(conversion.convert(repo, json.loads(args.apply.read_text()) if args.apply else None,
                                          restore=args.restore))
             else:

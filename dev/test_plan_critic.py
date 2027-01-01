@@ -40,6 +40,13 @@ class CriticTests(unittest.TestCase):
         self.addCleanup(p.stop)
         return p.start()
 
+    def test_assignment_contents(self):
+        cp = dict(self.cp, id=1)
+        plan = cp["validated_plan"]
+        self.assertIn("assignment terms changed", critic.triggers(
+            self.loop, dict(cp, validated_plan=plan.replace("Test question.", "Use a fresh split."))))
+        self.assertFalse(critic.triggers(self.loop, dict(cp, validated_plan=plan.replace("ws1", "renamed"))))
+
     def test_triggers(self):
         cp = dict(self.cp, id=1)
         self.assertEqual(critic.triggers(self.loop, cp), [])

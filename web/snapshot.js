@@ -24,7 +24,25 @@ async function snapGet(path) {
   switch (u.pathname) {
     case "/api/record": return snapCopy(D.record);
     case "/api/timeline": return snapCopy(D.timeline);
-    case "/api/feed": return snapFeed(D, q);
+    case "/api/feed": {
+      const feed = snapFeed(D, q);
+      const target = q.around && feed.entries.find(e => e.in_story && e.event_ref === q.around);
+      if (target?.results?.length) {
+        const groups = new Map();
+        for (const r of D.record.experiments || []) {
+          if (!r.group_key.startsWith("cg:") || !target.results.includes(r.id) ||
+              r.run !== target.run || r.team !== target.team || ![target.step,target.launch_step].includes(r.step)) continue;
+          if (!groups.has(r.group_key)) groups.set(r.group_key, []);
+          groups.get(r.group_key).push(r);
+        }
+        target.tests = [...groups.values()].filter(rows => rows.length > 1).map(rows => {
+          const ids = D.record.comparison_previews?.[rows[0].group_key];
+          const selected = ids?.map(id => rows.find(r => r.id === id)).filter(Boolean);
+          return {rows:selected?.length > 1 ? selected : rows,total:rows.length};
+        });
+      }
+      return feed;
+    }
     case "/api/briefing": return snapCopy(D.briefing);
     case "/api/glossary": return snapCopy(D.glossary);
     case "/api/slides": return snapSlides(D, +q.v || D.slidesLatest);
@@ -39,9 +57,16 @@ async function snapGet(path) {
 }
 function snapFeed(D, q) {   // feed_view's filters (sloop/slides_feed.py), over the whole feed
   const F = D.feed, want = D.feedKinds[q.kind] || [];
+  const terms = (q.query || "").toLowerCase().split(/\s+/).filter(Boolean).slice(0,12);
   const keep = (e) => {
+    if (q.kind === "issues" && !(e.rolled_back || e.result_conflicts?.length || e.single_reviewed ||
+        e.kind === "rollback" || e.status === "NEEDS_HUMAN" || Object.values(e.verdicts || {}).some(v => v && v !== "OK"))) return false;
+    if (terms.length) {
+      const text = JSON.stringify(e).toLowerCase();
+      if (!terms.every(t => text.includes(t))) return false;
+    }
     if (e.kind === "checkpoint" || e.kind === "rollback") return !want.length || want.includes(e.kind) || ["steps", "swarms", "questions"].includes(q.kind);
-    if (want.length && !want.includes(e.kind)) return false;
+    if (want.length && !want.includes(e.kind) && !(q.kind === "decisions" && e.answered_t != null)) return false;
     if (q.team && e.team !== q.team && String(e.agent || "").split("-")[0] !== q.team) return false;
     return !q.milestone || e.milestone === q.milestone;
   };

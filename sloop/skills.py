@@ -233,7 +233,13 @@ def evidence(p, *, snapshot=None):
         if not e.get("run"):
             continue
         if e["kind"] == "step":
-            out[_source(e)] = dict(e, current_results=[rid for rid in e.get("results") or [] if status(rid) == "current"])
+            current = [rid for rid in e.get("results") or [] if status(rid) == "current"]
+            # A change of seed, output ID, title or split cannot establish a new
+            # application. Compare like fields from the actual reviewed registry.
+            contexts = {k: sorted({str(snapshot.results[rid][k]).strip().casefold() for rid in current
+                                   if snapshot.results[rid].get(k) and snapshot.owners.get(rid) == e})
+                        for k in ("dataset", "target")}
+            out[_source(e)] = dict(e, current_results=current, application=contexts)
         elif e["kind"] == "swarm" and e.get("swarm_id"):
             out[_source(e)] = _normalize_swarm_event(e, sw_results)
     return out
@@ -316,9 +322,15 @@ def _valid(entry, rows):
                 excerpt = (e.get("assignment") or {}).get("excerpt", "")
                 purpose = " ".join(re.findall(r"\w+", excerpt.casefold()))
                 results = set(e.get("current_results", e.get("results")) or [])
-                if purpose and results:
-                    cases_with_context.append((purpose, results))
-            if not any(a != b and x.isdisjoint(y) for a, x in cases_with_context for b, y in cases_with_context):
+                if purpose and results and e.get("directive"):
+                    cases_with_context.append((purpose, results, (e.get("run"), e.get("team"), e["directive"]),
+                                               e.get("application") or {}))
+            def independent(a, b):
+                if a[0] == b[0] or not a[1].isdisjoint(b[1]) or a[2] == b[2]:
+                    return False
+                return any(a[3].get(k) and b[3].get(k) and set(a[3][k]).isdisjoint(b[3][k])
+                           for k in ("dataset", "target"))
+            if not any(independent(a, b) for a in cases_with_context for b in cases_with_context):
                 return False
         streams = {w for w in (e.get("workstream") for e in step_cases)
                    if isinstance(w, str) and w != "unknown" and re.fullmatch(r"[a-z0-9][a-z0-9-]*", w)}
@@ -914,7 +926,8 @@ def planner_lines(loop, proposal, local=False, context=None, tid=None):
         "Two OK verdicts alone cannot support a warning. For strategies cite two completed cases in distinct "
         "directives or a discriminating comparison (add comparison with its result ID or commit). Cite steps "
         "accepted by both reviewers, including informative negatives. For project strategies always cite completed "
-        "dual-OK steps in two distinct applications with different questions and independent results, even with a comparison. Explain "
+        "dual-OK steps testing different questions in separate assignments with independent results and distinct "
+        "recorded datasets or targets, even with a comparison. Explain "
         "the shared mechanism and limits for any project lesson. For a literal workstream named project set "
         "scope_kind to workstream. Use mode exploration, confirmation or any (default) and audience planner, "
         "coder or both (default both for project, coder otherwise). Restrict development shortcuts to exploration.",
