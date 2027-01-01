@@ -12,7 +12,8 @@ from .briefing import generate_briefing, generate_status, is_briefing_busy, read
 from .herdr import HerdrError, herdr
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings
 from .record import milestones_diff
-from .slides import run_slides_pipeline, slides_err_file, slides_reviewer_model
+from .slides import generate_outline, run_slides_pipeline, slides_err_file, slides_reviewer_model
+from .slides_story import outline_needs_refresh
 from .slides_lint import lint_summary
 from .util import Agent, jsonl_dicts, read_text, save_json, section, strip_markers
 
@@ -196,11 +197,13 @@ class SlidesMixin:
             self.save()
         self.brief_wake.set()
 
-    def request_briefing(self, reason: str, *, slides=False) -> None:
+    def request_briefing(self, reason: str, *, slides=False, strategy_changed=False) -> None:
         auto, _ = read_live_briefing_settings()
         plain = read_live_plain_settings() and self.record_on()
         with self.lock:
             reports.queue(self.st, reason, plain=plain, slides=slides, write=auto or plain)
+            if self.st.get("report_pending") and strategy_changed:
+                self.st["report_pending"]["strategy_changed"] = True
             self.save()
         self.brief_wake.set()
         self.deck_wake.set()
@@ -316,6 +319,19 @@ class SlidesMixin:
         except Exception as exc:
             error = str(exc) or "The writer failed."
         if not self.exiting.is_set():
+            if not job.get("slides") and self.record_on() and not job.get("canceled"):
+                try:
+                    need_ol, ol_reason = outline_needs_refresh(
+                        self.repo, strategy_changed=bool(job.get("strategy_changed")),
+                    )
+                    if need_ol:
+                        ol_res = generate_outline(
+                            self.repo, is_stopped=self.exiting.is_set, reason=ol_reason,
+                        )
+                        if ol_res.get("ok"):
+                            self.ev(f"Narrative outline refreshed ({ol_reason}, {ol_res.get('eras', 0)} eras)")
+                except Exception as exc:
+                    self.ev(f"Narrative outline skipped ({exc})")
             self._finish_report(job, "Summary refresh canceled." if job.get("canceled") else error[:160])
 
     def update_slides(self, reqs: list) -> None:

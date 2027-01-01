@@ -96,6 +96,10 @@ def story_state_file(repo: Path) -> Path:
     return Paths(repo).slides / "story-state.json"
 
 
+def outline_state_file(repo: Path) -> Path:
+    return Paths(repo).slides / "outline-state.json"
+
+
 def storyline_file(repo: Path) -> Path:
     return Paths(repo).slides / "storyline.json"
 
@@ -366,6 +370,178 @@ def save_storyline(repo: Path, data: dict) -> Path:
     f.parent.mkdir(parents=True, exist_ok=True)
     save_json(f, data if isinstance(data, dict) else {})
     return f
+
+
+_PLANNED_SLIDE_RE = re.compile(r"\((?:on hold|under way|planned)\)|^(?:planned|under way)\b", re.I)
+_MS_PREFIX_RE = re.compile(r"^M(\d+)(?:[–-]M\d+)?\s*[:—-]\s*", re.I)
+
+
+def storyline_eras(story: dict) -> list:
+    """Return concise chronological research eras from storyline.json.
+
+    Uses explicit `story["eras"]` when present; otherwise deterministically groups completed
+    `implementation` slides into ~4-7 eras so long histories collapse cleanly with zero LLM calls.
+    """
+    if not isinstance(story, dict):
+        return []
+    raw_eras = story.get("eras")
+    if isinstance(raw_eras, list) and raw_eras:
+        out = []
+        for idx, item in enumerate(raw_eras):
+            if not isinstance(item, dict):
+                continue
+            title = " ".join(str(item.get("title") or "").split()).strip()
+            if not title:
+                continue
+            eid = re.sub(r"[^a-z0-9_-]", "-", str(item.get("id") or f"era-{idx + 1}").strip().lower()).strip("-") or f"era-{idx + 1}"
+            beats = [
+                {
+                    "id": str(b.get("id") or b.get("slide_id") or ""),
+                    "headline": " ".join(str(b.get("headline") or "").split()).strip(),
+                    "sub": " ".join(str(b.get("sub") or "").split()).strip(),
+                    "evidence": [str(x) for x in (b.get("evidence") or []) if isinstance(x, str)],
+                }
+                for b in (item.get("beats") or []) if isinstance(b, dict) and (b.get("headline") or b.get("sub"))
+            ]
+            out.append({
+                "id": eid,
+                "title": title,
+                "date_range": " ".join(str(item.get("date_range") or "").split()).strip(),
+                "question": " ".join(str(item.get("question") or "").split()).strip(),
+                "takeaway": " ".join(str(item.get("takeaway") or "").split()).strip(),
+                "status": str(item.get("status") or "completed").strip().lower(),
+                "evidence": [str(x) for x in (item.get("evidence") or []) if isinstance(x, str)],
+                "beats": beats,
+                "derived": False,
+            })
+        if out:
+            return out
+
+    slides = [
+        s for s in (story.get("slides") or [])
+        if isinstance(s, dict)
+        and str(s.get("section") or "").lower() == "implementation"
+        and str(s.get("kind") or "content").lower() == "content"
+        and not str(s.get("beat") or "").lower().endswith((":divider", ":roadmap"))
+        and not _PLANNED_SLIDE_RE.search(str(s.get("headline") or ""))
+        and not _PLANNED_SLIDE_RE.search(str(s.get("sub") or ""))
+    ]
+    if not slides:
+        return []
+
+    def _bucket_key(slide: dict) -> str:
+        beat = str(slide.get("beat") or "")
+        m = re.search(r"\b(M\d+)\b", beat, re.I) or re.match(r"^(M\d+)\b", str(slide.get("headline") or ""), re.I)
+        return m.group(1).upper() if m else ""
+
+    # Group consecutive slides sharing a phase/milestone tag, then coalesce adjacent small 1-slide buckets.
+    groups = []
+    for s in slides:
+        key = _bucket_key(s)
+        if groups and key and groups[-1][0] == key:
+            groups[-1][1].append(s)
+        else:
+            groups.append([key, [s]])
+    merged = []
+    for key, items in groups:
+        if merged and len(items) == 1 and len(merged[-1][1]) < 3 and (not key or len(merged[-1][1]) == 1 or len(groups) > 7):
+            merged[-1][1].extend(items)
+            if key and key not in merged[-1][0]:
+                merged[-1][0].append(key)
+        else:
+            merged.append(([key] if key else [], list(items)))
+    # Cap at 7 eras if a very long milestone-free storyline had many unlabeled slides
+    while len(merged) > 7:
+        idx = min(range(len(merged) - 1), key=lambda i: len(merged[i][1]) + len(merged[i + 1][1]))
+        merged[idx][0].extend(k for k in merged[idx + 1][0] if k not in merged[idx][0])
+        merged[idx][1].extend(merged[idx + 1][1])
+        merged.pop(idx + 1)
+
+    eras = []
+    for idx, (tags, items) in enumerate(merged, 1):
+        first_hl = _MS_PREFIX_RE.sub("", str(items[0].get("headline") or "")).strip() or f"Research phase {idx}"
+        last_hl = _MS_PREFIX_RE.sub("", str(items[-1].get("headline") or "")).strip()
+        title = first_hl if len(items) == 1 else (f"{tags[0]}–{tags[-1]}: {first_hl}" if len(tags) >= 2 else (f"{tags[0]}: {first_hl}" if len(tags) == 1 else first_hl))
+        takeaway = " ".join(str(items[-1].get("sub") or items[0].get("sub") or "").split()).strip()
+        if len(items) > 1 and last_hl and last_hl.lower() not in takeaway.lower() and last_hl != first_hl:
+            takeaway = f"{last_hl}. {takeaway}".strip() if takeaway else last_hl
+        ev = list(dict.fromkeys(str(x) for s in items for x in (s.get("evidence") or []) if isinstance(x, str)))
+        beats = [
+            {
+                "id": str(s.get("id") or ""),
+                "headline": " ".join(str(s.get("headline") or "").split()).strip(),
+                "sub": " ".join(str(s.get("sub") or "").split()).strip(),
+                "evidence": [str(x) for x in (s.get("evidence") or []) if isinstance(x, str)],
+            }
+            for s in items
+        ]
+        eras.append({
+            "id": f"era-{idx}-{re.sub(r'[^a-z0-9]+', '-', str(items[0].get('id') or idx).lower()).strip('-')[:24]}",
+            "title": title,
+            "date_range": f"{tags[0]}–{tags[-1]}" if len(tags) >= 2 else (tags[0] if len(tags) == 1 else ""),
+            "question": "",
+            "takeaway": takeaway,
+            "status": "completed",
+            "evidence": ev[:16],
+            "beats": beats,
+            "derived": True,
+        })
+    return eras
+
+
+def _outline_design_sig(repo: Path) -> str:
+    p = Paths(repo)
+    obj = read_text(objective_file(p.record))
+    caps = read_text(p.capabilities)
+    return hashlib.sha256((obj + "\n---\n" + caps).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _reviewed_event_count(repo: Path) -> int:
+    p = Paths(repo)
+    return sum(1 for e in jsonl_dicts(p.feed) if e.get("kind") in ("step", "checkpoint", "swarm"))
+
+
+def save_outline_state(repo: Path, *, reason: str = "", model: str = "", critic: dict = None) -> dict:
+    """Persist lightweight Stage 1 outline state independently of HTML deck builds."""
+    p = Paths(repo)
+    st = {
+        "t": time.time(),
+        "event_count": _reviewed_event_count(repo),
+        "design_sig": _outline_design_sig(repo),
+        "reason": str(reason or ""),
+        "model": str(model or ""),
+        **({"critic": {"decision": critic.get("decision"), "score": critic.get("score"),
+                       "summary": critic.get("summary", "")}} if isinstance(critic, dict) and critic else {}),
+    }
+    p.slides.mkdir(parents=True, exist_ok=True)
+    save_json(outline_state_file(repo), st)
+    return st
+
+
+def outline_needs_refresh(repo: Path, *, strategy_changed: bool = False, event_threshold: int = 50) -> tuple:
+    """Milestone-free freshness check for the decoupled Stage 1 narrative outline.
+
+    Returns `(needed: bool, reason: str)`. Never depends on `MILESTONES.md`.
+    """
+    p = Paths(repo)
+    if not (objective_file(p.record).is_file() or p.capabilities.is_file()):
+        return False, ""
+    if strategy_changed:
+        return True, "strategy_changed"
+    sl = load_storyline(repo)
+    ev_count = _reviewed_event_count(repo)
+    if not sl.get("slides"):
+        return (True, "initial") if ev_count >= 3 else (False, "")
+    ost = load_json(outline_state_file(repo), {})
+    if not isinstance(ost, dict) or not ost.get("t"):
+        # Existing project with storyline.json predating outline-state.json: don't force an immediate
+        # unsolicited refresh unless design changed or strategy pivoted.
+        return False, ""
+    if ost.get("design_sig") and ost["design_sig"] != _outline_design_sig(repo):
+        return True, "design_changed"
+    if ev_count - int(ost.get("event_count") or 0) >= max(10, int(event_threshold or 50)):
+        return True, "era_completed"
+    return False, ""
 
 
 def parse_storyline_json(text: str) -> dict:

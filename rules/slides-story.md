@@ -47,6 +47,8 @@ Write valid JSON with these top-level keys:
   `{"id": "short-slug", "label": "plain name", "needs": ["prereq-id"], "assumed": false, "policy": "teach"}`
   - Concepts cannot depend on each other in a loop.
   - Every concept used by a slide (`uses`) must be marked `"assumed": true` or taught (`teaches`) on that slide or an earlier slide.
+- `"eras"` (optional, strongly recommended for multi-day projects): 3–7 concise chronological research phases used by **Story → Progress** to summarize earlier completed history without relying on milestones:
+  `{"id": "era-slug", "title": "Short phase title (3–8 words)", "date_range": "Dec 14 – Dec 18", "question": "What scientific question this phase investigated", "takeaway": "What it established, ruled out, or why direction changed", "status": "completed | active", "evidence": ["claim:id", "result:id"]}`
 - `"slides"`: ordered list of every slide in the deck (including cover and dividers), structured in **three clear acts**:
   ```json
   {

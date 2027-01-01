@@ -6,7 +6,7 @@ import re
 from . import comparisons
 from .evidence import EvidenceSnapshot
 from .summary_util import stable_hash, summary_sentence
-from .util import clip_words, load_json, step_gist, read_text
+from .util import clip_words, jsonl_dicts, load_json, step_gist, read_text
 
 # Bound editorial inputs, not the length of a chapter. A chapter can span windows.
 WINDOW = 10
@@ -387,6 +387,81 @@ def _comparison_label(r: dict, step) -> str:
     return " · ".join(parts[:2])
 
 
+def _human_pivots(snapshot, included):
+    """Extract substantive human decisions (planner check-in answers, proposal decisions, goal edits)
+    for chronological surfacing in Story. Never export private answers into offline snapshots."""
+    out = []
+    for e in jsonl_dicts(snapshot.p.feed):
+        kind = e.get("kind")
+        t = e.get("t")
+        if not isinstance(t, (int, float)):
+            continue
+        if kind == "answer":
+            if included is not None or e.get("agent") != "planner":
+                continue
+            ans = " ".join(str(e.get("answer") or "").split()).strip()
+            if not ans or re.match(r"^(?:ok|yes|no|continue|proceed)\.?$", ans, re.I):
+                continue
+            qid = str(e.get("id") or "").strip()
+            out.append({
+                "kind": "answer", "id": qid, "t": float(t),
+                "label": f"Check-in decision ({qid})" if qid else "Check-in decision",
+                "summary": clip_words(ans, 260),
+            })
+        elif kind == "proposal_decided":
+            pid = str(e.get("id") or "").strip()
+            verdict = "approved" if e.get("approved") else "rejected"
+            why = " ".join(str(e.get("why") or "").split()).strip()
+            out.append({
+                "kind": "proposal_decided", "id": pid, "t": float(t),
+                "label": f"Proposal {pid} {verdict}" if pid else f"Proposal {verdict}",
+                "summary": clip_words(why, 220) if why else f"Human {verdict} proposed record changes.",
+            })
+        elif kind == "human_change":
+            if included is not None:
+                continue
+            what = " ".join(str(e.get("summary") or e.get("why") or "").split()).strip()
+            if what:
+                out.append({
+                    "kind": "human_change", "id": str(e.get("eid") or ""), "t": float(t),
+                    "label": "Project direction updated",
+                    "summary": clip_words(what, 240),
+                })
+    out.sort(key=lambda x: x["t"])
+    return out
+
+
+def _attach_pivots(arcs, pivots):
+    if not pivots:
+        return
+    all_chapters = [c for a in arcs for c in a["chapters"] if c.get("events")]
+    if not all_chapters:
+        return
+    spans = []
+    for c in all_chapters:
+        ts = [float(e["t"]) for e in c["events"] if isinstance(e.get("t"), (int, float))]
+        if ts:
+            spans.append((min(ts), max(ts), c))
+    if not spans:
+        return
+    for piv in pivots:
+        pt = piv["t"]
+        target = None
+        for lo, hi, c in spans:
+            if lo <= pt <= hi:
+                target = c
+                break
+        if target is None:
+            for lo, hi, c in spans:
+                if pt < lo:
+                    target = c
+                    break
+        if target is None and pt >= spans[-1][1]:
+            target = spans[-1][2]
+        if target is not None:
+            target.setdefault("decisions", []).append(piv)
+
+
 def view(repo, *, snapshot=None, included=None):
     """Exports only include passages whose entire input is in the public snapshot."""
     snapshot = snapshot or EvidenceSnapshot(repo)
@@ -467,7 +542,18 @@ def view(repo, *, snapshot=None, included=None):
                 chapter["paragraphs"].append(part["story"])
                 chapter.setdefault("citations", []).append(part.get("citations", []))
                 chapter.setdefault("sources", []).append([r["ref"] for r in rows])
+    _attach_pivots(arcs, _human_pivots(snapshot, included))
     earlier = [size for size in reversed(old[:-2]) if size]
+    from .slides_story import outline_state_file, storyline_eras
     storyline = load_json(snapshot.p.slides / "storyline.json", {})
     main_point = str(storyline.get("main_point") or "").strip() if isinstance(storyline, dict) else ""
-    return dict(arcs=arcs, ranges=ranges, update=store.get("history_update") if included is None else None, capabilities=caps, main_point=main_point, backlog=len(earlier), batch_bytes=sum(earlier[:2]), warning=" ".join(snapshot.timeline.warnings.values()))
+    eras = storyline_eras(storyline) if isinstance(storyline, dict) else []
+    outline_st = load_json(outline_state_file(snapshot.p.repo), {}) or {}
+    return dict(
+        arcs=arcs, eras=eras, ranges=ranges,
+        update=store.get("history_update") if included is None else None,
+        capabilities=caps, main_point=main_point,
+        outline_t=float(outline_st.get("t") or 0),
+        backlog=len(earlier), batch_bytes=sum(earlier[:2]),
+        warning=" ".join(snapshot.timeline.warnings.values()),
+    )

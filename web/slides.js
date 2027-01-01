@@ -302,10 +302,17 @@ function renderSlides() {
       "Waiting for the reporter to start") : "",
     startedAt: busyObj.started_at || 0,
   }) : "";
+  const deckDate = SL.deck_t ? new Date(SL.deck_t * 1000).toLocaleDateString([], {month: "short", day: "numeric"}) : "";
+  const freshCue = (!SNAP && n && !SL.up_to_date && !anyBusy && (SL.checkpoints_behind > 0 || SL.research_changed))
+    ? `<div class="sl-fresh hint">Deck${deckDate ? " as of " + esc(deckDate) : ""} · ${SL.checkpoints_behind > 0
+      ? `${SL.checkpoints_behind} checkpoint${SL.checkpoints_behind === 1 ? "" : "s"} behind live evidence`
+      : "newer evidence available"} · <button type="button" class="link" data-slupdate>Update deck</button></div>`
+    : "";
   const genBar = SNAP ? "" : `<div class="slgen${anyBusy ? " slgen-busy" : ""}">
       <details class="writing-options"${box.querySelector(".writing-options")?.open ? " open" : ""}><summary>Models</summary>${writerSel}${revSel}</details>
       <span class="slgen-acts">${genActs}</span>
       ${slProg}
+      ${freshCue}
       ${SL.last_error && !anyBusy ? `<div class="plbar-err">${esc(SL.last_error)}</div>` : ""}
     </div>`;
   if (!n) {

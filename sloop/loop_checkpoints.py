@@ -768,7 +768,9 @@ class CheckpointsMixin:
                            "record": [c.get("line") or c["do"].replace("_", " ") for c in applied]})
             self.fire_event("next_checkpoint")
             if not cp.get("planner_only"):
-                self.request_briefing(f"checkpoint c{k:02d}", slides=cfg.SLIDES_AFTER_CHECKPOINT and self.record_on())
+                strat_chg = (cp_entry.get("research_plan") or {}).get("checkpoint") == k
+                self.request_briefing(f"checkpoint c{k:02d}", slides=cfg.SLIDES_AFTER_CHECKPOINT and self.record_on(),
+                                      strategy_changed=strat_chg)
             elif cp.get("applied_goals") or cp.get("handoff") or v == "CHECK_IN" or not cp.get("keep_assignments"):
                 self.request_advice(f"plan changed c{k:02d}")
             self.save()

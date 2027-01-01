@@ -41,14 +41,18 @@ from .slides_story import (
     format_fit_feedback,
     inputs_note,
     load_storyline,
+    outline_needs_refresh,
+    outline_state_file,
     parse_story,
     read_story,
     record_story_state,
+    save_outline_state,
     save_storyline,
     story_file,
     story_needs_revision,
     story_state_file,
     story_template,
+    storyline_eras,
     storyline_file,
     storyline_structure_changed,
     write_story,
@@ -987,6 +991,7 @@ def run_slides_pipeline(
                     )
                 critic_fb = format_critic_feedback(critic, story_checks)
             if not stopped():
+                save_outline_state(root, reason="slides_stage1", model=writer_name, critic=critic)
                 save_checkpoint("story_done", 0)
 
         if stopped():
@@ -1219,6 +1224,113 @@ def run_slides_pipeline(
         }
 
     return {"ok": False, "stopped": stopped(), "unchanged": False, "error": err or "", "resumable": keep_for_resume}
+
+
+def generate_outline(
+    repo: Path,
+    request: str = "",
+    model_override: str = "",
+    env=None,
+    on_proc=None,
+    is_stopped=None,
+    call=None,
+    reason: str = "manual",
+) -> dict:
+    """Lightweight Stage 1 narrative outline refresh (`story.md` + `storyline.json` with `eras[]`).
+
+    Runs in 1-2 read-only turns without rendering HTML slides, cold-reading a deck, or running visual review.
+    """
+    from .briefing import run_readonly_turn
+    from .record import record_view
+
+    root = Path(repo)
+    p = Paths(root)
+    if not has_record(root):
+        return {"ok": False, "error": "Add a scientific objective to refresh the narrative outline."}
+    chosen, _, eff_lbl, _ = resolve_reporter_model(model_override)
+    if not chosen or not chosen.get("ok"):
+        return {"ok": False, "error": f"Outline model '{eff_lbl}' isn't available on PATH."}
+    reviewer, _, _ = slides_reviewer_model(chosen["kind"])
+    rules = load_rules()
+    rd = root / cfg.RECORD_DIR
+    p.slides.mkdir(parents=True, exist_ok=True)
+    req_clean = str(request or "").strip()[:4000]
+    ost = load_json(outline_state_file(root), {}) or {}
+    since = float(ost.get("t") or 0)
+    inputs = build_inputs(root, since)
+    story_needed, story_reason = story_needs_revision(root, rebuild=(reason == "manual"))
+    sf, slf = story_file(root), storyline_file(root)
+    L = [
+        "# Narrative outline update (Stage 1, read-only)",
+        "",
+        "You are updating the project's shared narrative outline (`story.md` and `storyline.json`) used by Story and Slides.",
+        "**You can read files in this project folder, but NEVER create, modify, or delete any file.** Output ONLY the requested fenced blocks directly in your reply (NO slide HTML).",
+        "",
+    ]
+    if rules.get("slides_story"):
+        L += ["## Story & storyline rules", rules["slides_story"], ""]
+    L += [
+        "## Read from disk",
+        *([inputs_note(root, inputs)] if inputs_note(root, inputs) else []),
+        f"- `{objective_file(rd).relative_to(root)}`: the project's scientific objective",
+        *([f"- `{cfg.RECORD_DIR}/{cfg.CAPABILITIES_FILE}`: canonical technical capabilities"] if (rd / cfg.CAPABILITIES_FILE).exists() else []),
+        f"- `{cfg.RECORD_DIR}/CLAIMS.md` and `{cfg.RESULTS_FILE}`: claims and evidence",
+        *([f"- `{sf.relative_to(root)}`: current story contract"] if sf.exists() else []),
+        *([f"- `{slf.relative_to(root)}`: previous storyline (keep stable ids)"] if slf.exists() else []),
+        "",
+    ]
+    if req_clean:
+        L += ["## Requested focus", "> " + req_clean.replace("\n", "\n> "), ""]
+    L += ["## Output format"]
+    if story_needed or not read_story(root).strip():
+        L.append("- First, a fenced ```story block containing the complete `story.md` with every required `##` heading"
+                 + (f" ({story_reason})." if story_reason else "."))
+    else:
+        L.append("- Reuse the existing `story.md` unchanged (no ```story block needed).")
+    L += [
+        "- A fenced ```storyline block containing valid JSON (`main_point`, `pieces`, `concepts`, `eras`, `slides`).",
+        "  Include 3–7 concise chronological `eras` (`id`, `title`, `date_range`, `question`, `takeaway`, `status`, `evidence`) covering the project's historical phases without relying on milestones.",
+        "- Do NOT output slide HTML.",
+        "",
+    ]
+    prompt = "\n".join(L)
+    if call is not None:
+        raw, err = call(chosen, prompt, root, env, on_proc, is_stopped, "Refreshing narrative outline")
+        text = str(raw or "")
+    else:
+        text, _, err = run_readonly_turn(
+            chosen, prompt, root, env=env, on_proc=on_proc, is_stopped=is_stopped,
+            what="Refreshing narrative outline",
+        )
+    if is_stopped and is_stopped():
+        return {"ok": False, "stopped": True, "error": ""}
+    if err:
+        return {"ok": False, "error": err}
+    s_md, sl_obj = extract_story_and_storyline(text)
+    if s_md and (story_needed or not read_story(root).strip()):
+        write_story(root, s_md, human_edited=False)
+    if not sl_obj.get("slides"):
+        return {"ok": False, "error": "The outline reply did not include a valid storyline block."}
+    save_storyline(root, sl_obj)
+    rv = record_view(root)
+    results = jsonl_dicts(p.results)
+    checks = check_storyline(sl_obj, rv=rv, results=results, story_text=read_story(root))
+    critic = {}
+    if reviewer and not (is_stopped and is_stopped()):
+        critic, _ = critique_storyline(
+            root, read_story(root), sl_obj, reviewer, story_checks=checks,
+            env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
+        )
+    st = save_outline_state(root, reason=reason, model=chosen["name"], critic=critic)
+    return {
+        "ok": True,
+        "model": chosen["name"],
+        "eras": len(storyline_eras(sl_obj)),
+        "slides": len(sl_obj.get("slides") or []),
+        "checks": checks,
+        "critic": critic,
+        "state": st,
+    }
 
 
 def generate_slides(
@@ -1692,10 +1804,19 @@ def slides_view(repo: Path, v: int = 0) -> dict:
         story = {}
     entry = next((row for row in vs if row.get("v") == v), {})
     freshness = entry.get("research_digest")
+    deck_t = float(entry.get("t") or 0)
+    checkpoints_behind = sum(
+        1 for e in jsonl_dicts(Paths(root).feed)
+        if e.get("kind") == "checkpoint" and float(e.get("t") or 0) > deck_t
+    ) if deck_t > 0 else 0
+    outline_st = load_json(outline_state_file(root), {}) or {}
     return {
         "on": has_record(root),
         "deck": deck,
         "up_to_date": update.current(root),
+        "deck_t": deck_t,
+        "checkpoints_behind": checkpoints_behind,
+        "outline_t": float(outline_st.get("t") or 0),
         "prev_deck": prev_deck,
         "prev_format": "html" if is_html_deck(prev_deck) else "md",
         "v": v,

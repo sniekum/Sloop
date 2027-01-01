@@ -1128,10 +1128,53 @@ def slides_post(repo: Path, body: dict) -> dict:
     key = H.loop_key(repo)
     if op == "stop":
         return cancel_generation(repo, "slides")
-    if op not in ("regenerate", "update", "change", "resume"):
+    if op not in ("regenerate", "update", "change", "resume", "outline"):
         return {"ok": False, "msg": "unknown slides op"}
     if not H.has_record(repo):
         return {"ok": False, "msg": "Add a scientific objective to generate Overview Slides."}
+    if op == "outline":
+        model_override = str(body.get("model") or "").strip()
+        req_text = str(body.get("request") or "").strip()
+        chosen, _, eff_name, _ = H.resolve_reporter_model(model_override)
+        if not chosen or not chosen.get("ok"):
+            return {"ok": False, "msg": f"Outline model '{eff_name}' isn't available on PATH."}
+        with SLIDES_LOCK:
+            if key in SLIDES_RUNS or H.is_slides_busy(repo):
+                return {"ok": True, "busy": True, "model": eff_name, "via": "outline"}
+            job_run = SLIDES_RUNS[key] = {"proc": None, "stopped": False, "model": chosen["name"],
+                                "reviewer": "", "trigger": "outline", "stage": "storyline",
+                                "progress": {"stage": "storyline", "pct": 25, "started_at": time.time()}, "thread": None}
+        def on_outline_proc(p) -> None:
+            if not p:
+                return
+            with SLIDES_LOCK:
+                run = SLIDES_RUNS.get(key)
+                if not run or run.get("stopped") or APP_SHUTTING_DOWN.is_set():
+                    kill_now = True
+                else:
+                    run["proc"] = p
+                    kill_now = False
+            if kill_now and p.poll() is None:
+                kill_group(p, signal.SIGTERM)
+        def outline_worker() -> None:
+            try:
+                H.generate_outline(
+                    repo, request=req_text, model_override=model_override, env=child_env(),
+                    on_proc=on_outline_proc,
+                    is_stopped=lambda: APP_SHUTTING_DOWN.is_set() or job_run["stopped"],
+                    reason="manual",
+                )
+            except Exception:
+                log_error(traceback.format_exc())
+            finally:
+                with SLIDES_LOCK:
+                    SLIDES_RUNS.pop(key, None)
+        th = threading.Thread(target=outline_worker, daemon=True, name="outline")
+        with SLIDES_LOCK:
+            if key in SLIDES_RUNS:
+                SLIDES_RUNS[key]["thread"] = th
+        th.start()
+        return {"ok": True, "busy": True, "model": chosen["name"], "via": "outline"}
     if op == "update" and slides_update.current(repo):
         return {"ok": True, "unchanged": True, "msg": "The slides are up to date."}
     is_resume = op == "resume"

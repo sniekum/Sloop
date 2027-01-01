@@ -459,3 +459,85 @@ class ReadingTests(unittest.TestCase):
         }}))
         self.assertNotIn("part:C1", plain.plain_view(self.repo, rv4)["items"])
         self.assertEqual(plain.plain_view(self.repo, rv2)["items"]["part:C1"]["state"], "legacy")
+
+    def test_decoupled_stage1_outline_eras_pivots_and_deck_freshness(self):
+        from sloop import slides, slides_story
+        self.p.capabilities.write_text("## C1: Find sites\n- Status: partial\n- Idea: Screen heads.\n")
+        self.p.results.write_text(json.dumps({"id": "r1", "team": "t1", "step": 1, "mode": "exploration", "metrics": {"score": 0.7}}) + "\n")
+        self.p.feed.write_text(
+            json.dumps(step(1, run="run1", results=["r1"], summary="Initial screen.", t=100)) + "\n"
+            + json.dumps({"kind": "answer", "id": "q99", "agent": "planner", "t": 150,
+                          "answer": "Pivot to 192 training sentences and defer fresh confirmation."}) + "\n"
+            + json.dumps({"kind": "answer", "id": "q98", "agent": "t1-coder", "t": 160,
+                          "answer": "Option 1: Sign in inside Docker"}) + "\n"
+            + json.dumps(step(2, run="run1", results=[], summary="Launched expanded training study.", t=200)) + "\n"
+            + json.dumps({"kind": "checkpoint", "id": 1, "run": "run1", "t": 250, "plan": "CONTINUE", "digest": "Pivoted."}) + "\n"
+        )
+
+        # 1. Stage 1 generate_outline writes story.md + storyline.json + outline-state.json WITHOUT creating deck.html
+        fake_story = "\n".join([
+            "```story",
+            "## Readers\nOperators.", "## The audience question\nCan we find circuits?",
+            "## The main point\nEarly screen works; expanded search is underway.",
+            "## Key findings\n- Initial screen works.", "## The spine\n- Objective\n- System\n- Status",
+            "## Running examples\nNames.", "## Terms\n- **head** (teach): attention unit.",
+            "## Keep out of the main story\nPlumbing.", "## Slide budget\n6 slides.",
+            "```",
+            "```storyline",
+            json.dumps({
+                "main_point": "Early screen works; expanded search is underway.",
+                "pieces": [{"id": "c1", "name": "Find sites", "role": "Screen heads", "milestones": [], "status": "partial"}],
+                "concepts": [],
+                "eras": [{"id": "era-screen", "title": "Initial screening phase", "date_range": "Jan 1",
+                          "question": "Can we screen heads?", "takeaway": "Yes, reached 0.7.", "status": "completed",
+                          "evidence": ["result:r1"]}],
+                "slides": [
+                    {"id": "cover", "section": "system", "kind": "cover", "headline": "Finding Circuits", "sub": "Goal.", "beat": "system:cover", "teaches": [], "uses": [], "evidence": [], "numbers": [], "layout": "cover"},
+                    {"id": "obj", "section": "system", "kind": "content", "headline": "Scientific Objective", "sub": "Test swaps.", "beat": "system:objective", "teaches": [], "uses": [], "evidence": [], "numbers": [], "layout": "cards"},
+                ],
+            }),
+            "```",
+        ])
+        model = {"kind": "claude", "name": "fake-writer", "ok": True}
+        with patch.object(slides, "resolve_reporter_model", return_value=(model, "", "fake-writer", [])), \
+                patch.object(slides, "slides_reviewer_model", return_value=(None, "", "")):
+            res = slides.generate_outline(self.repo, call=lambda *a, **kw: (fake_story, ""), reason="manual")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["eras"], 1)
+        self.assertFalse((self.p.slides / "deck.html").exists())
+        self.assertTrue(slides_story.outline_state_file(self.repo).exists())
+
+        # 2. Milestone-free outline_needs_refresh triggers on strategy_changed / design_changed / era_completed
+        self.assertEqual(slides_story.outline_needs_refresh(self.repo, strategy_changed=False), (False, ""))
+        self.assertEqual(slides_story.outline_needs_refresh(self.repo, strategy_changed=True), (True, "strategy_changed"))
+        self.p.capabilities.write_text("## C1: Find sites\n- Status: partial\n- Idea: Updated gradient screen.\n")
+        self.assertEqual(slides_story.outline_needs_refresh(self.repo), (True, "design_changed"))
+
+        # 3. Deterministic era derivation from implementation slides skips dividers, roadmaps and planned slides
+        derived = slides_story.storyline_eras({"slides": [
+            {"id": "div", "section": "implementation", "kind": "divider", "beat": "impl:divider", "headline": "History"},
+            {"id": "map", "section": "implementation", "kind": "content", "beat": "impl:roadmap", "headline": "Map"},
+            {"id": "s1", "section": "implementation", "kind": "content", "beat": "impl:M1", "headline": "M1: Planted solved", "sub": "Solved planted."},
+            {"id": "s2", "section": "implementation", "kind": "content", "beat": "impl:M2", "headline": "M2: Live failed", "sub": "Failed live."},
+            {"id": "s3", "section": "implementation", "kind": "content", "beat": "impl:M3", "headline": "M3 (Planned): Future", "sub": "Planned, not yet run."},
+        ]})
+        self.assertEqual(len(derived), 1)
+        self.assertEqual(len(derived[0]["beats"]), 2)
+        self.assertTrue(derived[0]["derived"])
+
+        # 4. Human planner pivots attach to Story chapters in live view and stay private in offline snapshots
+        tl_live = narrative.view(self.repo)
+        pivots = [d for a in tl_live["arcs"] for c in a["chapters"] for d in (c.get("decisions") or [])]
+        self.assertEqual([d["id"] for d in pivots], ["q99"])
+        self.assertEqual(len(tl_live["eras"]), 1)
+        all_refs = {e["ref"] for a in tl_live["arcs"] for c in a["chapters"] for e in c["events"]}
+        tl_snap = narrative.view(self.repo, included=all_refs)
+        snap_pivots = [d for a in tl_snap["arcs"] for c in a["chapters"] for d in (c.get("decisions") or [])]
+        self.assertEqual(snap_pivots, [])
+
+        # 5. slides_view reports checkpoints_behind and outline_t
+        (self.p.slides / "deck.html").write_text('<section class="slide" data-section="system" data-slide-id="cover"><h1>Hi</h1></section>')
+        (self.p.slides / "versions.jsonl").write_text(json.dumps({"v": 1, "t": 120.0}) + "\n")
+        sv = slides.slides_view(self.repo)
+        self.assertEqual(sv["checkpoints_behind"], 1)
+        self.assertGreater(sv["outline_t"], 0)
