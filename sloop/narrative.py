@@ -161,6 +161,42 @@ def _numbers(text):
     return set(_NUMBER.findall(text)) | {str(n) for n, word in enumerate(_SMALL) if word in words}
 
 
+_RATIO_RE = re.compile(r"(?i)\b(\d+(?:\.\d+)?)\s*(?:of|out of|/)\s*(\d+(?:\.\d+)?)\b")
+
+
+def _pct_forms(ratio):
+    pct = ratio * 100.0
+    out = {f"{round(pct)}%", f"{pct:.1f}%"}
+    if pct.is_integer():
+        out.add(f"{int(pct)}%")
+    if f"{pct:.1f}".endswith(".0"):
+        out.add(f"{int(round(pct))}%")
+    return out
+
+
+def _derived_percentages(fact_text, group):
+    out = set()
+    for event in group:
+        for arm in event.get("measurements", []):
+            denom = arm.get("denominator")
+            denom_num = float(denom) if isinstance(denom, (int, float)) and denom > 0 else None
+            for v in (arm.get("metrics") or {}).values():
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    continue
+                if 0.0 <= v <= 1.0:
+                    out.update(_pct_forms(float(v)))
+                if denom_num and 0.0 <= v <= denom_num:
+                    out.update(_pct_forms(float(v) / denom_num))
+    for a_s, b_s in _RATIO_RE.findall(fact_text):
+        try:
+            a, b = float(a_s), float(b_s)
+        except ValueError:
+            continue
+        if b > 0 and 0.0 <= a <= b:
+            out.update(_pct_forms(a / b))
+    return out
+
+
 def _unsupported(text, group, preceding):
     # Identifiers do not license using a step number as a measured score.
     ids = {str(e[k]) for e in group for k in ("step", "checkpoint") if k in e}
@@ -172,7 +208,9 @@ def _unsupported(text, group, preceding):
         for arm in event.get("measurements", []):
             facts.extend(str(v) for v in arm["metrics"].values())
             facts.extend(str(arm[k]) for k in ("denominator", "budget", "comparison_limits") if k in arm)
-    return sorted(set(_NUMBER.findall(text)) - _numbers(" ".join(facts)))
+    fact_text = " ".join(facts)
+    allowed = _numbers(fact_text) | _derived_percentages(fact_text, group)
+    return sorted(set(_NUMBER.findall(text)) - allowed)
 
 
 def clean(src, raw, errors=None):

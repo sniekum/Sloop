@@ -570,7 +570,7 @@ def planner_lines(loop, proposal: Path = None, *, local: bool = False, tid=None)
     if not loop.record_on():
         return []
     p = loop.p
-    nav = ["Use ### Capabilities with existing IDs (C1, C2) for work that bears directly on them. Omit for unrelated work."]
+    nav = ["Use ### Capabilities with ONLY the 1–2 primary existing IDs (C1, C2) this workstream directly develops or tests (optional `Uses: C3` line for background dependencies). Omit for unrelated work."]
     items = knowledge_view(loop.repo)
     supported = supported_sources(p)
     rows, used = _question_evidence(loop, tid, supported)
@@ -633,7 +633,7 @@ def planner_lines(loop, proposal: Path = None, *, local: bool = False, tid=None)
             "reason": "Why added or revised.",
         }]}, ensure_ascii=False),
         "Or retire an obsolete topic with `{\"id\": \"topic-slug\", \"retire\": true, \"reason\": \"...\"}`. "
-        "Cite only independently supported claims. Explain limits and contrary evidence. Count shared results once. Use hypotheses for open explanations. Cite applied claim IDs (validated after `## Record` applies). Keep new question titles and links in questions. Leave the prose to the independent writer. Aim under ~120 words of plain everyday language (max 180 words).",
+        "Cite only independently supported claims. Explain limits and contrary evidence. Count shared results once. Use hypotheses for open explanations. Cite applied claim IDs (validated after `## Record` applies). Leave prose summaries to the independent writer. Aim under ~120 words of plain everyday language (max 180 words).",
         "",
     ]
     return lines

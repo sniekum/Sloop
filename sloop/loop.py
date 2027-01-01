@@ -65,7 +65,7 @@ from .record import (
     parse_capabilities,
     parse_milestones,
     parse_record_lines,
-    plan_capabilities, directive_fields, step_directive_kind,
+    plan_capabilities, plan_capability_split, directive_fields, step_directive_kind,
     plan_milestone,
     plan_mode,
     registration_file_hash,
@@ -1642,6 +1642,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     raise RuntimeError("This job belongs to a different team or run. Check its ownership before resuming.")
                 t["step_mode"] = origin.get("mode", "unknown") if origin else t.get("mode", "exploration")
                 t["step_capabilities"] = (origin or t).get("capabilities", [])
+                t["step_capabilities_uses"] = (origin or t).get("capabilities_uses", [])
                 t["step_directive_kind"] = (origin or t).get("directive_kind") or "unknown"
                 t["step_directive"] = (origin or {}).get("directive", t.get("directive"))
                 t["launch_step"] = (origin or {}).get("step")
@@ -1745,7 +1746,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                     self.ev(f"{tid} step {n}: cleared unfinished background job monitor "
                             f"({prev_wait['kind']} {prev_wait['target']}) after review wake; reviewers asked to verify termination")
         if w and w.get("step") == n:
-            w.update(assignment=t.get("assignment"), capabilities=t.get("step_capabilities", []), directive_kind=step_directive_kind(t),
+            w.update(assignment=t.get("assignment"), capabilities=t.get("step_capabilities", []), capabilities_uses=t.get("step_capabilities_uses", []), directive_kind=step_directive_kind(t),
                      team=tid, run=self.st["run_id"], milestone=t.get("milestone"),
                      mode=t.get("step_mode", "unknown"), directive=t.get("step_directive", t.get("directive")))
         if t.get("step_mode") == "confirmation":
@@ -2018,7 +2019,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             (self.p.directives / f"{label}-{tid}.md").write_text(text)
             if slug_changed:
                 t.update(prep_streak=0, prep_reason="")
-            t.update(workstream=slug, title=name, capabilities=plan_capabilities(body), mode=mode, directive_kind=dkind, directive=label, new_directive=True, directive_held_back=False,
+            prim_caps, uses_caps = plan_capability_split(body)
+            t.update(workstream=slug, title=name, capabilities=prim_caps, capabilities_uses=uses_caps, mode=mode, directive_kind=dkind, directive=label, new_directive=True, directive_held_back=False,
                      rot_flag=False, directive_completed=False, milestone=new_ms,
                      directive_registrations={}, origin_registrations={}, dispatch_registrations={},
                      steps_since_cp=0, health=new_health(), error=None, wait_review_wake=None,

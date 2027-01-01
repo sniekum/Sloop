@@ -203,6 +203,18 @@ def _repo_term_context(repo: Path, extra_glossary: list = None) -> tuple:
     return rules, known_ac, known_hy
 
 
+_STEP_REF_RE = re.compile(r"(?i)\b(?:step|checkpoint)\s+\d+\b|\bc\d{2,}\b")
+_RATIO_NUM_RE = re.compile(r"(?i)\b\d+(?:\.\d+)?(?:\s*(?:of|out of|/)\s*|-of-)\d+(?:\.\d+)?\b")
+
+
+def _plain_numbers(text: str) -> list:
+    """Count distinct numeric measurements in plain text, ignoring step/checkpoint labels and counting ratios once."""
+    stripped = _STEP_REF_RE.sub(" ", text)
+    ratios = [m.group(0) for m in _RATIO_NUM_RE.finditer(stripped)]
+    rest = _RATIO_NUM_RE.sub(" ", stripped)
+    return ratios + find_numbers(rest)
+
+
 def lint_plain_text(
     text: str,
     known_ac: set,
@@ -214,6 +226,7 @@ def lint_plain_text(
     numbers_max: int = 4,
     check_terms: bool = True,
     check_compounds: bool = True,
+    compounds_as_warnings: bool = False,
 ) -> tuple:
     """Run deterministic plain-language checks on a text snippet. Returns (failures, warnings)."""
     raw = str(text or "").strip()
@@ -231,13 +244,13 @@ def lint_plain_text(
 
     if check_terms:
         local_ac = {a.lower() for a in _INTRO_ACRONYM_RE.findall(clean)}
-        bad_terms = []
+        bad_acronyms, bad_compounds = [], []
         for a in _ACRONYM_RE.findall(clean):
             al = a.lower()
             if al in known_ac or al in local_ac or re.fullmatch(r"m\d+", al):
                 continue
-            if a not in bad_terms:
-                bad_terms.append(a)
+            if a not in bad_acronyms:
+                bad_acronyms.append(a)
         for h in _HYPHEN_RE.findall(clean) if check_compounds else ():
             hl = h.lower()
             if hl in known_hy or hl.rstrip("s") in known_hy:
@@ -249,13 +262,22 @@ def lint_plain_text(
             if len(parts) == 2 and parts[1] in ("free", "only", "based", "valued", "level"):
                 if not orig_parts[0].isupper() or parts[0] in known_ac or parts[0] in local_ac:
                     continue
-            if h not in bad_terms:
-                bad_terms.append(h)
-        if bad_terms:
-            ex = ", ".join(bad_terms[:4]) + (f" (+{len(bad_terms) - 4} more)" if len(bad_terms) > 4 else "")
-            failures.append(f"Undefined acronym or coined compound (use plain words or add to glossary): {ex}.")
+            if h not in bad_compounds and h not in bad_acronyms:
+                bad_compounds.append(h)
+        if compounds_as_warnings:
+            if bad_acronyms:
+                ex = ", ".join(bad_acronyms[:4]) + (f" (+{len(bad_acronyms) - 4} more)" if len(bad_acronyms) > 4 else "")
+                failures.append(f"Undefined acronym (use plain words or add to glossary): {ex}.")
+            if bad_compounds:
+                ex = ", ".join(bad_compounds[:4]) + (f" (+{len(bad_compounds) - 4} more)" if len(bad_compounds) > 4 else "")
+                warnings.append(f"Hyphenated compound (prefer everyday wording if unclear): {ex}.")
+        else:
+            bad_terms = bad_acronyms + bad_compounds
+            if bad_terms:
+                ex = ", ".join(bad_terms[:4]) + (f" (+{len(bad_terms) - 4} more)" if len(bad_terms) > 4 else "")
+                failures.append(f"Undefined acronym or coined compound (use plain words or add to glossary): {ex}.")
 
-    nums = find_numbers(clean)
+    nums = _plain_numbers(clean)
     if numbers_max and len(nums) > max(numbers_max + 3, 7):
         ex = ", ".join(nums[:5]) + (f" (+{len(nums) - 5} more)" if len(nums) > 5 else "")
         failures.append(f"{len(nums)} numbers (number dump; keep only decisive ones with their baseline): {ex}.")
@@ -288,8 +310,11 @@ def lint_plain_piece(kind: str, piece: dict, *, rules: dict, known_ac: set, know
         return {"failures": ["Missing plain text."], "warnings": []}
     fails, warns = [], []
 
-    def chk(label: str, val: str, wt: int, wc: int):
-        f, w = lint_plain_text(val, known_ac, known_hy, rules, word_target=wt, word_cap=wc, numbers_max=4)
+    def chk(label: str, val: str, wt: int, wc: int, *, numbers_max: int = 4, compounds_as_warnings: bool = False):
+        f, w = lint_plain_text(
+            val, known_ac, known_hy, rules, word_target=wt, word_cap=wc,
+            numbers_max=numbers_max, compounds_as_warnings=compounds_as_warnings,
+        )
         fails.extend(f"{label}: {x}" for x in f)
         warns.extend(f"{label}: {x}" for x in w)
 
@@ -297,7 +322,8 @@ def lint_plain_piece(kind: str, piece: dict, *, rules: dict, known_ac: set, know
         for part in piece["chapters"]:
             for label, limit in zip(narrative.TEXT, (16, 110, 16, 42)):
                 if part[label]:
-                    chk(label, part[label], limit, limit + 12)
+                    chk(label, part[label], limit, limit + 12,
+                        numbers_max=6 if label == "story" else 4, compounds_as_warnings=True)
         return {"failures": fails, "warnings": warns}
     if kind in ("research", "experiment"):
         # Small overruns are advice for the editor. Still reject substantially oversized text.
@@ -306,7 +332,9 @@ def lint_plain_piece(kind: str, piece: dict, *, rules: dict, known_ac: set, know
             value = piece.get(label) or ""
             if not value and label != "whats_next":
                 fails.append(f"Supply {label}.")
-            chk(label, value, target, target + max(5, target // 4))
+            chk(label, value, target, target + max(5, target // 4), compounds_as_warnings=True)
+        if kind == "research" and piece.get("how_it_works"):
+            chk("how_it_works", piece["how_it_works"], 60, 75, compounds_as_warnings=True)
         return {"failures": fails, "warnings": warns}
     chk("gist", piece.get("gist") or "", 25, 35)
     chk("why", piece.get("why") or "", 45, 60)
@@ -555,6 +583,39 @@ def _comparison_queues(rv, stale):
     return ([k for k in window if k in stale], [k for k in keys if k in stale and k not in window])
 
 
+def _skip_claim_rewrites(rv: dict) -> bool:
+    """Avoid auto-rewriting hundreds of individual claims once a project uses capabilities, questions, or objective-only mode."""
+    return bool(
+        rv.get("questions")
+        or any(c.get("status") != "dropped" for c in (rv.get("capabilities") or []))
+        or not rv.get("milestones")
+    )
+
+
+def _supplied_evidence_ids(src: dict) -> set:
+    """Collect claim and experiment IDs explicitly supplied in a research source dict."""
+    out = set()
+    if not isinstance(src, dict):
+        return out
+    for list_key in ("recent", "comparison", "integration", "runs", "claims"):
+        for item in src.get(list_key) or []:
+            if isinstance(item, dict) and item.get("id"):
+                out.add(str(item["id"]))
+    for key in ("branches", "children", "subquestions"):
+        for child in src.get(key) or []:
+            if isinstance(child, dict):
+                out.update(_supplied_evidence_ids(child))
+                for ex in child.get("example") or []:
+                    if isinstance(ex, dict) and ex.get("id"):
+                        out.add(str(ex["id"]))
+    for item in src.get("system") or []:
+        if isinstance(item, dict):
+            for ex in item.get("comparisons") or []:
+                if isinstance(ex, dict) and ex.get("id"):
+                    out.add(str(ex["id"]))
+    return out
+
+
 def _plain_todo(rv, sources, items, scope, force):
     stale = {k for k, _, src, _ in sources if not (items.get(k) or {}).get("plain")
              or items[k].get("src") != _hash(src)}
@@ -580,8 +641,9 @@ def _plain_todo(rv, sources, items, scope, force):
         chosen = set(older[:EXPERIMENT_BATCH] if scope.endswith(":older") else recent)
     else:
         owner = _owner_milestone_map(rv)
+        skip_claims = _skip_claim_rewrites(rv)
         chosen = {k for k, kind, _, _ in sources if kind not in ("experiment", "story") and (scope or not k.startswith("q:")) and (not scope or owner.get(k) == scope)
-                  and (kind != "claim" or not rv.get("questions") or scope or force)
+                  and (kind != "claim" or not skip_claims or scope or force)
                   and (force or k in stale)}
         if not scope:
             # Do not spend quota rewriting an imported project's entire history.
@@ -715,6 +777,16 @@ def _clean(kind: str, src: dict, raw) -> dict:
         out = {k: " ".join(str(raw.get(k) or "").split()) for k in FIELDS[kind]}
         if not _has_plan(src):
             out["whats_next"] = ""
+        if isinstance(raw.get("how_it_works"), str) and raw["how_it_works"].strip():
+            out["how_it_works"] = " ".join(raw["how_it_works"].split())
+        if isinstance(raw.get("cited_evidence"), list):
+            supplied = _supplied_evidence_ids(src)
+            cited = list(dict.fromkeys(
+                str(x).strip() for x in raw["cited_evidence"]
+                if isinstance(x, str) and str(x).strip() in supplied
+            ))
+            if cited:
+                out["cited_evidence"] = cited[:12]
         return out
     if kind == "experiment" and (not isinstance(raw, dict) or
                                  not all(isinstance(raw.get(k), str) and raw[k].strip() for k in FIELDS[kind])):
@@ -822,7 +894,7 @@ def _prompt_pieces(pieces):
         src = piece["record"]
         if piece["kind"] == "story":
             src = dict(src, events=[{k: v for k, v in e.items() if k != "source"} for e in src["events"]])
-        return dict(piece, record={k: v for k, v in src.items() if k != "source_hash"})
+        return dict(piece, record={k: v for k, v in src.items() if k not in ("source_hash", "design_hash")})
     return json.dumps([present(p) for p in pieces], ensure_ascii=False, separators=(",", ":"))
 
 
@@ -1294,10 +1366,19 @@ def generate_plain(
                                 continue
                         if k not in texts:
                             continue
-                        t = texts[k]
+                        t = dict(texts[k]) if isinstance(texts[k], dict) else texts[k]
+                        cited_ev = t.pop("cited_evidence", None) if (kind == "research" and isinstance(t, dict)) else None
                         old = items.get(k, {})
                         items[k] = {"src": _hash(by_key[k][2]), "plain": t, "t": now, "model": writer["name"],
                                     "review": reviews.get(k) or {}, "reviewer": (reviewer or {}).get("name", "")}
+                        if kind == "research":
+                            from .questions import research_evidence_meta
+                            dhash = research_evidence_meta(rv, k)["design_hash"]
+                            if dhash:
+                                items[k]["design_hash"] = dhash
+                            items[k]["as_of"] = now
+                            if cited_ev:
+                                items[k]["cited_evidence"] = cited_ev
                         if (kind in ("story", "experiment") and old.get("plain") and
                                 (old.get("review") or {}).get("pass") is True):
                             items[k]["previous"] = reading.version(old)
@@ -1460,20 +1541,69 @@ def rewrite_request_plain(
 
 
 def plain_view(repo: Path, rv: dict) -> dict:
-    """The Explorer's plain words: the versions still current for their record text, and how many aren't."""
+    """The Explorer's plain words: current versions plus lifecycle-aware capability/synthesis summaries."""
+    from .questions import research_evidence_meta
     store = load_json(plain_file(repo), {}) or {}
     have = store.get("items") or {}
     items, stale = {}, 0
     missing_groups, outdated, research_stale = set(), [], 0
+    skip_claims = _skip_claim_rewrites(rv)
     for key, kind, src, _ in all_sources(rv, have):
         it = have.get(key) or {}
-        if kind == "research" and (not it.get("plain") or it.get("src") != _hash(src)
-                                   or (it.get("review") or {}).get("pass") is not True):
-            if it:
-                outdated.append(key)
-            if not key.startswith("q:"):
+        if kind == "research":
+            r = it.get("review") or {}
+            passed = r.get("pass") is True and bool(it.get("plain"))
+            if passed and it.get("src") == _hash(src):
+                entry = {"plain": it["plain"], "review": {"pass": True, "notes": r.get("notes", "")},
+                         "state": "current", "as_of": it.get("as_of") or it.get("t")}
+                if it.get("cited_evidence"):
+                    entry["cited_evidence"] = it["cited_evidence"]
+                items[key] = entry
+            elif passed and not key.startswith("q:"):
+                meta = research_evidence_meta(rv, key)
+                as_of = float(it.get("as_of") or it.get("t") or 0)
+                cited = [cid for cid in (it.get("cited_evidence") or []) if isinstance(cid, str)]
+                design_ok = bool(it.get("design_hash") and it.get("design_hash") == meta["design_hash"])
+                contrary_since = [c for c in meta["contrary"]
+                                  if (not cited or c["id"] not in cited) and (not as_of or not c.get("t") or c["t"] >= as_of)]
                 research_stale += 1
                 stale += 1
+                if cited:
+                    invalidated = {cid: meta["bad_ids"][cid]["reason"] for cid in cited if cid in meta["bad_ids"]}
+                    if invalidated:
+                        outdated.append(key)
+                        kept = {"how_it_works": it["plain"]["how_it_works"]} if (design_ok and it["plain"].get("how_it_works")) else {}
+                        items[key] = {"plain": kept, "review": {"pass": True, "notes": r.get("notes", "")},
+                                      "state": "invalidated", "as_of": as_of, "design_ok": design_ok,
+                                      "invalidated": invalidated}
+                    else:
+                        items[key] = {"plain": it["plain"], "review": {"pass": True, "notes": r.get("notes", "")},
+                                      "state": "stale_evidence", "as_of": as_of, "design_ok": design_ok,
+                                      "cited_evidence": cited,
+                                      **({"contrary_since": contrary_since[:4]} if contrary_since else {})}
+                else:
+                    # Conservative legacy recovery: without explicit cited_evidence, suppress on any new/pending/undated dispute or correction.
+                    recent_bad = {
+                        bid: info["reason"] for bid, info in meta["bad_ids"].items()
+                        if info.get("pending") or info.get("t") is None or not as_of or info["t"] >= as_of - 60
+                    }
+                    if recent_bad:
+                        outdated.append(key)
+                        if design_ok and it["plain"].get("how_it_works"):
+                            items[key] = {"plain": {"how_it_works": it["plain"]["how_it_works"]},
+                                          "review": {"pass": True, "notes": r.get("notes", "")},
+                                          "state": "invalidated", "as_of": as_of, "design_ok": True,
+                                          "invalidated": dict(list(recent_bad.items())[:6])}
+                    else:
+                        items[key] = {"plain": it["plain"], "review": {"pass": True, "notes": r.get("notes", "")},
+                                      "state": "legacy", "as_of": as_of, "legacy": True,
+                                      **({"contrary_since": contrary_since[:4]} if contrary_since else {})}
+            else:
+                if it:
+                    outdated.append(key)
+                if not key.startswith("q:"):
+                    research_stale += 1
+                    stale += 1
         elif kind == "experiment" and (it.get("review") or {}).get("pass") is False:
             if key.startswith("expgrp:"):
                 missing_groups.add(key)
@@ -1483,7 +1613,7 @@ def plain_view(repo: Path, rv: dict) -> dict:
             if kind == "experiment" and it.get("previous"):
                 items[key]["has_previous"] = True
         elif kind != "experiment":
-            stale += int(kind != "claim" or not rv.get("questions"))
+            stale += int(kind != "claim" or not skip_claims)
         elif key.startswith("expgrp:"):
             missing_groups.add(key)
     # Read old summaries while their exact sources match. Never queue another Finding rewrite.

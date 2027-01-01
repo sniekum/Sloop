@@ -320,3 +320,142 @@ class ReadingTests(unittest.TestCase):
         # Public agent search stays untouched (no story items, raw claim ID preserved)
         pub = record.search_project(self.repo, "switches", include_private=False)["hits"]
         self.assertFalse(any(h["kind"] == "story" for h in pub))
+
+    def test_story_lint_compounds_ratios_and_derived_percentages(self):
+        # Ordinary hyphenated English compounds and step/ratio numbers should warn rather than block Story batches.
+        story_piece = {"chapters": [{
+            "start": 1, "title": "Testing wider-training choices", "arc": "", "overview": "",
+            "story": "A word-for-word sign-in check stayed no-cost while medium-sized runs caught 22 of 38 switches versus 15 of 38 on 192 prompts.",
+        }]}
+        res = plain.lint_plain_piece("story", story_piece, rules={}, known_ac=set(), known_hy=set())
+        self.assertEqual(res["failures"], [])
+        self.assertTrue(res["warnings"])
+
+        # Undefined acronyms and internal IDs still hard-fail.
+        bad_piece = {"chapters": [{
+            "start": 1, "title": "Bad", "arc": "", "overview": "",
+            "story": "Directive D036 ran XYZZY checks on OS-custody.",
+        }]}
+        bad = plain.lint_plain_piece("story", bad_piece, rules={}, known_ac=set(), known_hy=set())
+        self.assertTrue(bad["failures"])
+
+        # Derived percentages from supplied decimals and ratios pass _unsupported(), while invented percentages fail.
+        group = [{"step": 10, "summary": "2 of 7 explanations passed; baseline kept 15/38.",
+                  "measurements": [{"metrics": {"rate": 0.286, "hits": 15}, "denominator": 38}]}]
+        self.assertEqual(narrative._unsupported("Roughly 29% passed while baseline reached 39%.", group, ""), [])
+        self.assertIn("47%", narrative._unsupported("Actually 47% passed.", group, ""))
+
+    def test_capability_split_broadcast_dedup_result_kind_and_claim_trap(self):
+        from types import SimpleNamespace
+        from sloop import collection, knowledge, questions
+        self.assertEqual(record.plan_capability_split("### Capabilities\nC4\nUses: C2, C3"), (["C4"], ["C2", "C3"]))
+        self.assertEqual(record.plan_capability_split("### Capabilities\nC4 (uses C2, C3, C4)"), (["C4"], ["C2", "C3"]))
+        with self.assertRaises(ValueError):
+            record.plan_capability_split("### Capabilities\nC4\nUses: C9", {"C2", "C3", "C4"})
+
+        # collection._stamp preserves capabilities_uses and normalizes result_kind
+        t = dict(step_capabilities=["C4"], step_capabilities_uses=["C2", "C3"], step_mode="exploration")
+        row = dict(id="r-chk", result_kind="CHECK")
+        collection._stamp(SimpleNamespace(team=lambda tid: t, st={"run_id": "run1"}), "t1", row, True, [])
+        self.assertEqual((row["capabilities"], row["capabilities_uses"], row["result_kind"]),
+                         (["C4"], ["C2", "C3"], "check"))
+
+        # Broadcast-tagged runs (3+ capabilities) route to integration_results instead of duplicating onto C2/C3/C4.
+        self.p.capabilities.write_text("## C1: Sites\n## C2: Routes\n## C3: Variables\n## C4: Equations\n")
+        (self.p.record / "CLAIMS.md").write_text("")
+        self.p.claims.write_text(json.dumps({"id": "c-one", "status": "supported", "statement": "A supported claim.",
+                                             "evidence": [{"kind": "result", "ref": "r-narrow", "shows": "works"}]}) + "\n")
+        self.p.results.write_text(
+            json.dumps({"id": "r-narrow", "team": "t1", "step": 1, "mode": "exploration", "capabilities": ["C4"],
+                        "metrics": {"score": 0.8}, "result_kind": "measurement"}) + "\n"
+            + json.dumps({"id": "r-broad", "team": "t1", "step": 2, "mode": "exploration",
+                          "capabilities": ["C2", "C3", "C4"], "metrics": {"score": 0.9}}) + "\n"
+        )
+        self.p.feed.write_text(
+            json.dumps(step(1, run="run1", results=["r-narrow"], summary="Narrow C4 test.")) + "\n"
+            + json.dumps(step(2, run="run1", results=["r-broad"], summary="End-to-end integration test.")) + "\n"
+        )
+        rv = record.record_view(self.repo)
+        by_cap = {c["id"]: c for c in rv["capabilities"]}
+        self.assertEqual(by_cap["C4"]["results"], ["r-narrow"])
+        self.assertEqual(by_cap["C4"]["shared_results"], ["r-broad"])
+        self.assertEqual(by_cap["C2"]["results"], [])
+        self.assertEqual(by_cap["C3"]["results"], [])
+        self.assertEqual(rv["integration_results"], ["r-broad"])
+
+        # Retiring questions must NEVER reactivate routine cl:* rewrites on capability-led projects.
+        self.assertEqual(questions.planner_notes(self.p, None, False), [])
+        self.assertEqual(rv["questions"], [])
+        todo = plain._plain_todo(rv, plain.plain_sources(rv), {}, "", False)
+        self.assertFalse(any(kind == "claim" for _, kind, *_ in todo))
+        self.assertNotIn("Keep new question titles", "\n".join(knowledge.planner_lines(
+            SimpleNamespace(record_on=lambda: True, p=self.p, repo=self.repo, st={"teams": {}}, agents={"planner": "p"}, R=lambda a, x: str(x)),
+            proposal=self.p.root / "k.json",
+        )))
+
+    def test_three_layer_capability_lifecycle_and_conservative_legacy_recovery(self):
+        self.p.capabilities.write_text("## C1: Find sites\n- Status: partial\n- Idea: Screen attention heads.\n- Approach: Gradient score.\n")
+        self.p.claims.write_text(json.dumps({
+            "id": "cl-1", "status": "supported", "statement": "Screening finds active heads.",
+            "evidence": [{"kind": "result", "ref": "r1", "shows": "found 7 heads"}],
+        }) + "\n")
+        self.p.results.write_text(
+            json.dumps({"id": "r1", "team": "t1", "step": 1, "mode": "exploration", "capabilities": ["C1"],
+                        "metrics": {"score": 0.8}, "t": 100}) + "\n"
+        )
+        self.p.feed.write_text(json.dumps(step(1, run="run1", results=["r1"], summary="Initial screen.")) + "\n")
+        rv = record.record_view(self.repo)
+        c1_src = next(src for k, _, src, _ in plain.plain_sources(rv) if k == "part:C1")
+        from sloop import questions
+        dhash = questions.research_evidence_meta(rv, "part:C1")["design_hash"]
+
+        # 1. Modern approved summary with cited_evidence stays visible (stale_evidence) when routine new current run arrives.
+        (self.p.root / "plain.json").write_text(json.dumps({"items": {
+            "part:C1": {
+                "src": plain._hash(c1_src), "design_hash": dhash, "as_of": 100.0, "t": 100.0,
+                "cited_evidence": ["r1"], "review": {"pass": True},
+                "plain": {"title": "Find sites", "how_it_works": "Scores heads by gradient.",
+                          "short_answer": "Works on dev.", "what_we_know": "Found 7 heads.",
+                          "why_uncertain": "Dev only.", "whats_next": ""},
+            }
+        }}))
+        with self.p.results.open("a") as f:
+            f.write(json.dumps({"id": "r2", "team": "t1", "step": 2, "mode": "exploration", "capabilities": ["C1"],
+                                "metrics": {"score": 0.85}, "t": 200}) + "\n")
+        with self.p.feed.open("a") as f:
+            f.write(json.dumps(step(2, run="run1", results=["r2"], summary="Second screen.")) + "\n")
+        rv2 = record.record_view(self.repo)
+        pv2 = plain.plain_view(self.repo, rv2)
+        self.assertEqual(pv2["items"]["part:C1"]["state"], "stale_evidence")
+        self.assertEqual(pv2["items"]["part:C1"]["plain"]["short_answer"], "Works on dev.")
+
+        # 2. Failed confirmation run after as_of surfaces as contrary_since without erasing valid conceptual prose.
+        with self.p.results.open("a") as f:
+            f.write(json.dumps({"id": "r3", "team": "t1", "step": 3, "mode": "confirmation", "capabilities": ["C1"],
+                                "feasible": False, "metrics": {"score": 0.2}, "t": 300}) + "\n")
+        with self.p.feed.open("a") as f:
+            f.write(json.dumps(step(3, run="run1", results=["r3"], summary="Confirmation failed.")) + "\n")
+        rv3 = record.record_view(self.repo)
+        pv3 = plain.plain_view(self.repo, rv3)
+        self.assertEqual(pv3["items"]["part:C1"]["state"], "stale_evidence")
+        self.assertTrue(any(c["id"] == "r3" for c in pv3["items"]["part:C1"].get("contrary_since") or []))
+
+        # 3. Disputing cited evidence r1 invalidates What we've learned while preserving how_it_works (design_hash unchanged).
+        with self.p.feed.open("a") as f:
+            f.write(json.dumps(step(1, run="run1", results=["r1"], summary="Initial screen.",
+                                    verdicts={"bugs": "OK", "science": "CHANGES"})) + "\n")
+        rv4 = record.record_view(self.repo)
+        pv4 = plain.plain_view(self.repo, rv4)
+        self.assertEqual(pv4["items"]["part:C1"]["state"], "invalidated")
+        self.assertIn("r1", pv4["items"]["part:C1"]["invalidated"])
+        self.assertEqual(pv4["items"]["part:C1"]["plain"], {"how_it_works": "Scores heads by gradient."})
+
+        # 4. Legacy summary without cited_evidence is conservatively suppressed when any linked run is disputed,
+        #    and recovers as state="legacy" when linked evidence is clean.
+        (self.p.root / "plain.json").write_text(json.dumps({"items": {
+            "part:C1": {"src": "old-hash", "t": 90.0, "review": {"pass": True},
+                        "plain": {"title": "Find sites", "short_answer": "Legacy.", "what_we_know": "Old.",
+                                  "why_uncertain": "Old.", "whats_next": ""}}
+        }}))
+        self.assertNotIn("part:C1", plain.plain_view(self.repo, rv4)["items"])
+        self.assertEqual(plain.plain_view(self.repo, rv2)["items"]["part:C1"]["state"], "legacy")

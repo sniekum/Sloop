@@ -367,7 +367,8 @@ function renderExplorer() {
 }
 
 // ── plain words (sloop/plain.py): a model's newcomer-friendly version of each piece, reviewed by a second model ──
-const plainOf = (key) => { const it = XP && XP.plain && XP.plain.items[key]; return it ? it.plain : null; };
+const plainItem = (key) => (XP && XP.plain && XP.plain.items[key]) || null;
+const plainOf = (key) => { const it = plainItem(key); return it && it.state !== "invalidated" ? it.plain : null; };
 const plainDoubt = (key) => { const it = XP && XP.plain && XP.plain.items[key]; return it && it.review && it.review.pass === false ? it.review.notes || "" : null; };
 function doubtChip(key) {
   const note = plainDoubt(key);
@@ -409,7 +410,7 @@ function plainBar(answers = false) {
       ${progressBarHtml({pct, ariaLabel: "Research Record summary progress", detail, startedAt: P.busy.started_at || P.busy.t || 0})}
     </div>`;
   }
-  const hasAny = Object.keys(P.items || {}).some(k => /^(research$|q:|ms:|fd:|cl:)/.test(k));
+  const hasAny = Object.entries(P.items || {}).some(([k, it]) => /^(research$|part:|q:|ms:|fd:|cl:)/.test(k) && (!it?.state || it.state === "current"));
   const upTip = `The summaries match the current sources.${P.auto ? " New or changed ones are written after each checkpoint." : ""}`;
   const status = !hasAny ? `<span class="plbar-note">Not written yet</span>`
     : !P.stale ? `<span class="plbar-note" data-tip="${esc(upTip)}">Up to date</span>` : "";
@@ -656,6 +657,8 @@ function isOperationalRun(e) {
   if (!e || e.key_evidence || e.comparison_group || (e.claims && e.claims.length)
       || (e.hypothesis_ids && e.hypothesis_ids.length) || (e.declared_hypotheses && e.declared_hypotheses.length)
       || (e.questions && e.questions.length) || hasOperationalIssue(e)) return false;
+  if (e.result_kind === "check") return true;
+  if (e.result_kind === "measurement") return false;
   if (OPS_ID_RE.test(String(e.id || "")) || OPS_ID_RE.test(String(e.original_id || ""))) return true;
   const keys = Object.keys(e.metrics || {});
   return keys.length > 0 && keys.every(k => OPS_METRIC_RE.test(k));
@@ -2015,8 +2018,39 @@ function partComparison(c) {
     ${rest.filter(Boolean).map(r => `<div class="hint">${r.review_status === "disputed" ? "Challenged in review" : "Awaiting review"} · ${link(r, "Alternative")}</div>`).join("")}
   </section>`;
 }
+function plainLifecycleNotices(key) {
+  const it = plainItem(key);
+  if (!it) return "";
+  const out = [];
+  const dt = it.as_of ? new Date(it.as_of * 1000).toLocaleDateString([], {month:"short", day:"numeric"}) : "";
+  if (it.state === "invalidated") {
+    const items = Object.entries(it.invalidated || {}).map(([id, reason]) => {
+      const btn = XP.claims?.[id] ? `<button class="link" data-xclaim="${esc(id)}">${esc(id)}</button>`
+        : XP.experiments?.some(e => e.id === id) ? `<button class="link" data-xexp="${esc(id)}">${esc(id)}</button>`
+        : `<code>${esc(id)}</code>`;
+      return `<li>${btn} — ${esc(reason)}</li>`;
+    }).join("");
+    out.push(`<div class="note bad"><strong>Earlier conclusion withheld — cited evidence changed.</strong>${items ? `<ul>${items}</ul>` : ""}</div>`);
+  } else if (it.state === "legacy") {
+    out.push(`<p class="hint">Earlier summary${dt ? " (as of " + esc(dt) + ")" : ""} · newer work exists and has not been revalidated.</p>`);
+  } else if (it.state === "stale_evidence") {
+    out.push(`<p class="hint">Summary as of ${esc(dt || "earlier work")} · newer measurements are available below.</p>`);
+  }
+  if (it.contrary_since?.length) {
+    const rows = it.contrary_since.map(c => {
+      const btn = c.kind === "claim" ? `<button class="link" data-xclaim="${esc(c.id)}">${esc(c.id)}</button>`
+        : `<button class="link" data-xexp="${esc(c.id)}">${esc(c.id)}</button>`;
+      return `<li>${btn} · ${esc(c.label || c.status)}</li>`;
+    }).join("");
+    out.push(`<div class="note bad"><strong>Contrary evidence recorded since this summary:</strong><ul>${rows}</ul></div>`);
+  }
+  return out.join("");
+}
 function partHtml(c) {
+  const it = plainItem("part:" + c.id);
   const a = plainOf("part:" + c.id) || {};
+  const howItWorks = it?.plain?.how_it_works || c.idea || "";
+  const lifecycle = plainLifecycleNotices("part:" + c.id);
   const slideNotes = slidePartSummary(c.id);
   const associations = (XP.reading_links || []).filter(l => l.part === c.id);
   const qs = XP.questions.filter(q => !q.suspended && c.questions?.includes(q.id));
@@ -2030,18 +2064,19 @@ function partHtml(c) {
     ${e.review_status === "disputed" ? " · Challenged in review" : e.evidence_status !== "current" ? " · Check evidence" : ""}</p>`).join("");
   const caps = XP.capabilities.filter(k => k.status !== "dropped");
   const next = caps[caps.indexOf(c)+1];
-  const hasStory = !!(a.short_answer || a.what_we_know || slideNotes.length || c.comparison?.length);
+  const hasStory = !!(a.short_answer || a.what_we_know || lifecycle || slideNotes.length || c.comparison?.length);
   const hasStandards = !!(XP.assessments?.[c.id]?.length);
   const alertSummary = alerts.length === 1 ? `<p class="hint">${esc(alerts[0])}</p>`
     : alerts.length > 1 ? qDrawer("part-alerts:"+c.id, `${alerts.length} evidence notices`, alerts.map(paragraph).join("")) : "";
   return `<article class="research"><div class="q-path"><button class="link" data-xquestion="">Research</button></div>
     <h2 class="xh" tabindex="-1">${esc(c.id)} · ${esc(c.name)}</h2>
     <div class="hint">${esc(c.verified ? "Verified" : CAP_STATUS[c.status] || "Planned")} · <button class="link" data-xsel="capabilities">Specification</button> ${slideJump("part:"+c.id)}</div>
-    ${c.idea ? `<p class="q-lead">${mdInline(c.idea)}</p>` : ""}
+    ${howItWorks ? `<p class="q-lead">${mdInline(howItWorks)}</p>` : ""}
     ${hasStory ? "<h3>The story so far</h3>" : ""}
+    ${lifecycle}
     ${a.short_answer || a.what_we_know
       ? `${paragraph(a.short_answer)}${a.what_we_know !== a.short_answer ? paragraph(a.what_we_know) : ""}`
-      : slideNotes.length ? `${slideNotes.map(s => `<p>${esc(s)}</p>`).join("")}<p class="hint">From the latest Slides ${slideJump("part:"+c.id)}</p>` : ""}
+      : (it?.state !== "invalidated" && slideNotes.length) ? `${slideNotes.map(s => `<p>${esc(s)}</p>`).join("")}<p class="hint">From the latest Slides ${slideJump("part:"+c.id)}</p>` : ""}
     ${partComparison(c)}
     ${associations.length ? qDrawer("reading:"+c.id, "Related earlier tests ("+associations.length+")",
       '<p class="hint">Links you reviewed for context. These do not establish scientific support.</p>' +
@@ -2065,21 +2100,24 @@ function partHtml(c) {
 }
 
 function synthesisHtml() {
+  const it = plainItem("research");
   const a = plainOf("research") || {};
+  const lifecycle = plainLifecycleNotices("research");
   const slideSum = XP?.slide_nav?.summaries || {};
   const qs = (XP.questions || []).filter(q => !q.suspended);
   const remainder = qs.filter(q => !q.earlier && q.capabilities?.length !== 1);
   const fallback = remainder.slice(0,3).map(q => answerFor(q).what_we_know || answerFor(q).short_answer).filter(Boolean);
-  const slideBlocks = !a.what_we_know && !a.short_answer ? [
+  const slideBlocks = (!a.what_we_know && !a.short_answer && it?.state !== "invalidated") ? [
     slideSum.main_point ? `<p class="q-lead">${esc(slideSum.main_point)}</p>` : "",
     ...(slideSum.status || []).map(s => `<p><strong>${esc(s.headline)}</strong>${s.sub ? ` — ${esc(s.sub)}` : ""}</p>`),
     (slideSum.main_point || slideSum.status?.length) ? `<p class="hint">From the latest Slides ${slideJump("status")}</p>` : "",
   ].filter(Boolean) : [];
-  const hasProse = !!(a.what_we_know || a.short_answer || slideBlocks.length || fallback.length);
+  const hasProse = !!(a.what_we_know || a.short_answer || lifecycle || slideBlocks.length || fallback.length);
   return `<article class="research"><h2 class="xh" tabindex="-1">Putting it together ${slideJump("status")}</h2>
+    ${lifecycle}
     ${[a.what_we_know || a.short_answer, a.why_uncertain, a.whats_next].filter(Boolean).map(v => `<p>${esc(v)}</p>`).join("")}
     ${slideBlocks.join("")}
-    ${!a.what_we_know && !slideBlocks.length ? fallback.map(v => `<p>${esc(v)}</p>`).join("") : ""}
+    ${!a.what_we_know && !slideBlocks.length && it?.state !== "invalidated" ? fallback.map(v => `<p>${esc(v)}</p>`).join("") : ""}
     ${!hasProse ? '<p>There is no reviewed end-to-end account yet. <button class="link" data-tl-latest>Read the latest reports</button></p>' : ""}
     ${qDrawer("cross", "Cross-cutting evidence", remainder.map(questionRow).join(""))}
     ${qDrawer("all-questions", "Earlier research questions", qs.map(questionRow).join(""))}${earlierSummaries()}</article>`;

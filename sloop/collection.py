@@ -106,6 +106,14 @@ def _stamp(loop, tid, row, owned, warnings):
     if not owned or row.get("mode") not in (None, t.get("step_mode")):
         warnings.append(f"{row['id'][:80]} recorded as {actual} after checking step ownership")
     row["capabilities"] = t.get("step_capabilities", []) if owned else []
+    uses_caps = t.get("step_capabilities_uses", []) if owned else []
+    if uses_caps:
+        row["capabilities_uses"] = uses_caps
+    rk = str(row.get("result_kind") or "").strip().lower()
+    if rk in ("measurement", "check"):
+        row["result_kind"] = rk
+    elif "result_kind" in row:
+        row.pop("result_kind", None)
     if owned:
         row.update(team=tid, run=loop.st["run_id"], directive_kind=step_directive_kind(t))
         if actual == "confirmation":

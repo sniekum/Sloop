@@ -23,7 +23,7 @@ from .gitops import dirty, fetch_team_branch, git, git_head, git_ok, is_git, is_
 from .herdr import HerdrError, StopLoop
 from . import research_plan
 from .prompts import NO_ASK, NoAskBlocked
-from .record import plan_capabilities, parse_capabilities, directive_changes, directive_fields, parse_milestones, plan_milestone
+from .record import plan_capabilities, plan_capability_split, parse_capabilities, directive_changes, directive_fields, parse_milestones, plan_milestone
 from .storage import (
     check_volume_free,
     cleanup_retired_teams,
@@ -635,7 +635,8 @@ class CheckpointsMixin:
                 if changed and not t.get("wait"):
                     t["wait_review_wake"] = None
                 if body is not None:
-                    t.update(directive=label, new_directive=True, capabilities=plan_capabilities(body), milestone=new_ms, mode=mode, directive_kind=dkind,
+                    prim_caps, uses_caps = plan_capability_split(body)
+                    t.update(directive=label, new_directive=True, capabilities=prim_caps, capabilities_uses=uses_caps, milestone=new_ms, mode=mode, directive_kind=dkind,
                              directive_registrations={}, origin_registrations={}, dispatch_registrations={},
                              independent_continuation=_independent_continuation(body))
                     queue_authorized_swarm(self, tid, name, body, cp=cp, label=f"checkpoint c{k:02d}")
@@ -926,7 +927,7 @@ class CheckpointsMixin:
                       and e.get("run") == self.st["run_id"] and e.get("team") and e.get("step")}
             for tid, t in self.st["teams"].items():
                 t.pop("skill_selection", None)
-                for key in ("step_mode", "step_capabilities", "capabilities", "step_directive_kind", "build_last_step", "build_last_directive",
+                for key in ("step_mode", "step_capabilities", "step_capabilities_uses", "capabilities", "capabilities_uses", "step_directive_kind", "build_last_step", "build_last_directive",
                             "build_steps_in_directive", "build_directive_streak", "build_rechecks", "build_pending",
                             "step_directive", "launch_step", "assignment", "replan_after_wait", "step_results",
                             "directive_registrations", "origin_registrations", "dispatch_registrations",

@@ -854,7 +854,9 @@ class CardsMixin:
                      "contains only the upcoming assignments. Neither file may relax a human restriction.")
             if self.st.get("research_plan"):
                 L += ["Last adopted research plan:", *_quote_block(self.st["research_plan"]["text"])]
-            L.append("Under ### Capabilities list existing IDs (C1, C2) if relevant. Omit otherwise. "
+            L.append("Under ### Capabilities list ONLY the 1–2 primary existing IDs this workstream directly develops, "
+                     "diagnoses, or validates (omit for unrelated work; do not list every upstream piece merely invoked). "
+                     "Optional second line: `Uses: C2, C3` for background dependencies. "
                      "Use CAPABILITY_STATUS done only after independent STANDARD_MET for the exact success bar.")
             L += ["### When to hand back control",
                   ("**One task at a time.** Use PLAN: CHECK_IN when you can answer the current request. "
@@ -1316,7 +1318,9 @@ class CardsMixin:
                      "contains only the upcoming assignments. Neither file may relax a human restriction.")
             if self.st.get("research_plan"):
                 L += ["Last adopted research plan:", *_quote_block(self.st["research_plan"]["text"])]
-            L.append("Under ### Capabilities list existing IDs (C1, C2) if relevant. Omit otherwise. "
+            L.append("Under ### Capabilities list ONLY the 1–2 primary existing IDs this workstream directly develops, "
+                     "diagnoses, or validates (omit for unrelated work; do not list every upstream piece merely invoked). "
+                     "Optional second line: `Uses: C2, C3` for background dependencies. "
                      "Use CAPABILITY_STATUS done only after independent STANDARD_MET for the exact success bar.")
             handoff = self.st.get("waiting_checkin")
             if handoff:

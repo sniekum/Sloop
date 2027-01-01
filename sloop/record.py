@@ -422,18 +422,57 @@ def directive_kind(body: str, mode: str = "exploration") -> tuple:
     return kind, body
 
 
-def plan_capabilities(body: str, known=None) -> list:
-    """Optional relevance hints for a single assignment. Never evidence of success."""
+def plan_capability_split(body: str, known=None) -> tuple:
+    """Parse ### Capabilities into (primary_ids, uses_ids). Supports 'C1, C2', 'C4 (uses C2, C3)', or 'C4\\nUses: C2, C3'."""
     headers = list(re.finditer(r"(?im)^###\s*Capabilities\b[ \t]*:?[ \t]*", body))
     if not headers:
-        return []
+        return [], []
     if len(headers) > 1:
         raise ValueError("use one ### Capabilities section per workstream")
     text = re.split(r"(?m)^#{1,3}\s", body[headers[0].end():], maxsplit=1)[0].strip()
-    ids = [i.upper() for i in re.split(r"[\s,]+", text) if i]
-    if not ids or any(not re.fullmatch(r"C[0-9]+", i) or known is not None and i not in known for i in ids):
+    if not text:
         raise ValueError("list only existing active IDs under ### Capabilities (C1, C2), or omit it")
-    return list(dict.fromkeys(ids))
+    primary_raw, uses_raw = [], []
+    # Split optional '(uses ...)' inline or 'Uses: ...' line(s)
+    m_inline = re.search(r"\(\s*uses\s*:?\s*([^)]*)\)", text, re.I)
+    if m_inline:
+        uses_raw.append(m_inline.group(1))
+        text = (text[:m_inline.start()] + " " + text[m_inline.end():]).strip()
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        m_uses = re.match(r"(?i)^uses\s*:\s*(.*)$", s)
+        m_prim = re.match(r"(?i)^primary\s*:\s*(.*)$", s)
+        if m_uses:
+            uses_raw.append(m_uses.group(1))
+        elif m_prim:
+            primary_raw.append(m_prim.group(1))
+        else:
+            # Handle inline 'Primary: C4; Uses: C2, C3' or 'C4; Uses: C2, C3'
+            if re.search(r"(?i);\s*uses\s*:", s):
+                p_part, u_part = re.split(r"(?i);\s*uses\s*:", s, maxsplit=1)
+                primary_raw.append(re.sub(r"(?i)^primary\s*:\s*", "", p_part))
+                uses_raw.append(u_part)
+            else:
+                primary_raw.append(s)
+
+    def _parse_ids(chunks):
+        toks = [i.upper() for ch in chunks for i in re.split(r"[\s,;]+", ch.strip()) if i]
+        if any(not re.fullmatch(r"C[0-9]+", i) or (known is not None and i not in known) for i in toks):
+            raise ValueError("list only existing active IDs under ### Capabilities (C1, C2), or omit it")
+        return list(dict.fromkeys(toks))
+
+    primary = _parse_ids(primary_raw)
+    uses = [i for i in _parse_ids(uses_raw) if i not in primary]
+    if not primary:
+        raise ValueError("list only existing active IDs under ### Capabilities (C1, C2), or omit it")
+    return primary, uses
+
+
+def plan_capabilities(body: str, known=None) -> list:
+    """Optional primary relevance hints for a single assignment. Never evidence of success."""
+    return plan_capability_split(body, known)[0]
 
 
 def directive_fields(body: str) -> tuple:
@@ -1363,6 +1402,8 @@ def experiments_view(repo: Path, claims: dict = None, *, snapshot=None) -> list:
             "expected": exp,
             "mode": r.get("mode"),
             "capabilities": r.get("capabilities") if isinstance(r.get("capabilities"), list) else [],
+            **({"capabilities_uses": r["capabilities_uses"]} if isinstance(r.get("capabilities_uses"), list) and r["capabilities_uses"] else {}),
+            **({"result_kind": str(r.get("result_kind")).lower()} if str(r.get("result_kind") or "").lower() in ("measurement", "check") else {}),
             "directive_kind": step_directive_kind({"directive_kind": r.get("directive_kind")}),
             "run": r.get("run") or owner.get("run"),
             "registration": str(r.get("registration") or ""),

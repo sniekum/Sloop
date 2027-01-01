@@ -99,33 +99,8 @@ def revise(p, entries, edits, checkpoint):
 
 
 def planner_notes(p, proposal, local):
-    rows = sorted(outline(knowledge.load_entries(p)).values(), key=lambda q: q["order"])
-    suspended = knowledge.suspended_ids(p)
-    lines = ["", "## Research questions (navigation only, never evidence)"]
-    for q in rows:
-        if not q.get("earlier") and q["id"] not in suspended:
-            lines.append(f"- {q['id']}" + (f" under {q['parent']}" if q["parent"] else "") + ": " + q["question"])
-    if local or proposal is None:
-        return lines if rows else []
-    if sum(not q["parent"] and not q["earlier"] for q in rows) > 8:
-        lines.append("The outline is long. Consider combining overlapping questions or moving idle ones to Earlier.")
-    return lines + [
-        "In PLAN.md you may add ### Question followed by one question ID on the next line for a related assignment.",
-        "For a new research project start with the real question(s) in the objective. One is enough. "
-        "For existing projects with many earlier claims and no outline, leave the first outline to the human "
-        "via Organize existing research unless asked. "
-        "At later checkpoints only change the outline for a durable question or a decisive comparison. "
-        "Skip routine work. Never file every claim or turn build tasks into questions.",
-        f"Optional: add a questions array to {proposal}. Check research/knowledge.jsonl before replacing links. "
-        'Example shape (use real IDs): {"questions":[{"id":"transfer","question":"Does it work on new tasks?",'
-        '"parent":"","claims":[],"hypotheses":[],"experiments":[],"topics":[],"milestones":[]}]}',
-        "Link capabilities by exact ID in capabilities only where this question helps explain the part. "
-        "Optionally select key_results (0–3 current linked result IDs from different comparisons). "
-        "Prefer decisive tests, including failures. No quota. Never infer links from shared milestones.",
-        "Use plain short question titles. Group by the science across milestones. Aim for 4–6 major questions "
-        "on a large project. Only one layer of subquestions. Keep IDs and order stable. "
-        "Omitted fields stay unchanged. Replace supplied lists with full IDs including relevant contrary results. "
-        "Use earlier:true for inactive questions. No answers or confidence scores. Link only applied records."]
+    """Question Tree hierarchy maintenance is retired; return empty planner boilerplate."""
+    return []
 
 
 def _fallback(topics):
@@ -248,10 +223,18 @@ def attach(p, rv, entries=None, *, events=None):
         measured = [r for r in [q, *children] if r["experiments"] and not r["suspended"]]
         q["dev_only"] = bool(measured) and all(c["dev_only"] for c in measured)
     groups = _comparisons(results)
+    rv["integration_results"] = [i for i, r in reversed(list(results.items()))
+                                 if len(r.get("capabilities") or []) >= 3]
     for cap in caps.values():
         related = [q for q in rv["questions"] if q["id"] in cap["questions"] and not q.get("earlier")]
-        direct = [i for i, r in reversed(list(results.items())) if cap["id"] in r.get("capabilities", [])]
+        # Broadcast-tagged multi-capability runs (3+ capabilities at once) belong to whole-system
+        # integration rather than duplicating identical pools onto every individual system part.
+        direct = [i for i, r in reversed(list(results.items()))
+                  if cap["id"] in (r.get("capabilities") or []) and len(r.get("capabilities") or []) <= 2]
+        shared = [i for i, r in reversed(list(results.items()))
+                  if cap["id"] in (r.get("capabilities") or []) and len(r.get("capabilities") or []) >= 3]
         cap["results"] = direct
+        cap["shared_results"] = shared
         cap["concerns"] = {i: objections[i] for i in direct if objections.get(i)}
         if direct:
             related.insert(0, dict(work=True, key_results=direct, direct=[], experiments=[]))
@@ -298,6 +281,13 @@ def _pick(row, fields):
     return {k: row.get(k) for k in fields.split() if row.get(k)}
 
 
+def _design_hash(rv, cap=None):
+    if cap is not None:
+        return stable_hash([rv.get("goals") or "", _pick(cap, "id name idea approach")])
+    caps = [_pick(c, "id name idea approach") for c in (rv.get("capabilities") or []) if c.get("status") != "dropped"]
+    return stable_hash([rv.get("goals") or "", caps])
+
+
 def _part_sources(rv, material):
     results = {r["id"]: r for r in rv.get("experiments", [])}
     for c in rv.get("capabilities", []):
@@ -319,6 +309,92 @@ def _part_sources(rv, material):
         if c.get("comparison"):
             src["comparison"] = [comparisons.compact_arm(results[i]) for i in c["comparison"] if i in results]
         yield ("part:" + c["id"], "research", src, c["name"])
+
+
+def research_evidence_meta(rv: dict, key: str) -> dict:
+    """Live evidence status for 3-layer capability / synthesis lifecycle caching."""
+    results = {r["id"]: r for r in (rv.get("experiments") or [])}
+    claims = rv.get("claims") or {}
+    qs_by_id = {q["id"]: q for q in (rv.get("questions") or []) if not q.get("suspended")}
+    caps = [c for c in (rv.get("capabilities") or []) if c.get("status") != "dropped"]
+    claim_ids, exp_ids = set(), set()
+    if key.startswith("part:"):
+        cid = key[5:]
+        cap = next((c for c in caps if c["id"] == cid), None)
+        dhash = _design_hash(rv, cap) if cap else ""
+        if cap:
+            exp_ids.update(cap.get("results") or [])
+            exp_ids.update(cap.get("comparison") or [])
+            for qid in cap.get("questions") or []:
+                q = qs_by_id.get(qid)
+                if q:
+                    claim_ids.update(q.get("claims") or [])
+                    exp_ids.update(q.get("experiments") or [])
+    else:
+        dhash = _design_hash(rv, None)
+        exp_ids.update(rv.get("integration_results") or [])
+        for c in caps:
+            exp_ids.update(c.get("results") or [])
+            exp_ids.update(c.get("comparison") or [])
+        for q in qs_by_id.values():
+            if not q.get("earlier"):
+                claim_ids.update(q.get("claims") or [])
+                exp_ids.update(q.get("experiments") or [])
+    for cid in list(claim_ids):
+        for ev in (claims.get(cid) or {}).get("evidence") or []:
+            if ev.get("kind") == "result" and ev.get("ref"):
+                exp_ids.add(str(ev["ref"]))
+    bad_ids, contrary = {}, []
+    for cid in sorted(claim_ids):
+        c = claims.get(cid)
+        if not c:
+            bad_ids[cid] = {"reason": "Linked claim is missing.", "t": None, "pending": False}
+            continue
+        st = c.get("status") or ""
+        pending = [x for x in (c.get("pending") or []) if x.get("status") in ("contested", "refuted", "retracted")]
+        hist_ts = [float(h["t"]) for h in (c.get("history") or []) if isinstance(h.get("t"), (int, float))]
+        ev_ts = [float(results[str(ev["ref"])]["t"]) for ev in (c.get("evidence") or [])
+                 if ev.get("kind") == "result" and str(ev.get("ref")) in results
+                 and isinstance(results[str(ev["ref"])].get("t"), (int, float))]
+        c_t = max(hist_ts + ev_ts) if (hist_ts or ev_ts) else None
+        if st in ("contested", "refuted", "retracted"):
+            bad_ids[cid] = {"reason": f"Claim {cid} is {st}.", "t": c_t, "pending": False}
+            if st in ("contested", "refuted"):
+                contrary.append({"id": cid, "kind": "claim", "status": st, "t": c_t or 0.0,
+                                 "label": str(c.get("statement") or cid)[:140]})
+        elif pending:
+            p_t = pending[0].get("t") if isinstance(pending[0].get("t"), (int, float)) else None
+            bad_ids[cid] = {"reason": f"Claim {cid} has a pending {pending[0]['status']} challenge.", "t": p_t, "pending": True}
+            contrary.append({"id": cid, "kind": "claim", "status": pending[0]["status"],
+                             "t": float(p_t or 0.0),
+                             "label": str(c.get("statement") or cid)[:140]})
+        elif c.get("needs_review") or c.get("corrections"):
+            corr_ts = [float(results[str(nid)]["t"]) for nid in (c.get("corrections") or {}).values()
+                       if str(nid) in results and isinstance(results[str(nid)].get("t"), (int, float))]
+            has_unparsed_corr = any(str(nid) not in results or not isinstance(results[str(nid)].get("t"), (int, float))
+                                    for nid in (c.get("corrections") or {}).values())
+            nr_t = None if has_unparsed_corr else (max(corr_ts) if corr_ts else c_t)
+            bad_ids[cid] = {"reason": f"Evidence for claim {cid} changed and needs review.", "t": nr_t, "pending": False}
+    for rid in sorted(exp_ids):
+        e = results.get(rid)
+        if not e:
+            bad_ids[rid] = {"reason": "Cited measurement is missing.", "t": None, "pending": False}
+            continue
+        ev_st = e.get("evidence_status") or "current"
+        rev_st = e.get("review_status") or ""
+        e_t = float(e["t"]) if isinstance(e.get("t"), (int, float)) else None
+        if ev_st != "current":
+            head = results.get(e.get("lineage_head") or e.get("superseded_by") or "")
+            h_t = float(head["t"]) if head and isinstance(head.get("t"), (int, float)) else (None if head else e_t)
+            bad_ids[rid] = {"reason": f"Measurement {rid} is {ev_st.replace('_', ' ')}.", "t": h_t, "pending": False}
+        elif rev_st == "disputed":
+            bad_ids[rid] = {"reason": f"Measurement {rid} was disputed in review.", "t": e_t, "pending": False}
+        if e.get("mode") == "confirmation" and (rev_st == "disputed" or e.get("feasible") is False):
+            contrary.append({"id": rid, "kind": "experiment", "status": "failed_confirmation",
+                             "t": float(e.get("t") or 0),
+                             "label": str(e.get("hypothesis") or e.get("original_id") or rid)[:140]})
+    valid_ids = {cid for cid in claim_ids if cid not in bad_ids} | {rid for rid in exp_ids if rid not in bad_ids}
+    return {"design_hash": dhash, "valid_ids": valid_ids, "bad_ids": bad_ids, "contrary": contrary}
 
 
 def sources(rv):
@@ -381,9 +457,15 @@ def sources(rv):
     if roots or parts:
         context = [dict(part=s["part"], comparisons=s.get("comparison", []), concerns=s["concerns"])
                    for _, _, s, _ in parts]
-        out.append(("research", "research", dict(question=objectives[:1400], project_overview=True,
-                    system=context[:12], branches=[_digest(x) for x in roots[:8]],
-                    source_hash=stable_hash([roots, context])), "Project overview"))
+        integ_rows = [exps[i] for i in (rv.get("integration_results") or []) if i in exps]
+        integ_clear = [r for r in integ_rows if comparisons.cleared(r)]
+        integ_pick = comparisons.select(integ_clear, 5)
+        res_src = dict(question=objectives[:1400], project_overview=True,
+                       system=context[:12], branches=[_digest(x) for x in roots[:8]],
+                       source_hash=stable_hash([roots, context, [comparisons.compact_arm(r) for r in integ_pick]]))
+        if integ_pick:
+            res_src["integration"] = [comparisons.compact_arm(r) for r in reversed(integ_pick)]
+        out.append(("research", "research", res_src, "Project overview"))
     elif objectives.strip() and any(comparisons.cleared(r) for r in exps.values()):
         # A small, objective-only project has no chapter to contribute a digest.
         ordered = sorted(exps.values(), key=lambda r: r.get("t") or 0, reverse=True)
