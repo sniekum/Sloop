@@ -265,3 +265,58 @@ class ReadingTests(unittest.TestCase):
         self.assertIsNone(narrative.clean(src, dict(chapters=[passage(story=text)])))
         self.assertTrue(narrative.clean(src, dict(chapters=[passage(story=text, uses_preceding=True)])))
         self.assertIsNone(narrative.clean(src, dict(chapters=[passage(story="It caught 678.")])))
+
+    def test_comparison_labels_slide_fallbacks_and_narrative_search(self):
+        from sloop import slides
+        self.p.capabilities.write_text("## C1: Find sites\n- Status: partial\n- Idea: Screen heads.\n")
+        self.p.claims.write_text(json.dumps(dict(id="m12-ioi-raw-slug", statement="Raw slug claim about switches.",
+                                                 status="supported", history=[dict(status="supported", t=10)])) + "\n")
+        self.p.results.write_text("\n".join(json.dumps(r) for r in [
+            dict(id="r1", team="t1", step=1, run="first", comparison_group="d220-1-alpha_check", primary_metric="score",
+                 metric_direction="max", metrics={"score": 1}),
+            dict(id="r2", team="t1", step=1, run="first", comparison_group="d220-1-alpha_check", primary_metric="score",
+                 metric_direction="max", metrics={"score": 2}),
+            dict(id="r3", team="t1", step=1, run="first", comparison_group="d220-1-beta_check", primary_metric="score",
+                 metric_direction="max", metrics={"score": 3}),
+            dict(id="r4", team="t1", step=1, run="first", comparison_group="d220-1-beta_check", primary_metric="score",
+                 metric_direction="max", metrics={"score": 4}),
+        ]) + "\n")
+        ref, = self.feed(step(1, results=["r1", "r2", "r3", "r4"], summary="Two distinct comparisons on switches."))
+        self.p.slides.mkdir(parents=True, exist_ok=True)
+        (self.p.slides / "deck.html").write_text(
+            '<section class="slide" data-slide-id="c1-idea"><h2>C1 (Idea): Find sites</h2><p>Switches explained.</p></section>'
+            '<section class="slide" data-slide-id="status"><h2>System Status</h2><p>C1 works on dev.</p></section>'
+        )
+        (self.p.slides / "storyline.json").write_text(json.dumps(dict(
+            main_point="Agents test switches across two tasks.",
+            pieces=[dict(id="c1", name="Find sites", capability="C1")],
+            slides=[
+                dict(id="c1-idea", section="system", headline="C1 (Idea): Find sites", sub="Screens heads for switches."),
+                dict(id="status", section="status", headline="System Status", sub="C1 works on dev examples."),
+            ],
+        )))
+        nav = slides.latest_navigation(self.repo)
+        self.assertEqual(nav["summaries"]["main_point"], "Agents test switches across two tasks.")
+        self.assertEqual(nav["summaries"]["parts"]["C1"][0]["sub"], "Screens heads for switches.")
+        self.assertEqual(nav["summaries"]["status"][0]["sub"], "C1 works on dev examples.")
+
+        (self.p.root / "plain.json").write_text(json.dumps({"items": {
+            "story:" + ref: {
+                "refs": [ref], "t": 100, "review": {"pass": True},
+                "plain": {"chapters": [{"start": 1, "title": "Agents test switches", "story": "Clean story about switches.", "arc": "", "overview": ""}]},
+            }
+        }}))
+        tl = narrative.view(self.repo)
+        ev = tl["arcs"][0]["chapters"][0]["events"][0]
+        self.assertEqual(tl["main_point"], "Agents test switches across two tasks.")
+        self.assertEqual(len(ev.get("comparison_labels") or {}), 2)
+        self.assertIn("Alpha check", ev["comparison_labels"].values())
+
+        hits = record.search_project(self.repo, "switches", include_private=True)["hits"]
+        self.assertTrue(any(h["kind"] == "story" and h["target"] == "story:" + ref for h in hits))
+        self.assertIn(hits[0]["kind"], ("story", "slide", "capability", "question"))
+        cl_hit = next(h for h in hits if h["kind"] == "claim")
+        self.assertNotEqual(cl_hit["title"], "m12-ioi-raw-slug")
+        # Public agent search stays untouched (no story items, raw claim ID preserved)
+        pub = record.search_project(self.repo, "switches", include_private=False)["hits"]
+        self.assertFalse(any(h["kind"] == "story" for h in pub))

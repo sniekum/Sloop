@@ -196,7 +196,7 @@ def _record_file_index(repo: Path) -> dict:
     return refs
 
 
-def code_tree(repo: Path, max_files: int = 2500) -> dict:
+def code_tree(repo: Path, max_files: int = 2500, *, include_refs: bool = True) -> dict:
     """List browsable project files (respecting .gitignore when in git) plus claim/experiment backlinks."""
     root = repo.resolve()
     git_repo = is_git(repo)
@@ -245,7 +245,7 @@ def code_tree(repo: Path, max_files: int = 2500) -> dict:
             truncated = True
             break
 
-    refs = _record_file_index(repo)
+    refs = _record_file_index(repo) if include_refs else {}
     return {
         "files": files,
         "truncated": truncated,
@@ -467,7 +467,7 @@ def code_context(repo: Path, kind: str, cid: str) -> dict:
 
 def code_search_hits(repo: Path, score_fn) -> list:
     """Return Global Search hits matching project code/source filenames."""
-    tr = code_tree(repo, max_files=1200)
+    tr = code_tree(repo, max_files=1200, include_refs=False)
     out = []
     for f in tr["files"]:
         path = f["path"]

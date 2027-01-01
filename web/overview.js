@@ -87,7 +87,7 @@ function statusPanelHtml(lead) {
     : `<p class="br-dig">${esc(teamText(BR.latest_digest || "No status yet."))}</p>`;
   return `<section class="br-now" aria-labelledby="status-title">
     <div class="br-now-head"><h2 class="br-title" id="status-title">Current Status</h2>${label && label !== text ? esc(label) : ""}${stamp}${action}</div>
-    ${summary}${BR.reviewed_ref ? `<button type="button" class="link tl-bridge" data-story-step="${esc(BR.reviewed_ref)}">Last reviewed result · Step ${esc(BR.reviewed_step)} →</button>` : ""}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
+    ${summary}${BR.reviewed_ref ? `<button type="button" class="link tl-bridge" data-story-step="${esc(BR.reviewed_ref)}" data-from-overview>Last reviewed step · Step ${esc(BR.reviewed_step)} →</button>` : ""}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
 }
 function updateStatusPanel() {
   const slot = $("#status-slot"), panel = slot?.querySelector(".br-now");
@@ -1400,7 +1400,7 @@ function renderStart(u) {
     const sw = r.branch && u.branch && r.branch !== u.branch && r.branch !== "HEAD";
     html += `<section><h2>Resume this run</h2>${externalJobNotes(r.detached_jobs)}
       ${(r.jobs || []).map(j => `<p>External job on ${esc(teamName(j.team))} may still be running. Resume to check <code>${esc(j.wait.target)}</code>.</p>`).join("")}<ul class="facts">
-      <li>Started ${esc(r.id.replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/, "$1-$2-$3 at $4:$5"))}; plan ${esc(r.plan)} after ${r.checkpoints} checkpoint${r.checkpoints === 1 ? "" : "s"}.</li>
+      <li>Started ${esc(r.id.replace(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})$/, "$1-$2-$3 at $4:$5"))}, ${r.checkpoints} checkpoint${r.checkpoints === 1 ? "" : "s"}.</li>
       <li>Teams: ${teams || "none yet (the planner sets them up at the first checkpoint)"}.</li>
       ${r.code_cleanup?.mode === "refactor" ? `<li>${esc(refactorProgress(r.code_cleanup))}. Resume to continue from saved work.</li>` :
         r.code_cleanup?.size === "thorough" && r.code_cleanup.others === "pause" && r.branch && r.branch !== "HEAD"

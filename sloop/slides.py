@@ -1622,13 +1622,43 @@ def research_links(p, deck, story, saved=None):
     return links
 
 
+def _storyline_summaries(story, links: dict) -> dict:
+    """Compact plain-language slide summaries (main point, system parts, status) for Research/Timeline fallbacks."""
+    if not isinstance(story, dict):
+        return {}
+    slides = [s for s in story.get("slides") or [] if isinstance(s, dict)]
+    by_id = {str(s.get("id") or "").lower(): s for s in slides if s.get("id")}
+    parts: dict = {}
+    for sid, refs in (links or {}).items():
+        s = by_id.get(str(sid).lower())
+        if not s:
+            continue
+        item = {"id": sid, "headline": str(s.get("headline") or "").strip(), "sub": str(s.get("sub") or "").strip()}
+        if not (item["headline"] or item["sub"]):
+            continue
+        for ref in refs:
+            if isinstance(ref, str) and ref.startswith("part:"):
+                parts.setdefault(ref[5:], []).append(item)
+    status = [
+        {"id": str(s.get("id") or ""), "headline": str(s.get("headline") or "").strip(), "sub": str(s.get("sub") or "").strip()}
+        for s in slides
+        if str(s.get("section") or "").lower() == "status" and (s.get("headline") or s.get("sub"))
+    ]
+    return {
+        "main_point": str(story.get("main_point") or "").strip(),
+        "parts": parts,
+        "status": status[:4],
+    }
+
+
 def latest_navigation(repo):
     p = Paths(repo)
     versions = jsonl_dicts(p.deck_versions)
     version = versions[-1]["v"] if versions else 0
     story = load_json(p.slides / "versions" / f"v{version:03d}.storyline.json", {}) if version else load_storyline(repo)
     saved = versions[-1].get("links") if versions else None
-    return dict(v=version, links=research_links(p, read_text(p.deck), story, saved))
+    links = research_links(p, read_text(p.deck), story, saved)
+    return dict(v=version, links=links, summaries=_storyline_summaries(story, links))
 
 
 def slides_view(repo: Path, v: int = 0) -> dict:

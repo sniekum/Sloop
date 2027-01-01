@@ -642,7 +642,7 @@ function memoryCardHtml(item, opts = {}) {
       <dt>Why it matters</dt><dd>${esc(text.reason)}</dd>
       <dt>When to skip it</dt><dd>${esc(text.exception)}</dd>
     </dl>
-    ${opts.dependents ? `<p class="mem-impact">Suspending this lesson also pauses ${plural(opts.dependents, "related lesson")}.</p>` : ""}
+    ${opts.dependents ? `<p class="mem-impact">Suspending this skill also pauses ${plural(opts.dependents, "related skill")}.</p>` : ""}
     <div class="mem-card-foot">
       <details class="mem-source"><summary>Sources and scope</summary>
         <p><strong>Where it applies</strong> ${esc(scope)}</p>
@@ -677,7 +677,7 @@ function memoryGroups(data, allEntries) {
     const group = projectLesson(e) ? project : active.has(e.scope) ? current : dormant;
     group.push(e);
   }
-  const sections = [["Project-wide", project], ["Active milestones and workstreams", current],
+  const sections = [["Project-wide", project], ["Active workstreams", current],
     ["Other milestones and workstreams", dormant]];
   const card = e => memoryCardHtml(e, {
     words: data.words, suspended: data.suspended.includes(e.id), missingEvidence: !available.has(e.id),
@@ -880,7 +880,7 @@ async function loadMemory(refresh = false) {
     ? `<button type="button" class="quiet" id="mem-import-global" title="Stage global skills as unverified drafts requiring local reviewed evidence">Import global priors (${data.global_library_count})</button>` : "";
   $("#memory-bank").innerHTML = `<section class="mem-panel">
     <div class="mem-sec-head"><h3>Skill Bank</h3><span class="hint">${allEntries.length} saved</span>${globalBtn}</div>
-    ${allEntries.length ? `<p class="mem-explainer">${data.share === "none" || data.share === "inspect" ? "Sharing with coders is off." : "Coders only receive lessons that fit their new assignment."}</p>` : ""}
+    ${allEntries.length ? `<p class="mem-explainer">${data.share === "none" || data.share === "inspect" ? "Sharing with coders is off." : "Coders only receive skills that fit their new assignment."}</p>` : ""}
     ${skillControls(groups, allEntries.length)}
     ${allEntries.length ? '<div id="skill-results"></div>' : '<p class="hint">No skills yet. At each full checkpoint the planner checks which ideas have enough evidence to keep.</p>'}`
     + (data.offers.length ? '<details class="mem-sub"><summary>Recent assignments (' + data.offers.length + ')</summary><p class="hint">These are the lessons each coder saw, followed by the team’s report and the reviewers’ feedback.</p>'
@@ -1013,7 +1013,7 @@ function openSearch() {
   if (!SEL || SNAP) return;
   const dlg = $("#search-dlg"), inp = $("#search-q"), res = $("#search-res");
   inp.value = "";
-  res.innerHTML = `<div class="hint">Type to search research questions, milestones, earlier summaries, findings, claims, experiments, decisions, notebook, skill bank, steering, feed, and slides.</div>`;
+  res.innerHTML = `<div class="hint">Type to search Story, Research, Slides, experiments, decisions, skills, and code.</div>`;
   dlg.showModal();
   inp.focus();
 }
@@ -1022,15 +1022,17 @@ async function runSearch(q) {
   const repo = SEL;
   const res = $("#search-res");
   if (!q.trim()) { res.innerHTML = `<div class="hint">Type to search across the whole project…</div>`; return; }
+  res.innerHTML = `<div class="hint">Searching…</div>`;
   const r = await get(`/api/search?repo=${encodeURIComponent(SEL)}&q=${encodeURIComponent(q.trim())}`);
   if (repo !== SEL || $("#search-q").value.trim() !== q.trim()) return;
   currentSearch = (r && r.hits) || [];
   const gaps = Object.entries(r?.missing_reviews || {}).map(([team, n]) => teamName(team) + " (" + n + ")");
   const notice = gaps.length ? '<p class="hint">Some review text is unavailable for ' + esc(gaps.join(", ")) +
     '. <button type="button" class="link" id="search-import">Look in archives</button></p>' : "";
+  const kindLbl = k => ({viz:"Visualization", story:"Story", topic:"Knowledge", capability:"System part", question:"Research"})[k] || k;
   res.innerHTML = notice + (currentSearch.length ? "" : `<div class="hint">No matches for “${esc(q)}”.</div>`) +
     currentSearch.map((h, i) => `<button type="button" class="s-hit" data-index="${i}" data-stab="${esc(h.tab)}" data-starget="${esc(h.target)}">
-    <span class="s-kind">${esc(h.kind === "viz" ? "Visualization" : h.kind)}</span>
+    <span class="s-kind">${esc(kindLbl(h.kind))}</span>
     <span class="s-main"><strong>${esc(h.title)}</strong>${h.time ? " · " + esc(fdWhen(h.time)) : ""}${h.status ? ` <span class="hint">(${esc(h.status)})</span>` : ""}<span class="s-snip">${esc(searchProse(h, h.snippet || ""))}</span></span>
   </button>`).join("");
 }
@@ -1085,6 +1087,7 @@ $("#search-res")?.addEventListener("click", async (e) => {
     return;
   }
   if (tab === "explorer") {
+    if (target.startsWith("part:")) return readPart(target.slice(5));
     if (target.startsWith("claim:")) return openClaim(target.slice(6));
     if (target.startsWith("finding:")) return openFinding(target.slice(8));
     if (target.startsWith("question:")) return openQuestion(target.slice(9));
@@ -1107,6 +1110,13 @@ $("#search-res")?.addEventListener("click", async (e) => {
   if (tab === "code") {
     if (target.startsWith("file:") && typeof openCode === "function") return openCode({file: target.slice(5)});
     return setView("code");
+  }
+  if (tab === "timeline") {
+    if (target.startsWith("story:")) {
+      tlJump = null;
+      return showTimeline("story", target.slice(6));
+    }
+    return showTimeline("story");
   }
   if (tab === "feed" && hit) {
     if (hit.kind === "step" && hit.event_ref) {

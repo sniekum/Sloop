@@ -369,11 +369,12 @@ function entryHtml(e, inStory = false) {
       const single = e.single_reviewed || Object.values(e.verdicts || {}).some(x => ["SKIPPED", "MISSING", "UNAVAILABLE"].includes(x));
       if (e.in_story && !e.rolled_back && inStory !== true) {
         const title = e.plain || e.workstream;
+        const gist = String(e.summary || st || "").replace(/^\s*---+\s*|\s*---+\s*$/g, "").replace(/\s*\n\s*/g, " ");
         return `<article class="fe step${isNew}" data-event="event:${e.n}" data-run="${esc(e.run || "")}" data-step-key="${esc(e.team)}:${esc(e.step)}">
           <div class="fhead"><button class="link" data-story-step="${esc(e.event_ref)}" data-from-activity>Step ${esc(e.step)}</button>
           <span class="fteam">${esc(teamName(e.team))}</span><span class="ws">${esc(teamText(title || ""))}</span>${time}</div>
           ${v || single || e.result_conflicts?.length ? `<div class="f-alert">${v || "Review incomplete or measurements in dispute"}</div>` : ""}
-          <div class="activity-gist">${esc(e.summary || st || "")}</div></article>`;
+          <div class="activity-gist">${mdInline(gist)}</div></article>`;
       }
       const res = e.results || [], com = e.commits || [], rec = e.record || [];
       const bits = [com.length && plural(com.length, "commit"), res.length && plural(res.length, "experiment"), rec.length && plural(rec.length, "change") + " to the record"].filter(Boolean);
@@ -426,7 +427,7 @@ function entryHtml(e, inStory = false) {
     case "human_change":
       return `<article class="fe dec${isNew}"><div class="fhead"><strong>You requested a record change</strong>${time}</div><p>${esc(recordLineText(e.line))} <span class="hint">(${esc(receiptLabel(e.receipts?.[0]))})</span></p></article>`;
     case "order_fired":
-      return `<article class="fe dec${isNew}"><div class="fhead"><strong>Standing order ${esc(e.id)} fired</strong>${time}</div><p>${esc(String(e.text || "").replace(" → ", ", then "))}${e.why ? ` <span class="hint">Why: ${esc(e.why)}</span>` : ""}</p></article>`;
+      return `<article class="fe dec${isNew}"><div class="fhead"><strong>Watchpoint ${esc(e.id)} fired</strong>${time}</div><p>${esc(String(e.text || "").replace(" → ", ", then "))}${e.why ? ` <span class="hint">Why: ${esc(e.why)}</span>` : ""}</p></article>`;
     case "slides": {
       const bc = e.belief_changes || [];
       const parts = [

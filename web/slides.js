@@ -400,10 +400,20 @@ function renderSlides() {
   const target = targets.find(t => t.startsWith("part:")) || targets.find(t => t.startsWith("q:")) ||
     targets.find(t => t.startsWith("claim:")) || targets.find(t => t.startsWith("milestone:")) || "research";
   const results = targets.filter(t => t.startsWith("result:"));
+  const expHint = ref => {
+    const rid = ref.startsWith("result:") ? ref.slice(7) : "";
+    const row = rid && XP?.experiments?.find(e => e.id === rid);
+    if (!row) return "";
+    const lbl = typeof cleanGroupLabel === "function" ? cleanGroupLabel(row.comparison_group || row.arm || row.target, row.step) : "";
+    return lbl || (row.step ? `Step ${row.step}` : "");
+  };
   const action = (SNAP && !SNAP.tabs.includes("explorer") ? "" :
     `<button type="button" class="link" data-slresearch="${esc(target)}">${target === "research" ? "Research overview" : "Explore in Research"} ↗</button>`) +
-    (SNAP && !SNAP.tabs.includes("timeline") ? "" : results.map((id,i) =>
-      `<button type="button" class="link" data-slresearch="${esc(id)}">Follow the experiment${results.length > 1 ? " " + (i+1) : ""} ↗</button>`).join(""));
+    (SNAP && !SNAP.tabs.includes("timeline") ? "" : results.map((id,i) => {
+      const hint = expHint(id);
+      const lbl = hint ? `Experiment: ${hint}` : `Follow the experiment${results.length > 1 ? " " + (i+1) : ""}`;
+      return `<button type="button" class="link" data-slresearch="${esc(id)}">${esc(lbl)} ↗</button>`;
+    }).join(""));
   const dated = (cur?.t ? `<span class="hint">Saved ${esc(slWhen(cur.t))}${SL.research_changed ? " · Research has changed since this version" : ""}</span>` : "")
     + (live?.summary_fallback && (loopQueued || loopBusy) ? `<p class="hint">Using the last available summaries. ${esc(live.summary_fallback)}</p>` : "");
   const navBar = slViewMode === "slides"

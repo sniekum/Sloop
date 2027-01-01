@@ -569,8 +569,8 @@ def memory_scope_checks(pg, prior, out):
     (root / "state.json").write_text(json.dumps(dict(skill_version="run/c2", teams={"t1": dict(active=True, milestone="M1")})))
     pg.evaluate("() => loadMemory(true)")
     body = pg.inner_text("#memory-bank")
-    check(all(t in body for t in ("3 saved", "All skills (3)", "Project-wide", "Active milestones",
-                                   "Confirmation only", "Planner guidance only", "helper changed", "pauses 1 related lesson"))
+    check(all(t in body for t in ("3 saved", "All skills (3)", "Project-wide", "Active workstreams",
+                                   "Confirmation only", "Planner guidance only", "helper changed", "pauses 1 related skill"))
           and not pg.is_visible('[data-lesson="lesson/C"]'), "The active scopes show availability and suspension impact")
     skips = pg.evaluate("""() => skippedSkills({entries:{}, cap:48, capacity_skips:[11, 12],
         skipped:[{checkpoint:12, reason:'skill bank full'}, {checkpoint:13, reason:'Evidence missing'}]})""")
@@ -871,7 +871,7 @@ def long_history_checks(pg, app, repo, out):
     pg.locator(".tl-reader [data-story-step]").last.press("Enter")
     pg.wait_for_selector('.tl-event.target [data-step-key="t2:650"] details[open]')
     check(pg.evaluate("document.activeElement.classList.contains('tl-event')"), "The requested source gets focus")
-    pg.click('.tl-event.target > [data-xexp="final"]')
+    pg.click('.tl-event.target [data-xexp="final"]')
     pg.wait_for_selector('.exp-card[data-exp="final"]')
     pg.click('.exp-card[data-exp="final"] [data-story-step]')
     pg.wait_for_selector('.tl-event.target [data-step-key="t2:650"] details[open]')
@@ -1019,8 +1019,8 @@ def narrow_record_checks(pg, app, repo, out):
     pg.click("#chat-close")
     pg.click("#tab-timeline")
     pg.locator('[data-tl-mode="experiments"]').press("Enter")
-    check(pg.is_visible("#exp-mode") and pg.input_value("#exp-q") == "run-4-a",
-          "The wide record restores the filter controls without losing the search")
+    check(pg.is_visible('[data-exp-toggle="exp-filters"]') and pg.input_value("#exp-q") == "run-4-a",
+          "The wide record keeps Filters tidy without losing the search")
     pg.set_viewport_size(old)
 
 
@@ -3640,8 +3640,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#reqs [data-key^='o:'] [data-ack]")
     pg.wait_for_selector("#reqs [data-key^='o:']", state="detached", timeout=10000)
     pg.click("#tab-timeline")
-    pg.wait_for_selector(".fe:has-text('Standing order')", timeout=10000)
-    check(pg.locator(".fe:has-text('Standing order')").count() >= 1, "a fired order is acknowledged, and is in the feed")
+    pg.wait_for_selector(".fe:has-text('Watchpoint')", timeout=10000)
+    check(pg.locator(".fe:has-text('Watchpoint')").count() >= 1, "a fired watchpoint is acknowledged, and is in the feed")
     pg.click("#tab-overview")
     # An agent stuck at a menu in its terminal: the request says what it asks, and the menu's options are buttons
     name = next(c["args"][0] for c in fake_calls(app)
@@ -3825,6 +3825,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click('[data-tl-mode="experiments"]')
     pg.wait_for_selector(".exp-card", timeout=5000)
     if pg.locator('[data-plain-ms="comparisons:recent"]').count():
+        if not pg.is_visible('[data-plain-ms="comparisons:recent"]'):
+            pg.click('[data-exp-toggle="exp-summaries"]')
         pg.click('[data-plain-ms="comparisons:recent"]')
     pg.wait_for_function("() => XP.plain?.comparisons?.ready > 0 && !XP.plain.busy", timeout=30000)
     first = pg.locator(".exp-card").first
@@ -3879,6 +3881,8 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     exp_txt = first.inner_text().lower()
     check("predicted" in exp_txt and "observed" in exp_txt,
           "Opening a run preserves the original prediction and observed metrics")
+    if not pg.is_visible('[data-expf="prereg"]'):
+        pg.click('[data-exp-toggle="exp-filters"]')
     pg.click('[data-expf="prereg"]')
     check(pg.locator(".exp-card").count() >= 2, "Pre-registered filter shows pre-registered experiments")
     if pg.locator(".exp-card [data-preview-commit]").count():
@@ -3932,14 +3936,34 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
       const noEmptyDev = rawHidden && blankCard.querySelector(".exp-poe")?.classList.contains("exp-poe-single")
         && !/\\b(development|at launch|predicted)\\b/i.test(blankCard.querySelector(".exp-poe").innerText);
       const cleanMetric = blankCard?.querySelector(".exp-value")?.innerText || "";
+      XP.experiments = [
+        {...sample, id:"sci-1", group_key:"exp:sci-1", claims:[], key_evidence:false, comparison_group:"",
+         hypothesis_ids:[], declared_hypotheses:[], questions:[], metrics:{accuracy:0.9}},
+        {...sample, id:"d1-cleanup", group_key:"exp:d1-cleanup", claims:[], key_evidence:false, comparison_group:"",
+         hypothesis_ids:[], declared_hypotheses:[], questions:[], review_status:"reviewed", evidence_status:"current",
+         metrics:{usd:0, exit:0}},
+        {...sample, id:"d1-custody", group_key:"exp:d1-custody", claims:[], key_evidence:false, comparison_group:"",
+         hypothesis_ids:[], declared_hypotheses:[], questions:[], review_status:"disputed", evidence_status:"disputed",
+         metrics:{usd:0, exit:0}},
+        {...sample, id:"d1-checks", group_key:"exp:d1-checks", claims:[], key_evidence:false, comparison_group:"",
+         hypothesis_ids:[], declared_hypotheses:[], questions:[], review_status:"reviewed", evidence_status:"current",
+         metrics:{links_exit:1}},
+      ];
+      xpExpOps = false;
+      renderExplorer();
+      const opsCleanHidden = !document.querySelector('[data-exp="d1-cleanup"]');
+      const opsDisputedKept = !!document.querySelector('[data-exp="d1-custody"]');
+      const opsFailedKept = !!document.querySelector('[data-exp="d1-checks"]');
       XP.experiments = prev;
       renderExplorer();
-      return [more,metric,found,noEmptyDev,cleanMetric];
+      return [more,metric,found,noEmptyDev,cleanMetric,opsCleanHidden,opsDisputedKept,opsFailedKept];
     }""")
     check(grouped[0] and "0.025" in grouped[1] and "%" not in grouped[1] and grouped[2],
           "Grouped runs expand on demand, show raw decimals and filter across older pages")
     check(grouped[3] and "Cosine:" in grouped[4] and "0.025" in grouped[4],
           "Exploration experiment without pre-run hypothesis omits empty Development column and renders labeled metric badges")
+    check(grouped[5] and grouped[6] and grouped[7],
+          "Operational check filter hides only uneventful housekeeping and keeps disputed or failed checks visible")
     # Priority 4: Durable Hypotheses panel & Ruled out/closed drawer
     (toy / "research" / "hypotheses.jsonl").write_text(
         json.dumps({

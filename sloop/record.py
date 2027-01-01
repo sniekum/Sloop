@@ -1657,8 +1657,8 @@ def record_view(repo: Path, *, applied_only=False, snapshot=None) -> dict:
             if e["evidence_status"] in ("ambiguous", "missing"):
                 return
             r = results[e["ref"]]
-            e["result"] = {k: r[k] for k in ("mode", "hypothesis", "expected", "metrics", "command", "commit", "step",
-                                             "team", "notes", "artifacts") if r.get(k) not in (None, "", [], {})}
+            e["result"] = {k: r[k] for k in ("mode", "hypothesis", "expected", "metrics", "commit", "step",
+                                             "team", "notes") if r.get(k) not in (None, "", [], {})}
             if "metrics" in e["result"]:
                 e["result"]["metrics"] = json.dumps(e["result"]["metrics"])[:600]
         elif e.get("kind") == "file":
@@ -1879,6 +1879,7 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
         return sc
 
     p = Paths(repo)
+    plain_items = load_json(p.root / "plain.json", {}).get("items", {}) if include_private else {}
     hits = []
     visible_results = set()
     if has_record(repo):
@@ -1889,7 +1890,7 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
             if sc:
                 hits.append({"kind": "capability", "id": cap["id"], "title": f"{cap['id']}: {cap['name']}",
                              "status": cap["status"] or "planned", "snippet": clip_words(cap["idea"] or cap["approach"], 160),
-                             "tab": "explorer", "target": "capabilities", "score": sc + 2})
+                             "tab": "explorer", "target": f"part:{cap['id']}" if include_private else "capabilities", "score": sc + 2})
         for m in parse_milestones(read_text(p.milestones)):
             blob = " ".join([m["id"], m["title"], m["objective"], m["stands"], " ".join(m["done_when"])])
             sc = score(blob, f"{m['id']} {m['title']}")
@@ -1905,16 +1906,21 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
             if sc:
                 hits.append({"kind": "finding", "id": f["id"], "title": f["id"],
                              "milestone": f.get("milestone"), "snippet": clip_words(f.get("statement", ""), 160),
-                             "tab": "explorer", "target": f"finding:{f['id']}", "score": sc + 2})
+                             "tab": "explorer", "target": f"finding:{f['id']}", "score": sc + 1})
         for c in jsonl_dicts(p.claims):
             visible_results.update(str(ev.get("ref")) for ev in c.get("evidence", []) if ev.get("kind") == "result")
             ev_txt = " ".join(f"{e.get('ref', '')} {e.get('shows', '')}" for e in c.get("evidence", []))
             blob = " ".join([c.get("id", ""), c.get("statement", ""), c.get("status", ""), ev_txt])
             sc = score(blob, c.get("id", ""))
             if sc:
-                hits.append({"kind": "claim", "id": c["id"], "title": c["id"], "status": c.get("status"),
-                             "milestone": c.get("milestone"), "snippet": clip_words(c.get("statement", ""), 160),
-                             "tab": "explorer", "target": f"claim:{c['id']}", "score": sc + 2})
+                cid = c["id"]
+                p_cl = ((plain_items.get("cl:" + cid) or {}).get("plain") or {}) if include_private else {}
+                title = clip_words(p_cl.get("gist") or c.get("statement") or cid, 96) if include_private else cid
+                ct = (c.get("history") or [{}])[-1].get("t") if c.get("history") else None
+                hits.append({"kind": "claim", "id": cid, "title": title, "status": c.get("status"),
+                             "milestone": c.get("milestone"), "time": ct,
+                             "snippet": clip_words(p_cl.get("why") or c.get("statement", ""), 160),
+                             "tab": "explorer", "target": f"claim:{cid}", "score": sc + 2})
     for h in jsonl_dicts(p.hypotheses):
         hid = norm_hypothesis_id(h.get("id"))
         if not hid:
@@ -1936,17 +1942,18 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
         from .knowledge import knowledge_view, load_entries
         from .questions import outline
         if include_private:
-            from .questions import reviewed
             from .knowledge import suspended_ids
             hidden = suspended_ids(p)
             questions = {k: v for k, v in outline(load_entries(p)).items() if k not in hidden}
-            answers = reviewed(repo, record_view(repo)) if questions and (p.root / "plain.json").exists() else {}
             for qrow in questions.values():
-                display = answers.get("q:" + qrow["id"], {}).get("title") or qrow["question"]
-                sc = score(qrow["id"] + " " + qrow["question"], display)
+                p_it = plain_items.get("q:" + qrow["id"]) or {}
+                p_q = (p_it.get("plain") or {}) if (p_it.get("review") or {}).get("pass") is True else {}
+                display = p_q.get("title") or qrow["question"]
+                snip = clip_words(p_q.get("short_answer") or p_q.get("what_we_know") or qrow["question"], 160)
+                sc = score(" ".join([qrow["id"], qrow["question"], snip]), display)
                 if sc:
                     hits.append(dict(kind="question", id=qrow["id"], title=display, tab="explorer",
-                                     target="question:" + qrow["id"], score=sc + 3, snippet="Research"))
+                                     target="question:" + qrow["id"], score=sc + 3, snippet=snip))
         for kitem in knowledge_view(repo):
             if not include_private and kitem["state"] != "current":
                 continue
@@ -2051,15 +2058,43 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
                          "snippet": ("…" if pos else "") + clip_words(best[pos:], 220),
                          "tab": "feed", "event_ref": e["event_ref"], "target": f"event:{e['n']}", "score": sc})
 
-    sv = slides_view(repo)
-    if sv.get("deck"):
-        for i, (stitle, sbody) in enumerate(split_slides(sv["deck"])):
+    if include_private:
+        seen_story = set()
+        for key, item in plain_items.items():
+            if not key.startswith("story:") or (item.get("review") or {}).get("pass") is not True:
+                continue
+            base_ref = key[6:]
+            refs = item.get("refs") or []
+            for ch in (item.get("plain") or {}).get("chapters") or []:
+                if not isinstance(ch, dict):
+                    continue
+                start = ch.get("start") or 1
+                ch_ref = refs[start - 1] if isinstance(start, int) and 0 < start <= len(refs) else base_ref
+                if ch_ref in seen_story:
+                    continue
+                title = str(ch.get("title") or ch.get("arc") or "").strip()
+                story_txt = str(ch.get("story") or "").strip()
+                if not (title or story_txt):
+                    continue
+                blob = " ".join([title, str(ch.get("arc") or ""), str(ch.get("overview") or ""), story_txt])
+                sc = score(blob, title)
+                if sc:
+                    seen_story.add(ch_ref)
+                    hits.append({"kind": "story", "id": ch_ref, "title": title or "Timeline chapter",
+                                 "time": item.get("t"), "snippet": clip_words(story_txt or ch.get("overview") or "", 180),
+                                 "tab": "timeline", "target": f"story:{ch_ref}", "score": sc + 3})
+    sd, rd = p.root / "slides", p.record / "slides"
+    deck_candidates = [f for f in (sd / "deck.html", sd / "deck.md", rd / "deck.html", rd / "deck.md") if f.is_file()]
+    deck_file = max(deck_candidates, key=lambda f: f.stat().st_mtime) if deck_candidates else None
+    deck_text = read_text(deck_file) if deck_file else ""
+    if deck_text:
+        for i, (stitle, sbody) in enumerate(split_slides(deck_text)):
             plain = re.sub(r"<[^>]+>", " ", sbody)
             sc = score(plain, stitle)
             if sc:
                 hits.append({"kind": "slide", "id": str(i + 1), "title": f"Slide {i + 1}: {stitle}",
                              "snippet": clip_words(plain, 160), "tab": "slides", "target": f"slide:{i}",
-                             "score": sc + 1})
+                             "score": sc + 2})
 
     try:
         from .viz import viz_search_hits
@@ -2143,11 +2178,13 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
                     "tab": "overview", "target": "steering", "score": sc + 1,
                 })
 
+    narrative_kinds = {"story", "slide", "question", "capability"} if include_private else set()
     curated = {"question", "hypothesis", "topic", "claim", "capability", "milestone"}
     def rank(h):
         exact = str(h.get("id")).lower() == q or h["title"].lower().split(" (")[0] == q
-        group = 0 if h["kind"] in curated else 2 if h["kind"] == "code" else 1
-        return not exact, group, -h["score"], h["kind"], h["title"]
+        kind = h["kind"]
+        group = (0 if kind in narrative_kinds else 1 if kind in curated else 3 if kind == "code" else 2)
+        return not exact, group, -h["score"], -(h.get("time") or 0), kind, h["title"]
     hits.sort(key=rank)
     for h in hits:
         h.pop("score", None)

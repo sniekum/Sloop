@@ -134,9 +134,10 @@ function timelineNav(arcs, current, active) {
       ${early.map(chapter).join("")}</details>` + a.chapters.slice(cut).map(chapter).join("");
   };
   if (arcs.length === 1) return rows(arcs[0]);
+  const summaryLabel = a => a.title || `Earlier research · ${tlRange(a.chapters.flatMap(c => c.events)).replace(/&[^;]+;/g, "–")}`;
   return `<button class="xi${!current ? " sel" : ""}" data-chapter="history"><span class="xt">Project history</span></button>` +
     [...arcs].reverse().map(a => `<details data-tl-arc="${esc(a.ref)}"${a === active ? " open" : ""}>
-      <summary>${esc(a.title || tlDate(a.chapters[0].events[0].t) || "Research history")}</summary>${rows(a)}</details>`).join("");
+      <summary>${esc(summaryLabel(a))}</summary>${rows(a)}</details>`).join("");
 }
 function eventTitle(e) {
   return e.kind === "step" ? `Step ${esc(e.step)}` : e.kind === "swarm" ? "Swarm" : `Checkpoint ${esc(e.checkpoint)}`;
@@ -153,8 +154,12 @@ function reportLinks(e) {
   const links = e.comparisons || [];
   if (!links.length && e.results.length === 1)
     return `<button class="link" data-xexp="${esc(e.results[0])}">See the result</button>`;
-  return links.map((id,i) => `<button class="link" data-xexp="${esc(id)}" data-comparison>${
-    links.length === 1 ? "See how the methods compared" : "See comparison " + (i+1)}</button>`).join(" · ");
+  const labels = e.comparison_labels || {};
+  return links.map((id,i) => {
+    const lbl = links.length === 1 ? "See how the methods compared"
+      : labels[id] ? `Compare ${labels[id]}` : `See comparison ${i+1}`;
+    return `<button class="link" data-xexp="${esc(id)}" data-comparison>${esc(lbl)}</button>`;
+  }).join(" · ");
 }
 async function expandStoryStep(ref, focus = true) {
   const repo = SEL;
@@ -184,7 +189,18 @@ function tlConcern(e) {
 function eventPassage(e, heading) {
   const comparison = reportLinks(e);
   const detail = tlDetail?.event_ref === e.ref && tlDetail;
-  const text = e.summary.trim() === heading ? "" : md(e.summary || "Open the report for details.");
+  let body = String(e.summary || "").trim();
+  if (heading && body) {
+    const norm = s => s.replace(/^\*\*|\*\*$/g, "").replace(/^\s*#+\s*/, "").trim();
+    const lines = body.split("\n");
+    if (norm(lines[0]) === norm(heading)) body = lines.slice(1).join("\n").trim();
+  }
+  const text = !body && heading ? "" : md(body || "Open the report for details.");
+  const navLinks = [
+    comparison,
+    e.launch_ref ? `<button class="link" data-chapter="${esc(e.launch_ref)}">See launch</button>` : "",
+    e.result_ref ? `<button class="link" data-chapter="${esc(e.result_ref)}">See follow-up</button>` : "",
+  ].filter(Boolean);
   return `<section tabindex="-1" data-tl-event="${esc(e.ref)}" class="tl-event${detail || tlOrigin && tlRef === e.ref ? " target" : ""}">
     ${e.restart ? '<p class="tl-meta">Research resumed in a new run</p>' : ""}
     ${(e.replacements || []).map(id => `<p><button class="link" data-xexp="${esc(id)}">See corrected measurement</button></p>`).join("")}
@@ -193,9 +209,7 @@ function eventPassage(e, heading) {
     ${detail ? `<button class="link" data-tl-collapse>← Back to the chapter</button> ${entryHtml(detail, true)}
         ${(detail.tests || []).map(t => pairedMeasures(t.rows,{inline:true,total:t.total})).join("")}` :
       `<div class="tl-meta">${eventLink(e)}${e.team ? " · " + esc(teamName(e.team)) : ""} · ${esc(fdWhen(e.t))}</div>
-      <div class="prose">${text}</div>`}${comparison}
-    ${e.launch_ref ? `<button class="link" data-chapter="${esc(e.launch_ref)}">See launch</button>` : ""}
-    ${e.result_ref ? `<button class="link" data-chapter="${esc(e.result_ref)}">See follow-up</button>` : ""}</section>`;
+      ${text ? `<div class="prose">${text}</div>` : ""}`}${navLinks.length ? `<div class="tl-meta">${navLinks.join(" · ")}</div>` : ""}</section>`;
 }
 function chapterBody(c, arc, chapters) {
   const i = chapters.indexOf(c), before = chapters[i-1], after = chapters[i+1];
@@ -218,19 +232,21 @@ function chapterBody(c, arc, chapters) {
   const read = new Set(store.get("tlRead:" + SEL, []));
   const mark = firstUnread && chapters.indexOf(chapterFor(firstUnread.ref)) <= i && c.events.some(e => !read.has(e.ref));
   const mode = [...new Set(c.events.map(e => e.mode).filter(Boolean))];
-  return `${tlOrigin?.fromReader ? `<button class="link" data-xback>← Return to ${tlOrigin.fromExperiment ? "Experiments" : "Research"}</button>` : ""}
+  const capLinks = [...new Set(c.events.flatMap(e => e.capabilities || []))].map(id => {
+    const cap = tlData.capabilities?.[id] || XP?.capabilities?.find(x => x.id === id && x.status !== "dropped")?.name;
+    return cap ? `<button class="link" data-xpart="${esc(id)}">${esc(cap)}</button>` : "";
+  }).filter(Boolean);
+  return `${tlOrigin?.fromOverview ? '<button class="link" data-return-overview>← Return to Command Center</button>' : ""}
+    ${tlOrigin?.fromReader ? `<button class="link" data-xback>← Return to ${tlOrigin.fromExperiment ? "Experiments" : "Research"}</button>` : ""}
     ${tlOrigin?.activity ? '<button class="link" data-return-activity>← Return to All activity</button>' : ""}
     ${part ? `<button class="link" data-xpart="${esc(tlOrigin.part)}">← ${esc(part)}</button>` : ""}
     <div class="tl-meta">${tlRange(c.events)}${mode.length === 1 ? " · " + esc(mode[0]) : ""}</div>
     ${arc.title ? `<div class="tl-arc-title">${esc(arc.title)}</div>` : ""}
     <h2>${esc(c.title)}</h2>
-    ${arc.overview ? `<p class="hint">${esc(arc.overview)}</p>` : ""}${warnings}
+    ${arc.overview && arc.chapters[0] === c ? `<p class="hint">${esc(arc.overview)}</p>` : ""}${warnings}
     ${narrative ? narrative + `<details class="tl-evidence"><summary>Read ${plural(c.events.length, "source report")}</summary>${sources}</details>` :
       '<div class="tl-meta">Original reports</div>' + sources}
-    ${[...new Set(c.events.flatMap(e => e.capabilities || []))].map(id => {
-      const cap = tlData.capabilities?.[id] || XP?.capabilities?.find(c => c.id === id && c.status !== "dropped")?.name;
-      return cap ? `<p><button class="link" data-xpart="${esc(id)}">${esc(cap)} in Research →</button></p>` : "";
-    }).join("")}
+    ${capLinks.length ? `<p class="tl-meta">In Research · ${capLinks.join(" · ")}</p>` : ""}
     ${!SNAP && tlData.writing ? `<p class="hint">Updating reading history · ${(tlData.progress || []).join(" of ")} <button class="link" data-plain="stop">Cancel generation</button></p>` :
       !SNAP && tlData.canWrite ? retries.map(r => `<p class="hint">Story review needs a retry. ${esc(r.reason)}
         <button class="link" data-tl-history="${esc(r.first)}">Preview retry</button></p>`).join("") +
@@ -253,10 +269,19 @@ function renderTimeline() {
   const history = tlRef === "history" && arcs.length > 1;
   const current = history ? null : chapterFor(tlRef) || chapters.at(-1);
   const active = arcs.find(a => a.chapters.includes(current));
-  const overview = () => "<h2>Project history</h2>" + arcs.map(a => `<section class="tl-arc">
-    <h3><button class="link" data-chapter="${esc(a.ref)}">${esc(a.title || a.chapters[0].title)}</button></h3>
-    <div class="tl-meta">${tlRange(a.chapters.flatMap(c => c.events))}</div>
-    <p>${esc(a.overview || a.chapters.at(-1).title)}</p></section>`).join("");
+  const arcLabel = a => {
+    if (a.title) return a.title;
+    const evs = a.chapters.flatMap(c => c.events);
+    return `Earlier research · ${tlRange(evs).replace(/&[^;]+;/g, m => m === "&ndash;" ? "–" : m)}`;
+  };
+  const overview = () => "<h2>Project history</h2>" + [...arcs].reverse().map(a => {
+    const evs = a.chapters.flatMap(c => c.events);
+    const body = a.overview || (a.title ? a.chapters.at(-1).title : (tlData.main_point || `${plural(a.chapters.length, "chapter")} of earlier reports.`));
+    return `<section class="tl-arc">
+    <h3><button class="link" data-chapter="${esc(a.ref)}">${esc(arcLabel(a))}</button></h3>
+    <div class="tl-meta">${tlRange(evs)} · ${plural(a.chapters.length, "chapter")}</div>
+    <p>${esc(body)}</p></section>`;
+  }).join("");
   const page = current?.ref || "history", staying = box.dataset.page === page;
   const top = staying ? box.querySelector(".tl-reader")?.scrollTop || 0 : 0;
   const expanded = staying && box.querySelector(".tl-evidence")?.open;
@@ -305,6 +330,11 @@ document.addEventListener("click", e => {
     const link = $("#tl-story").querySelector(`[data-story-step="${CSS.escape(tlRef)}"]`);
     link?.focus(); return;
   }
+  if (d.returnOverview !== undefined) {
+    tlOrigin = tlDetail = null;
+    setView("overview");
+    return;
+  }
   if (d.returnActivity !== undefined) {
     const ref = tlOrigin.ref;
     tlOrigin = tlDetail = null; renderTimeline();
@@ -313,7 +343,7 @@ document.addEventListener("click", e => {
     return;
   }
   if (d.storyThrough) {
-    tlJump = {through:d.storyThrough, run:d.run}; return showTimeline("story");
+    tlJump = {through:d.storyThrough, run:d.run, fromOverview:VIEW === "overview"}; return showTimeline("story");
   }
   if (d.storyStep) {
     if (tlMode === "story" && VIEW === "timeline" && chapterFor(d.storyStep)) {
@@ -321,7 +351,7 @@ document.addEventListener("click", e => {
       return expandStoryStep(tlRef).catch(() => openFeedEvent(d.storyStep));
     }
     if (button.closest(".xdetail")) rememberReading(button);
-    tlJump = {ref:d.storyStep, activity:d.fromActivity !== undefined, fromExperiment:inTimelineExperiments(), fromReader:!!button.closest(".xdetail")};
+    tlJump = {ref:d.storyStep, activity:d.fromActivity !== undefined, fromOverview:VIEW === "overview" || d.fromOverview !== undefined, fromExperiment:inTimelineExperiments(), fromReader:!!button.closest(".xdetail")};
     return showTimeline("story");
   }
   if (d.storyResult) {

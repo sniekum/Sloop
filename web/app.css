@@ -1452,7 +1452,13 @@ button.q-row:hover{background:var(--sheet)}
 .q-back{margin-bottom:15px;text-align:left;text-wrap:pretty}
 .q-comparison{background:var(--sheet);border:1px solid var(--rule);border-radius:8px;padding:12px;margin:10px 0}
 .q-comparison>div{margin-top:7px}
-.exp-toggle{display:none}
+.exp-toggle{display:inline-block}
+.exp-toggle[aria-expanded=true]{text-decoration:underline;text-underline-offset:4px}
+.xdetail h2 .exp-toggle{margin-left:12px;font-size:13px;font-weight:400}
+.xp .exp-extra:not(.show){display:none}
+.xp .exp-extra.show{border-bottom:1px solid var(--rule);margin-bottom:10px;padding-bottom:6px}
+.exp-concern summary{cursor:pointer;list-style:disclosure-closed}
+.exp-concern[open] summary{list-style:disclosure-open;margin-bottom:6px}
 .exp-applied{margin:6px 0 10px;font-size:13px;overflow-wrap:anywhere}
 .exp-applied .link{margin-left:10px}
 .exp-extra .exp-controls{margin:7px 0}

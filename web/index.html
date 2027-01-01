@@ -142,7 +142,7 @@
        <div class="row mem-mode-row">
         <label class="check"><input type="checkbox" id="memory-learn" checked><span>Learn skills</span></label>
         <label>Share skills with <select id="memory-mode"><option value="auto">All teams</option><option value="pilot">One team</option><option value="inspect">Planner only</option><option value="none">No one</option></select></label>
-        <label id="memory-target">Team <select id="memory-team"></select></label>
+        <label id="memory-target" hidden>Team <select id="memory-team"></select></label>
         <button type="button" class="primary" id="memory-save">Apply</button>
         <span class="hint" id="memory-note" role="status"></span>
        </div>
@@ -274,7 +274,7 @@
 </form></dialog>
 <dialog id="search-dlg" aria-labelledby="search-title"><form method="dialog">
  <div class="search-head"><h3 id="search-title">Search project</h3><span class="hint">⌘K · Esc to close</span></div>
- <input type="search" id="search-q" placeholder="Milestones, findings, claims, experiments, feed, slides, Visualization, code…" autocomplete="off">
+ <input type="search" id="search-q" placeholder="Search Story, Research, Slides, experiments, decisions, skills, code…" autocomplete="off">
  <div id="search-res" class="search-res"></div>
  <div class="row"><button type="button" class="quiet" id="memory-open">Open Agent Skills…</button><span class="grow"></span><button value="close">Close</button></div>
 </form></dialog>

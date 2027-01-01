@@ -336,6 +336,19 @@ def _passages(batch, src, item):
     yield from _reports(batch)
 
 
+def _comparison_label(r: dict, step) -> str:
+    """Short, readable label for one comparison group inside a multi-comparison step."""
+    parts = []
+    for raw in (r.get("comparison_group"), r.get("target"), r.get("split")):
+        s = re.sub(r"^(?:d\d+[-_]|m\d+[-_]|t\d+[-_]|s\d+[-_])+", "", str(raw or ""), flags=re.I)
+        if step:
+            s = re.sub(rf"^(?:step[-_]?)?{re.escape(str(step))}[-_]?", "", s, flags=re.I)
+        s = re.sub(r"[_-]+", " ", s).strip()
+        if s and not any(s.lower() in p.lower() for p in parts):
+            parts.append(s[0].upper() + s[1:])
+    return " · ".join(parts[:2])
+
+
 def view(repo, *, snapshot=None, included=None):
     """Exports only include passages whose entire input is in the public snapshot."""
     snapshot = snapshot or EvidenceSnapshot(repo)
@@ -381,7 +394,16 @@ def view(repo, *, snapshot=None, included=None):
                     r = snapshot.results[rid]
                     if r.get("comparison_group"):
                         groups.setdefault(stable_hash(comparisons.basis(r)), []).append(rid)
-                row["comparisons"] = [ids[0] for ids in groups.values() if len(ids) > 1]
+                multi = [ids for ids in groups.values() if len(ids) > 1]
+                row["comparisons"] = [ids[0] for ids in multi]
+                if len(multi) > 1:
+                    labels = {}
+                    for ids in multi:
+                        lbl = _comparison_label(snapshot.results[ids[0]], row.get("step"))
+                        if lbl:
+                            labels[ids[0]] = lbl
+                    if labels:
+                        row["comparison_labels"] = labels
                 key = row["run"], row["team"]
                 launch = jobs.get((*key, row.get("launch_step")))
                 if launch:
@@ -408,4 +430,6 @@ def view(repo, *, snapshot=None, included=None):
                 chapter.setdefault("citations", []).append(part.get("citations", []))
                 chapter.setdefault("sources", []).append([r["ref"] for r in rows])
     earlier = [size for size in reversed(old[:-2]) if size]
-    return dict(arcs=arcs, ranges=ranges, update=store.get("history_update") if included is None else None, capabilities=caps, backlog=len(earlier), batch_bytes=sum(earlier[:2]), warning=" ".join(snapshot.timeline.warnings.values()))
+    storyline = load_json(snapshot.p.slides / "storyline.json", {})
+    main_point = str(storyline.get("main_point") or "").strip() if isinstance(storyline, dict) else ""
+    return dict(arcs=arcs, ranges=ranges, update=store.get("history_update") if included is None else None, capabilities=caps, main_point=main_point, backlog=len(earlier), batch_bytes=sum(earlier[:2]), warning=" ".join(snapshot.timeline.warnings.values()))

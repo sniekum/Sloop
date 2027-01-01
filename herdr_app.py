@@ -901,6 +901,55 @@ _app_snapshot.project_text_preview = project_text_preview
 _app_snapshot.reveal = reveal
 
 
+_RECORD_HTTP_CACHE: dict = {}
+_RECORD_HTTP_LOCK = threading.Lock()
+
+
+def _record_cache_sig(repo: Path, editor: bool) -> tuple:
+    """Stat fingerprint covering every file that feeds /api/record (returns None on unexpected error)."""
+    p = H.Paths(repo)
+    paths = [
+        repo, p.record, p.root, p.slides, p.directives, repo / ".git" / "HEAD",
+        p.objective, p.record / H.OLD_OBJECTIVE_FILE, p.capabilities, p.milestones, p.progress,
+        p.claims, p.findings, p.hypotheses, p.knowledge, p.decisions, p.results,
+        p.feed, p.state, p.pending, p.steering, p.root / "plain.json", H.plain_busy_file(repo),
+        p.root / "reading-links.json", p.root / "objective-conversion.json",
+        p.slides / "versions.jsonl", p.slides / "storyline.json", p.slides / "deck.html",
+        HERE / "herdr_loop_config.py",
+    ]
+    sig = [editor, bool(H.is_plain_busy(repo))]
+    for path in paths:
+        try:
+            st = path.stat()
+            sig.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append(None)
+    return tuple(sig)
+
+
+def _cached_record_json(repo: Path, editor: bool) -> bytes:
+    """Cache serialized /api/record bytes by file-stat signature so unchanged polls return in milliseconds."""
+    key = (str(repo.resolve()), editor)
+    sig = _record_cache_sig(repo, editor)
+    with _RECORD_HTTP_LOCK:
+        hit = _RECORD_HTTP_CACHE.get(key)
+        if hit and hit[0] == sig:
+            return hit[1]
+    data = record_payload(repo, editor=editor)
+    if data.get("on") and not editor:
+        # Interactive view only. Private steering never enters a snapshot or agent input.
+        p = H.Paths(repo)
+        if not p.steering.is_symlink() and not p.root.is_symlink():
+            data["steering"] = [{k: m.get(k) for k in ("id", "t", "prompt", "done")}
+                                for m in H.jsonl_dicts(p.steering) if m.get("done")]
+    raw = json.dumps(data).encode()
+    with _RECORD_HTTP_LOCK:
+        if len(_RECORD_HTTP_CACHE) >= 8 and key not in _RECORD_HTTP_CACHE:
+            _RECORD_HTTP_CACHE.pop(next(iter(_RECORD_HTTP_CACHE)))
+        _RECORD_HTTP_CACHE[key] = (sig, raw)
+    return raw
+
+
 def record_payload(repo: Path, *, editor=False, applied_only=False, snapshot=None) -> dict:
     """The Explorer's record, with its plain-words versions (sloop/plain.py)."""
     rv = H.record_view(repo, applied_only=applied_only, snapshot=snapshot)
@@ -1362,8 +1411,15 @@ def make_handler(conf: dict):
             pass
 
         def _send(self, code: int, body: bytes, ctype: str, cache: bool = False, sandbox: bool = False) -> None:
+            use_gzip = (len(body) >= 2048 and ctype.startswith(("application/json", "text/"))
+                        and "gzip" in (self.headers.get("Accept-Encoding") or "").lower())
+            if use_gzip:
+                body = gzip.compress(body, compresslevel=5)
             self.send_response(code)
             self.send_header("Content-Type", ctype)
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "max-age=86400" if cache else "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -1476,14 +1532,7 @@ def make_handler(conf: dict):
                     return self._json(H.storage_scan(repo, force=(q.get("refresh") == "1"), active_teams=active))
                 if u.path == "/api/record":  # the Explorer: objective, milestones, claims, sub-goals (from files)
                     repo = known_project(q.get("repo", ""))
-                    data = record_payload(repo, editor=q.get("editor") == "1")
-                    if data.get("on") and q.get("editor") != "1":
-                        # Interactive view only. Private steering never enters a snapshot or agent input.
-                        p = H.Paths(repo)
-                        if not p.steering.is_symlink() and not p.root.is_symlink():
-                            data["steering"] = [{k: m.get(k) for k in ("id", "t", "prompt", "done")}
-                                                for m in H.jsonl_dicts(p.steering) if m.get("done")]
-                    return self._json(data)
+                    return self._send(200, _cached_record_json(repo, q.get("editor") == "1"), "application/json")
                 if u.path == "/api/glossary":  # merged project + core glossary for instant hover tooltips
                     return self._json(H.glossary_view(known_project(q.get("repo", ""))))
                 if u.path == "/api/slides":  # the Slides tab (from files)
