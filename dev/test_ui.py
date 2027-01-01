@@ -46,8 +46,6 @@ def open_evidence(pg, mode="experiments"):
 
 
 def open_workspace(pg, tool):
-    if not pg.locator("#ws-menu").evaluate("d => d.open"):
-        pg.click("#ws-toggle")
     pg.click(f"#tab-{tool}")
 
 
@@ -257,10 +255,9 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         check(kinds == ["Scout · dev", "Build · dev", "Test · confirm"], "Teams show activity and evidence mode together")
         check("exploration" in pg.locator("#teams .tstep").first.inner_text().lower(), "Command Center shows the team's research mode")
         check(pg.locator('.tab-list [role="tab"]').all_inner_texts() == [
-            "Command Center", "Story", "Evidence"
-        ] and [t.strip() for t in pg.locator('#ws-menu [role="menuitem"]').all_text_contents()] == [
-            "Agents", "Agent Skills", "Visualizations", "File Explorer"
-        ], "Command Center, Story, and Evidence form the primary bar with Workspace tools tucked in the menu")
+            "Overview", "Story", "Evidence", "Agent Skills", "Visualizations", "File Explorer", "Agents"
+        ] and pg.locator("#ws-menu").count() == 0,
+              "All seven tabs sit inline in the top bar without a Workspace dropdown")
         check(pg.locator("#sub").inner_text().strip() == "", "header omits noisy Plan/checkpoint trivia during normal running")
         check(pg.locator("#teams [data-restart], #teams [data-respawn], #planner [data-restart]").count() == 0,
               "Command Center Teams card has no redundant Reset/Restart action buttons")
@@ -300,9 +297,10 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             check(pg.locator('#reqs [data-key="p:mp1"]').count() == 0, "no new milestone request after conversion")
         open_workspace(pg, "agents")
         pg.wait_for_selector(".xterm", timeout=20000)
-        check(pg.locator(".tab-list [role=tab]").all_inner_texts() == ["Command Center", "Story", "Evidence"]
-              and pg.locator("#ws-label").inner_text() == "Workspace: Agents",
-              "Top bar exposes Command Center, Story, Evidence and shows Workspace: Agents when active")
+        check(pg.locator(".tab-list [role=tab]").all_inner_texts() == [
+            "Overview", "Story", "Evidence", "Agent Skills", "Visualizations", "File Explorer", "Agents"
+        ] and pg.locator("#tab-agents").get_attribute("aria-selected") == "true",
+              "Top bar exposes all inline tabs and marks Agents selected when active")
         pg.wait_for_timeout(1500)
         pg.screenshot(path=str(out / "agents.png"))
         check(pg.locator(".xterm").count() >= 1, "the Agents tab shows a terminal")
@@ -732,7 +730,8 @@ def history_invitation_checks(pg, app, out):
     pg.click("#mem-original")
     pg.wait_for_function("() => document.querySelector('#mem-notebook').textContent.includes('Testing notebook render')")
     check(not pg.locator("#mem-hypotheses").count() and not pg.is_visible("#mem-notebook")
-          and pg.inner_text("#ws-label") == "Workspace: Agent Skills", "Agent Skills has one collapsed notebook and no duplicate ledger")
+          and pg.locator("#tab-memory").get_attribute("aria-selected") == "true",
+          "Agent Skills has one collapsed notebook and no duplicate ledger")
     pg.click("#mem-nb-panel > summary")
     pg.click("#mem-plain")
     pg.wait_for_function("() => !wordingJobs.get(SEL)?.busy")
@@ -1273,9 +1272,10 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     check(sp.locator("#pname").inner_text() == "toy" and sp.locator("#state").inner_text() == "Read-only snapshot"
           and sp.locator("#sub").inner_text().startswith("taken "), "the snapshot opens on its own, saying what it is")
     hidden = ["aside #projects", "#tab-memory", "#tab-agents", "#tab-code", "#chat-toggle", "#planner-toggle", "#instr", "#controls-off", "#steer-wrap", "#dash", "#start", "#snapshot-btn"]
-    check(not [h for h in hidden if sp.locator(h).first.is_visible()] and sp.locator("#tab-story").is_visible()
-          and sp.locator("#tab-evidence").is_visible() and sp.locator("#ws-menu").is_visible(),
-          f"snapshot shows Command Center, Story, Evidence and Workspace (Visualizations only), and none of the app's private controls "
+    check(not [h for h in hidden if sp.locator(h).first.is_visible()] and sp.locator("#tab-overview").is_visible()
+          and sp.locator("#tab-story").is_visible() and sp.locator("#tab-evidence").is_visible()
+          and sp.locator("#tab-viz").is_visible(),
+          f"snapshot shows Overview, Story, Evidence and Visualizations inline, and none of the app's private controls "
           f"({[h for h in hidden if sp.locator(h).first.is_visible()]})")
     open_evidence(sp, "activity")
     sp.wait_for_selector("#feed .fe", timeout=20000)
@@ -2507,7 +2507,7 @@ def code_checks(pg, app: App, toy: Path, out: Path) -> None:
 
 def file_explorer_top_checks(pg, app: App, toy: Path, out: Path) -> None:
     """The File Explorer's top line, its storage cleanup, and the code cleanup's dialog and suggestion."""
-    check(pg.locator("#ws-label").inner_text() == "Workspace: File Explorer", "File Explorer shows cleanly inside Workspace")
+    check(pg.locator("#tab-code").get_attribute("aria-selected") == "true", "File Explorer tab is selected")
     pg.wait_for_selector("#cd-top .cd-stats", timeout=20000)
     top = pg.locator("#cd-top").inner_text()
     stats = app.get("/api/code/stats?repo=" + urllib.request.quote(str(toy)))

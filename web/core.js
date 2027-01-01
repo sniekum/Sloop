@@ -544,9 +544,7 @@ document.addEventListener("change", async (e) => {
 });
 
 // ── state ──
-const VALID_VIEWS = new Set(["overview", "story", "evidence", "viz", "memory", "code", "agents"]);
-const PRIMARY_VIEWS = ["overview", "story", "evidence"];
-const WORKSPACE_VIEWS = {agents: "Agents", memory: "Agent Skills", viz: "Visualizations", code: "File Explorer"};
+const VALID_VIEWS = new Set(["overview", "story", "evidence", "memory", "viz", "code", "agents"]);
 let storyMode = "progress", evMode = "experiments";
 const inStoryProgress = () => VIEW === "story" && storyMode === "progress";
 const inStoryHow = () => VIEW === "story" && storyMode === "how";

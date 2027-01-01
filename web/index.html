@@ -51,19 +51,14 @@
    </header>
    <div class="tabs">
     <nav class="tab-list" role="tablist" aria-label="Project views">
-     <button role="tab" id="tab-overview" aria-selected="true">Command Center</button>
+     <button role="tab" id="tab-overview" aria-selected="true">Overview</button>
      <button role="tab" id="tab-story" aria-selected="false">Story</button>
      <button role="tab" id="tab-evidence" aria-selected="false">Evidence</button>
+     <button role="tab" id="tab-memory" aria-selected="false">Agent Skills</button>
+     <button role="tab" id="tab-viz" aria-selected="false">Visualizations</button>
+     <button role="tab" id="tab-code" aria-selected="false">File Explorer</button>
+     <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
     </nav>
-    <details class="menu ws-menu" id="ws-menu">
-     <summary id="ws-toggle" aria-label="Workspace tools"><span id="ws-label">Workspace</span><span id="ws-dot" class="ws-dot" hidden></span><span class="ws-caret" aria-hidden="true">▾</span></summary>
-     <div role="menu" aria-label="Workspace tools">
-      <button type="button" role="menuitem" id="tab-agents" data-ws-view="agents">Agents</button>
-      <button type="button" role="menuitem" id="tab-memory" data-ws-view="memory">Agent Skills</button>
-      <button type="button" role="menuitem" id="tab-viz" data-ws-view="viz">Visualizations</button>
-      <button type="button" role="menuitem" id="tab-code" data-ws-view="code">File Explorer</button>
-     </div>
-    </details>
     <button id="planner-toggle" class="chat-toggle" aria-pressed="false" aria-controls="instr" disabled>Planner<span id="planner-note" aria-live="polite"></span></button>
     <button id="chat-toggle" class="chat-toggle" aria-pressed="false" aria-controls="chat" title="Open the read-only Research Advisor">Advisor</button>
    </div>
@@ -179,7 +174,7 @@
       <div class="mem-col mem-notebook">
        <details id="mem-nb-panel" class="mem-panel mem-legacy">
         <summary>Planner’s internal scratchpad (NOTEBOOK.md) <span class="hint" id="mem-nb-meta"></span></summary>
-        <p class="hint">These are the planner’s original notes. See Command Center for an overview and Evidence → Records → Hypotheses for current beliefs.</p>
+        <p class="hint">These are the planner’s original notes. See Overview and Evidence → Records → Hypotheses for current beliefs.</p>
         <div id="mem-notebook" class="prose mem-nb"></div>
        </details>
        <details id="mem-legacy-box" class="mem-panel mem-legacy" hidden>

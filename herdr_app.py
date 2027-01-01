@@ -552,7 +552,7 @@ def start_run(repo: Path, body: dict) -> dict:
             except subprocess.TimeoutExpired:
                 raise ValueError("The last loop is still shutting down. Try again in a moment.")
         if body.get("first_run") and (body.get("mode") != "new" or H.Paths(repo).state.exists() or not H.has_record(repo)):
-            raise ValueError("The project changed. Refresh Command Center before starting.")
+            raise ValueError("The project changed. Refresh Overview before starting.")
         creating = body.get("create_objective") is True or body.get("quick_task") is True
         if creating:
             if body.get("mode") != "new" or H.has_record_files(repo) or H.Paths(repo).state.exists():

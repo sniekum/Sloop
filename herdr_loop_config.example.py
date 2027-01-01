@@ -49,7 +49,7 @@ AGENT_ARGS = {
 # BRIEFING_AFTER_CHECKPOINT = True
 # BRIEFING_STATUS_MIN = 15          # minutes between Current status updates during a run (0 disables the timer)
 # ADVISOR_TERMINALS = True         # allow on-demand agent terminal excerpts in Advisor chat across projects
-# BRIEFING_MODEL = ""              # Project Brief on Command Center (empty = first installed)
+# BRIEFING_MODEL = ""              # Project Brief on Overview (empty = first installed)
 # MEMORY_MODEL = "claude:opus@high"              # Settings → Memory summary writer
 # MEMORY_REVIEW_MODEL = "agy:gemini-4-neon@high"  # Settings → Memory summary reviewer
 # HISTORY_MODEL = "claude:opus@high" # defaults for import and reanalysis only

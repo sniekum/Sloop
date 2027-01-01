@@ -81,18 +81,8 @@ h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
  background:var(--sheet);border:1px solid var(--rule);border-radius:8px;padding:8px;min-width:230px;z-index:9}
 .tabs{display:flex;align-items:center;gap:6px;padding:0 18px;background:var(--sheet);border-bottom:1px solid var(--rule)}
 .tab-list{display:flex;min-width:0;flex:1;align-self:stretch;overflow-x:auto;scrollbar-width:thin}
-.tab-list button{flex:none;border:none;background:none;border-radius:0;padding:9px 10px 8px;margin:0 4px;color:var(--soft);border-bottom:2px solid transparent}
+.tab-list button{flex:none;border:none;background:none;border-radius:0;padding:9px 7px 8px;margin:0 4px;color:var(--soft);border-bottom:2px solid transparent}
 .tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--ink);font-weight:600}
-.ws-menu{margin:5px 2px 5px 0}
-.ws-menu summary{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:7px;font-size:14px;color:var(--soft);white-space:nowrap}
-.ws-menu summary:hover{border-color:var(--soft);color:var(--ink)}
-.ws-menu.active > summary{color:var(--ink);border-color:var(--ink);font-weight:600}
-.ws-menu[open] > div{min-width:190px;padding:6px;gap:2px}
-.ws-menu [role=menuitem]{border:none;background:none;text-align:left;padding:7px 10px;border-radius:6px;font-size:14px;color:var(--ink)}
-.ws-menu [role=menuitem]:hover{background:var(--paper)}
-.ws-menu [role=menuitem].sel{background:var(--paper);font-weight:600;box-shadow:inset 3px 0 0 var(--ink)}
-.ws-caret{font-size:11px;opacity:.75}
-.ws-dot{width:7px;height:7px;border-radius:50%;background:var(--wait);flex:none}
 .cc-objective{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;padding:9px 28px;background:var(--sheet);border-bottom:1px solid var(--rule);font-size:13.5px;line-height:1.45}
 .cc-obj-lbl{font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--soft);flex:none}
 .cc-obj-txt{color:var(--ink);flex:1 1 320px;min-width:0}

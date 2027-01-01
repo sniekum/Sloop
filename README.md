@@ -8,7 +8,7 @@
 
 Suppose you ask an agent to make a model faster without losing accuracy. By morning it has tried 30 configurations. Which ones beat the baseline on the same workload? Did the fastest one drop difficult examples? What did the team rule out, and is the best candidate ready for a held-out test?
 
-Sloop keeps the work and the decisions together. **Command Center** shows what is happening now, recent human decisions, and independent strategic advice. **Story** explains both how the research progressed over time (`Progress`), how the system works (`How it works`), and the presentation deck (`Slides`). **Evidence** lets you verify every comparison (`Experiments`), chronological event (`Activity`), and formal ledger (`Records`). Live tools (**Agents**, **Agent Skills**, **Visualizations**, and **File Explorer**) sit in the compact **Workspace ▾** menu beside **Planner** and **Advisor**.
+Sloop keeps the work and the decisions together. **Overview** shows what is happening now, recent human decisions, and independent strategic advice. **Story** explains how the research progressed over time (`Progress`), how the system works (`How it works`), and the presentation deck (`Slides`). **Evidence** lets you verify every comparison (`Experiments`), chronological event (`Activity`), and formal ledger (`Records`). **Agent Skills**, **Visualizations**, **File Explorer**, and **Agents** sit inline beside them, with **Planner** and **Advisor** on the right.
 
 ![Reading a Timeline chapter with a reviewer objection and three linked reports](screenshots/timeline.png)
 
@@ -26,16 +26,16 @@ Sloop keeps the work and the decisions together. **Command Center** shows what i
 
 | If you want to… | Open |
 |---|---|
-| Answer a question or check independent strategic advice | [Command Center](#command-center) |
+| Answer a question or check independent strategic advice | [Overview](#overview) |
 | Catch up on an overnight run | [Story](#timeline) → Progress |
 | Understand the method, capabilities, and conclusions | [Story](#research) → How it works |
 | Explain the project to a collaborator | [Story](#overview-slides) → Slides |
 | Check a prediction, comparison, or objection | [Evidence](#research) → Experiments or Activity |
 | Audit specifications, claims, hypotheses, or decisions | [Evidence](#research) → Records |
-| See what agents have learned to do or avoid | Workspace ▾ → [Agent Skills](#agent-skills) |
-| Plot results or illustrate how a method works | Workspace ▾ → [Visualizations](#visualization) |
-| Inspect changes, refactor code, or free disk space | Workspace ▾ → [File Explorer](#file-explorer) |
-| Inspect a live terminal or handle a permission prompt | Workspace ▾ → [Agents](#agents) |
+| See what agents have learned to do or avoid | [Agent Skills](#agent-skills) |
+| Plot results or illustrate how a method works | [Visualizations](#visualization) |
+| Inspect changes, refactor code, or free disk space | [File Explorer](#file-explorer) |
+| Inspect a live terminal or handle a permission prompt | [Agents](#agents) |
 
 Open the [Planner](#direct-the-planner) or [Advisor](#research-advisor) beside any tab.
 
@@ -88,13 +88,13 @@ A running project has its own controller process. Use **Stop run → Stop after 
 
 Choose **Add a project** in the sidebar and select the folder where the agents should work. A clean Git checkout with a first commit is a good starting point. Agents can see and may commit existing changes. Keep credentials and any genuinely sealed evaluation data outside their reach.
 
-**Start with a question.** In a fresh project, enter a request in Command Center. Give the planner a goal, a comparison, any limits, and a way to tell when you want an answer.
+**Start with a question.** In a fresh project, enter a request in Overview. Give the planner a goal, a comparison, any limits, and a way to tell when you want an answer.
 
 > Find a faster configuration for this model on the development set. Compare throughput with the current baseline on the same GPU. Keep validation accuracy within one percentage point of baseline. Spend at most four GPU-hours, leave the final test set untouched, and report the best trade-off.
 
 Or start with an open question such as *Which examples does this model get wrong most often, and what do those failures have in common?*
 
-Choose **Create project** to save the objective. In a Git project, Sloop commits `research/OBJECTIVE.md` on the selected branch. Command Center shows **Ready to start**. You can review the record or close Sloop and return later. No research agents launch during setup.
+Choose **Create project** to save the objective. In a Git project, Sloop commits `research/OBJECTIVE.md` on the selected branch. Overview shows **Ready to start**. You can review the record or close Sloop and return later. No research agents launch during setup.
 
 When you're ready, choose **Run behavior**, check **More options**, and press **Start** in the header. More options includes the branch, reference documents, checkpoint interval, agent name prefix, and learning from completed reviews when available. Keep secrets out of the request.
 
@@ -141,7 +141,7 @@ Turn on **No-ask** in the project header to let agents resolve research question
 
 **Cancel generation** in Overview Slides, Research Record, or Visualization stops that writing job independently. Canceling slides also clears queued updates. A running controller can keep generating slides and record summaries after you quit the app. App-owned jobs stop on quit. On reopening, eligible slide and plain-language jobs can resume from saved progress for up to 24 hours and three automatic restarts. Retry an interrupted Visualization manually. Earlier versions remain available.
 
-### Command Center
+### Overview
 
 Start here after a long run. Check **Requests**, read **Current Status**, then use **Project Brief** to decide which evidence to inspect.
 
@@ -395,7 +395,7 @@ Press **⌘K** or **Ctrl+K** to search the record, reviewed experiments, decisio
 
 ### Sharing a snapshot
 
-**Export snapshot** saves a read-only HTML file that opens offline. It includes Command Center (Current Status, brief, objective context, and public decisions), Story (Progress, How it works, and Slides), Evidence (Experiments, public Activity, and Records), saved Visualizations, and available previews of linked evidence. Commit messages and filenames can appear. The snapshot omits live agents, steering and Advisor conversations, Agent Skills, File Explorer, code diffs, search, and the app’s access token.
+**Export snapshot** saves a read-only HTML file that opens offline. It includes Overview (Current Status, brief, objective context, and public decisions), Story (Progress, How it works, and Slides), Evidence (Experiments, public Activity, and Records), saved Visualizations, and available previews of linked evidence. Commit messages and filenames can appear. The snapshot omits live agents, steering and Advisor conversations, Agent Skills, File Explorer, code diffs, search, and the app’s access token.
 
 The snapshot includes public entries from the most recent 500 feed events. It excludes pending edits and their file previews. Review the export before sharing. Reports, decisions, figures, and evidence previews can contain sensitive project information. Anyone with the file can read and redistribute it.
 

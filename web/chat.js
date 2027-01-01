@@ -32,17 +32,17 @@ function chatLooking() {
   }
   if (VIEW === "viz" && typeof vzCurrent === "function" && vzCurrent()) {
     const v = vzCurrent();
-    return `Workspace · Visualizations, viewing “${v.title}”`;
+    return `Visualizations, viewing “${v.title}”`;
   }
-  if (VIEW === "viz") return "Workspace · Visualizations";
-  if (VIEW === "memory") return "Workspace · Agent Skills (approved lessons and the planner's notebook)";
+  if (VIEW === "viz") return "Visualizations";
+  if (VIEW === "memory") return "Agent Skills (approved lessons and the planner's notebook)";
   if (VIEW === "code" && typeof cdCurrent === "function" && cdCurrent()) {
     const c = cdCurrent();
-    return `Workspace · File Explorer, ${c.title}${c.lines ? ` (${c.lines})` : ""}`;
+    return `File Explorer, ${c.title}${c.lines ? ` (${c.lines})` : ""}`;
   }
-  if (VIEW === "code") return "Workspace · File Explorer";
-  if (VIEW === "agents") return `Workspace · Agents, ${whoIs(selAgent())}'s terminal`;
-  return "Command Center: requests, status, strategic assessment, teams, and steering";
+  if (VIEW === "code") return "File Explorer";
+  if (VIEW === "agents") return `Agents, ${whoIs(selAgent())}'s terminal`;
+  return "Overview: requests, status, strategic assessment, teams, and steering";
 }
 
 // ── asking about one thing: an Ask button on an item, or text selected anywhere ──

@@ -36,7 +36,7 @@ function startReading() {
 function readingReturn(question) {
   const page = xpTrail[xpTrail.length - 1];
   if (!page) return "";
-  if (page.overview) return '<button class="link q-back" data-xback>← Return to Command Center</button>';
+  if (page.overview) return '<button class="link q-back" data-xback>← Return to Overview</button>';
   if (page.activity) return '<button class="link q-back" data-xback>← Return to Activity</button>';
   if (page.story !== undefined) return '<button class="link q-back" data-xback>← Return to Progress</button>';
   const from = page.sel;

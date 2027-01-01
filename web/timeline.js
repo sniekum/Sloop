@@ -333,7 +333,7 @@ function chapterBody(c, arc, chapters) {
     <div class="tl-meta"><strong>${esc(d.label || "Decision")}</strong>${d.t ? " · " + esc(fdWhen(d.t)) : ""}</div>
     <p>${esc(d.summary || "")}</p></div>`).join("");
   const ownerEra = (tlData?.eras || []).find(e => (e.chapter_refs || []).includes(c.ref));
-  return `${tlOrigin?.fromOverview ? '<button class="link" data-return-overview>← Return to Command Center</button>' : ""}
+  return `${tlOrigin?.fromOverview ? '<button class="link" data-return-overview>← Return to Overview</button>' : ""}
     ${tlOrigin?.fromReader ? `<button class="link" data-xback>← Return to ${tlOrigin.fromExperiment ? "Experiments" : tlOrigin.fromRecords ? "Records" : "How it works"}</button>` : ""}
     ${tlOrigin?.activity ? '<button class="link" data-return-activity>← Return to Activity</button>' : ""}
     ${part ? `<button class="link" data-xpart="${esc(tlOrigin.part)}">← ${esc(part)}</button>` : ""}

@@ -254,7 +254,7 @@ def _open_questions_hint(repo: Path, st=None) -> str:
             for q in pend if isinstance(q, dict) and q.get("id")]
     if not bits:
         return ""
-    return ("Open waiting question(s) in Command Center: " + ", ".join(bits)
+    return ("Open waiting question(s) in Overview: " + ", ".join(bits)
             + ". When drafting an answer to one of them, use `ANSWER <qid>: <reply>` — NOT `PLANNER:`.")
 
 

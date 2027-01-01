@@ -145,7 +145,7 @@ function renderHeader() {
   } else if (u.record && !u.run && u.exists && !u.old_loop) {
     rt.textContent = "Start"; rt.dataset.mode = "start"; rt.className = "primary";
     rt.disabled = u.starting || launchingProjects.has(SEL) || !u.herdr.found || u.preflight?.ok === false;
-    rt.title = rt.disabled ? "Check Command Center for startup details." : "Start the first run with the settings in Command Center.";
+    rt.title = rt.disabled ? "Check Overview for startup details." : "Start the first run with the settings in Overview.";
   } else if (canResumeStopped) {
     rt.textContent = "Resume"; rt.dataset.mode = "start-resume"; rt.className = "primary"; rt.disabled = false;
     rt.title = "Restart the loop coordinator and reconnect to this run.";
@@ -1188,7 +1188,7 @@ const SETTING_META = {
   SHARE_INTO_TEAMS: ["Shared folders / globs", "Comma-separated top-level folders or globs linked into team worktrees (e.g. data, .venv*, models)"],
   TYPING_HOLD_SEC: ["Terminal typing hold (sec)", "Pause loop tasks for an agent this long after you type in its terminal"],
   TURN_NOTIFY_MIN: ["Long-turn alert (min)", "Warn when a single agent turn exceeds this many minutes"],
-  DISK_WARN_FREE_GB: ["Low disk warning (GB)", "Warn in Command Center when free disk space drops below this (0 = off)"],
+  DISK_WARN_FREE_GB: ["Low disk warning (GB)", "Warn in Overview when free disk space drops below this (0 = off)"],
   DISK_PAUSE_FREE_GB: ["Auto-pause low disk (GB)", "Automatically pause the loop when free disk space drops below this (0 = off)"],
   DISK_SPIKE_GB: ["Checkpoint growth alert (GB)", "Warn when a single checkpoint grows the project by more than this (0 = off)"],
   LARGE_FILE_WARN_MB: ["Large git file alert (MB)", "Flag git-tracked files or commits larger than this in MB (0 = off)"],
@@ -1723,23 +1723,6 @@ function connectEvents(repo) {
 
 // ── views and refresh ──
 const msgDrafts = new Map();
-function syncWorkspaceMenu(v = VIEW) {
-  const menu = $("#ws-menu"), lbl = $("#ws-label"), dot = $("#ws-dot");
-  if (!menu || !lbl) return;
-  const activeWs = v in WORKSPACE_VIEWS;
-  menu.classList.toggle("active", activeWs);
-  lbl.textContent = activeWs ? `Workspace: ${WORKSPACE_VIEWS[v]}` : "Workspace";
-  for (const btn of menu.querySelectorAll("[data-ws-view]")) {
-    const sel = btn.dataset.wsView === v;
-    btn.classList.toggle("sel", sel);
-    if (sel) btn.setAttribute("aria-current", "page"); else btn.removeAttribute("aria-current");
-  }
-  if (dot) {
-    const attn = !SNAP && !!(ST?.running && (ST.state.blocked?.length || ST.state.teams?.some(t => t.error)));
-    dot.hidden = !attn;
-    dot.title = attn ? "An agent needs attention in Workspace → Agents" : "";
-  }
-}
 function setView(v, {save = true, restore = false} = {}) {
   if (v === "timeline") { v = "story"; }
   else if (v === "slides") { storyMode = "slides"; v = "story"; }
@@ -1754,10 +1737,10 @@ function setView(v, {save = true, restore = false} = {}) {
   }
   VIEW = v;
   if (save && SEL) store.set("view:" + SEL, v);
-  for (const x of PRIMARY_VIEWS) $("#tab-" + x)?.setAttribute("aria-selected", String(v === x));
-  for (const x of VALID_VIEWS) { const pane = $("#v-" + x); if (pane) pane.hidden = v !== x; }
-  const ws = $("#ws-menu"); if (ws) ws.open = false;
-  syncWorkspaceMenu(v);
+  for (const x of VALID_VIEWS) {
+    $("#tab-" + x)?.setAttribute("aria-selected", String(v === x));
+    const pane = $("#v-" + x); if (pane) pane.hidden = v !== x;
+  }
   $("#tab-" + v)?.scrollIntoView?.({inline: "nearest", block: "nearest"});
   if (v !== "memory") { clearTimeout(learnTimer); learnSerial++; }
   if (!SEL) { showTerm(null); return; }
@@ -1769,11 +1752,9 @@ function setView(v, {save = true, restore = false} = {}) {
   if (v === "overview") { loadBriefing(); if (!SNAP && ST) refreshProject(); }
   if (v === "agents" && ST) renderAgents(); else showTerm(null);
 }
-$("#tab-overview").onclick = () => setView("overview");
-$("#tab-story").onclick = () => setView("story");
-$("#tab-evidence").onclick = () => setView("evidence");
-for (const btn of document.querySelectorAll("#ws-menu [data-ws-view]")) {
-  btn.onclick = () => setView(btn.dataset.wsView);
+for (const x of VALID_VIEWS) {
+  const btn = $("#tab-" + x);
+  if (btn) btn.onclick = () => setView(x);
 }
 function selectProject(p) {
   if (p === SEL) return;
@@ -1802,7 +1783,6 @@ let lastActivityKey = "";
 function renderProject() {
   if (!ST) return;
   renderHeader();
-  syncWorkspaceMenu();
   const activity = JSON.stringify([SEL, ST.running, ST.state?.paused, !!ST.state?.waiting_checkin, ST.state?.phase]);
   if (lastActivityKey !== activity) {
     lastActivityKey = activity;
@@ -1898,7 +1878,7 @@ if (SNAP && typeof DecompressionStream === "undefined") {   // the snapshot's da
   const expBtn = $('[data-ev-mode="experiments"]'); if (expBtn) expBtn.hidden = !hasRec;
   const recBtn = $('[data-ev-mode="records"]'); if (recBtn) recBtn.hidden = !hasRec;
   if (!hasRec) evMode = "activity";
-  const wsMenu = $("#ws-menu"); if (wsMenu) wsMenu.hidden = !hasViz;
+  const vizTab = $("#tab-viz"); if (vizTab) vizTab.hidden = !hasViz;
   setView(VIEW, {save: false}); setDrawer("", {save: false, focus: false}); refreshAll();
 } else if (PRINT.get("print") === "slides") printDeck(PRINT.get("repo") || "");
 else {

@@ -55,7 +55,7 @@ function renderAgents() {
   renderAgentQueue(list, ST?.running ? ST.state.queued || [] : []);
   if (!list.length) {
     $("#alist").innerHTML = ""; $("#tname").textContent = "No agents yet"; $("#tact").textContent = ""; $("#tag-acts").innerHTML = "";
-    $("#holdbar").innerHTML = `<span>They start with the run. Start or resume it from Command Center.</span>`; $("#holdbar").className = "holdbar";
+    $("#holdbar").innerHTML = `<span>They start with the run. Start or resume it from Overview.</span>`; $("#holdbar").className = "holdbar";
     showTerm(null); return;
   }
   let label = selAgent();

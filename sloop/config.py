@@ -125,7 +125,7 @@ KEEP_STEPS_LIVE = 10
 KEEP_CHECKPOINTS_LIVE = 3
 KEEP_SLIDE_VERSIONS = 25
 ARCHIVE_INBOX_AFTER_DAYS = 7
-DISK_WARN_FREE_GB = 20             # warn in Command Center when volume free space drops below this (0 = off)
+DISK_WARN_FREE_GB = 20             # warn in Overview when volume free space drops below this (0 = off)
 DISK_PAUSE_FREE_GB = 5             # auto-pause the loop when volume free space drops below this (0 = off)
 DISK_SPIKE_GB = 5                  # warn when a single checkpoint grows the project by more than this (0 = off)
 LARGE_FILE_WARN_MB = 25            # flag tracked git files / commits larger than this in MB (0 = off)
