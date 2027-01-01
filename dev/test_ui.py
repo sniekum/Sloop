@@ -3884,13 +3884,11 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
         arm:i?"control":"branch-a", metrics:{accuracy:i?0.5:0.8}}))}; renderExplorer()
     }""")
     pg.fill("#exp-q", "branch-a")
-    check("1 of 2 runs match" in pg.inner_text(".exp-subset") and "0.8" in pg.inner_text(".exp-subset"),
-          "Partial search results show the matched measurement and scope")
-    pg.click("[data-full-group]")
-    check(pg.locator(".exp-group [data-exp]").count() == 2 and pg.locator(".exp-match").count() == 1,
-          "Full comparison opens both runs and identifies the one that matched the query")
-    pg.click("[data-xback]")
-    check(pg.input_value("#exp-q") == "branch-a", "Back restores the filtered comparison")
+    check("1 of 2 methods matched your search" in pg.inner_text(".exp-group"),
+          "Searching an arm in a comparison keeps the full comparison group and notes how many arms matched")
+    pg.click('.exp-group [data-exp-group="cg:example"]')
+    check(pg.locator(".exp-group [data-exp]").count() == 2 and pg.locator(".exp-group [data-exp] .exp-match").count() == 1,
+          "Expanding the matched comparison shows both the matching arm and its baseline/control, highlighting the match")
     pg.evaluate("() => { XP=window.beforeFilter; delete window.beforeFilter; xpExpQuery=''; renderExplorer() }")
     first.locator(".exp-details > summary").click()
     exp_txt = first.inner_text().lower()

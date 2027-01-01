@@ -1613,6 +1613,8 @@ button.q-row:hover{background:var(--sheet)}
 .tl-association input{flex:none;width:auto}
 .tl-association small{color:var(--soft)}
 .exp-match { font-weight: 600; color: var(--work); }
+.exp-paired tr.exp-row-match{background:color-mix(in srgb,var(--work) 10%,transparent)}
+.part-curated-stale{opacity:.85}
 .part-curated{margin:16px 0;padding:12px 14px;border:1px solid var(--rule);border-radius:8px;background:var(--sheet)}
 .part-curated h4{margin:0 0 8px;font-size:12.5px;font-weight:700;color:var(--soft);text-transform:uppercase;letter-spacing:.04em}
 .part-curated-list{list-style:none;margin:0 0 8px;padding:0;display:flex;flex-direction:column;gap:10px}

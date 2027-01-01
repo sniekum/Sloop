@@ -131,6 +131,7 @@ function snapRecordStory(R) {
     for (const x of it?.contrary_since || []) if (x?.kind === "claim" && cMap[x.id]) cIds.add(x.id);
   }
   for (const q of R.questions || []) for (const id of q.claims || []) if (cMap[id]) cIds.add(id);
+  for (const lk of R.reading_links || []) if (lk?.claim && cMap[lk.claim]) cIds.add(lk.claim);
   const hIds = new Set((R.questions || []).flatMap(q => q.hypotheses || []));
   return snapCopy({
     on: true, slice: "story", goals: R.goals || "", terms: R.terms || [], objective_drift: R.objective_drift || [],
@@ -173,7 +174,7 @@ function snapRecordExperiments(R, q) {
     hypotheses: [...new Set(all.flatMap(e => e.hypothesis_ids || []))].sort(),
     kinds: ["scout","test","build"].filter(k => all.some(e => e.directive_kind === k)),
   };
-  const base = all.filter(e => {
+  const scoped = all.filter(e => {
     if (idsSet && !idsSet.has(e.id)) return false;
     if (step && String(e.step ?? "") !== step) return false;
     if (flt === "key" && !e.key_evidence) return false;
@@ -186,13 +187,23 @@ function snapRecordExperiments(R, q) {
     if (team !== "all" && (e.team || "") !== team) return false;
     if (kind !== "all" && (e.directive_kind || "") !== kind) return false;
     if (hyp !== "all" && !(e.hypothesis_ids || []).includes(hyp)) return false;
-    if (query) {
-      const gk = gkey(e);
-      const hay = JSON.stringify([e.id, e.original_id, e.arm, e.method, e.comparison_group, e.target, e.hypothesis, e.notes, e.metrics_text, reports[gk]?.headline, pItems["expgrp:" + gk]?.plain]).toLowerCase();
-      if (!hay.includes(query)) return false;
-    }
     return true;
   });
+  const matchedIds = [];
+  let base = scoped;
+  if (query) {
+    const directIds = new Set(), matchedCg = new Set();
+    for (const e of scoped) {
+      const gk = gkey(e);
+      const hay = JSON.stringify([e.id, e.original_id, e.arm, e.method, e.comparison_group, e.target, e.hypothesis, e.notes, e.metrics_text, reports[gk]?.headline, pItems["expgrp:" + gk]?.plain]).toLowerCase();
+      if (hay.includes(query)) {
+        directIds.add(e.id);
+        matchedIds.push(e.id);
+        if (gk.startsWith("cg:")) matchedCg.add(gk);
+      }
+    }
+    base = all.filter(e => directIds.has(e.id) || (matchedCg.size && matchedCg.has(gkey(e))));
+  }
   let hiddenOps = 0, filtered = base;
   if (!incOps && !step && !idsSet && typeof isOperationalRun === "function") {
     const sci = base.filter(e => !isOperationalRun(e));
@@ -231,8 +242,10 @@ function snapRecordExperiments(R, q) {
   }
   const step_groups = [...stepBuckets.entries()].filter(([, gks]) => gks.length >= 2).map(([bucket, gks]) => ({bucket, groups: gks, count: gks.length}));
   const plain_meta = {...pFull}; delete plain_meta.items;
+  const pageExpSet = new Set(experiments.map(e => e.id));
   return snapCopy({ok: true, on: true, slice: "experiments", total: all.length, matching: filtered.length, total_groups: ordered.length,
-    hidden_ops: hiddenOps, offset, next_offset: nextOffset, limit, has_more: nextOffset < ordered.length, facets,
+    hidden_ops: hiddenOps, offset, next_offset: nextOffset, limit, has_more: nextOffset < ordered.length,
+    query, focused_id: focusId, matched_ids: matchedIds.filter(id => pageExpSet.has(id)), facets,
     groups, step_groups, experiments, reports: pageReports, plain_items: pagePlain, plain_meta,
     run: R.run || null, milestones: (R.milestones || []).map(m => ({id: m.id, title: m.title, status: m.status}))});
 }

@@ -889,3 +889,97 @@ class ReadingTests(unittest.TestCase):
         self.assertTrue(rv_cur["reading_links"][0]["curated"])
         self.assertEqual(rv_cur["reading_links"][0]["evidence_status"], "current")
         self.assertEqual(rv_cur["reading_links"][0]["step"], 1)
+
+    def test_curated_arc_informs_writer_shared_citations_retraction_and_search_groups(self):
+        """Regression tests for review items #1 (curated_arc in writer), #3 (complete cg: search), and #4 (retraction + shared_context citations)."""
+        self.p.capabilities.write_text(
+            "## C1: Find sites\n- Status: partial\n- Idea: Screen heads.\n"
+            "## C2: Trace routes\n- Status: partial\n- Idea: Separate direct and mediated routes.\n"
+            "## C3: Align variables\n- Status: partial\n- Idea: Find compact directions.\n"
+        )
+        self.p.claims.write_text(
+            json.dumps({"id": "cl-win", "status": "supported", "statement": "Joint screen found all sites.",
+                        "evidence": [{"kind": "result", "ref": "r-early", "shows": "100%"}]}) + "\n"
+            + json.dumps({"id": "cl-lim", "status": "supported", "statement": "Single screen missed interactions.",
+                          "evidence": [{"kind": "result", "ref": "r-late", "shows": "0%"}]}) + "\n"
+        )
+        self.p.results.write_text(
+            json.dumps({"id": "r-early", "team": "t1", "step": 2, "t": 200.0, "run": "r1", "mode": "exploration",
+                        "metrics": {"score": 0.9}}) + "\n"
+            + json.dumps({"id": "r-late", "team": "t1", "step": 5, "t": 500.0, "run": "r1", "mode": "exploration",
+                          "metrics": {"score": 0.4}}) + "\n"
+            + json.dumps({"id": "r-shared-1", "team": "t1", "step": 6, "t": 600.0, "run": "r1", "mode": "exploration",
+                          "capabilities": ["C1", "C2", "C3"], "metrics": {"score": 0.7}}) + "\n"
+            + json.dumps({"id": "cmp-base", "team": "t1", "step": 7, "t": 700.0, "run": "r1", "mode": "exploration",
+                          "comparison_group": "g-switches", "arm": "baseline", "is_baseline": True,
+                          "primary_metric": "switches", "metric_direction": "max", "metrics": {"switches": 10}}) + "\n"
+            + json.dumps({"id": "cmp-special", "team": "t1", "step": 7, "t": 701.0, "run": "r1", "mode": "exploration",
+                          "comparison_group": "g-switches", "arm": "unique_special_arm",
+                          "primary_metric": "switches", "metric_direction": "max", "metrics": {"switches": 15}}) + "\n"
+        )
+        self.p.feed.write_text(
+            json.dumps(step(2, run="r1", results=["r-early"], summary="Early test.", t=200.0)) + "\n"
+            + json.dumps(step(5, run="r1", results=["r-late"], summary="Late limit.", t=500.0)) + "\n"
+            + json.dumps(step(6, run="r1", results=["r-shared-1"], summary="Shared test.", t=600.0)) + "\n"
+            + json.dumps(step(7, run="r1", results=["cmp-base", "cmp-special"], summary="Comparison.", t=700.0)) + "\n"
+        )
+
+        # Item #3: Searching for one arm of a cg: comparison returns the COMPLETE comparison group (including baseline)
+        rv0 = record.record_view(self.repo)
+        sl = record.slice_experiments(rv0, {"q": "unique_special_arm"})
+        ret_ids = {e["id"] for e in sl["experiments"]}
+        self.assertEqual(ret_ids, {"cmp-base", "cmp-special"})
+        self.assertEqual(sl["matched_ids"], ["cmp-special"])
+        self.assertEqual(sl["groups"][0]["total"], 2)
+
+        # Item #1 & #4b: Curated links feed chronologically into writer prompt, and BOTH curated_arc & shared_context IDs survive _supplied_evidence_ids
+        reading.save_curated_links(self.repo, [
+            {"part": "C1", "result": "r-late", "role": "limit", "claim": "cl-lim",
+             "test": "Later limit test", "why": "Showed boundary limit."},
+            {"part": "C1", "result": "r-early", "role": "win", "claim": "cl-win",
+             "test": "Early win test", "why": "Established joint screening."},
+        ])
+        seen_records = {}
+        def fake_writer(model, prompt, *a, **kw):
+            pieces = json.loads(prompt.split("## Pieces\n```json\n")[-1].split("\n```")[0])
+            if model["name"] == "Reviewer":
+                return {"items": {p["key"]: {"pass": True, "answerable": 5, "clarity": 5, "accurate": True} for p in pieces}}, ""
+            out = {}
+            for p in pieces:
+                seen_records[p["key"]] = p["record"]
+                cites = ["r-early", "cl-win"] if p["key"] == "part:C1" else (["r-shared-1"] if p["key"] == "part:C2" else [])
+                out[p["key"]] = {
+                    "title": p["record"].get("part", {}).get("name") or "Overview",
+                    "how_it_works": "Screens sites cleanly.",
+                    "short_answer": "Works on tests with clear limits.",
+                    "what_we_know": "Joint screening worked first, then revealed a later limit.",
+                    "why_uncertain": "Development data only.",
+                    "whats_next": "",
+                    "cited_evidence": cites,
+                }
+            return {"items": out}, ""
+        plain.generate_plain(self.repo, milestone="chapters", call=fake_writer)
+        # Curated arc arrived in chronological order (step 2 before step 5)
+        self.assertIn("curated_arc", seen_records["part:C1"])
+        self.assertEqual([b["id"] for b in seen_records["part:C1"]["curated_arc"]], ["r-early", "r-late"])
+        saved_items = json.loads(plain.plain_file(self.repo).read_text())["items"]
+        self.assertEqual(saved_items["part:C1"]["cited_evidence"], ["r-early", "cl-win"])
+        # Shared context ID on C2 was NOT silently discarded by _supplied_evidence_ids!
+        self.assertEqual(saved_items["part:C2"]["cited_evidence"], ["r-shared-1"])
+
+        # Item #4a: Retracting supporting claim cl-win marks the curated link stale AND invalidates part:C1 summary
+        self.p.claims.write_text(
+            json.dumps({"id": "cl-win", "status": "retracted", "statement": "Joint screen found all sites.",
+                        "evidence": [{"kind": "result", "ref": "r-early", "shows": "100%"}]}) + "\n"
+            + json.dumps({"id": "cl-lim", "status": "supported", "statement": "Single screen missed interactions.",
+                          "evidence": [{"kind": "result", "ref": "r-late", "shows": "0%"}]}) + "\n"
+        )
+        rv_ret = record.record_view(self.repo)
+        cache_now = json.loads(plain.plain_file(self.repo).read_text())
+        reading.attach_links(rv_ret, cache_now, repo=self.repo)
+        early_lk = next(lk for lk in rv_ret["reading_links"] if lk["result"] == "r-early")
+        self.assertTrue(early_lk["interpretation_stale"])
+        self.assertEqual(early_lk["claim_status"], "retracted")
+        pv_ret = plain.plain_view(self.repo, rv_ret)
+        self.assertEqual(pv_ret["items"]["part:C1"]["state"], "invalidated")
+        self.assertIn("cl-win", pv_ret["items"]["part:C1"]["invalidated"])

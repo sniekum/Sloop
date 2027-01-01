@@ -103,9 +103,12 @@ function enterEvidence({restore = false} = {}) {
   if (evMode === "experiments") {
     mountExplorer("ev-experiments");
     if (typeof syncExplorerForHost === "function") syncExplorerForHost("experiments");
-    if (XP && (!XP._slices || XP._slices.experiments)) renderExplorer();
+    if (!xpExpFocus) xpExpPinned = "";
+    const hasFocusRow = !!(xpExpFocus && XP?._slices?.experiments && (XP.experiments || []).some(e => e.id === xpExpFocus));
+    const needFocusFetch = !!(xpExpFocus && !hasFocusRow);
+    if (XP && (!XP._slices || XP._slices.experiments) && !needFocusFetch) renderExplorer();
     else if ($("#explorer")) $("#explorer").innerHTML = '<div class="xdetail"><p class="hint" style="padding:24px 28px">Loading experiments…</p></div>';
-    loadExplorer(!restore || !XP?._slices?.experiments);
+    if (!hasFocusRow) loadExplorer(!restore || !XP?._slices?.experiments || needFocusFetch);
     return;
   }
   if (evMode === "records") {

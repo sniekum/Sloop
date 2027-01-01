@@ -343,6 +343,10 @@ def _design_hash(rv, cap=None):
 
 def _part_sources(rv, material):
     results = {r["id"]: r for r in rv.get("experiments", [])}
+    curated_by_cap = {}
+    for lk in rv.get("reading_links") or []:
+        if isinstance(lk, dict) and lk.get("curated") and lk.get("part"):
+            curated_by_cap.setdefault(lk["part"], []).append(lk)
     for c in rv.get("capabilities", []):
         if c.get("status") == "dropped":
             continue
@@ -352,15 +356,50 @@ def _part_sources(rv, material):
         current = [r for r in linked if comparisons.cleared(r)]
         warnings = [dict(id=r["id"], status=r.get("evidence_status"), review=r.get("review_status"))
                     for r in linked if not comparisons.cleared(r)]
+        curated_arc = []
+        for lk in curated_by_cap.get(c["id"]) or []:
+            rid = lk.get("result") or ""
+            e = results.get(rid)
+            if not e:
+                continue
+            if lk.get("interpretation_stale") or not comparisons.cleared(e):
+                warnings.append(dict(
+                    id=rid, status=lk.get("claim_status") or e.get("evidence_status"),
+                    review=e.get("review_status"),
+                    note=lk.get("claim_issue") or "Curated evidence status changed.",
+                ))
+                continue
+            beat = {
+                "id": rid,
+                "step": e.get("step"),
+                "t": e.get("t") or 0,
+                "milestone": e.get("milestone") or "",
+                "role": lk.get("role") or "evidence",
+                "test": lk.get("test") or "",
+                "why": lk.get("why") or "",
+                "arm": comparisons.compact_arm(e),
+            }
+            if lk.get("claim"):
+                beat["claim_id"] = lk["claim"]
+                if lk.get("claim_statement"):
+                    beat["claim"] = str(lk["claim_statement"])[:240]
+            curated_arc.append(beat)
+        curated_arc.sort(key=lambda b: (b.get("step") if isinstance(b.get("step"), (int, float)) else 10**9,
+                                        float(b.get("t") or 0), str(b["id"])))
+        for b in curated_arc:
+            b.pop("t", None)
         chosen = comparisons.select(current, 5, c.get("comparison") or ())
-        shared_chosen = comparisons.select([r for r in shared_linked if comparisons.cleared(r)], 3) if not chosen and shared_linked else []
+        shared_chosen = comparisons.select([r for r in shared_linked if comparisons.cleared(r)], 3) if not chosen and not curated_arc and shared_linked else []
         src = dict(recent=[comparisons.compact_arm(r) for r in reversed(chosen)],
-                   exclude=warnings[:5], concerns=list(c.get("concerns", {}).values())[:3],
+                   exclude=warnings[:6], concerns=list(c.get("concerns", {}).values())[:3],
                    part=_pick(c, "id name status idea approach success_bar verification_issue"),
                    branches=[_digest(item) for item in related[:5]],
                    source_hash=stable_hash([rv.get("goals"), related,
                                             [comparisons.compact_arm(r) for r in linked],
+                                            curated_arc,
                                             [comparisons.compact_arm(r) for r in shared_chosen], warnings]))
+        if curated_arc:
+            src["curated_arc"] = curated_arc
         if shared_chosen:
             src["shared_context"] = [comparisons.compact_arm(r) for r in reversed(shared_chosen)]
         if c.get("status") == "done" and not c.get("verified"):
@@ -392,6 +431,12 @@ def research_evidence_meta(rv: dict, key: str, extra_ids=()) -> dict:
                 if q:
                     claim_ids.update(q.get("claims") or [])
                     exp_ids.update(q.get("experiments") or [])
+            for lk in rv.get("reading_links") or []:
+                if isinstance(lk, dict) and lk.get("curated") and lk.get("part") == cid:
+                    if lk.get("result"):
+                        exp_ids.add(str(lk["result"]))
+                    if lk.get("claim"):
+                        claim_ids.add(str(lk["claim"]))
     else:
         dhash = _design_hash(rv, None)
         exp_ids.update(rv.get("integration_results") or [])
@@ -399,6 +444,12 @@ def research_evidence_meta(rv: dict, key: str, extra_ids=()) -> dict:
             exp_ids.update(c.get("results") or [])
             exp_ids.update(c.get("shared_results") or [])
             exp_ids.update(c.get("comparison") or [])
+        for lk in rv.get("reading_links") or []:
+            if isinstance(lk, dict) and lk.get("curated"):
+                if lk.get("result"):
+                    exp_ids.add(str(lk["result"]))
+                if lk.get("claim"):
+                    claim_ids.add(str(lk["claim"]))
         for q in qs_by_id.values():
             if not q.get("earlier"):
                 claim_ids.update(q.get("claims") or [])

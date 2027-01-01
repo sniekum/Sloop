@@ -598,10 +598,13 @@ def _supplied_evidence_ids(src: dict) -> set:
     out = set()
     if not isinstance(src, dict):
         return out
-    for list_key in ("recent", "comparison", "integration", "runs", "claims"):
+    for list_key in ("recent", "comparison", "integration", "shared_context", "curated_arc", "runs", "claims"):
         for item in src.get(list_key) or []:
-            if isinstance(item, dict) and item.get("id"):
-                out.add(str(item["id"]))
+            if isinstance(item, dict):
+                if item.get("id"):
+                    out.add(str(item["id"]))
+                if item.get("claim_id"):
+                    out.add(str(item["claim_id"]))
     for key in ("branches", "children", "subquestions"):
         for child in src.get(key) or []:
             if isinstance(child, dict):
@@ -982,6 +985,8 @@ def generate_plain(
     snapshot = EvidenceSnapshot(p)
     rv = record_view(repo, snapshot=snapshot)
     store = load_json(plain_file(repo), {}) or {}
+    if store.get("curated_links") or store.get("reading_links"):
+        reading.attach_links(rv, store, repo=repo)
     scope = str(milestone or "").strip()
     job = (load_json(plain_job_file(repo), {}) or {}) if resume else {}
     if resume:
@@ -1581,6 +1586,9 @@ def plain_view(repo: Path, rv: dict) -> dict:
     """The Explorer's plain words: current versions plus lifecycle-aware capability/synthesis summaries."""
     from .questions import research_evidence_meta
     store = load_json(plain_file(repo), {}) or {}
+    if "reading_links" not in rv and store.get("curated_links"):
+        rv = dict(rv)
+        reading.attach_links(rv, store, repo=repo)
     have = store.get("items") or {}
     items, stale = {}, 0
     missing_groups, outdated, research_stale = set(), [], 0

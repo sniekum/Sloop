@@ -184,7 +184,7 @@ function normalizeRecordPayload(r) {
   }
   return r;
 }
-let xpExpMeta = null, xpExpQueryTimer = null, xpExpPaging = false;
+let xpExpMeta = null, xpExpQueryTimer = null, xpExpPaging = false, xpExpPinned = "";
 function expSliceUrl(repo, {offset = 0, limit = Math.min(xpExpLimit, 200)} = {}) {
   const qs = new URLSearchParams({
     repo, limit: String(Math.max(1, Math.min(limit, 200))), offset: String(Math.max(0, offset)),
@@ -193,7 +193,8 @@ function expSliceUrl(repo, {offset = 0, limit = Math.min(xpExpLimit, 200)} = {})
     include_ops: xpExpOps ? "1" : "0",
   });
   if (xpExpQuery.trim()) qs.set("q", xpExpQuery.trim());
-  if (offset === 0 && xpExpFocus) qs.set("focus", xpExpFocus);
+  const focusArg = xpExpFocus || xpExpPinned;
+  if (offset === 0 && focusArg) qs.set("focus", focusArg);
   if (xpEvent?.ids?.length) qs.set("ids", xpEvent.ids.join(","));
   else if (xpEvent?.step != null) qs.set("step", String(xpEvent.step));
   return "/api/record/experiments?" + qs.toString();
@@ -239,12 +240,20 @@ function mergeRecordSlice(cur, r, sliceKind, {append = false} = {}) {
     if (r.run !== undefined) base.run = r.run;
     const loadedExps = base.experiments;
     const nextOff = r.next_offset !== undefined ? r.next_offset : ((r.offset || 0) + (r.groups?.length || 0));
+    const groupTotals = append && xpExpMeta?.group_totals ? new Map(xpExpMeta.group_totals) : new Map();
+    for (const g of r.groups || []) if (g && g.key) groupTotals.set(g.key, g.total);
+    const matchedSet = append && xpExpMeta?.matched_ids ? new Set(xpExpMeta.matched_ids) : new Set();
+    for (const id of r.matched_ids || []) matchedSet.add(id);
     xpExpMeta = {
       facets: r.facets || xpExpMeta?.facets || null,
       total: r.total || 0, matching: r.matching || 0,
       total_groups: r.total_groups || 0, hidden_ops: r.hidden_ops || 0,
       has_more: !!r.has_more, offset: r.offset || 0, next_offset: nextOff,
       limit: r.limit || xpExpLimit,
+      query: r.query !== undefined ? String(r.query || "") : (append ? (xpExpMeta?.query || "") : ""),
+      focused_id: append ? (xpExpMeta?.focused_id || "") : String(r.focused_id || ""),
+      group_totals: groupTotals,
+      matched_ids: matchedSet,
       server_paged: !!(r.has_more || nextOff > 0 && (r.total_groups || 0) > nextOff || (r.total || 0) > loadedExps.length),
       loaded_ref: loadedExps,
     };
@@ -260,7 +269,10 @@ function mergeRecordSlice(cur, r, sliceKind, {append = false} = {}) {
       } else {
         const have = new Set((base.experiments || []).map(e => e.id));
         const extra = r.experiments.filter(e => !have.has(e.id));
-        if (extra.length) base.experiments = [...base.experiments, ...extra];
+        if (extra.length) {
+          base.experiments = [...base.experiments, ...extra];
+          if (xpExpMeta && xpExpMeta.loaded_ref === cur?.experiments) xpExpMeta.loaded_ref = base.experiments;
+        }
       }
     }
   } else if (sliceKind === "records") {
@@ -273,6 +285,7 @@ function mergeRecordSlice(cur, r, sliceKind, {append = false} = {}) {
   return normalizeRecordPayload(base);
 }
 function refreshExperimentsIfPaged() {
+  xpExpPinned = "";
   if (inEvidenceExperiments() && xpExpMeta?.server_paged) {
     xpExpLimit = 30;
     loadExplorer(true);
@@ -370,13 +383,13 @@ function openTopic(id) {
 function openExperiment(id, group = false) {
   startReading(); xpEvent = null; xpGroupFocus = group;
   xpExpFilter = xpExpMode = xpExpMs = xpExpTeam = xpExpKind = xpExpHyp = "all";
-  xpExpQuery = ""; xpExpView = "cards"; xpSel = "experiments"; xpExpFocus = id;
+  xpExpQuery = ""; xpExpView = "cards"; xpSel = "experiments"; xpExpFocus = xpExpPinned = id;
   if (inEvidenceExperiments() && XP?._slices?.experiments && (XP.experiments || []).some(e => e.id === id)) renderExplorer();
   else showEvidence("experiments");
 }
 function openHypothesis(id, eid) { startReading(); xpSel = xpRecordSel = "hypotheses"; xpHypFocus = id ? {id, eid} : null; store.set("xpRecord:" + SEL, xpSel); if (inEvidenceRecords() && XP?._slices?.records) renderExplorer(); else showEvidence("records"); }
 function resetExplorer() {
-  xpEvent = null; xpExpMeta = null; clearTimeout(xpExpQueryTimer);
+  xpEvent = null; xpExpMeta = null; xpExpPinned = ""; clearTimeout(xpExpQueryTimer);
   xpStart = xpGroupFocus = false; xpTrail = []; xpPlanOpen = true;
   xpStorySel = "research"; xpRecordSel = "records";
   xpFocus = xpExpFocus = xpHypFocus = xpTopicFocus = xpFindingFocus = null;
@@ -551,8 +564,10 @@ function renderExplorer() {
     if (el) {
       el.tabIndex = -1; el.focus({preventScroll:true});
       el.scrollIntoView({block:"start"}); el.classList.add("flash");
+      xpExpFocus = null; xpGroupFocus = false;
+    } else if (!xpLoading && (!xpExpMeta?.server_paged || xpExpMeta?.focused_id === xpExpFocus)) {
+      xpExpFocus = null; xpGroupFocus = false;
     }
-    xpExpFocus = null; xpGroupFocus = false;
   }
   if (xpHypFocus && xpSel === "hypotheses") {
     const card = box.querySelector(`[data-hyp="${CSS.escape(xpHypFocus.id)}"]`);
@@ -939,7 +954,7 @@ function experimentStory(key, {single = false, partial = false, individual = fal
     ${!SNAP && XP.plain?.items?.[cacheKey]?.has_previous ? `<button class="link" data-previous-summary="${esc(cacheKey)}">Earlier wording</button>` : ""}</div>` : "");
 }
 
-function pairedMeasures(rows, {inline=false, total=rows.length} = {}) {
+function pairedMeasures(rows, {inline=false, total=rows.length, matchedIds=null} = {}) {
   const first = rows[0], metric = first.primary_metric;
   if (!metric || rows.length < 2) return "";
   const limits = first.comparison_limits || {};
@@ -986,8 +1001,9 @@ function pairedMeasures(rows, {inline=false, total=rows.length} = {}) {
       const role = r.is_baseline ? " · baseline" : r.comparison_role ? " · " + esc(r.comparison_role) : "";
       const state = r.evidence_status !== "current" || r.review_status !== "reviewed" ? " · check review" :
         r.eligible === false ? " · excluded" : "";
+      const hit = matchedIds && matchedIds.has(r.id);
       const name = String(r.arm || r.id).replaceAll("_", " ");
-      return `<tr><th scope="row"><button class="link" data-xexp="${esc(r.id)}">${esc(name)}</button>${role}${state}</th>${
+      return `<tr${hit ? ' class="exp-row-match"' : ""}><th scope="row"><button class="link" data-xexp="${esc(r.id)}">${esc(name)}</button>${role}${state}${hit ? ' <span class="exp-match">· match</span>' : ""}</th>${
         cols.map(k => {
           const annotation = labels.find(l => l.result === r.id && l.metric === k && l.value === r.metrics?.[k]);
           const value = Number.isFinite(r.metrics?.[k]) ? fmtExpNum(r.metrics[k]) : "—";
@@ -998,7 +1014,20 @@ function pairedMeasures(rows, {inline=false, total=rows.length} = {}) {
       <tbody>${bars}${list.map(rowHtml).join("")}</tbody></table></div>`;
   };
   const preview = !inline && XP?.comparison_previews?.[first.group_key];
-  const previewRows = preview && preview.map(id => rows.find(r => r.id === id)).filter(Boolean);
+  let previewRows = preview && preview.map(id => rows.find(r => r.id === id)).filter(Boolean);
+  if (matchedIds && matchedIds.size) {
+    const matchedInRows = rows.filter(r => matchedIds.has(r.id));
+    if (matchedInRows.length) {
+      const baseRows = rows.filter(r => r.is_baseline);
+      const seed = previewRows?.length ? previewRows : rows.slice(0, 6);
+      const merged = [];
+      for (const r of [...matchedInRows, ...baseRows, ...seed]) {
+        if (!merged.some(x => x.id === r.id)) merged.push(r);
+        if (merged.length >= Math.max(6, matchedInRows.length + baseRows.length)) break;
+      }
+      previewRows = merged;
+    }
+  }
   const selected = previewRows?.length && previewRows.length < rows.length;
   const truncatedCols = required.length > visibleCols.length;
   return (hardCaveat ? `<p class="exp-review-note">${esc(hardCaveat)}</p>` : "") +
@@ -1032,6 +1061,9 @@ function experimentsHtml() {
   const groupKey = e => e.group_key || "exp:" + e.id;
   const complete = new Map();
   for (const e of all) complete.set(groupKey(e), (complete.get(groupKey(e)) || 0) + 1);
+  if (useMeta && xpExpMeta.group_totals) {
+    for (const [k, tot] of xpExpMeta.group_totals.entries()) complete.set(k, Math.max(complete.get(k) || 0, tot));
+  }
   const totalAll = fc ? fc.total_all : all.length;
   const keyN = fc ? fc.key_count : all.filter(e => e.key_evidence).length;
   const preregN = fc ? fc.prereg_count : all.filter(e => e.preregistered).length;
@@ -1042,7 +1074,8 @@ function experimentsHtml() {
   const hypChoices = fc ? (fc.hypotheses || []) : [...new Set(all.flatMap(e => e.hypothesis_ids || []))].sort();
   const kindChoices = fc ? (fc.kinds || []) : ["scout","test","build"].filter(k => all.some(e => e.directive_kind === k));
   const q = xpExpQuery.trim().toLowerCase();
-  const baseMatches = all.filter(e => {
+  const serverSearched = !!(useMeta && q && xpExpMeta.query === q);
+  const scopedMatches = all.filter(e => {
     if (xpEvent && !xpEvent.ids.includes(e.id)) return false;
     if (xpExpFilter === "key" && !e.key_evidence) return false;
     if (xpExpKind !== "all" && xpExpKind !== e.directive_kind) return false;
@@ -1054,13 +1087,26 @@ function experimentsHtml() {
     if (xpExpMode !== "all" && (e.mode || "") !== xpExpMode) return false;
     if (xpExpMs !== "all" && (e.milestone || "") !== xpExpMs) return false;
     if (xpExpTeam !== "all" && (e.team || "") !== xpExpTeam) return false;
-    if (q) {
-      const hay = JSON.stringify([e, XP.experiment_reports?.[groupKey(e)], (e.hypothesis_ids || []).map(hypText),
-        (e.claims || []).map(c => plainOf("cl:" + c.id)), plainOf("expgrp:" + groupKey(e)), plainOf("exp:" + e.id)]).toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
     return true;
   });
+  let searchMatched = new Set(), baseMatches = scopedMatches;
+  if (q && serverSearched) {
+    searchMatched = new Set(xpExpMeta.matched_ids || []);
+    // Server already expanded matched cg: comparisons to complete groups (including baseline & siblings).
+    baseMatches = all.filter(e => !xpEvent || xpEvent.ids.includes(e.id));
+  } else if (q) {
+    const matchedCg = new Set();
+    for (const e of scopedMatches) {
+      const gk = groupKey(e);
+      const hay = JSON.stringify([e, XP.experiment_reports?.[gk], (e.hypothesis_ids || []).map(hypText),
+        (e.claims || []).map(c => plainOf("cl:" + c.id)), plainOf("expgrp:" + gk), plainOf("exp:" + e.id)]).toLowerCase();
+      if (hay.includes(q)) {
+        searchMatched.add(e.id);
+        if (gk.startsWith("cg:")) matchedCg.add(gk);
+      }
+    }
+    baseMatches = all.filter(e => searchMatched.has(e.id) || (matchedCg.size && matchedCg.has(groupKey(e))));
+  }
   const opsCount = fc ? fc.ops_count : all.filter(isOperationalRun).length;
   const focusIsOp = xpExpFocus && isOperationalRun(all.find(e => e.id === xpExpFocus));
   const hideOps = !xpExpOps && !xpEvent && !focusIsOp && opsCount > 0;
@@ -1196,7 +1242,8 @@ function experimentsHtml() {
     const techObj = {metrics: e.metrics ?? e.raw_metrics ?? null, notes: e.notes || undefined, command: e.command, seed: e.seed, config: e.config, commit: e.commit, run: e.run, comparison_group: e.comparison_group, dataset: e.dataset, split: e.split, target: e.target, budget: e.budget, constraints: e.constraints, artifacts: e.artifacts};
     return `<article class="exp-card${e.superseded_by ? " exp-card-sup" : ""}" data-exp="${esc(e.id)}">
       <div class="exp-h">
-        ${xpTrail.at(-1)?.matches?.has(e.id) ? '<span class="exp-match">Matched your filters</span>' : ""}
+        ${xpTrail.at(-1)?.matches?.has(e.id) ? '<span class="exp-match">Matched your filters</span>'
+          : (q && searchMatched.has(e.id) ? '<span class="exp-match">Matched search</span>' : "")}
         ${label ? `<strong>${esc(label)}</strong>` : ""}<span class="hint">${expContext(e)}</span>
         ${badges}
         ${slideJump("result:"+e.id)}
@@ -1258,11 +1305,15 @@ function experimentsHtml() {
     }
     const reviewed = XP.plain?.items?.["expgrp:" + key]?.review?.pass === true && plainOf("expgrp:" + key);
     const showStory = !nested || reviewed || rows.length !== total;
+    const matchCount = q && comparison ? rows.filter(r => searchMatched.has(r.id)).length : 0;
+    const matchBanner = matchCount && matchCount < rows.length
+      ? `<p class="hint"><span class="exp-match">${matchCount} of ${rows.length} methods matched your search</span> · full comparison kept for context.</p>` : "";
     const inner = `<div class="exp-h hint"><strong>${esc(title)}</strong>
        ${!nested && kinds.length ? `<span>· ${kinds.join(" / ")}</span>` : ""}
        ${!nested && e.milestone ? `<button class="link" data-xsel="${esc(e.milestone)}">${esc(e.milestone)}</button>` : ""}</div>
+      ${matchBanner}
       ${showStory ? experimentStory(key, {partial:rows.length !== total, rows, total}) : ""}
-      ${comparison && rows.length === total ? pairedMeasures(rows) : ""}
+      ${comparison && rows.length === total ? pairedMeasures(rows, {matchedIds: q ? searchMatched : null}) : ""}
       ${counts.length > 1 || rows.length !== total ? `<div class="hint">${counts.join(" · ")}</div>` : ""}
       <button type="button" class="link" data-exp-group="${esc(key)}" aria-expanded="${open}">${open ? "Hide" : "View"} experiments (${rows.length})</button>
       ${remaining ? `<button class="quiet" data-plain="refresh" data-plain-ms="runs:${esc(key)}">Summarize individual runs (${Math.min(remaining,20)})</button>` : ""}
@@ -1948,6 +1999,7 @@ document.addEventListener("change", (e) => {
 document.addEventListener("input", (e) => {
   if (e.target && e.target.id === "exp-q") {
     xpExpQuery = e.target.value;
+    xpExpPinned = "";
     renderExplorer();
     if (xpExpMeta?.server_paged) {
       clearTimeout(xpExpQueryTimer);
@@ -2431,16 +2483,30 @@ function partHtml(c) {
   const curatedHtml = curatedLinks.length ? `<section class="part-curated">
     <h4>Key experiments for this component</h4>
     <ul class="part-curated-list">${curatedLinks.map(l => {
-      const roleLbl = CURATED_ROLE[l.role] || "Key test";
-      const statusNote = l.review_status === "disputed" ? ' <span class="q-warning">Challenged in review</span>'
-        : l.evidence_status && l.evidence_status !== "current" ? ` <span class="q-warning">Check evidence (${esc(l.evidence_status)})</span>` : "";
+      const stale = !!l.interpretation_stale;
+      const roleLbl = stale
+        ? (l.claim_status === "retracted" ? "Backing claim retracted"
+          : l.claim_status === "refuted" ? "Backing claim refuted"
+          : l.claim_status === "contested" ? "Backing claim contested"
+          : l.review_status === "disputed" ? "Challenged in review"
+          : "Evidence status changed")
+        : (CURATED_ROLE[l.role] || "Key test");
+      const statusNote = stale
+        ? `<span class="q-warning">${esc(l.claim_issue || (l.review_status === "disputed" ? "Challenged in review." : `Evidence ${l.evidence_status}.`))}</span>`
+        : "";
       const stepBtn = l.step ? ` · <button class="link" data-story-result="${esc(l.result)}" data-from-part="${esc(c.id)}">Step ${esc(l.step)} in Progress</button>` : "";
+      const claimBtn = stale && l.claim && XP.claims?.[l.claim] ? ` · <button class="link" data-xclaim="${esc(l.claim)}">Inspect claim</button>` : "";
       const meta = [roleLbl, l.milestone].filter(Boolean).join(" · ");
-      return `<li><div class="part-curated-head"><span class="part-curated-role">${esc(meta)}</span>${statusNote}</div>
-        <div><button class="link" data-xexp="${esc(l.result)}" data-comparison>${esc(l.test)}</button>${stepBtn}</div>
-        <p class="hint">${esc(l.why)}</p></li>`;
+      const titleText = stale ? `Original experiment (${l.result})` : l.test;
+      const bodyText = stale
+        ? "Earlier curated interpretation withheld because the underlying claim or measurement changed."
+        : l.why;
+      const cmpAttr = String(l.group || "").startsWith("cg:") ? " data-comparison" : "";
+      return `<li${stale ? ' class="part-curated-stale"' : ""}><div class="part-curated-head"><span class="part-curated-role">${esc(meta)}</span>${statusNote}</div>
+        <div><button class="link" data-xexp="${esc(l.result)}"${cmpAttr}>${esc(titleText)}</button>${stepBtn}${claimBtn}</div>
+        <p class="hint">${esc(bodyText)}${!stale && l.claim_caution ? ` (${esc(l.claim_caution)})` : ""}</p></li>`;
     }).join("")}</ul>
-    <p class="hint">Curated reading links for context. Original review status is checked live; links do not certify claims.</p>
+    <p class="hint">Curated reading links for context. Original review and claim status are checked live; links do not certify claims.</p>
   </section>` : "";
   return `<article class="research"><div class="q-path"><button class="link" data-xsel="research">How it works</button></div>
     <h2 class="xh" tabindex="-1">${esc(c.id)} · ${esc(c.name)}</h2>

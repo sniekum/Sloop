@@ -360,6 +360,7 @@ def attach_links(rv, cache, *, repo=None):
     """Private presentation overlay. Deliberately absent from controller and agent inputs."""
     caps = {c["id"]: c for c in rv.get("capabilities", []) if c.get("status") != "dropped"}
     exps = {e["id"]: e for e in rv.get("experiments", [])}
+    claims = rv.get("claims") or {}
     out, seen = [], set()
     for raw in cache.get("curated_links") or ():
         if not isinstance(raw, dict):
@@ -370,6 +371,35 @@ def attach_links(rv, cache, *, repo=None):
         if cid not in caps or not e or (cid, rid) in seen:
             continue
         seen.add((cid, rid))
+        cl_id = str(raw.get("claim") or "").strip()
+        claim_status, claim_issue, claim_caution, claim_stmt = "", "", "", ""
+        if cl_id:
+            cl = claims.get(cl_id)
+            if not isinstance(cl, dict):
+                claim_status = "missing"
+                claim_issue = "Backing claim is no longer present."
+            else:
+                claim_status = str(cl.get("status") or "")
+                claim_stmt = str(cl.get("statement") or "")
+                pend_bad = [x for x in (cl.get("pending") or []) if x.get("status") in ("contested", "refuted", "retracted")]
+                ev_probs = set(cl.get("evidence_problems") or ()) | set((cl.get("corrections") or {}).keys())
+                if claim_status in ("retracted", "refuted", "contested"):
+                    claim_issue = f"Backing claim was {claim_status}."
+                elif pend_bad:
+                    claim_issue = f"Backing claim has a pending {pend_bad[0]['status']} challenge."
+                elif rid in ev_probs:
+                    claim_issue = "Cited measurement on the backing claim changed and needs review."
+                elif cl.get("needs_review") or cl.get("corrections"):
+                    claim_caution = "Backing claim also references earlier or unsettled measurements."
+        else:
+            linked_cls = [claims.get(x["id"]) for x in (e.get("claims") or []) if isinstance(x, dict) and x.get("id") in claims]
+            linked_cls = [x for x in linked_cls if isinstance(x, dict)]
+            if linked_cls and all(x.get("status") == "retracted" for x in linked_cls):
+                claim_status = "retracted"
+                claim_issue = "All backing claims for this experiment were retracted."
+        ev_status = e.get("evidence_status") or "current"
+        rev_status = e.get("review_status") or "awaiting"
+        stale = bool(claim_issue or ev_status != "current" or rev_status == "disputed")
         out.append({
             "curated": True,
             "part": cid,
@@ -381,9 +411,14 @@ def attach_links(rv, cache, *, repo=None):
             "role": str(raw.get("role") or "evidence"),
             "test": str(raw.get("test") or ""),
             "why": str(raw.get("why") or ""),
-            "claim": str(raw.get("claim") or ""),
-            "evidence_status": e.get("evidence_status") or "current",
-            "review_status": e.get("review_status") or "awaiting",
+            "claim": cl_id,
+            "claim_status": claim_status,
+            "claim_issue": claim_issue,
+            "claim_caution": claim_caution,
+            "claim_statement": claim_stmt,
+            "evidence_status": ev_status,
+            "review_status": rev_status,
+            "interpretation_stale": stale,
         })
     pins = set(cache.get("reading_links") or ())
     if pins:

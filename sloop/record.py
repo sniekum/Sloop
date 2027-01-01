@@ -2272,6 +2272,9 @@ def slice_story(data: dict) -> dict:
         for cid in (q.get("claims") or []):
             if cid in all_claims:
                 wanted_claims.add(cid)
+    for lk in data.get("reading_links") or []:
+        if isinstance(lk, dict) and lk.get("claim") in all_claims:
+            wanted_claims.add(lk["claim"])
 
     active_subgoals = {
         k: v for k, v in (data.get("subgoals") or {}).items()
@@ -2374,7 +2377,7 @@ def slice_experiments(data: dict, params: dict) -> dict:
         "kinds": [k for k in ("scout", "test", "build") if any(e.get("directive_kind") == k for e in all_exps)],
     }
 
-    base = []
+    scoped = []
     for e in all_exps:
         if ids_set and e.get("id") not in ids_set:
             continue
@@ -2400,7 +2403,13 @@ def slice_experiments(data: dict, params: dict) -> dict:
             continue
         if hyp != "all" and hyp not in (e.get("hypothesis_ids") or []):
             continue
-        if q:
+        scoped.append(e)
+
+    matched_ids = []
+    if q:
+        direct_ids = set()
+        matched_cg = set()
+        for e in scoped:
             gk = gkey(e)
             hay = json.dumps([
                 e.get("id"), e.get("original_id"), e.get("arm"), e.get("method"), e.get("comparison_group"),
@@ -2408,9 +2417,15 @@ def slice_experiments(data: dict, params: dict) -> dict:
                 (reports.get(gk) or {}).get("headline"),
                 (plain_items.get("expgrp:" + gk) or {}).get("plain"),
             ], ensure_ascii=False).lower()
-            if q not in hay:
-                continue
-        base.append(e)
+            if q in hay:
+                direct_ids.add(e["id"])
+                matched_ids.append(e["id"])
+                if gk.startswith("cg:"):
+                    matched_cg.add(gk)
+        # Keep complete comparison groups (including baseline & sibling arms) whenever any member matches search.
+        base = [e for e in all_exps if e["id"] in direct_ids or (matched_cg and gkey(e) in matched_cg)]
+    else:
+        base = scoped
 
     ops_hidden = 0
     if not include_ops and not step_s and not ids_set:
@@ -2484,6 +2499,9 @@ def slice_experiments(data: dict, params: dict) -> dict:
         "next_offset": next_offset,
         "limit": limit,
         "has_more": next_offset < len(ordered_keys),
+        "query": q,
+        "focused_id": focus_id,
+        "matched_ids": [mid for mid in matched_ids if any(e["id"] == mid for e in page_exps)],
         "facets": facets,
         "groups": page_groups,
         "step_groups": step_groups,
