@@ -4164,6 +4164,19 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
     pg.click('[data-xback]')
     check("Compare models" in pg.inner_text(".research h2"),
           "Back from a linked experiment restores the system part in Story → How it works")
+    evicted = pg.evaluate("""() => {
+      const seed = mergeRecordSlice({on:true, _slices:{story:true, experiments:true},
+        plain:{items:{"part:C1":{plain:{short_answer:"Old cached"}, review:{pass:true}},
+                      "expgrp:g1":{plain:{question:"Keep exp"}, review:{pass:true}}}}},
+        {on:true, slice:"story", plain:{items:{}}}, "story");
+      const keepExp = !!seed.plain?.items?.["expgrp:g1"];
+      const droppedPart = !seed.plain?.items?.["part:C1"];
+      const expFresh = mergeRecordSlice(seed, {on:true, slice:"experiments", experiments:[], plain_items:{}}, "experiments");
+      const droppedExp = !expFresh.plain?.items?.["expgrp:g1"];
+      return [keepExp, droppedPart, droppedExp];
+    }""")
+    check(evicted == [True, True, True],
+          f"mergeRecordSlice evicts withdrawn plain summaries per slice without clobbering sibling slices ({evicted})")
     pg.evaluate("() => {XP = window.originalRecord; delete window.originalRecord; xpSel=xpStorySel='research'; renderExplorer()}")
     open_evidence(pg, "records")
     (toy / "research" / "knowledge.jsonl").unlink(missing_ok=True)

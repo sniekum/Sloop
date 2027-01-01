@@ -185,8 +185,12 @@ def _pct_forms(ratio):
     return out
 
 
-_PCT_UNIT_RE = re.compile(r"(?i)(?:%|percent|ratio|fraction|proportion|rate|share)")
+_EXACT_PCT_UNIT_RE = re.compile(r"(?i)(?:%|percent)")
+_PROP_UNIT_RE = re.compile(r"(?i)(?:ratio|fraction|proportion|rate|share)")
+_NON_PCT_UNIT_RE = re.compile(r"(?i)(?:^|[\s/_-])(?:s|sec|secs|second|seconds|ms|msec|min|minute|minutes|hr|hour|hours|usd|dollar|dollars|\$|byte|bytes|kb|mb|gb|token|tokens|step|steps|epoch|epochs|layer|layers|head|heads|param|params|logit|logits|nat|nats|bit|bits|deg)(?:$|[\s/_-])")
+_NON_PCT_NAME_RE = re.compile(r"(?i)(?:^|_)(?:s|sec|secs|second|seconds|elapsed|wall|runtime|time|latency|duration|ms|msec|usd|cost|bytes|size|tokens|steps|epochs|seed|lr|loss|kl|mse|mae|rmse|norm|logit|logits|entropy|temp|temperature|layers|heads|params|dim|rank|memory|mem|calls|requests|forwards|queries|exit|returncode)(?:$|_)")
 _PCT_NAME_RE = re.compile(r"(?i)(?:^|_)(?:acc|accuracy|rate|ratio|frac|fraction|prop|proportion|share|pct|percent|precision|recall|f1|auc|fidelity|agreement|coverage|prob|probability|pass|win|hit|match|success|error)(?:$|_)")
+_COUNT_NAME_RE = re.compile(r"(?i)(?:^|_)(?:n|num|count|hits|hit|pass|passed|passes|correct|stays|stay|flips|flip|switches|switch|solved|wins|win|success|successes|matches|match|matched|recovered|found|valid|ok|true|total|kept|blocked|vetoes|admissions|errors|failures|fails|misses|score)(?:$|_)")
 
 
 def _derived_percentages(fact_text, group):
@@ -196,23 +200,44 @@ def _derived_percentages(fact_text, group):
             denom = arm.get("denominator")
             denom_num = float(denom) if isinstance(denom, (int, float)) and not isinstance(denom, bool) and denom > 1 else None
             units_map = arm.get("units") if isinstance(arm.get("units"), dict) else {}
-            prim = arm.get("primary_metric") or ""
+            prim = str(arm.get("primary_metric") or "").strip()
             prim_unit = str(arm.get("unit") or "")
-            for mk, v in (arm.get("metrics") or {}).items():
+            paired = set(arm.get("paired_metrics") or []) if isinstance(arm.get("paired_metrics"), list) else set()
+            limits = set((arm.get("comparison_limits") or {}).keys()) if isinstance(arm.get("comparison_limits"), dict) else set()
+            metrics = arm.get("metrics") or {}
+            num_keys = [k for k, val in metrics.items() if not isinstance(val, bool) and isinstance(val, (int, float))]
+            for mk, v in metrics.items():
                 if isinstance(v, bool) or not isinstance(v, (int, float)):
                     continue
-                m_unit = str(units_map.get(mk) or (prim_unit if mk == prim else "") or "")
-                # If paired with a denominator > 1, treat v as a numerator out of denom_num (never as a [0,1] proportion itself).
-                if denom_num is not None:
-                    if 0.0 <= v <= denom_num:
-                        out.update(_pct_forms(float(v) / denom_num))
+                mk_s = str(mk)
+                m_unit = str(units_map.get(mk) or (prim_unit if mk == prim else "") or "").strip()
+                # Case A: value is already reported on a percentage scale (e.g. unit="%")
+                if _EXACT_PCT_UNIT_RE.search(m_unit):
+                    if 0.0 <= float(v) <= 100.0:
+                        out.update(_pct_forms(float(v) / 100.0))
                     continue
-                # Otherwise only convert values in [0, 1] when the unit or metric name indicates a true proportion/rate
-                # (never convert bare integer counts 0 or 1 unless the unit explicitly marks a proportion/ratio).
-                is_prop_unit = bool(_PCT_UNIT_RE.search(m_unit))
-                is_prop_float = isinstance(v, float) and 0.0 < v < 1.0 and bool(_PCT_NAME_RE.search(str(mk)))
-                if 0.0 <= v <= 1.0 and (is_prop_unit or is_prop_float):
-                    out.update(_pct_forms(float(v)))
+                # Never derive percentages from time, cost, bytes, losses, logits, counts of calls/steps, etc.
+                if _NON_PCT_UNIT_RE.search(m_unit) or _NON_PCT_NAME_RE.search(mk_s):
+                    continue
+                # Case B: true [0, 1] proportion (checked BEFORE denominator so accuracy=0.75 yields 75%, never 0.8%)
+                if 0.0 <= float(v) <= 1.0:
+                    if _PROP_UNIT_RE.search(m_unit):
+                        out.update(_pct_forms(float(v)))
+                        continue
+                    if isinstance(v, float) and 0.0 < v < 1.0 and _PCT_NAME_RE.search(mk_s):
+                        out.update(_pct_forms(float(v)))
+                        continue
+                    if denom_num is None and isinstance(v, float) and _PCT_NAME_RE.search(mk_s):
+                        out.update(_pct_forms(float(v)))
+                        continue
+                # Case C: integer count tied to this arm's denominator (> 1)
+                if denom_num is not None and (isinstance(v, int) or (isinstance(v, float) and v.is_integer())):
+                    if 0.0 <= float(v) <= denom_num:
+                        tied = (mk_s == prim or mk_s in paired or mk_s in limits) if prim else (
+                            bool(_COUNT_NAME_RE.search(mk_s)) or len(num_keys) == 1
+                        )
+                        if tied:
+                            out.update(_pct_forms(float(v) / denom_num))
     for a_s, b_s in _RATIO_RE.findall(fact_text):
         try:
             a, b = float(a_s), float(b_s)
@@ -635,21 +660,25 @@ def _bind_eras_to_chapters(eras: list, arcs: list, snapshot) -> list:
     n_ch = len(all_ch)
     matched_idxs = [i for i, sp in enumerate(resolved) if sp is not None]
     if matched_idxs:
-        # Ensure starts are non-decreasing and resolve overlaps cleanly
+        # Ensure starts are non-decreasing and resolve overlaps cleanly without unpacking discarded spans.
+        last_active_i = matched_idxs[0]
         for pos in range(1, len(matched_idxs)):
-            prev_i, cur_i = matched_idxs[pos - 1], matched_idxs[pos]
-            p_lo, p_hi = resolved[prev_i]
+            cur_i = matched_idxs[pos]
+            p_lo, p_hi = resolved[last_active_i]
             c_lo, c_hi = resolved[cur_i]
             if c_lo <= p_hi:
                 if c_hi <= p_lo:
                     resolved[cur_i] = None
                     continue
                 cut = max(p_lo + 1, min(c_hi, (p_hi + c_lo) // 2 + 1)) if p_hi > p_lo else min(c_hi, p_hi + 1)
-                if cut <= c_hi and cut > p_lo:
-                    resolved[prev_i][1] = cut - 1
+                if p_lo < cut <= c_hi:
+                    resolved[last_active_i][1] = cut - 1
                     resolved[cur_i][0] = cut
+                    last_active_i = cur_i
                 else:
                     resolved[cur_i] = None
+            else:
+                last_active_i = cur_i
         # Close small gaps between consecutive matched eras so historical chapters stay inside the era hierarchy
         active_idxs = [i for i, sp in enumerate(resolved) if sp is not None]
         if active_idxs:

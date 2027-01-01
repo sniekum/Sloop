@@ -64,3 +64,40 @@ class SnapshotPrivacyTests(unittest.TestCase):
             self.assertNotIn("event_ref", p.feed.read_text())
             self.assertIn("DRAFT", json.dumps(herdr_app.record_payload(loop.repo)))
             self.assertIn("DRAFT", json.dumps(herdr_app.H.feed_view(loop.repo)))
+
+    def test_shared_capability_concerns_and_unexpected_private_fields_stripped(self):
+        with tempfile.TemporaryDirectory() as d:
+            loop = _make_loop(Path(d).resolve() / "project")
+            self.addCleanup(loop.pool.shutdown)
+            p = loop.p
+            p.record.mkdir()
+            p.objective.write_text("# Objective\nPublic objective.\n")
+            p.capabilities.write_text("## C1: Sites\n## C2: Routes\n## C3: Equations\n")
+            p.results.write_text(json.dumps({
+                "id": "shared-disputed", "team": "t1", "step": 1, "run": loop.st["run_id"],
+                "capabilities": ["C1", "C2", "C3"], "metrics": {"score": 0.5},
+            }) + "\n")
+            p.feed.write_text(json.dumps({
+                "kind": "step", "run": loop.st["run_id"], "team": "t1", "step": 1, "t": 100.0,
+                "finalized": True, "summary": "Multi-capability run.",
+                "verdicts": {"bugs": "OK", "science": "CHANGES"},
+                "objections": {"science": ["PRIVATE_SHARED_OBJECTION_TEXT"]},
+                "results": ["shared-disputed"],
+            }) + "\n")
+            live = herdr_app.record_payload(loop.repo)
+            self.assertIn("PRIVATE_SHARED_OBJECTION_TEXT", json.dumps(live["capabilities"]))
+            orig_payload = app_snapshot.record_payload
+            def with_extra_private(repo, **kw):
+                rec = orig_payload(repo, **kw)
+                for cap in rec.get("capabilities") or []:
+                    cap["unexpected_private_blob"] = "PRIVATE_UNEXPECTED_FIELD"
+                return rec
+            with patch.object(app_snapshot, "record_payload", side_effect=with_extra_private):
+                data, _ = app_snapshot.snapshot_data(loop.repo)
+            encoded = json.dumps(data)
+            self.assertNotIn("PRIVATE_SHARED_OBJECTION_TEXT", encoded)
+            self.assertNotIn("PRIVATE_UNEXPECTED_FIELD", encoded)
+            for cap in data["record"]["capabilities"]:
+                self.assertNotIn("concerns", cap)
+                self.assertNotIn("shared_concerns", cap)
+                self.assertNotIn("unexpected_private_blob", cap)

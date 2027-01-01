@@ -2424,7 +2424,9 @@ def slice_experiments(data: dict, params: dict) -> dict:
     for e in filtered:
         groups_map.setdefault(gkey(e), []).append(e)
     ordered_keys = list(groups_map.keys())
-    page_keys = ordered_keys[offset:offset + limit]
+    slice_keys = ordered_keys[offset:offset + limit]
+    next_offset = offset + len(slice_keys)
+    page_keys = list(slice_keys)
     if focus_id:
         f_row = next((e for e in all_exps if e.get("id") == focus_id), None)
         if f_row:
@@ -2479,8 +2481,9 @@ def slice_experiments(data: dict, params: dict) -> dict:
         "total_groups": len(ordered_keys),
         "hidden_ops": ops_hidden,
         "offset": offset,
+        "next_offset": next_offset,
         "limit": limit,
-        "has_more": offset + limit < len(ordered_keys),
+        "has_more": next_offset < len(ordered_keys),
         "facets": facets,
         "groups": page_groups,
         "step_groups": step_groups,

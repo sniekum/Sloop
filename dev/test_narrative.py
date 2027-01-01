@@ -277,3 +277,49 @@ class NarrativeTests(unittest.TestCase):
             before = len(calls)
             plain.generate_plain(self.repo, call=fake)
             self.assertEqual(len(calls), before)
+
+    def test_percentage_validation_respects_metric_semantics_and_denominator(self):
+        # accuracy=0.75 with denominator=100 and elapsed_seconds=14:
+        # 75% is valid; 0.8% (0.75/100) and 14% (elapsed_seconds/100) must be rejected.
+        group = [{
+            "step": 5, "summary": "Evaluated model on 100 examples.",
+            "measurements": [{
+                "arm": "C40", "primary_metric": "accuracy", "denominator": 100,
+                "metrics": {"accuracy": 0.75, "elapsed_seconds": 14},
+            }],
+        }]
+        self.assertEqual(narrative._unsupported("The model reached 75% accuracy.", group, ""), [])
+        self.assertIn("0.8%", narrative._unsupported("The model reached 0.8% accuracy.", group, ""))
+        self.assertIn("14%", narrative._unsupported("The model reached 14% accuracy.", group, ""))
+        self.assertIn("40", narrative._unsupported("The model succeeded in 40 cases.", group, ""))
+
+        # Integer count 1 with denominator=32: 3% valid; 100% and 40 rejected.
+        group2 = [{
+            "step": 6, "summary": "Measured count out of 32.",
+            "measurements": [{
+                "arm": "C40", "primary_metric": "score", "denominator": 32,
+                "metrics": {"score": 1},
+            }],
+        }]
+        self.assertEqual(narrative._unsupported("It had 3% accuracy.", group2, ""), [])
+        self.assertIn("100%", narrative._unsupported("It had 100% accuracy.", group2, ""))
+        self.assertIn("40", narrative._unsupported("The model succeeded in 40 cases.", group2, ""))
+
+    def test_overlapping_historical_eras_do_not_crash(self):
+        from types import SimpleNamespace
+        snap = self.snapshot([step(n, t=1000.0 + n * 86400) for n in range(1, 5)])
+        refs = [e["event_ref"] for e in snap.events]
+        arcs = [{"chapters": [{"ref": r, "events": [{"ref": r, "t": 1000.0 + (i + 1) * 86400, "results": []}], "decisions": []}
+                              for i, r in enumerate(refs)]}]
+        # Overlapping, identical, inverted, and nested era spans that previously triggered None-unpack crash
+        eras = [
+            {"id": "e1", "title": "Era 1", "first_ref": refs[0], "last_ref": refs[0], "status": "completed"},
+            {"id": "e2", "title": "Era 2 dup", "first_ref": refs[0], "last_ref": refs[0], "status": "completed"},
+            {"id": "e3", "title": "Era 3 dup again", "first_ref": refs[0], "last_ref": refs[0], "status": "completed"},
+            {"id": "e4", "title": "Era 4 later", "first_ref": refs[0], "last_ref": refs[3], "status": "active"},
+        ]
+        bound = narrative._bind_eras_to_chapters(eras, arcs, snap)
+        self.assertEqual(len(bound), 4)
+        owned_all = [r for e in bound for r in e["chapter_refs"]]
+        self.assertEqual(len(owned_all), len(set(owned_all)))  # disjoint
+        self.assertEqual(set(owned_all), set(refs))  # full coverage without crash

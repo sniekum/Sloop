@@ -983,7 +983,7 @@ def record_payload(repo: Path, *, editor=False, applied_only=False, snapshot=Non
         if not applied_only:
             from sloop.reading import attach_links
             from sloop.plain import plain_file
-            attach_links(rv, H.load_json(plain_file(repo), {}))
+            attach_links(rv, H.load_json(plain_file(repo), {}), repo=repo)
     if editor:
         rv["reserved_milestones"] = sorted(H.reserved_milestones(H.Paths(repo), {m["id"] for m in rv.get("milestones", [])}))
     return dict(rv, plain=H.plain_view(repo, rv)) if rv.get("on") else rv
@@ -1031,7 +1031,7 @@ def plain_post(repo: Path, body: dict) -> dict:
             return dict(ok=False, msg=str(exc))
     if op == "reading_links":
         try:
-            return dict(ok=True, **reading.review_links(repo, str(body.get("first")), str(body.get("last")),
+            return dict(ok=True, **reading.review_links(repo, str(body.get("first") or ""), str(body.get("last") or ""),
                                                          body.get("choices")))
         except (ValueError, BlockingIOError) as exc:
             return dict(ok=False, msg="A summary is being written. Try again shortly." if isinstance(

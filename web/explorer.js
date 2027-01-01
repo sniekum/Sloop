@@ -184,21 +184,21 @@ function normalizeRecordPayload(r) {
   }
   return r;
 }
-let xpExpMeta = null, xpExpQueryTimer = null;
-function expSliceUrl(repo) {
+let xpExpMeta = null, xpExpQueryTimer = null, xpExpPaging = false;
+function expSliceUrl(repo, {offset = 0, limit = Math.min(xpExpLimit, 200)} = {}) {
   const qs = new URLSearchParams({
-    repo, limit: String(xpExpLimit), offset: "0",
+    repo, limit: String(Math.max(1, Math.min(limit, 200))), offset: String(Math.max(0, offset)),
     filter: xpExpFilter, mode: xpExpMode, milestone: xpExpMs,
     team: xpExpTeam, kind: xpExpKind, hyp: xpExpHyp,
     include_ops: xpExpOps ? "1" : "0",
   });
   if (xpExpQuery.trim()) qs.set("q", xpExpQuery.trim());
-  if (xpExpFocus) qs.set("focus", xpExpFocus);
+  if (offset === 0 && xpExpFocus) qs.set("focus", xpExpFocus);
   if (xpEvent?.ids?.length) qs.set("ids", xpEvent.ids.join(","));
   else if (xpEvent?.step != null) qs.set("step", String(xpEvent.step));
   return "/api/record/experiments?" + qs.toString();
 }
-function mergeRecordSlice(cur, r, sliceKind) {
+function mergeRecordSlice(cur, r, sliceKind, {append = false} = {}) {
   if (!r) return cur;
   if (r.on === false) { xpExpMeta = null; return r; }
   const base = normalizeRecordPayload(cur && cur.on ? {...cur} : {on: true});
@@ -214,18 +214,38 @@ function mergeRecordSlice(cur, r, sliceKind) {
   const nextPlainMeta = r.plain ? {...r.plain} : (r.plain_meta ? {...r.plain_meta} : {});
   delete nextPlainMeta.items;
   const nextPlainItems = r.plain?.items || r.plain_items || {};
-  base.plain = {...(base.plain || {}), ...nextPlainMeta, items: {...(base.plain?.items || {}), ...nextPlainItems}};
+  // Replace keys owned by this slice so withdrawn or invalidated backend summaries never linger client-side.
+  const ownedBySlice = (k) => sliceKind === "story"
+    ? (k === "research" || k.startsWith("part:") || k.startsWith("q:"))
+    : sliceKind === "experiments"
+      ? (k.startsWith("expgrp:") || k.startsWith("exp:"))
+      : (!k.startsWith("expgrp:") && !k.startsWith("exp:") && !k.startsWith("story:"));
+  const keptPlainItems = {};
+  for (const [k, v] of Object.entries(base.plain?.items || {})) {
+    if ((sliceKind === "experiments" && append) || !ownedBySlice(k)) keptPlainItems[k] = v;
+  }
+  base.plain = {...(base.plain || {}), ...nextPlainMeta, items: {...keptPlainItems, ...nextPlainItems}};
   if (sliceKind === "experiments") {
-    base.experiments = r.experiments || [];
-    base.experiment_reports = {...(base.experiment_reports || {}), ...(r.reports || {})};
+    if (append) {
+      const seen = new Set((base.experiments || []).map(e => e.id));
+      const added = (r.experiments || []).filter(e => !seen.has(e.id));
+      base.experiments = [...(base.experiments || []), ...added];
+      base.experiment_reports = {...(base.experiment_reports || {}), ...(r.reports || {})};
+    } else {
+      base.experiments = r.experiments || [];
+      base.experiment_reports = {...(r.reports || {})};
+    }
     if (!slices.records && r.milestones) base.milestones = r.milestones;
     if (r.run !== undefined) base.run = r.run;
     const loadedExps = base.experiments;
+    const nextOff = r.next_offset !== undefined ? r.next_offset : ((r.offset || 0) + (r.groups?.length || 0));
     xpExpMeta = {
-      facets: r.facets || null, total: r.total || 0, matching: r.matching || 0,
+      facets: r.facets || xpExpMeta?.facets || null,
+      total: r.total || 0, matching: r.matching || 0,
       total_groups: r.total_groups || 0, hidden_ops: r.hidden_ops || 0,
-      has_more: !!r.has_more, offset: r.offset || 0, limit: r.limit || xpExpLimit,
-      server_paged: !!(r.has_more || (r.total || 0) > loadedExps.length),
+      has_more: !!r.has_more, offset: r.offset || 0, next_offset: nextOff,
+      limit: r.limit || xpExpLimit,
+      server_paged: !!(r.has_more || nextOff > 0 && (r.total_groups || 0) > nextOff || (r.total || 0) > loadedExps.length),
       loaded_ref: loadedExps,
     };
   } else if (sliceKind === "story") {
@@ -253,7 +273,25 @@ function mergeRecordSlice(cur, r, sliceKind) {
   return normalizeRecordPayload(base);
 }
 function refreshExperimentsIfPaged() {
-  if (inEvidenceExperiments() && xpExpMeta?.server_paged) loadExplorer(true);
+  if (inEvidenceExperiments() && xpExpMeta?.server_paged) {
+    xpExpLimit = 30;
+    loadExplorer(true);
+  }
+}
+async function loadMoreExperiments() {
+  if (!SEL || xpExpPaging || !xpExpMeta?.server_paged || !xpExpMeta.has_more) return;
+  xpExpPaging = true;
+  const want = SEL, offset = xpExpMeta.next_offset || 0;
+  try {
+    const r = await readSelected(expSliceUrl(want, {offset, limit: 30}));
+    if (want !== SEL || !r || r.ok === false) return;
+    xpExpLimit = Math.max(xpExpLimit + 30, (r.next_offset ?? (offset + (r.groups?.length || 0))));
+    XP = mergeRecordSlice(XP, r, "experiments", {append: true});
+    xpSig = "experiments:paged:" + xpExpMeta.next_offset + ":" + (XP.experiments?.length || 0) + ":" + running();
+    renderExplorer();
+  } catch (e) { } finally {
+    xpExpPaging = false;
+  }
 }
 async function loadExplorer(force = false) {
   if (!SEL) return;
@@ -283,7 +321,7 @@ async function loadExplorer(force = false) {
     if (cold && $("#explorer") && !$("#explorer").innerHTML.trim()) {
       $("#explorer").innerHTML = '<p class="hint" style="padding:24px 28px">Loading research record…</p>';
     }
-    const url = sliceKind === "experiments" ? expSliceUrl(want)
+    const url = sliceKind === "experiments" ? expSliceUrl(want, {offset: 0, limit: Math.min(xpExpLimit, 200)})
       : sliceKind === "records" ? "/api/record/records?repo=" + encodeURIComponent(want)
       : "/api/record/story?repo=" + encodeURIComponent(want);
     const r = await readSelected(url);
@@ -298,6 +336,18 @@ async function loadExplorer(force = false) {
     if (!force && XP?._slices?.[sliceKind] && sig === xpSig) return;
     xpSig = sig;
     XP = mergeRecordSlice(XP, r, sliceKind);
+    // Preserve pages already loaded past the 200-group server cap during refreshes.
+    if (sliceKind === "experiments" && xpExpLimit > 200 && xpExpMeta?.has_more) {
+      while (want === SEL && xpExpMeta?.has_more && (xpExpMeta.next_offset || 0) < xpExpLimit) {
+        const more = await readSelected(expSliceUrl(want, {
+          offset: xpExpMeta.next_offset,
+          limit: Math.min(200, xpExpLimit - xpExpMeta.next_offset),
+        }));
+        if (want !== SEL || !more || more.ok === false) break;
+        XP = mergeRecordSlice(XP, more, "experiments", {append: true});
+        if (!more.groups?.length) break;
+      }
+    }
     setRecordLayout(!XP.milestones?.length);
     if (XP.on && XP.goals) setGlossary(SEL, XP.goals);
     renderExplorer();
@@ -1264,7 +1314,9 @@ function experimentsHtml() {
       cards.push(renderComparisonGroup(key, rows));
     }
   }
-  const moreGroups = useMeta ? Math.max(0, (xpExpMeta.total_groups || 0) - entries.length) : Math.max(0, groups.size - xpExpLimit);
+  const moreGroups = useMeta
+    ? (xpExpMeta.has_more ? Math.max(1, (xpExpMeta.total_groups || 0) - Math.min(xpExpMeta.total_groups || 0, xpExpMeta.next_offset || entries.length)) : 0)
+    : Math.max(0, groups.size - xpExpLimit);
   return `${toolbar}${drawer}${cards.join("")}` +
     (moreGroups > 0 ? `<button type="button" data-exp-more>Show older (${moreGroups} more)</button>` : "");
 }
@@ -1899,7 +1951,7 @@ document.addEventListener("input", (e) => {
     renderExplorer();
     if (xpExpMeta?.server_paged) {
       clearTimeout(xpExpQueryTimer);
-      xpExpQueryTimer = setTimeout(() => { if (inEvidenceExperiments()) loadExplorer(true); }, 180);
+      xpExpQueryTimer = setTimeout(() => { if (inEvidenceExperiments()) { xpExpLimit = 30; loadExplorer(true); } }, 180);
     }
   }
   if (e.target.id === "claim-q") { xpClaimQuery = e.target.value; filterClaims(); }
@@ -1984,7 +2036,16 @@ document.addEventListener("click", async (e) => {
     if (li) { li.classList.remove("flash"); void li.offsetWidth; li.classList.add("flash"); li.scrollIntoView({block: "start", behavior: "smooth"}); }
     return;
   }
-  if (d.expMore !== undefined) { xpExpLimit += 30; renderExplorer(); refreshExperimentsIfPaged(); return; }
+  if (d.expMore !== undefined) {
+    if (xpExpMeta?.server_paged && xpExpMeta.has_more) {
+      b.disabled = true;
+      loadMoreExperiments();
+    } else {
+      xpExpLimit += 30;
+      renderExplorer();
+    }
+    return;
+  }
   if (d.expGroup) {
     const key = "group:" + d.expGroup;
     xpOpen.has(key) ? xpOpen.delete(key) : xpOpen.add(key);

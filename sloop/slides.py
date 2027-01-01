@@ -1250,7 +1250,10 @@ def generate_outline(
     chosen, _, eff_lbl, _ = resolve_reporter_model(model_override)
     if not chosen or not chosen.get("ok"):
         return {"ok": False, "error": f"Outline model '{eff_lbl}' isn't available on PATH."}
-    reviewer, _, _ = slides_reviewer_model(chosen["kind"])
+    reviewer, rev_cfg, rev_lbl = slides_reviewer_model(chosen["kind"])
+    rev_explicit = str(rev_cfg or "").strip().lower() not in ("", "none", "off", "false")
+    if rev_explicit and (not reviewer or not reviewer.get("ok")):
+        return {"ok": False, "error": f"Outline reviewer '{rev_lbl or rev_cfg}' isn't available on PATH."}
     rules = load_rules()
     rd = root / cfg.RECORD_DIR
     p.slides.mkdir(parents=True, exist_ok=True)
@@ -1315,9 +1318,10 @@ def generate_outline(
     rv = record_view(root)
     results = jsonl_dicts(p.results)
     checks = check_storyline(sl_obj, rv=rv, results=results, story_text=candidate_story)
-    critic = {}
-    if reviewer and not (is_stopped and is_stopped()):
-        critic, _ = critique_storyline(
+    critic, critic_err = None, ""
+    review_required = bool(reviewer and reviewer.get("ok"))
+    if review_required and not (is_stopped and is_stopped()):
+        critic, critic_err = critique_storyline(
             root, candidate_story, sl_obj, reviewer, story_checks=checks,
             env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
         )
@@ -1330,13 +1334,21 @@ def generate_outline(
             "checks": checks,
             "critic": critic,
         }
-    if isinstance(critic, dict) and critic.get("pass") is False:
-        return {
-            "ok": False,
-            "error": "Outline critique requested revisions: " + str(critic.get("summary") or "See critique notes.")[:400],
-            "checks": checks,
-            "critic": critic,
-        }
+    if review_required:
+        if critic_err or not isinstance(critic, dict):
+            return {
+                "ok": False,
+                "error": "Outline review failed: " + str(critic_err or "No valid approval returned.")[:400],
+                "checks": checks,
+                "critic": critic,
+            }
+        if critic.get("pass") is not True:
+            return {
+                "ok": False,
+                "error": "Outline critique requested revisions: " + str(critic.get("summary") or "See critique notes.")[:400],
+                "checks": checks,
+                "critic": critic,
+            }
     if read_story(root) != orig_story:
         return {
             "ok": False,
@@ -1396,7 +1408,10 @@ def generate_slides(
     chosen, _, eff_lbl, _ = resolve_reporter_model(model_override)
     if not chosen or not chosen.get("ok"):
         return {"ok": False, "error": f"Slides model '{eff_lbl}' isn't available on PATH."}
-    reviewer, _, _ = slides_reviewer_model(chosen["kind"])
+    reviewer, rev_cfg, rev_lbl = slides_reviewer_model(chosen["kind"])
+    rev_explicit = str(rev_cfg or "").strip().lower() not in ("", "none", "off", "false")
+    if rev_explicit and (not reviewer or not reviewer.get("ok")):
+        return {"ok": False, "error": f"Outline reviewer '{rev_lbl or rev_cfg}' isn't available on PATH."}
 
     rules = load_rules()
     rd = root / cfg.RECORD_DIR

@@ -92,6 +92,85 @@ def _snap_strings(obj):
             yield from _snap_strings(v)
 
 
+SNAP_CAP_KEYS = (
+    "id", "name", "status", "idea", "approach", "success_bar", "milestones",
+    "verified", "verification_issue", "questions", "results", "shared_results",
+    "comparison", "comparison_shared",
+)
+SNAP_PLAIN_ITEM_KEYS = (
+    "plain", "state", "as_of", "design_ok", "cited_evidence",
+    "invalidated", "contrary_since", "legacy",
+)
+SNAP_EXP_KEYS = (
+    "id", "original_id", "team", "step", "milestone", "milestone_title", "commit",
+    "command", "seed", "config", "hypothesis", "declared_hypotheses",
+    "planner_citations", "hypothesis_ids", "expected", "mode", "capabilities",
+    "capabilities_uses", "result_kind", "directive_kind", "run", "registration",
+    "registration_state", "review_status", "review_step", "swarm", "swarm_round",
+    "swarm_slot", "agent", "model", "arm", "method", "variant", "baseline_id",
+    "unit", "denominator", "outcome", "label", "units", "t",
+    "registration_verified", "_comparison", "comparison_group", "primary_metric",
+    "comparison_role", "paired_metrics", "metric_direction", "is_baseline",
+    "feasible", "constraints", "retracted", "preregistered", "metrics",
+    "metrics_text", "raw_metrics", "notes", "artifacts", "claims",
+    "declared_claims", "corrects_id", "superseded_by", "lineage_head",
+    "evidence_status", "dataset", "split", "target", "budget", "is_correction",
+    "group_key", "key_evidence", "questions", "eligible", "best_feasible",
+    "highest_observed", "comparison_limits", "limit_conflict", "ranking_unknown",
+    "primary_capability",
+)
+SNAP_HYP_EXP_KEYS = (
+    "id", "in_registry", "evidence_status", "mode", "metrics_text",
+    "step", "team", "t", "run", "milestone", "arm", "method",
+    "comparison_group", "verdicts",
+)
+SNAP_QUESTION_KEYS = (
+    "id", "question", "parent", "order", "earlier", "legacy", "topics",
+    "claims", "hypotheses", "experiments", "milestones", "suspended", "work",
+    "direct", "capabilities", "key_results", "issues", "alerts", "dev_only",
+)
+
+
+def _sanitize_record_for_snapshot(rec: dict) -> dict:
+    """Explicitly allowlist exported fields so private review comments and drafts cannot leak."""
+    if not isinstance(rec, dict):
+        return rec
+    if rec.get("capabilities"):
+        rec["capabilities"] = [
+            {k: cap[k] for k in SNAP_CAP_KEYS if k in cap}
+            for cap in rec["capabilities"] if isinstance(cap, dict)
+        ]
+    if isinstance(rec.get("plain"), dict):
+        raw_items = (rec["plain"].get("items") or {})
+        clean_items = {}
+        for k, item in raw_items.items():
+            if not isinstance(item, dict):
+                continue
+            out = {pk: item[pk] for pk in SNAP_PLAIN_ITEM_KEYS if pk in item}
+            if isinstance(item.get("review"), dict):
+                out["review"] = {"pass": item["review"].get("pass")}
+            clean_items[k] = out
+        rec["plain"] = dict(rec["plain"], items=clean_items, busy=None, last_error="")
+    if rec.get("experiments"):
+        rec["experiments"] = [
+            {k: e[k] for k in SNAP_EXP_KEYS if k in e}
+            for e in rec["experiments"] if isinstance(e, dict)
+        ]
+    if rec.get("hypotheses"):
+        for h in rec["hypotheses"]:
+            if isinstance(h, dict) and isinstance(h.get("experiments"), list):
+                h["experiments"] = [
+                    {k: e[k] for k in SNAP_HYP_EXP_KEYS if k in e}
+                    for e in h["experiments"] if isinstance(e, dict)
+                ]
+    if rec.get("questions"):
+        rec["questions"] = [
+            {**{k: q[k] for k in SNAP_QUESTION_KEYS if k in q}, "objections": {}}
+            for q in rec["questions"] if isinstance(q, dict)
+        ]
+    return rec
+
+
 def _published_feed(repo, *, snapshot=None):
     """Keep the snapshot independent of the live cache. Never export a draft or a dropped edit."""
     feed = feed_view(repo, limit=500, snapshot=snapshot)
@@ -157,23 +236,7 @@ def snapshot_data(repo: Path) -> tuple:
         it.update(busy=False)
         items[it["id"]] = {"latest": d0["v"], "v": views}
     viz["items"] = [it for it in viz.get("items") or [] if it["id"] in items]
-    rec = record_payload(repo, applied_only=True, snapshot=snapshot)
-    # A single objection is projected onto several records. Only publish its status.
-    for cap in rec.get("capabilities", []):
-        cap.pop("concerns", None)
-    for item in (rec.get("plain") or {}).get("items", {}).values():
-        (item.get("review") or {}).pop("notes", None)
-        item.pop("failure", None)
-        item.pop("has_previous", None)
-    for e in rec.get("experiments", []):
-        e.pop("review_concerns", None)
-    for h in rec.get("hypotheses", []):
-        for e in h.get("experiments", []):
-            e.pop("objections", None)
-    for q in rec.get("questions", []):
-        q["objections"] = {}  # Keep raw reviewer comments private, as in the exported feed.
-    if rec.get("plain"):
-        rec["plain"].update(busy=None, last_error="")
+    rec = _sanitize_record_for_snapshot(record_payload(repo, applied_only=True, snapshot=snapshot))
     brief = dict(briefing_view(repo, 0.0, snapshot=snapshot), busy=False, status_busy=False, reassessing=False)
     brief.pop("review_note", None)
     if brief.get("assessment"):

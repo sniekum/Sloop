@@ -205,7 +205,8 @@ function snapRecordExperiments(R, q) {
     if (!gmap.has(k)) gmap.set(k, []);
     gmap.get(k).push(e);
   }
-  const ordered = [...gmap.keys()], pageKeys = ordered.slice(offset, offset + limit);
+  const ordered = [...gmap.keys()], sliceKeys = ordered.slice(offset, offset + limit);
+  const nextOffset = offset + sliceKeys.length, pageKeys = [...sliceKeys];
   if (focusId) {
     const fRow = all.find(e => e.id === focusId);
     if (fRow) {
@@ -231,7 +232,7 @@ function snapRecordExperiments(R, q) {
   const step_groups = [...stepBuckets.entries()].filter(([, gks]) => gks.length >= 2).map(([bucket, gks]) => ({bucket, groups: gks, count: gks.length}));
   const plain_meta = {...pFull}; delete plain_meta.items;
   return snapCopy({ok: true, on: true, slice: "experiments", total: all.length, matching: filtered.length, total_groups: ordered.length,
-    hidden_ops: hiddenOps, offset, limit, has_more: offset + limit < ordered.length, facets,
+    hidden_ops: hiddenOps, offset, next_offset: nextOffset, limit, has_more: nextOffset < ordered.length, facets,
     groups, step_groups, experiments, reports: pageReports, plain_items: pagePlain, plain_meta,
     run: R.run || null, milestones: (R.milestones || []).map(m => ({id: m.id, title: m.title, status: m.status}))});
 }

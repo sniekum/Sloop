@@ -153,67 +153,192 @@ def checked_todo(scope, snapshot, rv, sources, items, context, *, resume=False):
     return todo
 
 
-def _link_candidates(rv, groups, slides):
+def _storyline_piece_evidence(repo, rv):
+    """Map capability IDs to result/claim/finding refs explicitly cited on their storyline piece slides."""
+    from . import slides_story
+    sl = slides_story.load_storyline(repo) if repo else {}
+    if not isinstance(sl, dict):
+        return {}
+    piece_to_cap = {}
+    for pc in sl.get("pieces") or []:
+        if isinstance(pc, dict) and pc.get("id") and pc.get("capability"):
+            piece_to_cap[str(pc["id"]).strip()] = str(pc["capability"]).strip()
+    if not piece_to_cap:
+        return {}
+    findings = rv.get("findings") or {}
+    claims = rv.get("claims") or {}
+    cap_refs = {}
+    for s in sl.get("slides") or []:
+        if not isinstance(s, dict):
+            continue
+        beat = str(s.get("beat") or "")
+        m = re.match(r"^piece:([^:]+):", beat)
+        cid = piece_to_cap.get(m.group(1)) if m else None
+        if not cid:
+            continue
+        label = f"Outline slide · {str(s.get('headline') or s.get('id') or cid)[:80]}"
+        for ref in s.get("evidence") or []:
+            rs = str(ref or "").strip()
+            if rs.startswith("result:"):
+                cap_refs.setdefault(cid, {}).setdefault(rs[7:].strip(), label)
+            elif rs.startswith("claim:"):
+                cl = claims.get(rs[6:].strip()) or {}
+                if cl.get("status") != "retracted":
+                    for ev in cl.get("evidence") or []:
+                        if ev.get("kind") == "result" and ev.get("ref"):
+                            cap_refs.setdefault(cid, {}).setdefault(str(ev["ref"]), label)
+            elif rs.startswith("finding:"):
+                fd = findings.get(rs[8:].strip()) or {}
+                for cl_id in fd.get("claims") or []:
+                    cl = claims.get(cl_id) or {}
+                    if cl.get("status") != "retracted":
+                        for ev in cl.get("evidence") or []:
+                            if ev.get("kind") == "result" and ev.get("ref"):
+                                cap_refs.setdefault(cid, {}).setdefault(str(ev["ref"]), label)
+    return cap_refs
+
+
+def _cap_keywords(cap):
+    stop = {"that", "this", "with", "from", "into", "each", "their", "them", "when", "they", "have", "been",
+            "more", "than", "also", "such", "only", "both", "some", "does", "make", "every", "using", "across",
+            "parts", "system", "model", "models", "method", "methods", "task", "tasks", "test", "tests"}
+    text = f"{cap.get('name') or ''} {cap.get('idea') or ''}".lower()
+    return {w for w in re.findall(r"[a-z]{4,}", text) if w not in stop}
+
+
+def _link_candidates(rv, groups, slides, *, repo=None, per_cap_limit=0):
     """Suggest where to read a test. Neither a slide nor a legacy stage certifies it."""
     caps = {c["id"]: c for c in rv.get("capabilities", []) if c["status"] != "dropped"}
     questions = {q["id"]: q for q in rv.get("questions", []) if not q.get("suspended")}
+    story_ev = _storyline_piece_evidence(repo, rv) if repo else {}
+    cap_kw = {cid: _cap_keywords(c) for cid, c in caps.items()}
     by_ref = {}
     for slide, targets in (slides.get("links") or {}).items():
         for target in targets:
             for cid in caps:
                 if "part:" + cid in targets:
                     by_ref.setdefault(target, {})[cid] = f"Slide {slide} in version {slides.get('v', 0)}"
+    per_cap = {cid: [] for cid in caps}
     for group, rows in groups.items():
         if not rows or not all(r.get("review_status") == "reviewed" and r.get("evidence_status") == "current"
                                for r in rows):
             continue
         linked = {cid for r in rows for cid in r.get("capabilities", [])}
+        is_narrow = len(linked) <= 2
         reasons = {}
+        priority = {}
         for r in rows:
-            for cid, c in caps.items():
-                if r.get("milestone") in (c.get("milestones") or []):
-                    reasons.setdefault(cid, "Historical association with " + r["milestone"])
+            rid = r["id"]
+            # Storyline piece-slide explicit citation (highest precision)
+            for cid, rmap in story_ev.items():
+                if rid in rmap:
+                    reasons[cid] = rmap[rid]
+                    priority[cid] = max(priority.get(cid, 0), 4)
+            # Related question or slide link
             for qid in r.get("questions", []):
                 q = questions.get(qid, {})
                 for cid in q.get("capabilities", []):
-                    reasons[cid] = "Related question · " + q.get("question", qid)
-                reasons.update(by_ref.get("q:" + qid, {}))
+                    reasons.setdefault(cid, "Related question · " + q.get("question", qid))
+                    priority[cid] = max(priority.get(cid, 0), 3)
+                for cid, lbl in by_ref.get("q:" + qid, {}).items():
+                    reasons.setdefault(cid, lbl)
+                    priority[cid] = max(priority.get(cid, 0), 3)
             for claim in r.get("claims", []):
-                if claim["status"] == "supported":
-                    reasons.update(by_ref.get("claim:" + claim["id"], {}))
-            reasons.update(by_ref.get("result:" + r["id"], {}))
+                if claim["status"] in ("supported", "refuted", "contested"):
+                    for cid, lbl in by_ref.get("claim:" + claim["id"], {}).items():
+                        reasons.setdefault(cid, lbl)
+                        priority[cid] = max(priority.get(cid, 0), 3)
+                    # Claim wording overlap with a capability in the same milestone (bounded heuristic for project-wide curation)
+                    if per_cap_limit:
+                        stmt_words = set(re.findall(r"[a-z]{4,}", str(claim.get("statement") or "").lower()))
+                        hits = []
+                        for cid, c in caps.items():
+                            if (r.get("milestone") in (c.get("milestones") or []) or cid in linked):
+                                overlap = len(stmt_words & cap_kw[cid])
+                                if overlap >= 2:
+                                    hits.append((overlap, cid))
+                        if len(hits) == 1 or (len(hits) >= 2 and sorted(hits, reverse=True)[0][0] >= sorted(hits, reverse=True)[1][0] + 2):
+                            best_cid = max(hits)[1]
+                            role = "Refuted/contested test" if claim["status"] in ("refuted", "contested") else "Claim match"
+                            reasons.setdefault(best_cid, f"{role} · {str(claim.get('statement') or claim['id'])[:90]}")
+                            priority[best_cid] = max(priority.get(best_cid, 0), 2)
+            for cid, lbl in by_ref.get("result:" + rid, {}).items():
+                reasons.setdefault(cid, lbl)
+                priority[cid] = max(priority.get(cid, 0), 3)
+            if not per_cap_limit:
+                for cid, c in caps.items():
+                    if r.get("milestone") in (c.get("milestones") or []):
+                        reasons.setdefault(cid, "Historical association with " + r["milestone"])
+                        priority[cid] = max(priority.get(cid, 0), 1)
+        has_contrary = any(c.get("status") in ("refuted", "contested") for r in rows for c in (r.get("claims") or []))
+        has_win = any(r.get("best_feasible") for r in rows)
+        is_cmp = str(group).startswith("cg:")
+        step_t = max((float(r.get("t") or 0) for r in rows), default=0.0)
         for cid, why in reasons.items():
-            if cid not in caps or cid in linked:
+            if cid not in caps or (is_narrow and cid in linked):
                 continue
             cap = caps[cid]
+            if cid in linked and not (len(linked) >= 3 and priority.get(cid, 0) >= 2):
+                continue
             pin = stable_hash([cid, cap["name"], cap.get("idea"), group, why,
                                sorted((r["id"], r.get("metrics")) for r in rows)])
-            yield dict(pin=pin, group=group, part=cid, name=cap["name"], why=why,
-                       result=rows[0]["id"], step=rows[0].get("step"),
-                       test=(rv.get("experiment_reports", {}).get(group) or {}).get("headline")
-                            or rows[0].get("hypothesis") or rows[0]["id"])
+            cand = dict(pin=pin, group=group, part=cid, name=cap["name"], why=why,
+                        result=rows[0]["id"], step=rows[0].get("step"),
+                        outcome="counterexample" if has_contrary else ("win" if has_win else "evidence"),
+                        test=(rv.get("experiment_reports", {}).get(group) or {}).get("headline")
+                             or rows[0].get("hypothesis") or rows[0]["id"])
+            if per_cap_limit:
+                per_cap[cid].append(((priority.get(cid, 0), int(is_cmp), int(has_contrary or has_win), step_t), cand))
+            else:
+                yield cand
+    if per_cap_limit:
+        for cid in caps:
+            ranked = sorted(per_cap[cid], key=lambda item: item[0], reverse=True)
+            # Keep a diverse, bounded set (storyline-cited, wins, counterexamples, distinct steps)
+            chosen, seen_steps = [], set()
+            for _, cand in ranked:
+                st_key = (cand.get("step"), cand.get("group"))
+                if st_key in seen_steps:
+                    continue
+                seen_steps.add(st_key)
+                chosen.append(cand)
+                if len(chosen) >= per_cap_limit:
+                    break
+            for cand in chosen:
+                yield cand
 
 
-def attach_links(rv, cache):
+def attach_links(rv, cache, *, repo=None):
     """Private presentation overlay. Deliberately absent from controller and agent inputs."""
     pins = set(cache.get("reading_links") or ())
     if pins:
-        choices = _link_candidates(rv, record.experiment_groups(rv["experiments"]), rv.get("slide_nav", {}))
+        groups = record.experiment_groups(rv["experiments"])
+        choices = list(_link_candidates(rv, groups, rv.get("slide_nav", {}), repo=repo))
+        if repo:
+            seen_pins = {c["pin"] for c in choices}
+            for c in _link_candidates(rv, groups, rv.get("slide_nav", {}), repo=repo, per_cap_limit=8):
+                if c["pin"] not in seen_pins:
+                    choices.append(c)
+                    seen_pins.add(c["pin"])
         rv["reading_links"] = [c for c in choices if c["pin"] in pins]
 
 
-def review_links(repo, start, end, choices=None):
+def review_links(repo, start="", end="", choices=None):
     from . import plain, slides
     from .summary_util import advisory_lock
     from .util import save_json
     cache = plain.plain_file(repo)
     with advisory_lock(cache):
         snap = EvidenceSnapshot(repo)
-        refs = {e["event_ref"] for e in _range(snap, start, end)}
         rv = record.record_view(repo, snapshot=snap)
-        groups = {k: rows for k, rows in record.experiment_groups(rv.get("experiments", [])).items()
-                  if all((snap.owners.get(r["id"]) or {}).get("event_ref") in refs for r in rows)}
-        candidates = list(_link_candidates(rv, groups, slides.latest_navigation(repo)))
+        all_groups = record.experiment_groups(rv.get("experiments", []))
+        if start or end:
+            refs = {e["event_ref"] for e in _range(snap, start, end)}
+            groups = {k: rows for k, rows in all_groups.items()
+                      if all((snap.owners.get(r["id"]) or {}).get("event_ref") in refs for r in rows)}
+            candidates = list(_link_candidates(rv, groups, slides.latest_navigation(repo), repo=repo))
+        else:
+            candidates = list(_link_candidates(rv, all_groups, slides.latest_navigation(repo), repo=repo, per_cap_limit=8))
         store = load_json(cache, {})
         saved = set(store.get("reading_links", []))
         if choices is None:

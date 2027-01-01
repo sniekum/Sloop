@@ -225,7 +225,7 @@ def attach(p, rv, entries=None, *, events=None):
         q["dev_only"] = bool(measured) and all(c["dev_only"] for c in measured)
     groups = _comparisons(results)
     claims_map = rv.get("claims") or {}
-    # Attribute results backed by single-capability non-retracted claims (bounded historical attribution)
+    # Attribute results backed by explicit CAPABILITIES.md links, verified assessments, or single-capability claims.
     cap_ids_all = set(caps)
     claim_primary_by_res = {}
     for c in claims_map.values():
@@ -237,19 +237,45 @@ def attach(p, rv, entries=None, *, events=None):
             for ev in c.get("evidence") or []:
                 if ev.get("kind") == "result" and ev.get("ref"):
                     claim_primary_by_res.setdefault(str(ev["ref"]), set()).add(mentioned[0])
+    cap_doc_res = {cid: set() for cid in caps}
+    assessments = rv.get("assessments") or {}
+    for cid, cap in caps.items():
+        text = "\n".join(str(cap.get(k) or "") for k in ("idea", "approach", "success_bar"))
+        for kind, ref in re.findall(r"#(exp|claim)-([\w.:-]+)", text):
+            if kind == "exp" and ref in results:
+                cap_doc_res[cid].add(ref)
+            elif kind == "claim":
+                cl = claims_map.get(ref)
+                if isinstance(cl, dict) and cl.get("status") != "retracted":
+                    for ev in cl.get("evidence") or []:
+                        if ev.get("kind") == "result" and str(ev.get("ref") or "") in results:
+                            cap_doc_res[cid].add(str(ev["ref"]))
+        for row in assessments.get(cid) or []:
+            if not isinstance(row, dict):
+                continue
+            r_ref = str(row.get("result") or "")
+            if r_ref in results:
+                cap_doc_res[cid].add(r_ref)
+            cl = claims_map.get(str(row.get("claim") or ""))
+            if isinstance(cl, dict) and cl.get("status") != "retracted":
+                for ev in cl.get("evidence") or []:
+                    if ev.get("kind") == "result" and str(ev.get("ref") or "") in results:
+                        cap_doc_res[cid].add(str(ev["ref"]))
     rv["integration_results"] = [i for i, r in results.items()
                                  if len(r.get("capabilities") or []) >= 3 and not r.get("primary_capability")]
     for cap in caps.values():
         related = [q for q in rv["questions"] if q["id"] in cap["questions"] and not q.get("earlier")]
-        # Direct attribution: explicit primary_capability, <=2 tagged capabilities, or single-capability claim ownership.
-        # Broadly tagged 3+-capability runs stay available in shared_results as contextual multi-capability evidence.
+        # Direct attribution: explicit primary_capability, <=2 tagged capabilities, CAPABILITIES.md / assessment refs,
+        # or single-capability claim ownership. Broadly tagged 3+-capability runs stay in shared_results for context.
         # Note: `results` is already ordered newest-first (from rv["experiments"]).
+        doc_ids = cap_doc_res.get(cap["id"]) or set()
         direct, shared = [], []
         for i, r in results.items():
             rcaps = r.get("capabilities") or []
             prim = r.get("primary_capability") or ""
             claim_owners = claim_primary_by_res.get(i) or set()
-            if prim == cap["id"] or (cap["id"] in rcaps and len(rcaps) <= 2) or (claim_owners == {cap["id"]}):
+            if (prim == cap["id"] or (cap["id"] in rcaps and len(rcaps) <= 2)
+                    or i in doc_ids or claim_owners == {cap["id"]}):
                 direct.append(i)
             elif cap["id"] in rcaps and len(rcaps) >= 3:
                 shared.append(i)

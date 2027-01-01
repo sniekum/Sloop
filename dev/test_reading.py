@@ -773,3 +773,104 @@ class ReadingTests(unittest.TestCase):
         self.assertIn("proprietary data must wait for approval", draft["proposed"])
         self.assertTrue(draft["preserved_mixed"])
         self.assertTrue(draft["diff"])
+
+    def test_outline_fail_closed_review_era_validation_and_pagination_beyond_200(self):
+        """Regression checks for review Issues #2 (all 5 critic outcomes + era validation) and #4 (offset pagination >200)."""
+        from sloop import slides, slides_story
+
+        self.p.capabilities.write_text(
+            "## C1: Find sites\n- Status: partial\n- Idea: Screen heads.\n"
+            "- Approach: Validated via [key claim](#claim-c-real) and [direct run](#exp-r-direct).\n"
+        )
+        self.p.claims.write_text(json.dumps({
+            "id": "c-real", "status": "supported", "statement": "Screening finds active heads.",
+            "evidence": [{"kind": "result", "ref": "r-claim", "shows": "works"}],
+        }) + "\n")
+        self.p.results.write_text(
+            "".join(json.dumps({
+                "id": rid, "team": "t1", "step": i, "run": "r1", "mode": "exploration",
+                "metrics": {"score": 0.5},
+            }) + "\n" for i, rid in enumerate(["r-direct", "r-claim"] + [f"g-{n:03d}" for n in range(250)], 1))
+        )
+        self.p.feed.write_text(json.dumps(step(1, run="r1", results=["r-direct", "r-claim"], summary="Screen.")) + "\n")
+
+        # Recorded CAPABILITIES.md #exp- and #claim- references attribute directly to C1
+        rv = record.record_view(self.repo)
+        c1 = next(c for c in rv["capabilities"] if c["id"] == "C1")
+        self.assertTrue({"r-direct", "r-claim"} <= set(c1["results"]))
+
+        # Issue #4: slice_experiments offset pagination reaches all 252 groups past the 200-group limit
+        seen_keys = []
+        offset = 0
+        while True:
+            page = record.slice_experiments(rv, {"offset": offset, "limit": 200})
+            seen_keys.extend(g["key"] for g in page["groups"])
+            if not page["has_more"]:
+                break
+            self.assertGreater(page["next_offset"], offset)
+            offset = page["next_offset"]
+        self.assertEqual(len(seen_keys), 252)
+        self.assertEqual(len(set(seen_keys)), 252)
+
+        # Issue #2: Era citing nonexistent claim fails check_storyline, and critic prompt sees era content
+        valid_sl = {
+            "main_point": "Screening finds heads cleanly.",
+            "pieces": [{"id": "c1", "capability": "C1", "name": "Find sites", "role": "Screen", "milestones": [], "status": "partial"}],
+            "concepts": [],
+            "eras": [{
+                "id": "era-1", "title": "Initial screening", "date_range": "Dec 2026",
+                "question": "Which heads matter?", "takeaway": "Early screening found active heads.",
+                "status": "completed", "evidence": ["claim:c-real"],
+            }],
+            "slides": [
+                {"id": "cover", "section": "system", "kind": "cover", "headline": "Finding Active Heads", "sub": "Sub", "beat": "system:cover", "evidence": []},
+                {"id": "objective", "section": "system", "kind": "content", "headline": "Scientific Objectives: Find Active Heads", "sub": "Sub", "beat": "system:objective", "evidence": []},
+                {"id": "c1-idea", "section": "system", "kind": "content", "headline": "C1 (Idea): Find Sites", "sub": "Sub", "beat": "piece:c1:idea", "evidence": ["claim:c-real"]},
+                {"id": "c1-method", "section": "system", "kind": "content", "headline": "C1 (Method): Find Sites", "sub": "Sub", "beat": "piece:c1:method", "evidence": ["result:r-direct"]},
+            ],
+        }
+        summary_txt = slides_story.storyline_summary_text(valid_sl)
+        self.assertIn("Eras:", summary_txt)
+        self.assertIn("Early screening found active heads.", summary_txt)
+        self.assertIn("claim:c-real", summary_txt)
+
+        bad_era_sl = json.loads(json.dumps(valid_sl))
+        bad_era_sl["eras"][0]["evidence"] = ["claim:does-not-exist"]
+        chk_bad = slides_story.check_storyline(bad_era_sl, rv=rv, results=rv["experiments"], story_text="")
+        self.assertFalse(chk_bad["ok"])
+        self.assertTrue(any("does-not-exist" in e for e in chk_bad["errors"]))
+
+        good_reply = "```story\n## Readers\nResearchers.\n```\n```storyline\n" + json.dumps(valid_sl) + "\n```"
+        model = {"kind": "claude", "name": "fake-writer", "ok": True}
+        rev_model = {"kind": "agy", "name": "fake-critic", "ok": True}
+        self.p.slides.mkdir(parents=True, exist_ok=True)
+        # Test all 5 critic outcomes: revise, pass:false, interrupted error, malformed response, explicit pass
+        critic_cases = [
+            ("explicit_revise", ({"decision": "revise", "summary": "Needs work"}, ""), False),
+            ("explicit_pass_false", ({"pass": False, "summary": "Not ready"}, ""), False),
+            ("interrupted", ("", "Reviewer timed out"), False),
+            ("malformed_text", ("not valid json at all", ""), False),
+            ("malformed_dict", ({"summary": "Forgot verdict"}, ""), False),
+            ("explicit_approval", ({"decision": "pass", "pass": True, "summary": "Looks good"}, ""), True),
+        ]
+        for label, critic_resp, expect_ok in critic_cases:
+            for f in (self.p.slides / "story.md", self.p.slides / "storyline.json", slides_story.outline_state_file(self.repo)):
+                if f.exists():
+                    f.unlink()
+            seen_prompts = []
+            def fake_call(m, prompt, *a, **kw):
+                seen_prompts.append((m["name"], prompt))
+                if m["name"] == "fake-writer":
+                    return good_reply, ""
+                return critic_resp
+            with patch.object(slides, "resolve_reporter_model", return_value=(model, "", "fake-writer", [])), \
+                    patch.object(slides, "slides_reviewer_model", return_value=(rev_model, "agy", "fake-critic")):
+                res = slides.generate_outline(self.repo, call=fake_call, reason="manual")
+            self.assertEqual(res["ok"], expect_ok, f"{label}: {res}")
+            self.assertEqual((self.p.slides / "storyline.json").exists(), expect_ok, label)
+            critic_prompt = next(p for nm, p in seen_prompts if nm == "fake-critic")
+            self.assertIn("Early screening found active heads.", critic_prompt, label)
+
+        # Project-wide curated capability attribution (bounded, storyline-backed)
+        curated = reading.review_links(self.repo)
+        self.assertTrue(any(lk["part"] == "C1" and lk["result"] in ("r-direct", "r-claim") for lk in curated["links"]))

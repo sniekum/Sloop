@@ -1075,6 +1075,42 @@ def check_storyline(storyline: dict, rv: dict = None, results: list = None, stor
                     elif lvl == "warning":
                         warnings.append(f'Slide {idx} ("{sid or headline[:40]}") number "{num.get("text", "")}" cites {msg}.')
 
+    # Historical eras schema & evidence references
+    raw_eras = storyline.get("eras")
+    if raw_eras is not None:
+        if not isinstance(raw_eras, list):
+            errors.append('Storyline "eras" must be a list when present.')
+        else:
+            seen_era_ids = set()
+            for eidx, era in enumerate(raw_eras, 1):
+                if not isinstance(era, dict):
+                    errors.append(f"Era {eidx} is not an object.")
+                    continue
+                etitle = str(era.get("title") or "").strip()
+                eid = str(era.get("id") or f"era-{eidx}").strip()
+                if not etitle:
+                    errors.append(f'Era {eidx} ("{eid}") is missing a "title".')
+                if eid in seen_era_ids:
+                    errors.append(f'Duplicate era id "{eid}" at era {eidx}.')
+                else:
+                    seen_era_ids.add(eid)
+                if check_ev:
+                    for ref in era.get("evidence") or []:
+                        lvl, msg = _check_evidence_ref(ref, live_findings, live_claims, retracted_claims, live_results, milestones)
+                        if lvl == "error":
+                            errors.append(f'Era {eidx} ("{eid}") cites {msg}.')
+                        elif lvl == "warning":
+                            warnings.append(f'Era {eidx} ("{eid}") cites {msg}.')
+                    for bidx, beat in enumerate(era.get("beats") or [], 1):
+                        if not isinstance(beat, dict):
+                            continue
+                        for ref in beat.get("evidence") or []:
+                            lvl, msg = _check_evidence_ref(ref, live_findings, live_claims, retracted_claims, live_results, milestones)
+                            if lvl == "error":
+                                errors.append(f'Era {eidx} ("{eid}") beat {bidx} cites {msg}.')
+                            elif lvl == "warning":
+                                warnings.append(f'Era {eidx} ("{eid}") beat {bidx} cites {msg}.')
+
     # Concept DAG & teaching order
     errors.extend(concept_order_problems(storyline))
 
@@ -1161,6 +1197,27 @@ def storyline_summary_text(storyline: dict) -> str:
             cparts.append(f"{c['id']} ({pol}" + (f"; needs {needs}" if needs else "") + ")")
         if cparts:
             L += ["Concepts: " + "; ".join(cparts), ""]
+    raw_eras = storyline.get("eras") or []
+    if isinstance(raw_eras, list) and raw_eras:
+        L.append("Eras:")
+        for idx, era in enumerate(raw_eras, 1):
+            if not isinstance(era, dict):
+                continue
+            eid = str(era.get("id") or f"era-{idx}").strip()
+            title = str(era.get("title") or "(untitled)").strip()
+            dr = str(era.get("date_range") or "").strip()
+            st = str(era.get("status") or "").strip()
+            q = str(era.get("question") or "").strip()
+            tk = str(era.get("takeaway") or "").strip()
+            ev = [str(x) for x in (era.get("evidence") or []) if x]
+            span = "..".join(x for x in (str(era.get("first_ref") or "").strip(), str(era.get("last_ref") or "").strip()) if x)
+            meta = [x for x in (dr, st, f"refs={span}" if span else "", f"evidence={','.join(ev)}" if ev else "") if x]
+            L.append(f"{idx}. [{eid}] {title}" + (f" ({'; '.join(meta)})" if meta else ""))
+            if q:
+                L.append(f"   Question: {q}")
+            if tk:
+                L.append(f"   Takeaway: {tk}")
+        L.append("")
     L.append("Slides:")
     for idx, s in enumerate(storyline.get("slides") or [], 1):
         if not isinstance(s, dict):
@@ -1250,9 +1307,14 @@ def critique_storyline(
                 "fix": " ".join(str(it.get("fix") or "").split())[:320],
             })
     dec = str(parsed.get("decision") or "").strip().lower()
-    if dec not in ("pass", "revise"):
-        has_high = any(f["severity"] == "high" for f in fixes)
-        dec = "revise" if has_high else "pass"
+    raw_pass = parsed.get("pass")
+    has_high = any(f["severity"] == "high" for f in fixes)
+    if raw_pass is False or dec == "revise" or has_high:
+        dec = "revise"
+    elif dec == "pass" or raw_pass is True:
+        dec = "pass"
+    else:
+        return None, "The narrative critic returned a malformed verdict (missing decision or pass)."
     critic = {
         "decision": dec,
         "pass": dec == "pass",
