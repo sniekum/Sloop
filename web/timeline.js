@@ -104,7 +104,7 @@ function enterEvidence({restore = false} = {}) {
     mountExplorer("ev-experiments");
     if (typeof syncExplorerForHost === "function") syncExplorerForHost("experiments");
     if (!xpExpFocus) xpExpPinned = "";
-    const hasFocusRow = !!(xpExpFocus && XP?._slices?.experiments && (XP.experiments || []).some(e => e.id === xpExpFocus));
+    const hasFocusRow = hasLoadedExperiment(xpExpFocus);
     const needFocusFetch = !!(xpExpFocus && !hasFocusRow);
     if (XP && (!XP._slices || XP._slices.experiments) && !needFocusFetch) renderExplorer();
     else if ($("#explorer")) $("#explorer").innerHTML = '<div class="xdetail"><p class="hint" style="padding:24px 28px">Loading experiments…</p></div>';
@@ -590,7 +590,7 @@ async function previewReadingHistory(retry) {
         data-reading-link="${esc(l.pin)}" ${l.selected ? "checked" : ""}>
         <span><strong>${esc(l.name)}</strong> · Step ${esc(l.step)}<br>${esc(l.test)}
         <br><small>${esc(l.why)} · ${esc(l.result)}</small></span></label>`).join("");
-    if (!await ask({title:"Review links to Research", ok:"Save selected links", body:`<p>Select only tests that help explain the named part. These local reading links never establish support or modify the original assignments.</p>${choices}`}) || !current()) return;
+    if (!await ask({title:"Review links to Research", ok:"Save selected links", body:`<p>Choose tests that help explain each component. The next chapter update will use these tests as context. Selecting a test leaves the scientific record and review decisions unchanged.</p>${choices}`}) || !current()) return;
     const selected = Object.fromEntries([...document.querySelectorAll("#dlg [data-reading-link]")].map(
       b => [b.dataset.readingLink, b.checked]));
     const done = await post("/api/plain", {...args, choices:selected});

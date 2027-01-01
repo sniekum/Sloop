@@ -125,7 +125,9 @@ def prepare(repo, start, end, mode="both"):
     from . import plain
     snap = EvidenceSnapshot(repo)
     rv = record.record_view(repo, snapshot=snap)
-    items = load_json(plain.plain_file(repo), {}).get("items") or {}
+    cache = load_json(plain.plain_file(repo), {}) or {}
+    rv = with_links(repo, rv, cache)
+    items = cache.get("items") or {}
     sources = plain.all_sources(rv) + narrative.sources(snap)
     writer, reviewer = plain.plain_models()
     if not writer or not reviewer:
@@ -356,13 +358,45 @@ def save_curated_links(repo, entries):
         return {"saved": len(cleaned), "by_part": dict(Counter(x["part"] for x in cleaned))}
 
 
+def with_links(repo, rv, cache):
+    """Use the same chapter inputs for writing, freshness checks and Slides without changing the record."""
+    if "reading_links" in rv or not (cache.get("curated_links") or cache.get("reading_links")):
+        return rv
+    view = dict(rv)
+    attach_links(view, cache, repo=repo)
+    return view
+
+
+def _selected_links(rv, cache, repo):
+    # Prefer explicitly authored interpretations. A checkbox selects relevant evidence,
+    # never a verdict about which method won.
+    yield from cache.get("curated_links") or ()
+    pins = set(cache.get("reading_links") or ())
+    if not pins:
+        return
+    nav = rv.get("slide_nav")
+    if nav is None and repo:
+        from .slides import latest_navigation
+        nav = latest_navigation(repo)
+    groups = record.experiment_groups(rv["experiments"])
+    # A range review and a project-wide review use different candidate lists.
+    limits = (0, 8) if repo else (0,)
+    for limit in limits:
+        for candidate in _link_candidates(rv, groups, nav or {}, repo=repo, per_cap_limit=limit):
+            if candidate["pin"] in pins:
+                pins.remove(candidate["pin"])
+                yield candidate
+        if not pins:
+            break
+
+
 def attach_links(rv, cache, *, repo=None):
     """Private presentation overlay. Deliberately absent from controller and agent inputs."""
     caps = {c["id"]: c for c in rv.get("capabilities", []) if c.get("status") != "dropped"}
     exps = {e["id"]: e for e in rv.get("experiments", [])}
     claims = rv.get("claims") or {}
     out, seen = [], set()
-    for raw in cache.get("curated_links") or ():
+    for raw in _selected_links(rv, cache, repo):
         if not isinstance(raw, dict):
             continue
         cid = str(raw.get("part") or "").strip()
@@ -399,7 +433,7 @@ def attach_links(rv, cache, *, repo=None):
                 claim_issue = "All backing claims for this experiment were retracted."
         ev_status = e.get("evidence_status") or "current"
         rev_status = e.get("review_status") or "awaiting"
-        stale = bool(claim_issue or ev_status != "current" or rev_status == "disputed")
+        stale = bool(claim_issue or ev_status != "current" or rev_status != "reviewed")
         out.append({
             "curated": True,
             "part": cid,
@@ -420,20 +454,6 @@ def attach_links(rv, cache, *, repo=None):
             "review_status": rev_status,
             "interpretation_stale": stale,
         })
-    pins = set(cache.get("reading_links") or ())
-    if pins:
-        groups = record.experiment_groups(rv["experiments"])
-        choices = list(_link_candidates(rv, groups, rv.get("slide_nav", {}), repo=repo))
-        if repo:
-            seen_pins = {c["pin"] for c in choices}
-            for c in _link_candidates(rv, groups, rv.get("slide_nav", {}), repo=repo, per_cap_limit=8):
-                if c["pin"] not in seen_pins:
-                    choices.append(c)
-                    seen_pins.add(c["pin"])
-        for c in choices:
-            if c["pin"] in pins and (c["part"], c["result"]) not in seen:
-                seen.add((c["part"], c["result"]))
-                out.append(c)
     if out:
         rv["reading_links"] = out
 

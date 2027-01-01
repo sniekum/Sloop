@@ -185,6 +185,16 @@ function normalizeRecordPayload(r) {
   return r;
 }
 let xpExpMeta = null, xpExpQueryTimer = null, xpExpPaging = false, xpExpPinned = "";
+// Story previews omit fields and can represent just one arm of a comparison.
+// Keep them out of the paged Evidence rows, including when returning via Back.
+const storyExperiments = () => XP.storyExperiments || XP.experiments || [];
+function hasLoadedExperiment(id) {
+  if (!id || !XP?._slices?.experiments) return false;
+  const row = XP.experiments.find(e => e.id === id);
+  if (!row) return false;
+  const total = xpExpMeta?.group_totals?.get(row.group_key);
+  return !total || total <= 1 || XP.experiments.filter(e => e.group_key === row.group_key).length >= total;
+}
 function expSliceUrl(repo, {offset = 0, limit = Math.min(xpExpLimit, 200)} = {}) {
   const qs = new URLSearchParams({
     repo, limit: String(Math.max(1, Math.min(limit, 200))), offset: String(Math.max(0, offset)),
@@ -207,6 +217,7 @@ function mergeRecordSlice(cur, r, sliceKind, {append = false} = {}) {
   if (r.slice === undefined && r.experiments && r.claims && r.milestones && r.capabilities) {
     // Full-record mock/compat payload
     const merged = normalizeRecordPayload({...base, ...r});
+    delete merged.storyExperiments;
     merged._slices = {story: true, experiments: true, records: true};
     delete merged.summary_only;
     xpExpMeta = null;
@@ -263,18 +274,8 @@ function mergeRecordSlice(cur, r, sliceKind, {append = false} = {}) {
     if (!slices.records && r.milestones) base.milestones = r.milestones;
     if (!slices.records && Array.isArray(r.hypotheses)) base.hypotheses = r.hypotheses;
     if (r.claims) base.claims = slices.records ? {...r.claims, ...(base.claims || {})} : {...(base.claims || {}), ...r.claims};
-    if (Array.isArray(r.experiments)) {
-      if (!slices.experiments) {
-        base.experiments = r.experiments;
-      } else {
-        const have = new Set((base.experiments || []).map(e => e.id));
-        const extra = r.experiments.filter(e => !have.has(e.id));
-        if (extra.length) {
-          base.experiments = [...base.experiments, ...extra];
-          if (xpExpMeta && xpExpMeta.loaded_ref === cur?.experiments) xpExpMeta.loaded_ref = base.experiments;
-        }
-      }
-    }
+    base.storyExperiments = r.experiments || [];
+    if (!slices.experiments) base.experiments = base.storyExperiments;
   } else if (sliceKind === "records") {
     for (const k of ["goals","terms","objective_drift","capabilities_text","capabilities","objective_verified","assessments","milestones_text","milestones","claims","findings","hypotheses","knowledge","pending","decisions","steering","proposals","project","unlinked","subgoals","timeline","run","reading_links","slide_nav","questions","has_outline"])
       if (k in r) base[k] = r[k];
@@ -384,7 +385,7 @@ function openExperiment(id, group = false) {
   startReading(); xpEvent = null; xpGroupFocus = group;
   xpExpFilter = xpExpMode = xpExpMs = xpExpTeam = xpExpKind = xpExpHyp = "all";
   xpExpQuery = ""; xpExpView = "cards"; xpSel = "experiments"; xpExpFocus = xpExpPinned = id;
-  if (inEvidenceExperiments() && XP?._slices?.experiments && (XP.experiments || []).some(e => e.id === id)) renderExplorer();
+  if (inEvidenceExperiments() && hasLoadedExperiment(id)) renderExplorer();
   else showEvidence("experiments");
 }
 function openHypothesis(id, eid) { startReading(); xpSel = xpRecordSel = "hypotheses"; xpHypFocus = id ? {id, eid} : null; store.set("xpRecord:" + SEL, xpSel); if (inEvidenceRecords() && XP?._slices?.records) renderExplorer(); else showEvidence("records"); }
@@ -2199,7 +2200,7 @@ function questionRow(q) {
 }
 const qDrawer = (id, title, html) => !html ? "" : `<details class="record-drawer" data-open="${esc(id)}"${xpOpen.has(id) ? " open" : ""}><summary>${esc(title)}</summary>${html}</details>`;
 function questionEvidence(q) {
-  const experiments = new Map(XP.experiments.map(e => [e.id, e]));
+  const experiments = new Map(storyExperiments().map(e => [e.id, e]));
   const rows = q.experiments.map(i => experiments.get(i)).filter(Boolean);
   const groups = new Map();
   for (const r of rows) {
@@ -2334,7 +2335,7 @@ function partsHtml(parts) {
   return `<h3>How the system works ${slideJump("system")}</h3><div class="q-list">${rows}</div>`;
 }
 function partComparison(c) {
-  const [lead, base, ...rest] = (c.comparison || []).map(id => XP.experiments.find(e => e.id === id));
+  const [lead, base, ...rest] = (c.comparison || []).map(id => storyExperiments().find(e => e.id === id));
   if (!lead || !base) return "";
   const key = lead.primary_metric;
   const link = (e, fallback) => {
@@ -2361,7 +2362,7 @@ function plainLifecycleNotices(key) {
   if (it.state === "invalidated") {
     const items = Object.entries(it.invalidated || {}).map(([id, reason]) => {
       const btn = XP.claims?.[id] ? `<button class="link" data-xclaim="${esc(id)}">${esc(id)}</button>`
-        : XP.experiments?.some(e => e.id === id) ? `<button class="link" data-xexp="${esc(id)}">${esc(id)}</button>`
+        : storyExperiments().some(e => e.id === id) ? `<button class="link" data-xexp="${esc(id)}">${esc(id)}</button>`
         : `<code>${esc(id)}</code>`;
       return `<li>${btn} — ${esc(reason)}</li>`;
     }).join("");
@@ -2425,9 +2426,9 @@ function partHtml(c) {
   const associations = (XP.reading_links || []).filter(l => l.part === c.id);
   const qs = XP.questions.filter(q => !q.suspended && c.questions?.includes(q.id));
   const linked = new Set([...(c.results || []), ...qs.flatMap(q => q.experiments)]);
-  const rows = XP.experiments.filter(r => linked.has(r.id));
+  const rows = storyExperiments().filter(r => linked.has(r.id));
   const sharedIds = new Set((c.shared_results || []).filter(id => !linked.has(id)));
-  const sharedRowsAll = XP.experiments.filter(r => sharedIds.has(r.id));
+  const sharedRowsAll = storyExperiments().filter(r => sharedIds.has(r.id));
   // Deduplicate shared multi-capability runs to one representative per comparison group / step,
   // prioritizing scientific comparisons (cg: non-operational) before isolated single runs.
   const sharedOrdered = [
@@ -2489,17 +2490,17 @@ function partHtml(c) {
           : l.claim_status === "refuted" ? "Backing claim refuted"
           : l.claim_status === "contested" ? "Backing claim contested"
           : l.review_status === "disputed" ? "Challenged in review"
+          : l.review_status === "awaiting" ? "Awaiting review"
           : "Evidence status changed")
         : (CURATED_ROLE[l.role] || "Key test");
-      const statusNote = stale
-        ? `<span class="q-warning">${esc(l.claim_issue || (l.review_status === "disputed" ? "Challenged in review." : `Evidence ${l.evidence_status}.`))}</span>`
-        : "";
+      const issue = l.claim_issue || (l.evidence_status !== "current" ? `Evidence ${l.evidence_status}.` : "");
+      const statusNote = stale && issue ? `<span class="q-warning">${esc(issue)}</span>` : "";
       const stepBtn = l.step ? ` · <button class="link" data-story-result="${esc(l.result)}" data-from-part="${esc(c.id)}">Step ${esc(l.step)} in Progress</button>` : "";
       const claimBtn = stale && l.claim && XP.claims?.[l.claim] ? ` · <button class="link" data-xclaim="${esc(l.claim)}">Inspect claim</button>` : "";
       const meta = [roleLbl, l.milestone].filter(Boolean).join(" · ");
       const titleText = stale ? `Original experiment (${l.result})` : l.test;
       const bodyText = stale
-        ? "Earlier curated interpretation withheld because the underlying claim or measurement changed."
+        ? "The earlier explanation needs review before it can be shown again."
         : l.why;
       const cmpAttr = String(l.group || "").startsWith("cg:") ? " data-comparison" : "";
       return `<li${stale ? ' class="part-curated-stale"' : ""}><div class="part-curated-head"><span class="part-curated-role">${esc(meta)}</span>${statusNote}</div>
@@ -2612,7 +2613,7 @@ function researchHtml(q) {
   }
   if (!SNAP) {
     if (XP.plain?.busy) h += plainBar();
-    else if (XP.capabilities.length || XP.experiments?.some(e =>
+    else if (XP.capabilities.length || storyExperiments().some(e =>
       e.review_status === "reviewed" && e.evidence_status === "current")) {
       const missing = !a.short_answer || XP.plain?.research_stale;
       h += qDrawer("q-tools", "Chapter summaries", plainBar(true));

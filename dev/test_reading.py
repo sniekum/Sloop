@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from test_narrative import step, passage
-from sloop import comparisons, narrative, plain, questions, reading, record
+from sloop import comparisons, narrative, plain, questions, reading, record, slides_story
 from sloop.evidence import EvidenceSnapshot
 
 
@@ -230,7 +230,25 @@ class ReadingTests(unittest.TestCase):
             reading.review_links(self.repo, ref, ref, chosen)
             self.assertTrue(reading.review_links(self.repo, ref, ref)["links"][0]["selected"])
             self.assertFalse(record.record_view(self.repo)["capabilities"][0]["results"])
+            cache = json.loads(plain.plain_file(self.repo).read_text())
+            raw = record.record_view(self.repo)
+            view = reading.with_links(self.repo, raw, cache)
+            self.assertNotIn("reading_links", raw)
+            source = next(src for k, _, src, _ in questions.sources(view) if k == "part:C1")
+            arc = source["curated_arc"]
+            self.assertEqual([(x["id"], x["role"]) for x in arc], [("trial", "evidence")])
+            cache["items"] = {"part:C1": dict(src=plain._hash(source), review={"pass": True},
+                                              plain={"short_answer": "Reviewed comparison with chance."})}
+            plain.plain_file(self.repo).write_text(json.dumps(cache))
+            self.assertEqual(plain.plain_view(self.repo, raw)["items"]["part:C1"]["state"], "current")
+            self.assertIn("Reviewed comparison with chance.", slides_story._build(self.repo, 0).read_text())
+            reading.review_links(self.repo, ref, ref, {choices[0]["pin"]: False})
+            self.assertNotIn("Reviewed comparison with chance.", slides_story._build(self.repo, 0).read_text())
+            self.assertNotIn("reading_links", reading.with_links(
+                self.repo, raw, json.loads(plain.plain_file(self.repo).read_text())))
+            reading.review_links(self.repo, ref, ref, chosen)
             self.p.results.write_text(self.p.results.read_text().replace('"n": 2', '"n": 3'))
+            self.assertNotIn("reading_links", reading.with_links(self.repo, record.record_view(self.repo), cache))
             with self.assertRaisesRegex(ValueError, "changed"):
                 reading.review_links(self.repo, ref, ref, chosen)
 
@@ -952,7 +970,8 @@ class ReadingTests(unittest.TestCase):
                     "title": p["record"].get("part", {}).get("name") or "Overview",
                     "how_it_works": "Screens sites cleanly.",
                     "short_answer": "Works on tests with clear limits.",
-                    "what_we_know": "Joint screening worked first, then revealed a later limit.",
+                    "what_we_know": ("Joint screening worked first, then revealed a later limit."
+                                     if p["key"] == "part:C1" else "The shared test was inconclusive."),
                     "why_uncertain": "Development data only.",
                     "whats_next": "",
                     "cited_evidence": cites,
@@ -966,6 +985,8 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(saved_items["part:C1"]["cited_evidence"], ["r-early", "cl-win"])
         # Shared context ID on C2 was NOT silently discarded by _supplied_evidence_ids!
         self.assertEqual(saved_items["part:C2"]["cited_evidence"], ["r-shared-1"])
+        self.assertIn("part:C1", questions.reviewed(self.repo, record.record_view(self.repo)))
+        self.assertIn("Joint screening worked first", slides_story._build(self.repo, 0).read_text())
 
         # Item #4a: Retracting supporting claim cl-win marks the curated link stale AND invalidates part:C1 summary
         self.p.claims.write_text(
@@ -983,3 +1004,5 @@ class ReadingTests(unittest.TestCase):
         pv_ret = plain.plain_view(self.repo, rv_ret)
         self.assertEqual(pv_ret["items"]["part:C1"]["state"], "invalidated")
         self.assertIn("cl-win", pv_ret["items"]["part:C1"]["invalidated"])
+        self.assertNotIn("part:C1", questions.reviewed(self.repo, record.record_view(self.repo)))
+        self.assertNotIn("Joint screening worked first", slides_story._build(self.repo, 0).read_text())

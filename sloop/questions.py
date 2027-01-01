@@ -617,7 +617,10 @@ def _digest(item):
 
 def reviewed(repo, rv):
     """Never export a rejected or superseded answer as current, even mid-generation."""
-    items = load_json(Paths(repo).root / "plain.json", {}).get("items", {})
+    from .reading import with_links
+    cache = load_json(Paths(repo).root / "plain.json", {}) or {}
+    rv = with_links(repo, rv, cache)
+    items = cache.get("items", {})
     return {k: items[k]["plain"] for k, _, src, _ in sources(rv)
             if k in items and (items[k].get("review") or {}).get("pass") is True
             and items[k].get("src") == stable_hash(src) and items[k].get("plain")}

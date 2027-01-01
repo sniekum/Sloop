@@ -433,6 +433,7 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
             history_invitation_checks(pg, app, out)
         long_history_checks(pg, app, fresh.parent / "long-history", out)
         narrow_record_checks(pg, app, fresh.parent / "many-goals", out)
+        cached_comparison_checks(pg, app, fresh.parent / "cached-comparison")
         system_part_checks(pg, app, fresh.parent / "comparisons", out)
         task_record_checks(pg, app, fresh.parent / "one-goal")
         initialize_checks(pg, app, fresh.parent / "saved-first", out)
@@ -1039,6 +1040,35 @@ def narrow_record_checks(pg, app, repo, out):
           "The wide record keeps Filters tidy without losing the search")
     pg.set_viewport_size(old)
 
+
+
+def cached_comparison_checks(pg, app, repo):
+    """An older arm can be in the chapter preview while absent from the first Evidence page."""
+    make_repo(repo, {"research/OBJECTIVE.md": "# Objective\nCompare methods.\n",
+                     "research/CAPABILITIES.md": "## C1: Measure accuracy\n- Idea: Compare accuracy.\n"})
+    state = repo / ".herdr-loop"
+    state.mkdir(exist_ok=True)
+    rows = [dict(run="r", step=1, team="t1", mode="exploration", arm=arm, id=arm, metrics={"score": score},
+                 primary_metric="score", metric_direction="max", comparison_group="older",
+                 is_baseline=arm == "old-base") for arm, score in (("old-base", 9), ("old-arm", 10))]
+    rows[1].update(capabilities=["C1"], command="run-test --arm", notes="Details of the older arm")
+    rows.extend(dict(run="r", step=i, team="t1", id=f"later-{i}", metrics={"score": i}) for i in range(2, 36))
+    (state / "results.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows))
+    (state / "plain.json").write_text(json.dumps({"curated_links": [
+        dict(part="C1", result="old-arm", test="Older test", why="Compare both methods.")]}))
+    repo = Path(app.post("/api/projects/add", {"path":str(repo)})["path"])
+    pg.evaluate("() => refreshAll()")
+    pg.click(f'button.proj[data-proj="{repo}"]')
+    open_evidence(pg)
+    pg.wait_for_selector("[data-exp-more]")
+    open_story(pg, "how")
+    pg.click('.q-row[data-xpart="C1"]')
+    pg.click('.part-curated [data-xexp="old-arm"]')
+    pg.wait_for_selector('.exp-group [data-exp-group]')
+    pg.click('.exp-group [data-exp-group]')
+    check(pg.locator('.exp-group [data-exp="old-base"]').count() == 1 and
+          "run-test --arm" in pg.text_content('.exp-group [data-exp="old-arm"]'),
+          "An earlier chapter link fetches the complete group and run details after visiting Experiments")
 
 
 def system_part_checks(pg, app, repo, out):

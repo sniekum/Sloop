@@ -985,8 +985,7 @@ def generate_plain(
     snapshot = EvidenceSnapshot(p)
     rv = record_view(repo, snapshot=snapshot)
     store = load_json(plain_file(repo), {}) or {}
-    if store.get("curated_links") or store.get("reading_links"):
-        reading.attach_links(rv, store, repo=repo)
+    rv = reading.with_links(repo, rv, store)
     scope = str(milestone or "").strip()
     job = (load_json(plain_job_file(repo), {}) or {}) if resume else {}
     if resume:
@@ -1586,9 +1585,7 @@ def plain_view(repo: Path, rv: dict) -> dict:
     """The Explorer's plain words: current versions plus lifecycle-aware capability/synthesis summaries."""
     from .questions import research_evidence_meta
     store = load_json(plain_file(repo), {}) or {}
-    if "reading_links" not in rv and store.get("curated_links"):
-        rv = dict(rv)
-        reading.attach_links(rv, store, repo=repo)
+    rv = reading.with_links(repo, rv, store)
     have = store.get("items") or {}
     items, stale = {}, 0
     missing_groups, outdated, research_stale = set(), [], 0
