@@ -927,14 +927,17 @@ def _record_cache_sig(repo: Path, editor: bool) -> tuple:
     return tuple(sig)
 
 
-def _cached_record_json(repo: Path, editor: bool) -> bytes:
-    """Cache serialized /api/record bytes by file-stat signature so unchanged polls return in milliseconds."""
+_RECORD_SUMMARY_CACHE: dict = {}
+
+
+def _cached_record_data(repo: Path, editor: bool) -> tuple:
+    """Cache parsed record dict + serialized JSON bytes by file-stat signature."""
     key = (str(repo.resolve()), editor)
     sig = _record_cache_sig(repo, editor)
     with _RECORD_HTTP_LOCK:
         hit = _RECORD_HTTP_CACHE.get(key)
         if hit and hit[0] == sig:
-            return hit[1]
+            return hit[1], hit[2]
     data = record_payload(repo, editor=editor)
     if data.get("on") and not editor:
         # Interactive view only. Private steering never enters a snapshot or agent input.
@@ -946,7 +949,26 @@ def _cached_record_json(repo: Path, editor: bool) -> bytes:
     with _RECORD_HTTP_LOCK:
         if len(_RECORD_HTTP_CACHE) >= 8 and key not in _RECORD_HTTP_CACHE:
             _RECORD_HTTP_CACHE.pop(next(iter(_RECORD_HTTP_CACHE)))
-        _RECORD_HTTP_CACHE[key] = (sig, raw)
+        _RECORD_HTTP_CACHE[key] = (sig, data, raw)
+    return data, raw
+
+
+def _cached_record_json(repo: Path, editor: bool) -> bytes:
+    return _cached_record_data(repo, editor)[1]
+
+
+def _cached_record_summary_json(repo: Path) -> bytes:
+    key = str(repo.resolve())
+    sig = _record_cache_sig(repo, False)
+    with _RECORD_HTTP_LOCK:
+        hit = _RECORD_SUMMARY_CACHE.get(key)
+        if hit and hit[0] == sig:
+            return hit[1]
+    raw = json.dumps(H.record_summary_view(repo)).encode()
+    with _RECORD_HTTP_LOCK:
+        if len(_RECORD_SUMMARY_CACHE) >= 12 and key not in _RECORD_SUMMARY_CACHE:
+            _RECORD_SUMMARY_CACHE.pop(next(iter(_RECORD_SUMMARY_CACHE)))
+        _RECORD_SUMMARY_CACHE[key] = (sig, raw)
     return raw
 
 
@@ -1576,6 +1598,21 @@ def make_handler(conf: dict):
                 if u.path == "/api/record":  # the Explorer: objective, milestones, claims, sub-goals (from files)
                     repo = known_project(q.get("repo", ""))
                     return self._send(200, _cached_record_json(repo, q.get("editor") == "1"), "application/json")
+                if u.path == "/api/record/summary":  # fast lightweight summary (<100 KB gzipped)
+                    repo = known_project(q.get("repo", ""))
+                    return self._send(200, _cached_record_summary_json(repo), "application/json")
+                if u.path == "/api/record/experiments":  # paginated, server-filtered scientific comparisons
+                    repo = known_project(q.get("repo", ""))
+                    data, _ = _cached_record_data(repo, False)
+                    return self._json(H.slice_experiments(data, q))
+                if u.path == "/api/record/experiment":  # single experiment + comparison group detail
+                    repo = known_project(q.get("repo", ""))
+                    data, _ = _cached_record_data(repo, False)
+                    return self._json(H.slice_experiment_detail(data, str(q.get("id") or "")))
+                if u.path == "/api/record/records":  # formal claims, hypotheses, decisions, specs
+                    repo = known_project(q.get("repo", ""))
+                    data, _ = _cached_record_data(repo, False)
+                    return self._json(H.slice_records(data))
                 if u.path == "/api/glossary":  # merged project + core glossary for instant hover tooltips
                     return self._json(H.glossary_view(known_project(q.get("repo", ""))))
                 if u.path == "/api/slides":  # the Slides tab (from files)
@@ -1875,6 +1912,8 @@ def make_handler(conf: dict):
                         str(body.get("goals", "")), str(body.get("capabilities", "")))))
                 if path == "/api/record/initialize":
                     return self._json(initialize_project(repo, body))
+                if path == "/api/record/draft_objective":
+                    return self._json(H.draft_objective_amendment(repo))
                 if path == "/api/record/save":
                     return self._json(record_save(repo, body))
                 if path == "/api/storage":

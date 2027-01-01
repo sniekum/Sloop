@@ -541,3 +541,73 @@ class ReadingTests(unittest.TestCase):
         sv = slides.slides_view(self.repo)
         self.assertEqual(sv["checkpoints_behind"], 1)
         self.assertGreater(sv["outline_t"], 0)
+
+    def test_split_record_slices_step_grouping_and_objective_amendment(self):
+        self.p.objective.write_text(
+            "# Scientific objective\n\n## Question\nRecover circuits.\n\n"
+            "## Rules\nEvery experiment is registered before it runs.\n\n"
+            "## Out of scope, for now\n- Indirect-object identification (IOI) circuits.\n- Multi-modal vision models.\n"
+        )
+        self.p.capabilities.write_text("## C1: Find sites\n- Status: partial\n- Idea: Screen heads.\n")
+        self.p.claims.write_text(json.dumps({
+            "id": "cl-ioi", "status": "supported", "statement": "IOI sender heads transfer name choices.",
+            "evidence": [{"kind": "result", "ref": "s10-c20-intact", "shows": "15 of 38"}],
+        }) + "\n")
+        # 2 distinct comparison groups on Step 10 + 10 exploratory unregistered runs + 1 clean ops check + 1 disputed ops check
+        rows = [
+            {"id": "s10-c20-base", "team": "t1", "step": 10, "run": "r1", "milestone": "", "mode": "exploration",
+             "comparison_group": "d10-10-c20", "arm": "baseline", "is_baseline": True, "primary_metric": "switches", "metrics": {"switches": 13}},
+            {"id": "s10-c20-intact", "team": "t1", "step": 10, "run": "r1", "milestone": "", "mode": "exploration",
+             "comparison_group": "d10-10-c20", "arm": "intact", "primary_metric": "switches", "metrics": {"switches": 15}},
+            {"id": "s10-c40-base", "team": "t1", "step": 10, "run": "r1", "milestone": "", "mode": "exploration",
+             "comparison_group": "d10-10-c40", "arm": "baseline", "is_baseline": True, "primary_metric": "switches", "metrics": {"switches": 12}},
+            {"id": "s10-c40-intact", "team": "t1", "step": 10, "run": "r1", "milestone": "", "mode": "exploration",
+             "comparison_group": "d10-10-c40", "arm": "intact", "primary_metric": "switches", "metrics": {"switches": 14}},
+            {"id": "d10-cleanup", "team": "t1", "step": 10, "run": "r1", "mode": "exploration", "result_kind": "check", "metrics": {"usd": 0, "exit": 0}},
+            {"id": "d10-custody", "team": "t1", "step": 11, "run": "r1", "mode": "exploration", "result_kind": "check", "metrics": {"usd": 0, "exit": 1}},
+        ] + [
+            {"id": f"expl-{i}", "team": "t1", "step": i, "run": "r1", "mode": "exploration", "metrics": {"acc": 0.5}}
+            for i in range(1, 10)
+        ]
+        self.p.results.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.p.feed.write_text(
+            json.dumps(step(10, run="r1", results=["s10-c20-base", "s10-c20-intact", "s10-c40-base", "s10-c40-intact", "d10-cleanup"],
+                            summary="Tested sender replacement on C20 and C40.")) + "\n"
+            + json.dumps(step(11, run="r1", results=["d10-custody"], summary="Custody check failed.",
+                              verdicts={"bugs": "OK", "science": "CHANGES"})) + "\n"
+        )
+
+        # 1. Fast summary endpoint payload omits raw experiments list and detects both drift kinds
+        summary = record.record_summary_view(self.repo)
+        self.assertTrue(summary["summary_only"])
+        self.assertNotIn("experiments", summary)
+        self.assertEqual(summary["counts"]["experiments"], len(rows))
+        drift_kinds = {d["kind"] for d in summary["objective_drift"]}
+        self.assertEqual(drift_kinds, {"out_of_scope", "registration_policy"})
+
+        # 2. draft_objective_amendment never mutates OBJECTIVE.md on disk
+        before = self.p.objective.read_text()
+        draft = record.draft_objective_amendment(self.repo)
+        self.assertTrue(draft["ok"] and draft["changed"])
+        self.assertEqual(self.p.objective.read_text(), before)
+        self.assertIn("Scope update", draft["proposed"])
+        self.assertIn("two-speed", draft["why"])
+
+        # 3. slice_experiments clusters Step 10's 2 distinct cg: groups into step_groups while keeping separate groups,
+        #    hides uneventful d10-cleanup, and keeps failing/disputed d10-custody visible.
+        full = record.record_view(self.repo)
+        sl = record.slice_experiments(full, {"limit": 50})
+        self.assertEqual(sl["hidden_ops"], 1)
+        returned_ids = {e["id"] for e in sl["experiments"]}
+        self.assertNotIn("d10-cleanup", returned_ids)
+        self.assertIn("d10-custody", returned_ids)
+        self.assertEqual(len(sl["step_groups"]), 1)
+        self.assertEqual(sl["step_groups"][0]["count"], 2)
+
+        # 4. slice_experiment_detail & slice_records return clean scoped slices
+        det = record.slice_experiment_detail(full, "s10-c20-intact")
+        self.assertTrue(det["ok"])
+        self.assertEqual({r["id"] for r in det["group_rows"]}, {"s10-c20-base", "s10-c20-intact"})
+        recs = record.slice_records(full)
+        self.assertIn("cl-ioi", recs["claims"])
+        self.assertNotIn("experiments", recs)

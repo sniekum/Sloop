@@ -1377,7 +1377,7 @@ def experiments_view(repo: Path, claims: dict = None, *, snapshot=None) -> list:
                 "image": ap.lower().endswith(cfg.IMAGE_SUFFIXES),
             })
         linked = claim_by_res.get(rid, [])
-        ms = r.get("milestone") or (linked[0]["milestone"] if linked else None)
+        ms = r.get("milestone") or (linked[0]["milestone"] if linked else None) or None
         cid = str(r.get("corrects_id") or "").strip()
         cfg_val = r.get("config")
         raw_hids = r.get("hypothesis_ids")
@@ -1857,7 +1857,433 @@ def record_view(repo: Path, *, applied_only=False, snapshot=None) -> dict:
     rv["focus"] = dict(paused=bool(st.get("paused")), waiting_checkin=bool(st.get("waiting_checkin")),
                        phase=st.get("phase"))
     rv["timeline"] = research_timeline(rv)
+    rv["objective_drift"] = objective_drift(repo, rv)
     return rv
+
+
+_OOS_GENERIC = frozenset({
+    "GPT", "MLP", "API", "LLM", "LLMS", "CPU", "GPU", "GPUS", "CLI", "JSON", "HTML", "CSS",
+    "SVG", "PDF", "CSV", "TSV", "URL", "HTTP", "HTTPS", "UTF", "MAC", "OSX", "POSIX", "RAM", "VRAM",
+})
+_OPS_ID_RE = re.compile(r"(?:^|[-_])(cleanup|custody|integrity|replay|help|freeze|smoke|audit|accounting|unity|checks?)$", re.I)
+_OPS_METRIC_RE = re.compile(
+    r"^(usd|unity_calls|reserve_reads|gpt2_forwards|allocated|archive_size|drift|prior_stamps|blocked|"
+    r"frozen_files|indexes|mtime_drift|duplicate_removed|jobs_remaining|remote_files_verified|mismatches|"
+    r"replayed|bytes|exit|flags|anthropic_remaining_microdollars|elapsed_s|wall_s|runtime_s|cpu|batches|"
+    r"combined|discovery)$", re.I,
+)
+_OPS_BAD_BOOL_RE = re.compile(r"(?:^|_)(?:ok|pass|passed|valid|clean|verified|intact|consistent)(?:$|_)", re.I)
+_OPS_BAD_VAL_RE = re.compile(
+    r"(?:^|_)(?:exit|exit_code|returncode|fail|failed|failure|failures|error|errors|mismatches|"
+    r"blocked|drift|overlaps|broken|corrupt|leaks?|invalid|violations?|missing|interrupted)(?:$|_)", re.I,
+)
+_OPS_BAD_OUTCOME_RE = re.compile(r"fail|error|invalid|abort|disput|reject|broken|corrupt|leak", re.I)
+_REG_UNIVERSAL_RE = re.compile(
+    r"(?:every|each|all)\s+experiments?\s+(?:is|are|must\s+be)\s+(?:pre-?)?registered\b[^.\n]{0,80}\bbefore", re.I,
+)
+
+
+def has_operational_issue(e: dict) -> bool:
+    """True when an experiment/check is disputed, non-current, corrected, or shows any failure/error signal."""
+    if not isinstance(e, dict):
+        return False
+    if e.get("review_status") == "disputed" or e.get("feasible") is False or e.get("superseded_by") or e.get("corrects_id"):
+        return True
+    ev_st = e.get("evidence_status")
+    if ev_st and ev_st != "current":
+        return True
+    rc = e.get("review_concerns") or {}
+    if isinstance(rc, dict) and any(bool(v) for v in rc.values()):
+        return True
+    if _OPS_BAD_OUTCOME_RE.search(str(e.get("outcome") or "")):
+        return True
+    for k, v in (e.get("metrics") or {}).items():
+        if _OPS_BAD_BOOL_RE.search(str(k)) and v is False:
+            return True
+        if _OPS_BAD_VAL_RE.search(str(k)):
+            if isinstance(v, (list, dict)):
+                if len(v) > 0:
+                    return True
+            elif v not in (None, False, 0, "0", ""):
+                return True
+    return False
+
+
+def is_operational_experiment(e: dict) -> bool:
+    """True ONLY for positively identified, uneventful passing operational/housekeeping runs."""
+    if not isinstance(e, dict):
+        return False
+    if (e.get("key_evidence") or e.get("comparison_group") or e.get("claims")
+            or e.get("hypothesis_ids") or e.get("declared_hypotheses") or e.get("questions")
+            or has_operational_issue(e)):
+        return False
+    rk = str(e.get("result_kind") or "").lower()
+    if rk == "check":
+        return True
+    if rk == "measurement":
+        return False
+    if _OPS_ID_RE.search(str(e.get("id") or "")) or _OPS_ID_RE.search(str(e.get("original_id") or "")):
+        return True
+    ks = list((e.get("metrics") or {}).keys())
+    return bool(ks) and all(_OPS_METRIC_RE.match(str(k)) for k in ks)
+
+
+def objective_drift(repo: Path, rv: dict = None) -> list:
+    """Detect concrete drift between research/OBJECTIVE.md and live research activity (read-only)."""
+    p = Paths(repo)
+    goals = (rv.get("goals") if isinstance(rv, dict) else None)
+    if goals is None:
+        goals = read_text(p.objective) or read_text(p.record / cfg.OLD_OBJECTIVE_FILE)
+    if not goals or not goals.strip():
+        return []
+    drift = []
+    # 1. Active work contradicting ## Out of scope
+    oos_m = re.search(r"(?im)^##\s+Out of scope[^\n]*\n([\s\S]*?)(?=^##\s|\Z)", goals)
+    oos_body = oos_m.group(1) if oos_m else ""
+    if oos_body.strip():
+        if isinstance(rv, dict):
+            active_bits = [
+                f"{s.get('title') or ''} {s.get('workstream') or ''} {s.get('objective') or ''}"
+                for s in (rv.get("subgoals") or {}).values() if s.get("status") == "active"
+            ] + [
+                f"{m.get('title') or ''} {m.get('objective') or ''}"
+                for m in (rv.get("milestones") or []) if m.get("status") == "active"
+            ] + [
+                str(c.get("statement") or "")
+                for c in (rv.get("claims") or {}).values()
+                if c.get("status") in ("supported", "proposed")
+            ][-25:]
+        else:
+            st = load_json(p.state, {}) or {}
+            active_bits = [
+                f"{t.get('title') or ''} {t.get('workstream') or ''}"
+                for t in (st.get("teams") or {}).values() if isinstance(t, dict) and t.get("active")
+            ] + [
+                f"{m.get('title') or ''} {m.get('objective') or ''}"
+                for m in parse_milestones(read_text(p.milestones)) if m.get("status") == "active"
+            ] + [
+                str(c.get("statement") or "")
+                for c in jsonl_dicts(p.claims)[-25:]
+                if c.get("status") in ("supported", "proposed")
+            ]
+        active_low = " ".join(active_bits).lower()
+        oos_acronyms = [t for t in dict.fromkeys(re.findall(r"\b[A-Z]{2,6}\b", oos_body)) if t not in _OOS_GENERIC]
+        conflicts = [tok for tok in oos_acronyms if re.search(rf"\b{re.escape(tok.lower())}\b", active_low)]
+        if conflicts:
+            drift.append({
+                "kind": "out_of_scope",
+                "terms": conflicts,
+                "summary": f"Active work involves {', '.join(conflicts)}, which is still listed under “Out of scope” in OBJECTIVE.md.",
+                "suggestion": f"Move {', '.join(conflicts)} out of Out of scope and note the expanded scope.",
+            })
+    # 2. Universal pre-registration statement contradicting two-speed exploration workflow
+    if _REG_UNIVERSAL_RE.search(goals):
+        if isinstance(rv, dict):
+            unreg_expl = sum(
+                1 for e in (rv.get("experiments") or [])
+                if e.get("mode") == "exploration" and not e.get("preregistered")
+            )
+        else:
+            unreg_expl = sum(
+                1 for r in jsonl_dicts(p.results)
+                if r.get("mode") == "exploration" and not str(r.get("registration") or "").strip()
+            )
+        if unreg_expl >= 10:
+            drift.append({
+                "kind": "registration_policy",
+                "terms": [],
+                "count": unreg_expl,
+                "summary": (
+                    f"OBJECTIVE.md states that every experiment is registered before it runs, "
+                    f"but {unreg_expl} exploratory development runs follow Sloop's two-speed workflow "
+                    "(pre-registration required for confirmation, optional during exploration)."
+                ),
+                "suggestion": "Clarify that confirmation tests are pre-registered while exploratory development runs iterate freely.",
+            })
+    return drift
+
+
+def draft_objective_amendment(repo: Path) -> dict:
+    """Build a reviewable proposed OBJECTIVE.md amendment without modifying any file on disk."""
+    p = Paths(repo)
+    current = read_text(p.objective) or read_text(p.record / cfg.OLD_OBJECTIVE_FILE)
+    if not current.strip():
+        return {"ok": False, "msg": "No research/OBJECTIVE.md exists yet to amend."}
+    drift = objective_drift(repo)
+    proposed = current
+    reasons = []
+
+    oos_terms = [t for d in drift if d["kind"] == "out_of_scope" for t in (d.get("terms") or [])]
+    if oos_terms:
+        oos_m = re.search(r"(?im)^##\s+Out of scope[^\n]*\n([\s\S]*?)(?=^##\s|\Z)", proposed)
+        if oos_m:
+            block = oos_m.group(1)
+            kept_lines, moved_lines = [], []
+            for line in block.splitlines(keepends=True):
+                if any(re.search(rf"\b{re.escape(tok)}\b", line) for tok in oos_terms):
+                    moved_lines.append(line.strip())
+                else:
+                    kept_lines.append(line)
+            if moved_lines:
+                new_block = "".join(kept_lines)
+                if not new_block.strip():
+                    new_block = "- (Updated — earlier deferred items are now in active scope.)\n\n"
+                note = (
+                    f"\n## Scope update\n\n"
+                    f"- Brought into active exploratory scope: {', '.join(oos_terms)} "
+                    f"(previously deferred under Out of scope).\n"
+                )
+                proposed = proposed[:oos_m.start(1)] + new_block + proposed[oos_m.end(1):].rstrip() + "\n" + note
+                reasons.append(f"moved {', '.join(oos_terms)} out of Out of scope")
+
+    if any(d["kind"] == "registration_policy" for d in drift):
+        updated, n_sub = re.subn(
+            r"(?i)((?:every|each|all)\s+experiments?\s+(?:is|are|must\s+be)\s+(?:pre-?)?registered\b[^.\n]{0,120}\bbefore[^.\n]*\.?)",
+            "Confirmation experiments are pre-registered before launch; exploratory development runs iterate freely without pre-registration.",
+            proposed,
+            count=1,
+        )
+        if n_sub:
+            proposed = updated
+            reasons.append("aligned pre-registration policy with two-speed exploration vs. confirmation")
+
+    why = ("Reconcile OBJECTIVE.md with current research: " + "; ".join(reasons) + ".") if reasons else "Review and update the scientific objective."
+    return {
+        "ok": True,
+        "current": current,
+        "proposed": proposed,
+        "changed": proposed != current,
+        "why": why,
+        "drift": drift,
+    }
+
+
+def record_summary_view(repo: Path) -> dict:
+    """Fast lightweight summary of a project's record (<100 KB gzipped, zero full experiment scan)."""
+    p = Paths(repo)
+    if not has_record(repo):
+        return {"on": False, "candidates": discover_goal_files(repo), "counts": {}}
+    goals_text = read_text(p.objective) or read_text(p.record / cfg.OLD_OBJECTIVE_FILE)
+    caps_text = read_text(p.capabilities)
+    caps = parse_capabilities(caps_text)
+    ms_text = read_text(p.milestones)
+    ms = parse_milestones(ms_text)
+    st = load_json(p.state, {}) or {}
+    pend = load_json(p.pending, [])
+    if not isinstance(pend, list):
+        pend = []
+    decisions = jsonl_dicts(p.decisions)
+    claims_raw = jsonl_dicts(p.claims)
+    hyps_raw = jsonl_dicts(p.hypotheses)
+    res_raw = jsonl_dicts(p.results)
+    know_raw = jsonl_dicts(p.knowledge)
+    plain_store = load_json(p.root / "plain.json", {}) or {}
+    raw_items = plain_store.get("items") or {}
+    summary_plain = {
+        k: {
+            "plain": it.get("plain"),
+            "review": {"pass": (it.get("review") or {}).get("pass"), "notes": (it.get("review") or {}).get("notes", "")},
+            **({"as_of": it.get("as_of") or it.get("t")} if it.get("as_of") or it.get("t") else {}),
+            **({"cited_evidence": it.get("cited_evidence")} if it.get("cited_evidence") else {}),
+        }
+        for k, it in raw_items.items()
+        if isinstance(it, dict) and it.get("plain") and (k == "research" or k.startswith(("part:", "ms:")))
+    }
+    from .slides import latest_navigation
+    from .plain import is_plain_busy
+    return {
+        "on": True,
+        "summary_only": True,
+        "goals": goals_text,
+        "terms": parse_terms(goals_text),
+        "objective_drift": objective_drift(repo),
+        "capabilities": caps,
+        "milestones": [{k: m.get(k) for k in ("id", "title", "status", "objective", "done_when")} for m in ms],
+        "decisions_recent": decisions[-30:],
+        "proposals": [dict(x, diff=milestones_diff(x.get("base", ""), x.get("text", "")))
+                      for x in st.get("proposals", []) if x.get("status") == "pending"],
+        "reading_links": plain_store.get("reading_links") or [],
+        "slide_nav": latest_navigation(repo),
+        "plain": {
+            "items": summary_plain,
+            "busy": is_plain_busy(repo) or None,
+            "last_error": plain_store.get("last_error", ""),
+        },
+        "counts": {
+            "experiments": len(res_raw),
+            "claims": sum(1 for c in claims_raw if c.get("status") != "retracted"),
+            "hypotheses": len(hyps_raw),
+            "decisions": len(decisions),
+            "capabilities": sum(1 for c in caps if c.get("status") != "dropped"),
+            "milestones": len(ms),
+            "knowledge": sum(1 for k in know_raw if not k.get("retired") and not k.get("question")),
+        },
+        "focus": dict(paused=bool(st.get("paused")), waiting_checkin=bool(st.get("waiting_checkin")),
+                      phase=st.get("phase")),
+        "run": {"id": st.get("run_id"), "phase": st.get("phase")} if st else None,
+    }
+
+
+def slice_experiments(data: dict, params: dict) -> dict:
+    """Server-side filtered, paginated Experiments slice with step-level visual grouping (preserving comparability)."""
+    all_exps = data.get("experiments") or []
+    reports = data.get("experiment_reports") or {}
+    plain_items = (data.get("plain") or {}).get("items") or {}
+    flt = str(params.get("filter") or "all").strip()
+    mode = str(params.get("mode") or "all").strip()
+    ms = str(params.get("milestone") or "all").strip()
+    team = str(params.get("team") or "all").strip()
+    kind = str(params.get("kind") or "all").strip()
+    hyp = str(params.get("hyp") or "all").strip()
+    step_s = str(params.get("step") or "").strip()
+    q = str(params.get("q") or "").strip().lower()
+    include_ops = str(params.get("include_ops") or "").strip().lower() in ("1", "true", "yes")
+    try:
+        offset = max(0, int(params.get("offset") or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    try:
+        limit = max(1, min(int(params.get("limit") or 30), 200))
+    except (TypeError, ValueError):
+        limit = 30
+
+    def gkey(e):
+        return e.get("group_key") or ("exp:" + str(e.get("id") or ""))
+
+    complete = Counter(gkey(e) for e in all_exps)
+    base = []
+    for e in all_exps:
+        if step_s and str(e.get("step") or "") != step_s:
+            continue
+        if flt == "key" and not e.get("key_evidence"):
+            continue
+        if flt == "prereg" and not e.get("preregistered"):
+            continue
+        if flt.startswith("reg-") and e.get("registration_state") != flt[4:]:
+            continue
+        if flt == "scouting" and e.get("questions") and e.get("directive_kind") != "scout":
+            continue
+        if flt == "unlinked" and e.get("claims"):
+            continue
+        if mode != "all" and (e.get("mode") or "") != mode:
+            continue
+        if ms != "all" and (e.get("milestone") or "") != ms:
+            continue
+        if team != "all" and (e.get("team") or "") != team:
+            continue
+        if kind != "all" and (e.get("directive_kind") or "") != kind:
+            continue
+        if hyp != "all" and hyp not in (e.get("hypothesis_ids") or []):
+            continue
+        if q:
+            gk = gkey(e)
+            hay = json.dumps([
+                e.get("id"), e.get("original_id"), e.get("arm"), e.get("method"), e.get("comparison_group"),
+                e.get("target"), e.get("hypothesis"), e.get("notes"), e.get("metrics_text"),
+                (reports.get(gk) or {}).get("headline"),
+                (plain_items.get("expgrp:" + gk) or {}).get("plain"),
+            ], ensure_ascii=False).lower()
+            if q not in hay:
+                continue
+        base.append(e)
+
+    ops_hidden = 0
+    if not include_ops and not step_s:
+        sci = [e for e in base if not is_operational_experiment(e)]
+        ops_hidden = len(base) - len(sci)
+        filtered = sci if (sci or not ops_hidden) else base
+    else:
+        filtered = base
+
+    groups_map = {}
+    for e in filtered:
+        groups_map.setdefault(gkey(e), []).append(e)
+    ordered_keys = list(groups_map.keys())
+    page_keys = ordered_keys[offset:offset + limit]
+    page_groups = []
+    page_exps = []
+    page_reports = {}
+    page_plain = {}
+    step_buckets = {}
+    for gk in page_keys:
+        rows = groups_map[gk]
+        page_exps.extend(rows)
+        first = rows[0]
+        if gk in reports:
+            page_reports[gk] = reports[gk]
+        if "expgrp:" + gk in plain_items:
+            page_plain["expgrp:" + gk] = plain_items["expgrp:" + gk]
+        for r in rows:
+            ek = "exp:" + str(r.get("id") or "")
+            if ek in plain_items:
+                page_plain[ek] = plain_items[ek]
+        step_id = f"{first.get('run') or ''}:{first.get('team') or ''}:{first.get('step')}" if (gk.startswith("cg:") and first.get("step") is not None) else ""
+        page_groups.append({
+            "key": gk,
+            "comparison": gk.startswith("cg:"),
+            "total": complete[gk],
+            "matched": len(rows),
+            "step": first.get("step"),
+            "team": first.get("team"),
+            "run": first.get("run"),
+            "step_bucket": step_id,
+            "ids": [r["id"] for r in rows],
+        })
+        if step_id:
+            step_buckets.setdefault(step_id, []).append(gk)
+
+    step_groups = [
+        {"bucket": bid, "groups": gks, "count": len(gks)}
+        for bid, gks in step_buckets.items() if len(gks) >= 2
+    ]
+    return {
+        "ok": True,
+        "total": len(all_exps),
+        "matching": len(filtered),
+        "total_groups": len(ordered_keys),
+        "hidden_ops": ops_hidden,
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset + limit < len(ordered_keys),
+        "groups": page_groups,
+        "step_groups": step_groups,
+        "experiments": page_exps,
+        "reports": page_reports,
+        "plain_items": page_plain,
+    }
+
+
+def slice_experiment_detail(data: dict, eid: str) -> dict:
+    """Return one experiment plus its full comparison group, report, and plain summary."""
+    all_exps = data.get("experiments") or []
+    target = next((e for e in all_exps if e.get("id") == eid), None)
+    if not target:
+        return {"ok": False, "msg": "Experiment not found."}
+    gk = target.get("group_key") or ("exp:" + eid)
+    rows = [e for e in all_exps if (e.get("group_key") or ("exp:" + str(e.get("id") or ""))) == gk]
+    plain_items = (data.get("plain") or {}).get("items") or {}
+    return {
+        "ok": True,
+        "experiment": target,
+        "group_key": gk,
+        "group_rows": rows,
+        "report": (data.get("experiment_reports") or {}).get(gk),
+        "plain": {
+            k: plain_items[k] for k in ["expgrp:" + gk, *("exp:" + str(r["id"]) for r in rows)]
+            if k in plain_items
+        },
+    }
+
+
+def slice_records(data: dict) -> dict:
+    """Return formal audit records (claims, hypotheses, decisions, specs, legacy milestones/knowledge)."""
+    keys = (
+        "on", "goals", "terms", "objective_drift", "capabilities_text", "capabilities",
+        "objective_verified", "assessments", "milestones_text", "milestones",
+        "claims", "findings", "hypotheses", "knowledge", "pending", "decisions",
+        "proposals", "project", "unlinked", "subgoals", "timeline", "run",
+    )
+    return {k: data.get(k) for k in keys if k in data}
 
 
 def research_timeline(rv):

@@ -1030,13 +1030,13 @@ function experimentsHtml() {
       if (!xpGroupFocus) xpOpen.add("group:" + [...groups.keys()][pos]);
     }
   }
-  const cards = [...groups].slice(0, xpExpLimit).map(([key, rows]) => {
+  function renderComparisonGroup(key, rows, {nested = false} = {}) {
     const e = rows[0], total = complete.get(key);
-    if (total === 1) return card(e);
+    if (total === 1 && !nested) return card(e);
     const open = xpOpen.has("group:" + key), comparison = key.startsWith("cg:");
     const kinds = [...new Set(rows.map(expContext))].filter(Boolean);
     const cmpLbl = comparison ? comparisonLabel(rows) : "";
-    const title = comparison ? (cmpLbl ? `Comparison · ${cmpLbl}` : "Comparison") : `${teamName(e.team)} · Step ${e.step}`;
+    const title = comparison ? (cmpLbl ? (nested ? cmpLbl : `Comparison · ${cmpLbl}`) : "Comparison") : `${teamName(e.team)} · Step ${e.step}`;
     const nBase = rows.filter(r => r.is_baseline).length;
     const nClaims = new Set(rows.flatMap(r => r.claims.map(c => c.id))).size;
     const counts = [`${rows.length === total ? total : rows.length + " of " + total} runs`];
@@ -1047,18 +1047,65 @@ function experimentsHtml() {
       const count = rows.filter(r => r.evidence_status === status).length;
       if (count) counts.push(`${count} ${label}`);
     }
-    return `<article class="exp-card exp-group" data-comparison-key="${esc(key)}">
-      <div class="exp-h hint"><span>${esc(title)}</span>
-       ${kinds.length ? `<span>· ${kinds.join(" / ")}</span>` : ""}
-       ${e.milestone ? `<button class="link" data-xsel="${esc(e.milestone)}">${esc(e.milestone)}</button>` : ""}</div>
-      ${experimentStory(key, {partial:rows.length !== total, rows, total})}
+    const reviewed = XP.plain?.items?.["expgrp:" + key]?.review?.pass === true && plainOf("expgrp:" + key);
+    const showStory = !nested || reviewed || rows.length !== total;
+    const inner = `<div class="exp-h hint"><strong>${esc(title)}</strong>
+       ${!nested && kinds.length ? `<span>· ${kinds.join(" / ")}</span>` : ""}
+       ${!nested && e.milestone ? `<button class="link" data-xsel="${esc(e.milestone)}">${esc(e.milestone)}</button>` : ""}</div>
+      ${showStory ? experimentStory(key, {partial:rows.length !== total, rows, total}) : ""}
       ${comparison && rows.length === total ? pairedMeasures(rows) : ""}
       ${counts.length > 1 || rows.length !== total ? `<div class="hint">${counts.join(" · ")}</div>` : ""}
       <button type="button" class="link" data-exp-group="${esc(key)}" aria-expanded="${open}">${open ? "Hide" : "View"} experiments (${rows.length})</button>
       ${remaining ? `<button class="quiet" data-plain="refresh" data-plain-ms="runs:${esc(key)}">Summarize individual runs (${Math.min(remaining,20)})</button>` : ""}
-      ${open ? rows.map(card).join("") : ""}</article>`;
-  }).join("");
-  return `${toolbar}${drawer}${cards}` +
+      ${open ? rows.map(card).join("") : ""}`;
+    return nested
+      ? `<section class="exp-sub-cmp exp-group" data-comparison-key="${esc(key)}">${inner}</section>`
+      : `<article class="exp-card exp-group" data-comparison-key="${esc(key)}">${inner}</article>`;
+  }
+  // Visually cluster distinct cg: comparison groups from the same step into one Step Investigation card
+  // without ever merging their separate comparability tables or statistical rankings.
+  const entries = [...groups].slice(0, xpExpLimit);
+  const stepBuckets = new Map();
+  const bucketKey = (key, rows) => {
+    const e = rows[0];
+    return key.startsWith("cg:") && e?.step != null ? `${e.run || ""}:${e.team || ""}:${e.step}` : "";
+  };
+  for (const [key, rows] of entries) {
+    const bk = bucketKey(key, rows);
+    if (bk) {
+      if (!stepBuckets.has(bk)) stepBuckets.set(bk, []);
+      stepBuckets.get(bk).push([key, rows]);
+    }
+  }
+  const seenBuckets = new Set();
+  const cards = [];
+  for (const [key, rows] of entries) {
+    const bk = bucketKey(key, rows);
+    const bundled = bk && stepBuckets.get(bk);
+    if (bundled && bundled.length >= 2) {
+      if (seenBuckets.has(bk)) continue;
+      seenBuckets.add(bk);
+      const first = bundled[0][1][0];
+      const totalRuns = bundled.reduce((n, [, rs]) => n + rs.length, 0);
+      const kinds = [...new Set(bundled.flatMap(([, rs]) => rs.map(expContext)))].filter(Boolean);
+      const sharedReport = bundled.map(([k]) => XP.experiment_reports?.[k]).find(r => r && r.headline);
+      const storyBtn = sharedReport?.event_ref
+        ? `<button class="link" data-story-step="${esc(sharedReport.event_ref)}">Step ${esc(first.step)} in Story</button>` : "";
+      cards.push(`<article class="exp-card exp-step-group" data-step-group="${esc(bk)}">
+        <div class="exp-h hint"><strong>Step ${esc(first.step)}${first.team ? " · " + esc(teamName(first.team)) : ""}</strong>
+          <span>· ${bundled.length} distinct comparisons · ${totalRuns} runs</span>
+          ${kinds.length ? `<span>· ${kinds.join(" / ")}</span>` : ""}
+          ${first.milestone ? `<button class="link" data-xsel="${esc(first.milestone)}">${esc(first.milestone)}</button>` : ""}
+          ${storyBtn}</div>
+        ${sharedReport?.headline ? `<h3 class="exp-plain-q">${esc(sharedReport.headline)}</h3>` : ""}
+        <p class="hint">Each comparison below keeps its own evaluation basis and baseline.</p>
+        ${bundled.map(([k, rs]) => renderComparisonGroup(k, rs, {nested: true})).join("")}
+      </article>`);
+    } else {
+      cards.push(renderComparisonGroup(key, rows));
+    }
+  }
+  return `${toolbar}${drawer}${cards.join("")}` +
     (groups.size > xpExpLimit ? `<button type="button" data-exp-more>Show older (${groups.size - xpExpLimit} more)</button>` : "");
 }
 
@@ -1298,17 +1345,16 @@ function detailHtml() {
     const changed = [...XP.decisions].reverse().find(d => d.kind === "goals_changed");
     const later = XP.decisions.some(d => d.kind === "milestones_changed" && d.t > (changed?.t || 0));
     const g = XP.goals.replace(/^\s*#\s+[^\n]*\n/, "");
-    const oos = (g.match(/^##\s+Out of scope[^\n]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/im) || [])[1] || "";
-    const activeTxt = [
-      ...Object.values(XP.subgoals || {}).filter(s => s.status === "active").map(s => [s.title, s.workstream, s.objective].join(" ")),
-      ...(XP.milestones || []).filter(m => m.status === "active").map(m => [m.title, m.objective].join(" ")),
-    ].join(" ").toLowerCase();
-    const oosConflict = oos && activeTxt && [...new Set((oos.match(/\b[A-Z]{2,6}\b/g) || []).filter(t => !["GPT", "MLP", "API", "LLM", "CPU", "GPU"].includes(t)))]
-      .filter(tok => new RegExp(`\\b${tok.toLowerCase()}\\b`).test(activeTxt));
+    const drift = Array.isArray(XP.objective_drift) ? XP.objective_drift : [];
+    const driftBox = drift.length ? `<div class="note obj-drift-box">
+      <strong>Objective may be out of date with active research:</strong>
+      <ul>${drift.map(d => `<li>${esc(d.summary)}</li>`).join("")}</ul>
+      ${SNAP ? "" : '<div class="obj-drift-acts"><button type="button" class="tool" data-draft-objective>Draft objective amendment</button> <button type="button" class="link" data-reedit>Open full editor</button></div>'}
+    </div>` : "";
     return `<h2 class="xh">Scientific objective ${askBtn("goals", "goals")}</h2>
       ${changed ? `<p class="hint">Objective updated ${esc(when(changed.t))}</p>` : ""}
-      ${oosConflict?.length ? `<p class="note">Active work involves ${esc(oosConflict.join(", "))}, which is still listed under “Out of scope” below.${SNAP ? "" : ' <button class="link" data-reedit>Update objective</button>'}</p>` : ""}
-      ${later ? '<p class="hint">Review the scope against <button class="link" data-xsel="decisions">milestone decisions</button>.' + (SNAP ? "" : ' <button class="link" data-reedit>Propose an update</button>') + '</p>' : ""}` + (g.trim() ? `<div class="prose">${md(g, {base: "research/", soft: true})}</div>${standardLinks("objective")}`
+      ${driftBox}
+      ${later && !drift.length ? '<p class="hint">Review the scope against <button class="link" data-xsel="decisions">milestone decisions</button>.' + (SNAP ? "" : ' <button class="link" data-reedit>Propose an update</button>') + '</p>' : ""}` + (g.trim() ? `<div class="prose">${md(g, {base: "research/", soft: true})}</div>${standardLinks("objective")}`
       : `<p class="hint">There's no <code>research/OBJECTIVE.md</code> yet. Add one with the scientific question, why it matters, and what success looks like.</p>`);
   }
   if (xpSel === "capabilities") return capabilitiesHtml();
@@ -1685,8 +1731,9 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "claim-q") { xpClaimQuery = e.target.value; filterClaims(); }
 });
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-exp-toggle],[data-exp-clear],[data-exp-clear-step],[data-exp-ops],[data-xback],[data-xpart],[data-full-group],[data-xslide],[data-xdecision],[data-more-decisions],[data-xquestion],[data-organize],[data-exp-more],[data-exp-group],[data-xsel],[data-xms],[data-xclaim],[data-xfinding],[data-xexp],[data-xknowledge],[data-xhyp],[data-topic-ask],[data-topic-op],[data-expf],[data-expv],[data-expsort],[data-exp-cmp-clear],[data-jump-crit],[data-src],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
+  const b = e.target.closest("[data-draft-objective],[data-exp-toggle],[data-exp-clear],[data-exp-clear-step],[data-exp-ops],[data-xback],[data-xpart],[data-full-group],[data-xslide],[data-xdecision],[data-more-decisions],[data-xquestion],[data-organize],[data-exp-more],[data-exp-group],[data-xsel],[data-xms],[data-xclaim],[data-xfinding],[data-xexp],[data-xknowledge],[data-xhyp],[data-topic-ask],[data-topic-op],[data-expf],[data-expv],[data-expsort],[data-exp-cmp-clear],[data-jump-crit],[data-src],[data-work],[data-challenge],[data-approve],[data-reject]"); if (!b) return;
   const d = b.dataset;
+  if (d.draftObjective !== undefined && !SNAP) return draftObjectiveAmendment();
   if (d.expToggle) {
     const panel = document.getElementById(d.expToggle);
     const open = panel.classList.toggle("show");
@@ -2190,6 +2237,35 @@ function researchHtml(q) {
 }
 
 const outlineDrafts = new Map();
+async function draftObjectiveAmendment() {
+  if (SNAP || !SEL) return;
+  const repo = SEL, version = selectionVersion;
+  let r;
+  try {
+    r = await post("/api/record/draft_objective", {repo});
+  } catch {
+    return toast("Couldn’t draft an objective amendment.");
+  }
+  if (version !== selectionVersion || repo !== SEL) return;
+  if (!r || !r.ok) return tell("Couldn’t draft amendment", esc(r?.msg || "Unable to draft an update."));
+  const driftItems = (r.drift || []).map(x => `<li>${esc(x.summary)}</li>`).join("");
+  const ok = await ask({
+    title: "Review proposed objective amendment",
+    ok: running() ? "Queue amendment for next checkpoint" : "Save objective amendment",
+    body: `<p>Nothing has been changed on disk yet. Review or edit the proposed update to <code>research/OBJECTIVE.md</code> below before saving.</p>
+      ${driftItems ? `<ul class="plain">${driftItems}</ul>` : ""}
+      <label class="obj-amend-lbl">Reason<input type="text" id="obj-amend-why" value="${esc(r.why || "")}"></label>
+      <label class="obj-amend-lbl">Proposed <code>research/OBJECTIVE.md</code><textarea id="obj-amend-txt" rows="14">${esc(r.proposed || r.current || "")}</textarea></label>`,
+  });
+  if (!ok || version !== selectionVersion || repo !== SEL) return;
+  const goals = $("#obj-amend-txt")?.value || "";
+  const why = $("#obj-amend-why")?.value || r.why || "Objective amendment";
+  const saved = await post("/api/record/save", {repo, goals, expected_goals: r.current, why});
+  if (!saved.ok) return tell("Couldn’t save objective amendment", esc(saved.msg || ""));
+  toast(saved.held ? "Objective amendment queued for the next checkpoint." : "Saved updated OBJECTIVE.md.");
+  loadExplorer(true);
+}
+
 async function organizeQuestions() {
   const repo = SEL;
   if (xpOutlineBusy) return toast("An outline is already in progress.");

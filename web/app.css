@@ -1466,6 +1466,12 @@ button.q-row:hover{background:var(--sheet)}
 .xp .exp-extra.show{border-bottom:1px solid var(--rule);margin-bottom:10px;padding-bottom:6px}
 .exp-concern summary{cursor:pointer;list-style:disclosure-closed}
 .exp-concern[open] summary{list-style:disclosure-open;margin-bottom:6px}
+.exp-step-group{border-inline-start:3px solid var(--work)}
+.exp-sub-cmp{margin-top:12px;padding-top:12px;border-top:1px solid var(--rule)}
+.obj-drift-box ul{margin:6px 0 8px;padding-left:20px}
+.obj-drift-acts{display:flex;gap:12px;align-items:center;margin-top:8px}
+.obj-amend-lbl{display:block;margin-top:10px;font-size:13px;font-weight:600}
+.obj-amend-lbl input,.obj-amend-lbl textarea{display:block;width:100%;margin-top:4px;font:13px/1.45 var(--mono);padding:8px;border:1px solid var(--rule);border-radius:6px;background:var(--sheet);color:var(--ink)}
 .exp-applied{margin:6px 0 10px;font-size:13px;overflow-wrap:anywhere}
 .exp-applied .link{margin-left:10px}
 .exp-extra .exp-controls{margin:7px 0}
