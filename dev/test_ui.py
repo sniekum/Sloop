@@ -3006,9 +3006,10 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and "since last visit" not in pg.inner_text("#briefing-slot .br-head"),
           "The Project Brief header omits the visit count and feed link")
     br_txt = pg.locator("#briefing-slot .briefing").text_content() or ""
-    check("Strategy and next steps" in br_txt and "Current Status" not in br_txt and "Recent progress" not in br_txt and "Sticking points" in br_txt
+    check("Project Brief" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt
+          and "Sticking points" in br_txt and "Coming next" in br_txt
           and "Strategic assessment" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
-          f"Refreshed Project Brief has structured sections, clear model badge, and stripped glossary fence ({br_txt[:140]!r})")
+          f"Refreshed Project Brief has structured sections, clear model badge, and stripped glossary fence ({br_txt[:160]!r})")
     check("Check the baseline" in pg.inner_text("#assessment") and "PLANNER:" not in br_txt
           and "smaller benchmark" not in br_txt, "Independent recommendation is visible without exposing its draft")
     choice = pg.evaluate("""() => {
@@ -3066,7 +3067,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "Discuss keeps an unsent Advisor question and its context")
     pg.fill("#chat-text", "")
     pg.click("#chat-close")
-    check("Team 2 started ablations" not in br_txt and "Team 1 is waiting" in br_txt,
+    check("Team 2 started ablations" in br_txt and "Team 1 is waiting" in br_txt,
           "Previously generated briefs use readable team names throughout")
     labels = pg.evaluate(r"""() => {
       const cp = {id:32, t:1, kind:"checkpoint", reason:"team t1: scheduled", headline:"Team t2 merged",
@@ -3087,6 +3088,8 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     # Hover glossary: terms auto-harvested from Project Brief + core terms work immediately without reload race
     pg.wait_for_selector("#status-slot .term, #briefing-slot .term", timeout=10000)
     term_el = pg.locator("#status-slot .term, #briefing-slot .term").first
+    term_el.scroll_into_view_if_needed()
+    pg.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
     term_el.hover()
     pg.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
     pop_txt = pg.locator("#term-pop").inner_text()
@@ -3118,11 +3121,20 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check("accuracy" in pg.locator("#term-pop").inner_text().lower(),
           "clicking floating Explain explains the selected phrase in project context and caches it")
     pg.keyboard.press("Escape")
+    br_raw = pg.text_content("#briefing-slot") or ""
     check(not pg.locator("#briefing-slot .br-big").count()
-          and "Recent progress" not in pg.inner_text("#briefing-slot")
-          and "Sticking points" in pg.text_content("#briefing-slot"),
-          "Command Center keeps tensions and omits duplicated history")
-    check("Check the baseline" in pg.inner_text("#assessment"), "Strategic assessment leads the brief")
+          and pg.locator("#briefing-slot .br-done.br-half").count() == 1
+          and pg.locator("#briefing-slot .br-stuck.br-half").count() == 1
+          and pg.locator("#briefing-slot .br-next").count() == 1
+          and pg.locator("#briefing-slot .br-done").is_visible()
+          and pg.locator("#briefing-slot .br-stuck").is_visible()
+          and pg.locator("#briefing-slot .br-next").is_visible()
+          and "Recent progress" in br_raw
+          and "Sticking points" in br_raw
+          and "Coming next" in br_raw,
+          "Project Brief restores Recent progress (green), Sticking points (amber), and Coming next while omitting Big picture")
+    check("Check the baseline" in pg.inner_text("#assessment") and "Independent" in pg.inner_text("#assessment"),
+          "Independent strategic assessment sits cleanly alongside the brief")
     pg.locator("#briefing-slot").screenshot(path=str(out / "project-brief.png"))
     brief_file = toy / ".herdr-loop" / "briefing.json"
     before = brief_file.read_bytes()

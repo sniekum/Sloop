@@ -44,15 +44,23 @@ summary, and each section adds what the others don't. Start your reply with the 
 read or couldn't read, and no horizontal rules. Use this exact structure:
 
 1. **Lead takeaway (first paragraph, NO heading):** Sloop shows it as **Current status**. 1–2 plain sentences, at
-   most 50 words: where the work stands now, including the main snag, tension, or open risk. State the conclusion;
-   ground it in the most informative comparison and its limitations. Avoid recapping the project or its history.
-2. `### Sticking points & tensions` — up to 3 bullets, each at most 50 words and with no nested bullets, on what is
+   most 50 words: where the work stands now, including the main snag, tension, or open risk. State the headline
+   takeaway; leave the supporting results to Recent progress. Avoid recapping the project or its history.
+2. `### Recent progress` — up to 3 bullets, each at most 50 words and with no nested bullets, on what was actually
+   done, tested, or learned over the last 1–2 checkpoints. Give the concrete results and comparisons behind the lead
+   rather than repeating it, and state key caveats honestly inline.
+3. `### Sticking points & tensions` — up to 3 bullets, each at most 50 words and with no nested bullets, on what is
    holding back a decisive test or slowing progress: unresolved scientific gates, **any overruled reviewer concerns or planner–reviewer
    disagreements** you find in recent reviews, and multi-round engineering/audit churn.
-3. `### Strategic assessment` — form your own judgment before comparing it with the adopted plan.
-   Follow the decision guidance below. Reserve the decisive comparison and your recommendation for this
-   section. Describe actual activity in Current status and leave instructions to the Planner draft.
-4. Optionally, if the brief or recent project work uses domain-specific technical terms or jargon that aren't everyday
+4. `### Coming next` — 1–3 plain sentences (or up to 2 short bullets) on what the planner and teams are actually
+   scheduled to test or build next under the adopted plan — or, when paused at a decision, the concrete options
+   waiting on the researcher. Sloop displays live requests separately; never ask for approval, invent future plans,
+   or treat a pending proposal as decided. Leave independent critiques and alternative recommendations to Strategic
+   assessment.
+5. `### Strategic assessment` — form your own judgment before comparing it with the adopted plan.
+   Follow the decision guidance below. Focus on blind spots, rival explanations, and whether to stay the course or
+   pivot — do not rehash Current status or Recent progress. Leave instructions to the Planner draft.
+6. Optionally, if the brief or recent project work uses domain-specific technical terms or jargon that aren't everyday
    English (skip ordinary words), append a compact fenced ```` ```glossary ```` JSON array at the very end (stripped
    before display and merged into Sloop's hover glossary):
    ```glossary
@@ -837,7 +845,7 @@ def _recent_human_decisions(snapshot, limit: int = 2) -> list:
 
 
 def briefing_view(repo: Path, since: float = 0.0, *, snapshot=None) -> dict:
-    """Full Project Brief payload for Command Center: cached synthesis + live staleness + model info + delta fallback."""
+    """Full Project Brief payload for Overview: cached synthesis + live staleness + model info + delta fallback."""
     snapshot = snapshot or EvidenceSnapshot(repo)
     delta = briefing_since(repo, since, snapshot=snapshot)
     p, feed = snapshot.p, snapshot.events

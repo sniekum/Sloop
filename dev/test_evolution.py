@@ -216,7 +216,7 @@ class Evolution(unittest.TestCase):
         def write(model, cmd, *args):
             prompt = next(arg for arg in cmd if takeaway in arg)
             self.assertNotIn("### Big picture", prompt)
-            for heading in ("#q-speed", "### Strategic assessment", "### Sticking points & tensions"):
+            for heading in ("#q-speed", "### Recent progress", "### Sticking points & tensions", "### Coming next", "### Strategic assessment"):
                 self.assertIn(heading, prompt)
             self.assertNotIn("Skip this section", prompt)
             return "A lead.\n\n### Recent discoveries & changes\n- [Test](#exp-bench-1) and [invalid](#exp-ghost)", ""

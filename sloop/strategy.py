@@ -375,9 +375,10 @@ def instruction(p, requests, *, snapshot=None):
 
 
 ASSESS = """Use the exact heading ### Strategic assessment, even at a pause. Give an independent judgment
-in up to 120 plain words. For a decision, answer in order, without subheadings:
-What did we learn? Lead with the strongest relevant reviewed comparison and its matched baseline, if any.
-What could still explain it? Name the strongest challenge. Say what remains untested. Identify higher
+in up to 120 plain words. Do not repeat Current status or Recent progress. For a decision, answer in order,
+without subheadings:
+What is the crux or blind spot? Name the strongest challenge, rival explanation, or untested assumption —
+grounding it in the decisive reviewed comparison and its matched baseline only where needed. Identify higher
 disputed or unreviewed observations as such, and give the objection. Link to pending runs without quoting
 unverified numbers. Never infer proof from a score alone.
 What should happen next? Recommend a specific action, the control that would distinguish the alternatives

@@ -364,6 +364,8 @@ if "# Project Brief" in prompt or "# Current status (read-only)" in prompt:
         f"- **Parallel ablation launched:** Team t2 started ablations toward [M2](#M2).\n\n"
         f"### Sticking points & tensions\n"
         f"- **Open benchmark question:** Team t1 is waiting on your benchmark choice before finalizing the evaluation.\n\n"
+        f"### Coming next\n"
+        f"Once you choose the benchmark, Team t1 will run the replication pass while Team t2 finishes its ablations on [M2](#M2).\n\n"
         f"### Strategic assessment\n"
         f"Check the baseline on a different benchmark before committing to a larger run.\n\n"
         f"The first benchmark may reward memorization. If the gain disappears, inspect the controls.\n"

@@ -109,7 +109,7 @@ function assessmentHtml() {
   // Keep the challenge, next action and source links visible together. Fold older, longer essays.
   const [lead, ...rest] = text.split(/\s+/).length > 155 ? text.split(/\n\s*\n/) : [text];
   const coverage = a?.coverage || {};
-  const where = [coverage.step && "Step " + coverage.step, coverage.checkpoint != null && "Checkpoint " + coverage.checkpoint,
+  const where = ["Independent", coverage.step && "Step " + coverage.step, coverage.checkpoint != null && "Checkpoint " + coverage.checkpoint,
     a?.model !== BR.brief?.model && a?.model, a?.t && Math.abs(a.t - (BR.brief?.t || 0)) > 2 && ago(a.t)].filter(Boolean).join(" · ");
   const actions = SNAP || !lead ? "" : `<div class="advice-acts">
     ${a.draft && a.token && ST?.running ? '<button type="button" class="tool" data-advice-edit>Edit in Planner</button>' : ""}
@@ -247,19 +247,21 @@ function renderBriefing() {
   let bodyHtml;
   if (hasText) {
     const tiles = [];
-    const rest = secs.filter(x => !["big","done"].includes(briefKind(x.title)));
+    const rest = secs.filter(x => briefKind(x.title) !== "big");
+    const pair = rest.some(x => briefKind(x.title) === "done") && rest.some(x => briefKind(x.title) === "stuck");
     if (!secs.length && !lead) tiles.push(`<div class="prose br-md">${md(b.text)}</div>`);
     for (const x of rest) {
       const kind = briefKind(x.title);
+      const half = pair && (kind === "done" || kind === "stuck") ? " br-half" : "";
       const steer = kind === "next" && ST?.running && !SNAP ? '<button class="link" data-brief-steer>Direct the Planner</button>' : "";
-      tiles.push(briefSecHtml(kind, x.title, `<div class="prose br-md">${md(x.body)}</div>${steer}`));
+      tiles.push(briefSecHtml(kind, x.title, `<div class="prose br-md">${md(x.body)}</div>${steer}`, half));
     }
     bodyHtml = `<div class="br-grid">${tiles.join("")}</div>${errNote}`;
   } else if (BR.busy) {
-    bodyHtml = `<p class="hint">Reviewing the evidence, unresolved objections and next steps with <strong>${esc(modelLbl)}</strong>…</p>`;
+    bodyHtml = `<p class="hint">Synthesizing recent progress, sticking points, what's coming next, and independent advice with <strong>${esc(modelLbl)}</strong>…</p>`;
   } else {
     bodyHtml = `
-      ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for advice on what to try next and why${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
+      ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for recent progress, sticking points, what's coming next, and independent advice${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
   }
   if (statusSlot) {
     statusSlot.innerHTML = statusPanelHtml(lead);
@@ -269,15 +271,15 @@ function renderBriefing() {
     <div class="br-head">
       <button type="button" class="br-toggle" id="br-toggle" aria-controls="br-body" aria-expanded="${open}">
         <span class="br-caret" aria-hidden="true">${open ? "▾" : "▸"}</span>
-        <span class="br-title">Strategy and next steps</span>
+        <span class="br-title">Project Brief</span>
         <span class="br-meta">${metaBits.join('<span class="br-sep">·</span>')}</span>
       </button>
       <span class="br-acts">${actions}</span>
     </div>
+    <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div>
     ${assessmentHtml()}
     ${BR.assessment?.coverage?.step && BR.assessment.coverage.run ?
-      `<button type="button" class="link" data-story-through="${esc(BR.assessment.coverage.step)}" data-run="${esc(BR.assessment.coverage.run)}">Work covered through step ${esc(BR.assessment.coverage.step)} →</button>` : ""}
-    <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div></section>`;
+      `<button type="button" class="link" data-story-through="${esc(BR.assessment.coverage.step)}" data-run="${esc(BR.assessment.coverage.run)}">Work covered through step ${esc(BR.assessment.coverage.step)} →</button>` : ""}</section>`;
   syncAdviceLinks();
   const steer = slot.querySelector("[data-brief-steer]");
   if (steer) steer.onclick = () => fillPlannerComposer("About the next steps in the Project Brief, ");
