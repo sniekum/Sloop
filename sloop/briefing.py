@@ -789,6 +789,53 @@ def require_current_draft(repo, token):
                          "Your edited draft is still here.")
 
 
+def _recent_human_decisions(snapshot, limit: int = 2) -> list:
+    """Return up to `limit` recent substantive applied human decisions (public/safe for snapshots)."""
+    decisions = getattr(snapshot, "decisions", None) or []
+    out = []
+    ops_re = re.compile(r"\b(login|log in|sign in|password|docker|restart|relay|terminal|keychain|reconnect)\b", re.I)
+    for idx in range(len(decisions) - 1, -1, -1):
+        d = decisions[idx]
+        if not isinstance(d, dict) or not strategy.substantive(d):
+            continue
+        kind = d.get("kind") or ""
+        if kind in ("milestone_status", "capability_status", "standard_met", "capability_approach"):
+            continue
+        if kind == "answer":
+            if ops_re.search(str(d.get("question") or "")):
+                continue
+            qid = str(d.get("qid") or "").strip()
+            label = f"Check-in {qid}" if qid else "Decision"
+            summary = clip_words(str(d.get("answer") or "").strip(), 170)
+        elif kind == "goals_changed":
+            label = "Objective updated"
+            summary = clip_words(str(d.get("why") or "Updated the scientific objective.").strip(), 170)
+        elif kind == "capabilities_changed":
+            label = "Capabilities updated"
+            summary = clip_words(str(d.get("why") or "Updated technical capabilities.").strip(), 170)
+        elif kind == "objective_conversion":
+            label = "Moved to objective plan"
+            summary = "Consolidated earlier milestone criteria under the scientific objective."
+        elif kind in ("milestones_changed", "proposal_rejected"):
+            label = "Plan updated" if kind == "milestones_changed" else "Plan proposal rejected"
+            summary = clip_words(str(d.get("why") or d.get("proposal_reason") or "").strip(), 170)
+        else:
+            continue
+        if not summary:
+            continue
+        out.append({
+            "index": idx,
+            "kind": kind,
+            "qid": str(d.get("qid") or ""),
+            "label": label,
+            "summary": summary,
+            "t": d.get("t"),
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
 def briefing_view(repo: Path, since: float = 0.0, *, snapshot=None) -> dict:
     """Full Project Brief payload for Command Center: cached synthesis + live staleness + model info + delta fallback."""
     snapshot = snapshot or EvidenceSnapshot(repo)
@@ -847,5 +894,6 @@ def briefing_view(repo: Path, since: float = 0.0, *, snapshot=None) -> dict:
         "model_ok": bool(chosen and chosen.get("ok")),
         "models": [{"name": m["name"], "kind": m["kind"], "ok": m["ok"]} for m in models],
         "context": _briefing_context(repo),
+        "recent_decisions": _recent_human_decisions(snapshot),
     })
     return out

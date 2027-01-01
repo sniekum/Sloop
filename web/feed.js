@@ -43,8 +43,8 @@ async function loadFeed(force = false) {
     fdSig = sig; FD = r; renderFeed();
     if (fdJump) finishFeedJump();
   } catch (e) {
-    if (fdJump && !fdAgain) { fdJump = null; toast("Couldn’t load that part of the Feed."); }
-  } finally { fdLoading = false; if (fdAgain !== null && SEL && VIEW === "timeline") return loadFeed(fdAgain); }
+    if (fdJump && !fdAgain) { fdJump = null; toast("Couldn’t load that part of Activity."); }
+  } finally { fdLoading = false; if (fdAgain !== null && SEL && inEvidenceActivity()) return loadFeed(fdAgain); }
 }
 function resetFeed() { FD = null; fdSig = ""; fdRepo = null; fdPage = ""; fdJump = null; $("#feed").innerHTML = ""; $("#feedsec").hidden = true; }
 
@@ -54,7 +54,7 @@ function showFeedPage(direction, ref, run) {
   loadFeed(true);
 }
 function openFeedEvent(ref, run) {
-  showTimeline("steps");
+  showEvidence("activity");
   $("#f-query").value = $("#f-team").value = $("#f-kind").value = $("#f-ms").value = "";
   showFilters(false);
   showFeedPage("around", ref, run);
@@ -62,7 +62,7 @@ function openFeedEvent(ref, run) {
 function finishFeedJump() {
   const {ref, run} = fdJump;
   fdJump = null;
-  if (VIEW !== "timeline") return;
+  if (!inEvidenceActivity()) return;
   const entry = ref && FD.entries.find(e => e.event_ref === ref || "event:" + e.n === ref);
   const card = entry && (!run || run === entry.run) && $("#feed").querySelector(`[data-event="event:${entry.n}"]`);
   if (ref && !card) toast(SNAP ? "This entry isn’t included in the snapshot." : "This Feed entry is unavailable.");
@@ -118,7 +118,7 @@ function renderFeed() {
   badge.hidden = !count;
   badge.textContent = count ? `${count} new` : "";
   $("#feed-read").hidden = !count;
-  const scroller = $("#tl-steps"), top = scroller.scrollTop;
+  const scroller = $("#ev-activity"), top = scroller.scrollTop;
   const checkpoints = $("#f-kind").value === "checkpoints";
   $("#feed-checkpoints").setAttribute("aria-pressed", String(checkpoints));
   $("#feed-checkpoints").title = checkpoints ? "Return to all activity" : "Show checkpoints and rollbacks";
@@ -502,7 +502,7 @@ $("#feed-checkpoints").onclick = () => {
   filterFeed();
 };
 $("#feed-more").onclick = () => { if (FD?.more) showFeedPage("before", FD.entries.at(-1).event_ref); };
-$("#feed-less").onclick = () => { filterFeed(); $("#tl-steps").scrollTop = 0; };
+$("#feed-less").onclick = () => { filterFeed(); $("#ev-activity").scrollTop = 0; };
 $("#feed-read").onclick = () => { if (FD && FD.entries.length) { fdSeen = Math.max(fdSeen, FD.newest || FD.entries[0].t); store.set("feedSeen:" + SEL, fdSeen); } loadFeed(true); };
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-feed-newer]")) return showFeedPage("after", FD.entries[0].event_ref);
@@ -512,4 +512,4 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-fmore]"); if (!b) return;
   const k = b.dataset.fmore; fdOpen.has(k) ? fdOpen.delete(k) : fdOpen.add(k); renderFeed();
 });
-setInterval(() => { if (VIEW === "timeline" && !window.SSE_OK && !SNAP) refreshTimeline(); }, 4000);
+setInterval(() => { if ((inStoryProgress() || inEvidenceActivity()) && !window.SSE_OK && !SNAP) refreshTimeline(); }, 4000);

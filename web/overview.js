@@ -45,11 +45,13 @@ async function loadBriefing(force = false) {
     if ((r.busy || r.status_busy) && VIEW === "overview") brPoll = setTimeout(() => loadBriefing(false), 1500);
   } catch (e) {} finally {
     brLoading = false;
-    if (brPendingForce !== null && SEL && ["overview","explorer"].includes(VIEW)) return loadBriefing(brPendingForce);
+    if (brPendingForce !== null && SEL && (VIEW === "overview" || inStoryHow())) return loadBriefing(brPendingForce);
   }
 }
 function resetBriefing() {
   clearTimeout(brPoll); BR = null; brSig = ""; brRepo = null; brLastT = 0;
+  const obj = $("#cc-objective"); if (obj) { obj.hidden = true; obj.innerHTML = ""; delete obj.dataset.sig; }
+  const dec = $("#cc-decisions"); if (dec) { dec.hidden = true; dec.innerHTML = ""; delete dec.dataset.sig; }
   const st = $("#status-slot"); if (st) st.innerHTML = "";
   const el = $("#briefing-slot"); if (el) el.innerHTML = "";
 }
@@ -183,7 +185,35 @@ document.addEventListener("click", async e => {
 
 function renderBriefing() {
   const slot = $("#briefing-slot"), statusSlot = $("#status-slot");
+  const objSlot = $("#cc-objective"), decSlot = $("#cc-decisions");
   if (!slot) return;
+  if (objSlot) {
+    const q = String(BR?.context?.question || "").trim();
+    objSlot.hidden = !q;
+    if (q) {
+      const shortQ = q.length > 220 ? q.slice(0, 217).replace(/\s+\S*$/, "") + "…" : q;
+      const howBtn = SNAP && !SNAP.tabs.includes("explorer") ? "" : '<button type="button" class="link cc-obj-link" data-open-how>How it works →</button>';
+      if (setHtml(objSlot, `<span class="cc-obj-lbl">Objective</span><span class="cc-obj-txt">${mdInline(shortQ)}</span>${howBtn}`)) markTerms(objSlot);
+    } else setHtml(objSlot, "");
+  }
+  if (decSlot) {
+    const decs = Array.isArray(BR?.recent_decisions) ? BR.recent_decisions : [];
+    decSlot.hidden = !decs.length;
+    if (decs.length) {
+      const decWhen = (t) => {
+        if (!t || t < 1e9) return "";
+        const ageSec = ((SNAP ? SNAP.taken : Date.now() / 1000) - t);
+        if (ageSec < 0 || ageSec < 86400) return ago(t);
+        return new Date(t * 1000).toLocaleDateString([], {month: "short", day: "numeric"});
+      };
+      const rows = decs.map(d => {
+        const w = decWhen(d.t);
+        return `<div class="cc-dec-row"><span class="cc-dec-lbl">${esc(d.label || "Decision")}</span><span class="cc-dec-txt">${esc(d.summary || "")}</span>${w ? `<span class="hint cc-dec-when">${esc(w)}</span>` : ""}</div>`;
+      }).join("");
+      const allBtn = SNAP && !SNAP.tabs.includes("explorer") ? "" : '<button type="button" class="link" data-open-decisions>All decisions →</button>';
+      setHtml(decSlot, `<div class="cc-dec-head"><span class="cc-dec-title">Recent human decisions</span>${allBtn}</div>${rows}`);
+    } else setHtml(decSlot, "");
+  }
   const b = BR && BR.brief;
   const hasText = !!(b && b.text);
   if (!BR || (!BR.has_activity && !BR.assessment?.text && !BR.review_note && !hasText && !BR.busy && !BR.status?.text && !BR.status_busy)) {
@@ -1229,8 +1259,10 @@ $("#watch-form")?.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-report]"); if (!b) return;
+  const b = e.target.closest("[data-open-how],[data-open-decisions],[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-report]"); if (!b) return;
   const d = b.dataset;
+  if (d.openHow !== undefined) { showStory("how"); return; }
+  if (d.openDecisions !== undefined) { openRecords("decisions"); return; }
   if (d.instAdd) {
     fillPlannerComposer("Please remember this project instruction: ");
     return;
@@ -1275,7 +1307,7 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (d.ack) { await runCmd("ack", [d.ack]); return; }
-  if (d.xopen) { setView("explorer"); return; }
+  if (d.xopen) { showStory("how"); return; }
   if (d.cpReport) return b.closest(".cp-body") ? toggleCheckpointReport(b) : openPreview("file", d.cpReport);
   if (d.cancelSwarm) { await runCmd("cancel-swarm", [d.cancelSwarm]); return; }
   if (d.resume) { await runCmd("resume"); return; }

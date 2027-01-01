@@ -1,5 +1,5 @@
 // Reading state belongs to a source event. Rewording or regrouping it keeps the reader's place.
-let tlMode = "story", tlData = null, tlRef = "", tlRequest = 0;
+let tlData = null, tlRef = "", tlRequest = 0;
 let tlJump = null, tlOrigin = null, tlDetail = null;
 function storyPosition() {
   const reader = $("#tl-story .tl-reader");
@@ -11,56 +11,119 @@ function storyPosition() {
 function returnToStory(page) {
   tlOrigin = page.origin; tlDetail = page.detail;
   tlJump = null; tlRef = page.story;
-  showTimeline("story");
+  showStory("progress");
   const reader = $("#tl-story .tl-reader");
   if (!reader) return;
   if (page.expanded && $(".tl-evidence")) $(".tl-evidence").open = true;
   reader.scrollTop = page.scroll;
   reader.querySelectorAll("button,a")[page.focus]?.focus({preventScroll:true});
 }
-const inTimelineExperiments = () => VIEW === "timeline" && tlMode === "experiments";
+function mountExplorer(hostId) {
+  const host = $("#" + hostId), ex = $("#explorer"), ed = $("#record-ed");
+  if (!host || !ex) return;
+  if (ex.parentElement !== host) host.prepend(ex);
+  if (ed && ed.parentElement !== host) host.append(ed);
+}
 function resetTimeline() {
   tlJump = tlOrigin = tlDetail = null;
-  tlMode = "story"; tlData = null; tlRef = ""; tlRequest++;
-  $("#tl-story").innerHTML = "";
-  $("#v-explorer").prepend($("#explorer"));
-}
-function mountResearch() {
-  if (xpSel === "experiments") xpSel = store.get("xp:" + SEL, "research");
-  if (xpSel === "experiments") xpSel = "research";
-  if ($("#explorer").parentElement !== $("#v-explorer")) {
-    $("#v-explorer").prepend($("#explorer"));
-    if (XP && !xpHypFocus && !xpTopicFocus && !xpFocus && !xpFindingFocus) renderExplorer();
+  storyMode = SEL ? store.get("storyMode:" + SEL, "progress") : "progress";
+  if (!["progress", "how", "slides"].includes(storyMode)) storyMode = "progress";
+  evMode = SEL ? store.get("evMode:" + SEL, "experiments") : "experiments";
+  if (!["experiments", "activity", "records"].includes(evMode)) evMode = "experiments";
+  if (SNAP && !SNAP.tabs.includes("explorer")) {
+    if (storyMode === "how") storyMode = "progress";
+    evMode = "activity";
   }
+  tlData = null; tlRef = ""; tlRequest++;
+  $("#tl-story").innerHTML = "";
+  mountExplorer("st-how");
+}
+function showStory(mode = storyMode, ref) {
+  if (!["progress", "how", "slides"].includes(mode)) mode = "progress";
+  if (SNAP) {
+    if (mode === "how" && !SNAP.tabs.includes("explorer")) mode = "progress";
+    if (mode === "slides" && !SNAP.tabs.includes("slides")) mode = "progress";
+  }
+  if (ref !== undefined) { tlRef = ref; tlOrigin = tlJump = tlDetail = null; }
+  storyMode = mode;
+  if (SEL) store.set("storyMode:" + SEL, mode);
+  setView("story");
+}
+function showEvidence(mode = evMode) {
+  if (!["experiments", "activity", "records"].includes(mode)) mode = "experiments";
+  if (SNAP && !SNAP.tabs.includes("explorer") && mode !== "activity") mode = "activity";
+  evMode = mode;
+  if (SEL) store.set("evMode:" + SEL, mode);
+  setView("evidence");
 }
 function showTimeline(mode, ref) {
-  if (ref !== undefined) { tlRef = ref; tlOrigin = tlJump = tlDetail = null; }
-  tlMode = mode;
-  setView("timeline");
+  if (mode === "experiments") return showEvidence("experiments");
+  if (mode === "steps") return showEvidence("activity");
+  return showStory("progress", ref);
 }
-function enterTimeline() {
-  for (const b of document.querySelectorAll("[data-tl-mode]")) {
-    const active = b.dataset.tlMode === tlMode;
+function enterStory({restore = false} = {}) {
+  if (SNAP) {
+    if (storyMode === "how" && !SNAP.tabs.includes("explorer")) storyMode = "progress";
+    if (storyMode === "slides" && !SNAP.tabs.includes("slides")) storyMode = "progress";
+  }
+  for (const b of document.querySelectorAll("[data-story-mode]")) {
+    const active = b.dataset.storyMode === storyMode;
     b.setAttribute("aria-pressed", String(active));
-    $("#tl-" + b.dataset.tlMode).hidden = !active;
+    const pane = $("#st-" + b.dataset.storyMode);
+    if (pane) pane.hidden = !active;
   }
-  if (tlMode === "experiments") {
-    xpSel = "experiments";
-    $("#tl-experiments").append($("#explorer"));
+  if (storyMode === "progress") {
+    if (tlData) renderTimeline();
+    updateCatchUp();
+    refreshTimeline(true);
+    return;
+  }
+  $("#tl-catch").hidden = true;
+  $("#tl-latest").hidden = true;
+  if (storyMode === "how") {
+    mountExplorer("st-how");
+    if (typeof syncExplorerForHost === "function") syncExplorerForHost("how");
     if (XP) renderExplorer();
+    loadExplorer(!restore);
+    if (typeof ensureStoryViz === "function") ensureStoryViz();
+    if (!SNAP) loadBriefing();
+    return;
   }
-  if (tlMode === "story" && tlData) renderTimeline();
-  updateCatchUp();
-  refreshTimeline(true);
+  if (storyMode === "slides") loadSlides(true);
+}
+function enterEvidence({restore = false} = {}) {
+  if (SNAP && !SNAP.tabs.includes("explorer") && evMode !== "activity") evMode = "activity";
+  for (const b of document.querySelectorAll("[data-ev-mode]")) {
+    const active = b.dataset.evMode === evMode;
+    b.setAttribute("aria-pressed", String(active));
+    const pane = $("#ev-" + b.dataset.evMode);
+    if (pane) pane.hidden = !active;
+  }
+  if (evMode === "experiments") {
+    mountExplorer("ev-experiments");
+    if (typeof syncExplorerForHost === "function") syncExplorerForHost("experiments");
+    if (XP) renderExplorer();
+    loadExplorer(!restore && (!XP || XP.summary_only));
+    return;
+  }
+  if (evMode === "records") {
+    mountExplorer("ev-records");
+    if (typeof syncExplorerForHost === "function") syncExplorerForHost("records");
+    if (XP) renderExplorer();
+    loadExplorer(!restore && (!XP || XP.summary_only));
+    return;
+  }
+  if (evMode === "activity") loadFeed(false);
 }
 async function refreshTimeline(force = false) {
   if (!SEL) return;
-  if (tlMode === "steps") return loadFeed(force);
-  if (tlMode === "experiments") return loadExplorer(force && !XP);
+  if (inEvidenceActivity()) return loadFeed(force);
+  if (inEvidenceExperiments()) return loadExplorer(force && (!XP || XP.summary_only));
+  if (!inStoryProgress()) return;
   const request = ++tlRequest;
   try {
     const data = await readSelected("/api/timeline?repo=" + encodeURIComponent(SEL));
-    if (request !== tlRequest || !data || tlMode !== "story") return;
+    if (request !== tlRequest || !data || !inStoryProgress()) return;
     if (!data.arcs) throw Error("No timeline");
     if (!tlJump && tlData && sigOf(data) === sigOf(tlData)) return;
     // A refresh must not take a reader to a new chapter while they are reading.
@@ -112,7 +175,7 @@ function unreadEvent() {
   return all.find((e,i) => i > prior && !read.has(e.ref));
 }
 function updateCatchUp() {
-  const reading = tlMode === "story" && tlData?.arcs.length;
+  const reading = inStoryProgress() && tlData?.arcs.length;
   $("#tl-catch").hidden = !reading || SNAP || !unreadEvent();
   $("#tl-latest").hidden = !reading || !tlRef;
 }
@@ -183,7 +246,7 @@ async function expandStoryStep(ref, focus = true) {
   const entry = tlDetail?.event_ref === ref && focus ? tlDetail :
     (await readSelected("/api/feed?repo="+encodeURIComponent(repo)+"&limit=3&around="+encodeURIComponent(ref)))
       ?.entries?.find(e => e.event_ref === ref && e.kind === "step" && !e.rolled_back);
-  if (repo !== SEL || VIEW !== "timeline" || tlMode !== "story" || !find() || tlRef !== ref) return;
+  if (repo !== SEL || !inStoryProgress() || !find() || tlRef !== ref) return;
   if (!entry) return openFeedEvent(ref);
   tlDetail = entry;
   renderTimeline();
@@ -255,8 +318,8 @@ function chapterBody(c, arc, chapters) {
     <div class="tl-meta"><strong>${esc(d.label || "Decision")}</strong>${d.t ? " · " + esc(fdWhen(d.t)) : ""}</div>
     <p>${esc(d.summary || "")}</p></div>`).join("");
   return `${tlOrigin?.fromOverview ? '<button class="link" data-return-overview>← Return to Command Center</button>' : ""}
-    ${tlOrigin?.fromReader ? `<button class="link" data-xback>← Return to ${tlOrigin.fromExperiment ? "Experiments" : "Research"}</button>` : ""}
-    ${tlOrigin?.activity ? '<button class="link" data-return-activity>← Return to All activity</button>' : ""}
+    ${tlOrigin?.fromReader ? `<button class="link" data-xback>← Return to ${tlOrigin.fromExperiment ? "Experiments" : tlOrigin.fromRecords ? "Records" : "How it works"}</button>` : ""}
+    ${tlOrigin?.activity ? '<button class="link" data-return-activity>← Return to Activity</button>' : ""}
     ${part ? `<button class="link" data-xpart="${esc(tlOrigin.part)}">← ${esc(part)}</button>` : ""}
     <div class="tl-meta">${tlRange(c.events)}${mode.length === 1 ? " · " + esc(mode[0]) : ""}</div>
     ${arc.title ? `<div class="tl-arc-title">${esc(arc.title)}</div>` : ""}
@@ -264,7 +327,7 @@ function chapterBody(c, arc, chapters) {
     ${arc.overview && arc.chapters[0] === c ? `<p class="hint">${esc(arc.overview)}</p>` : ""}${warnings}${pivots}
     ${narrative ? narrative + `<details class="tl-evidence"><summary>Read ${plural(c.events.length, "source report")}</summary>${sources}</details>` :
       '<div class="tl-meta">Original reports</div>' + sources}
-    ${capLinks.length ? `<p class="tl-meta">In Research · ${capLinks.join(" · ")}</p>` : ""}
+    ${capLinks.length ? `<p class="tl-meta">In How it works · ${capLinks.join(" · ")}</p>` : ""}
     ${!SNAP && tlData.writing ? `<p class="hint">Updating reading history · ${(tlData.progress || []).join(" of ")} <button class="link" data-plain="stop">Cancel generation</button></p>` :
       !SNAP && tlData.canWrite ? retries.map(r => `<p class="hint">Story review needs a retry. ${esc(r.reason)}
         <button class="link" data-tl-history="${esc(r.first)}">Preview retry</button></p>`).join("") +
@@ -394,41 +457,30 @@ document.addEventListener("click", e => {
   if (d.returnActivity !== undefined) {
     const ref = tlOrigin.ref;
     tlOrigin = tlDetail = null; renderTimeline();
-    showTimeline("steps");
+    showEvidence("activity");
     $("#feed").querySelector(`[data-story-step="${CSS.escape(ref)}"]`)?.focus();
     return;
   }
   if (d.storyThrough) {
-    tlJump = {through:d.storyThrough, run:d.run, fromOverview:VIEW === "overview"}; return showTimeline("story");
+    tlJump = {through:d.storyThrough, run:d.run, fromOverview:VIEW === "overview"}; return showStory("progress");
   }
   if (d.storyStep) {
-    if (tlMode === "story" && VIEW === "timeline" && chapterFor(d.storyStep)) {
+    if (inStoryProgress() && chapterFor(d.storyStep)) {
       tlRef = d.storyStep;
       return expandStoryStep(tlRef).catch(() => openFeedEvent(d.storyStep));
     }
     if (button.closest(".xdetail")) rememberReading(button);
-    tlJump = {ref:d.storyStep, activity:d.fromActivity !== undefined, fromOverview:VIEW === "overview" || d.fromOverview !== undefined, fromExperiment:inTimelineExperiments(), fromReader:!!button.closest(".xdetail")};
-    return showTimeline("story");
+    tlJump = {ref:d.storyStep, activity:d.fromActivity !== undefined, fromOverview:VIEW === "overview" || d.fromOverview !== undefined, fromExperiment:inEvidenceExperiments(), fromRecords:inEvidenceRecords(), fromReader:!!button.closest(".xdetail")};
+    return showStory("progress");
   }
   if (d.storyResult) {
     tlJump = {result:d.storyResult, part:d.fromPart};
-    return showTimeline("story");
+    return showStory("progress");
   }
-  if (d.tlMode && tlMode === "story" && tlRef && tlRef !== "history") {
-    const c = tlRef ? chapterFor(tlRef) : timelineChapters().at(-1);
-    if (tlRef && c && d.tlMode === "steps") return openFeedEvent(tlRef);
-    if (c && d.tlMode === "experiments") {
-      const source = tlRef ? c.events.find(e => e.ref === tlRef) : c.events.slice().reverse().find(e => e.results.length);
-      if (source?.kind === "step") {
-        openExperiment(null);
-        xpEvent = {ref:source.ref, step:source.step, ids:source.results, grouped:!!source.comparisons?.length};
-        if (XP) renderExplorer();
-        return;
-      }
-    }
-  }
+  if (d.storyMode) return showStory(d.storyMode);
+  if (d.evMode) return showEvidence(d.evMode);
   if (d.tlMode) return showTimeline(d.tlMode);
-  if (d.tlLatest !== undefined) return showTimeline("story", "");
+  if (d.tlLatest !== undefined) return showStory("progress", "");
   if (d.tlRetry !== undefined) return refreshTimeline(true);
   if (d.era) return chooseChapter("era:" + d.era);
   if (d.tlOutline !== undefined && !SNAP) {
@@ -460,7 +512,7 @@ async function compareSummary(key) {
   if (version !== selectionVersion) return;
   if (!r.ok) return tell("Couldn’t restore the earlier version", esc(r.msg));
   toast("Earlier wording restored.");
-  if (tlMode === "story") refreshTimeline(true); else loadExplorer(true);
+  if (inStoryProgress()) refreshTimeline(true); else loadExplorer(true);
 }
 
 // A range is picked and priced locally. Only the second confirmation starts a paid job.

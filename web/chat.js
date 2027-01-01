@@ -13,31 +13,36 @@ let chDepth = savedChatDepth(SEL);
 const chSending = new Set();
 
 function chatLooking() {
-  if (VIEW === "slides" && SL && SL.on) {
+  if (inStorySlides() && SL && SL.on) {
     const s = slList(SL), x = s[Math.min(slIdx, s.length - 1)];
     const old = SL.versions && SL.versions.length && SL.v && SL.v !== SL.versions[0].v ? `, in version ${SL.v} (not the latest)` : "";
-    return x ? `the Overview Slides tab, slide ${slIdx + 1} of ${s.length} (“${x.title}”)${old}` : "the Overview Slides tab";
+    return x ? `Story · Slides, slide ${slIdx + 1} of ${s.length} (“${x.title}”)${old}` : "Story · Slides";
   }
-  if (VIEW === "explorer" && XP && XP.on) {
-    const q = XP.questions?.find(q => "q:" + q.id === xpSel);
-    if (q) return `the Research Record question “${q.question}”`;
+  if (inStoryProgress()) return "Story · Progress — " + ($("#tl-story h2")?.textContent || "latest");
+  if (inStoryHow() && XP && XP.on) {
+    const part = XP.capabilities?.find(c => "part:" + c.id === xpSel);
+    if (part) return `Story · How it works — ${part.id} (“${part.name}”)`;
+    return `Story · How it works (${xpSel === "synthesis" ? "Putting it together" : "Overview"})`;
+  }
+  if (inEvidenceExperiments()) return "Evidence · Experiments";
+  if (inEvidenceActivity()) return "Evidence · Activity";
+  if (inEvidenceRecords() && XP && XP.on) {
     const m = (XP.milestones || []).find(m => m.id === xpSel);
-    return m ? `the Research Record tab, milestone ${m.id} (“${m.title}”)` : `the Research Record tab (${xpSel || "scientific objective"})`;
+    return m ? `Evidence · Records, milestone ${m.id} (“${m.title}”)` : `Evidence · Records (${xpSel || "records"})`;
   }
   if (VIEW === "viz" && typeof vzCurrent === "function" && vzCurrent()) {
     const v = vzCurrent();
-    return `the Visualization tab, viewing “${v.title}”`;
+    return `Workspace · Visualizations, viewing “${v.title}”`;
   }
-  if (VIEW === "viz") return "the Visualization tab";
-  if (VIEW === "memory") return "the Agent Skills tab (approved lessons and the planner's notebook)";
+  if (VIEW === "viz") return "Workspace · Visualizations";
+  if (VIEW === "memory") return "Workspace · Agent Skills (approved lessons and the planner's notebook)";
   if (VIEW === "code" && typeof cdCurrent === "function" && cdCurrent()) {
     const c = cdCurrent();
-    return `the File Explorer, ${c.title}${c.lines ? ` (${c.lines})` : ""}`;
+    return `Workspace · File Explorer, ${c.title}${c.lines ? ` (${c.lines})` : ""}`;
   }
-  if (VIEW === "code") return "the File Explorer";
-  if (VIEW === "agents") return `the Agents tab, ${whoIs(selAgent())}'s terminal`;
-  if (VIEW === "timeline") return "Timeline · " + ($("#tl-story:not([hidden]) h2")?.textContent || tlMode);
-  return "Command Center: requests, teams, planner steering and project instructions";
+  if (VIEW === "code") return "Workspace · File Explorer";
+  if (VIEW === "agents") return `Workspace · Agents, ${whoIs(selAgent())}'s terminal`;
+  return "Command Center: requests, status, strategic assessment, teams, and steering";
 }
 
 // ── asking about one thing: an Ask button on an item, or text selected anywhere ──

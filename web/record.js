@@ -56,7 +56,7 @@ function setupChoicesHtml(cands = []) {
 async function openRecordEditor(task, {files = [], start = "", returnTo = ""} = {}) {
   if (RE && RE.repo === SEL && RE.touched && !await ask({title: "Discard your unsaved changes?", body: "<p>The editor is already open with changes you haven't saved.</p>", ok: "Discard", danger: true})) return;
   const fromView = returnTo || (VIEW === "overview" ? "overview" : "");
-  if (fromView === "overview") setView("explorer");
+  if (fromView === "overview") openRecords("goals");
   const repo = SEL;
   const rec = await get("/api/record?editor=1&repo=" + encodeURIComponent(repo));
   if (repo !== SEL || !rec || rec.ok === false) return;
@@ -89,7 +89,7 @@ function closeRecordEditor(saved = false) {
 }
 function reSync() {   // the editor stays open for its project across tabs and project switches
   const on = !!(RE && RE.repo === SEL);
-  $("#record-ed").hidden = !on; $("#explorer").hidden = on && !inTimelineExperiments();
+  $("#record-ed").hidden = !on; $("#explorer").hidden = on && !inEvidenceExperiments();
   return on;
 }
 
@@ -259,7 +259,7 @@ document.addEventListener("click", async (e) => {
     return openRecordEditor(task, task === "setup" ? {returnTo: ret, start: "Please read the project, then help me set up its scientific objective and capabilities."} : {returnTo: ret});
   }
   if (b.dataset.reedit !== undefined) return openRecordEditor("edit", {returnTo: b.closest("#start") ? "overview" : ""});
-  if (b.dataset.gosetup !== undefined) { setView("explorer"); return; }
+  if (b.dataset.gosetup !== undefined) { openRecords("goals"); return; }
   if (!RE || !b.closest("#record-ed")) return;
   if (b.id === "re-cancel") { if (!RE.touched || await ask({title: "Discard your changes?", body: "<p>Nothing you changed here has been saved.</p>", ok: "Discard", danger: true})) closeRecordEditor(); return; }
   if (b.id === "re-save") return reSave();

@@ -185,14 +185,14 @@ function markTerms(root) {
 }
 function markVisibleTerms() {
   if (!GLOSS_RE) return;
-  for (const sel of ["#requests", "#status-slot", "#briefing-slot", "#notes", "#convo", "#feed", "#slides .slide", "#viz .vz-cap", "#code .cd-md", "#chat-msgs"]) {
+  for (const sel of ["#cc-objective", "#requests", "#status-slot", "#briefing-slot", "#notes", "#convo", "#feed", "#slides .slide", "#viz .vz-cap", "#code .cd-md", "#chat-msgs"]) {
     const el = $(sel);
     if (el && !el.hidden) markTerms(el);
   }
   const memory = $("#memory-body");
   if (memory && !$("#v-memory").hidden) markTerms(memory);
   const xd = $("#explorer .xdetail");
-  if (xd && !$("#v-explorer").hidden && (typeof xpSel === "undefined" || xpSel !== "goals")) markTerms(xd);
+  if (xd && inExplorerView() && (typeof xpSel === "undefined" || xpSel !== "goals")) markTerms(xd);
 }
 function positionTermPop(rect) {
   const pop = $("#term-pop"); if (!pop || !rect) return;
@@ -262,7 +262,7 @@ function showExplainPillForSelection() {
   const range = sel.getRangeAt(0), anc = range.commonAncestorContainer;
   const el = anc.nodeType === 3 ? anc.parentElement : anc;
   if (!el || el.closest("input, textarea, select, code, pre, #term-pop, #explain-pill, dialog, .side")) { hideExplainPill(); return; }
-  if (!el.closest("#v-overview, #v-timeline, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) { hideExplainPill(); return; }
+  if (!el.closest("#v-overview, #v-story, #v-evidence, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) { hideExplainPill(); return; }
   const raw = sel.toString().trim();
   const termEl = el.closest(".term");
   if (termEl && raw.toLowerCase() === termEl.textContent.trim().toLowerCase()) { hideExplainPill(); return; }
@@ -343,7 +343,7 @@ document.addEventListener("click", e => {
   const t = e.target.closest(".term, [data-tip]");
   if (t && !t.matches("button, a")) { showTermPop(t); return; }
   if (e.altKey && !e.target.closest("a, button, input, textarea, select, code, pre, #term-pop, .side")
-      && e.target.closest("#v-overview, #v-timeline, #v-explorer, #v-slides, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) {
+      && e.target.closest("#v-overview, #v-story, #v-evidence, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) {
     const hit = wordAtPoint(e.clientX, e.clientY);
     if (hit) { e.preventDefault(); explainTermAt(hit.term, hit.context, hit.rect); return; }
   }
@@ -423,8 +423,8 @@ function refreshModelPickers() {
   if (typeof renderChat === "function" && typeof chOpen !== "undefined" && chOpen && typeof CH !== "undefined" && CH) renderChat();
   if (typeof renderRecordChat === "function" && typeof RE !== "undefined" && RE && typeof RC !== "undefined" && RC) renderRecordChat();
   if (typeof renderViz === "function" && VIEW === "viz" && typeof VZ !== "undefined" && VZ) renderViz();
-  if (typeof renderExplorer === "function" && VIEW === "explorer" && typeof XP !== "undefined" && XP) renderExplorer();
-  if (typeof renderSlides === "function" && VIEW === "slides" && typeof SL !== "undefined" && SL) renderSlides();
+  if (typeof renderExplorer === "function" && inExplorerView() && typeof XP !== "undefined" && XP) renderExplorer();
+  if (typeof renderSlides === "function" && inStorySlides() && typeof SL !== "undefined" && SL) renderSlides();
 }
 async function ensureModels(force = false) {
   if (SNAP || (MODEL_CAT && !force)) return MODEL_CAT;
@@ -539,15 +539,27 @@ document.addEventListener("change", async (e) => {
     if (typeof loadRecordChat === "function" && typeof RE !== "undefined" && RE) loadRecordChat();
   }
   if ((key === "DATAVIZ_MODEL" || key === "DATAVIZ_REVIEW_MODEL") && typeof loadViz === "function" && VIEW === "viz") loadViz(true);
-  if ((key === "PLAIN_MODEL" || key === "PLAIN_REVIEW_MODEL") && typeof loadExplorer === "function" && VIEW === "explorer") loadExplorer(true);
-  if ((key === "REPORTER_MODEL" || key === "SLIDES_REVIEW_MODEL") && typeof loadSlides === "function" && VIEW === "slides") loadSlides(true);
+  if ((key === "PLAIN_MODEL" || key === "PLAIN_REVIEW_MODEL") && typeof loadExplorer === "function" && inExplorerView()) loadExplorer(true);
+  if ((key === "REPORTER_MODEL" || key === "SLIDES_REVIEW_MODEL") && typeof loadSlides === "function" && inStorySlides()) loadSlides(true);
 });
 
 // ── state ──
-const VALID_VIEWS = new Set(["overview", "timeline", "explorer", "slides", "viz", "memory", "code", "agents"]);
+const VALID_VIEWS = new Set(["overview", "story", "evidence", "viz", "memory", "code", "agents"]);
+const PRIMARY_VIEWS = ["overview", "story", "evidence"];
+const WORKSPACE_VIEWS = {agents: "Agents", memory: "Agent Skills", viz: "Visualizations", code: "File Explorer"};
+let storyMode = "progress", evMode = "experiments";
+const inStoryProgress = () => VIEW === "story" && storyMode === "progress";
+const inStoryHow = () => VIEW === "story" && storyMode === "how";
+const inStorySlides = () => VIEW === "story" && storyMode === "slides";
+const inEvidenceExperiments = () => VIEW === "evidence" && evMode === "experiments";
+const inEvidenceActivity = () => VIEW === "evidence" && evMode === "activity";
+const inEvidenceRecords = () => VIEW === "evidence" && evMode === "records";
+const inExplorerView = () => inStoryHow() || inEvidenceExperiments() || inEvidenceRecords();
+const inTimelineExperiments = () => inEvidenceExperiments();
 let OV = null, SEL = SNAP ? SNAP.repo : store.get("sel", null), ST = null, startSig = "", seenQ = new Set(), firstLoad = true;
 function savedView(repo = SEL) {
-  const v = repo ? store.get("view:" + repo, "overview") : "overview";
+  let v = repo ? store.get("view:" + repo, "overview") : "overview";
+  if (v === "timeline" || v === "explorer" || v === "slides") v = "story";
   return VALID_VIEWS.has(v) ? v : "overview";
 }
 let VIEW = savedView(SEL);

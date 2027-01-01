@@ -179,10 +179,10 @@ async function runCmd(cmd, args = []) {
     while (true) {
       await new Promise(res => setTimeout(res, 1000));
       const j = await get("/api/job?id=" + r.job);
-      if (j.done) { refreshProject(); if (VIEW === "timeline") refreshTimeline(); const last = (j.responses || []).slice(-1)[0] || {}; return {...last, ok: !!last.ok, msg: last.msg || ""}; }
+      if (j.done) { refreshProject(); if (inStoryProgress()) refreshTimeline(); else if (inEvidenceActivity()) loadFeed(true); const last = (j.responses || []).slice(-1)[0] || {}; return {...last, ok: !!last.ok, msg: last.msg || ""}; }
     }
   }
-  setTimeout(() => { refreshProject(); if (VIEW === "timeline") refreshTimeline(); }, 150);
+  setTimeout(() => { refreshProject(); if (inStoryProgress()) refreshTimeline(); else if (inEvidenceActivity()) loadFeed(true); }, 150);
   const last = (r.responses || []).slice(-1)[0] || {};
   return {ok: !!r.ok, msg: last.msg || r.msg || ""};
 }
@@ -1013,7 +1013,7 @@ function openSearch() {
   if (!SEL || SNAP) return;
   const dlg = $("#search-dlg"), inp = $("#search-q"), res = $("#search-res");
   inp.value = "";
-  res.innerHTML = `<div class="hint">Type to search Story, Research, Slides, experiments, decisions, skills, and code.</div>`;
+  res.innerHTML = `<div class="hint">Type to search Story, Evidence, Slides, experiments, decisions, skills, and code.</div>`;
   dlg.showModal();
   inp.focus();
 }
@@ -1094,12 +1094,13 @@ $("#search-res")?.addEventListener("click", async (e) => {
     if (target.startsWith("topic:")) return openTopic(target.slice(6));
     if (target.startsWith("exp:")) return openExperiment(target.slice(4));
     if (target.startsWith("hyp:")) return openHypothesis(target.slice(4));
-    if (target === "decisions" || target === "capabilities" || target === "hypotheses" || target === "topics") { xpSel = target; store.set("xp:" + SEL, xpSel); setView("explorer"); return; }
+    if (target === "decisions" || target === "capabilities" || target === "hypotheses" || target === "goals" || target === "records") return openRecords(target);
+    if (target === "topics" || target === "knowledge") return openRecords("knowledge");
     if (target) return openMilestone(target);
-    return setView("explorer");
+    return showStory("how");
   }
   if (tab === "slides") {
-    setView("slides");
+    showStory("slides");
     if (target.startsWith("slide:")) setTimeout(() => goSlide(+target.slice(6)), 250);
     return;
   }
@@ -1114,14 +1115,14 @@ $("#search-res")?.addEventListener("click", async (e) => {
   if (tab === "timeline") {
     if (target.startsWith("story:")) {
       tlJump = null;
-      return showTimeline("story", target.slice(6));
+      return showStory("progress", target.slice(6));
     }
-    return showTimeline("story");
+    return showStory("progress");
   }
   if (tab === "feed" && hit) {
     if (hit.kind === "step" && hit.event_ref) {
       tlJump = {ref:hit.event_ref, run:hit.run};
-      return showTimeline("story");
+      return showStory("progress");
     }
     return openFeedEvent(hit.event_ref || target, hit.run);
   }
@@ -1604,7 +1605,8 @@ $("#settings-form")?.addEventListener("submit", async (e) => {
     if (VIEW === "memory" && ("MEMORY_MODEL" in values || "MEMORY_REVIEW_MODEL" in values)) loadMemory(true);
     refreshProject();
     if (VIEW === "overview") loadBriefing(true);
-    if (VIEW === "explorer") loadExplorer(true);
+    if (inExplorerView()) loadExplorer(true);
+    if (inStorySlides()) loadSlides(true);
     if (VIEW === "viz" && typeof loadViz === "function") loadViz(true);
     if (chOpen) loadChat();
     if (typeof RE !== "undefined" && RE) loadRecordChat();
@@ -1700,14 +1702,15 @@ function connectEvents(repo) {
     if (!first) {
       if (fp.state !== ssePrev.state) { refreshProject(); refreshAll(); }
       const changed = (...keys) => keys.some(k => fp[k] !== ssePrev[k]);
-      if (changed("record", "feed", "plain") && VIEW === "timeline") refreshTimeline();
-      if (changed("briefing", "record", "feed") && ["overview", "explorer"].includes(VIEW)) loadBriefing();
+      if (changed("record", "feed", "plain") && inStoryProgress()) refreshTimeline();
+      if (changed("record", "feed") && inEvidenceActivity()) loadFeed();
+      if (changed("briefing", "record", "feed") && (VIEW === "overview" || inStoryHow())) loadBriefing();
       if (changed("record")) glossRepo = null;
       if (changed("record", "glossary")) ensureGlossary(SEL, true);
-      if (changed("record", "plain") && VIEW === "explorer") loadExplorer();
-      if (fp.slides !== ssePrev.slides && VIEW === "slides") { loadSlides(); refreshProject(); }
-      else if (VIEW === "slides" && ["record", "feed", "briefing", "plain", "glossary"].some(k => fp[k] !== ssePrev[k])) loadSlides();
-      if (changed("record", "viz") && VIEW === "viz" && typeof loadViz === "function") loadViz(false);
+      if (changed("record", "plain") && inExplorerView()) loadExplorer();
+      if (fp.slides !== ssePrev.slides && inStorySlides()) { loadSlides(); refreshProject(); }
+      else if (inStorySlides() && ["record", "feed", "briefing", "plain", "glossary"].some(k => fp[k] !== ssePrev[k])) loadSlides();
+      if (changed("record", "viz") && (VIEW === "viz" || inStoryHow()) && typeof loadViz === "function") loadViz(false);
       if (fp.memory !== ssePrev.memory && VIEW === "memory") loadMemory(true);
       if ((fp.record !== ssePrev.record || fp.feed !== ssePrev.feed) && VIEW === "code" && typeof loadCodeTree === "function") loadCodeTree(true);
       if (fp.chat !== ssePrev.chat && chOpen) loadChat();
@@ -1720,32 +1723,58 @@ function connectEvents(repo) {
 
 // ── views and refresh ──
 const msgDrafts = new Map();
+function syncWorkspaceMenu(v = VIEW) {
+  const menu = $("#ws-menu"), lbl = $("#ws-label"), dot = $("#ws-dot");
+  if (!menu || !lbl) return;
+  const activeWs = v in WORKSPACE_VIEWS;
+  menu.classList.toggle("active", activeWs);
+  lbl.textContent = activeWs ? `Workspace: ${WORKSPACE_VIEWS[v]}` : "Workspace";
+  for (const btn of menu.querySelectorAll("[data-ws-view]")) {
+    const sel = btn.dataset.wsView === v;
+    btn.classList.toggle("sel", sel);
+    if (sel) btn.setAttribute("aria-current", "page"); else btn.removeAttribute("aria-current");
+  }
+  if (dot) {
+    const attn = !SNAP && !!(ST?.running && (ST.state.blocked?.length || ST.state.teams?.some(t => t.error)));
+    dot.hidden = !attn;
+    dot.title = attn ? "An agent needs attention in Workspace → Agents" : "";
+  }
+}
 function setView(v, {save = true, restore = false} = {}) {
+  if (v === "timeline") { v = "story"; }
+  else if (v === "slides") { storyMode = "slides"; v = "story"; }
+  else if (v === "explorer") {
+    if (typeof isRecordPage === "function" && isRecordPage(xpSel)) { evMode = "records"; v = "evidence"; }
+    else { storyMode = "how"; v = "story"; }
+  }
   if (!VALID_VIEWS.has(v)) v = "overview";
-  if (SNAP && !SNAP.tabs.includes(v)) v = "overview";
+  if (SNAP) {
+    if (v === "agents" || v === "memory" || v === "code") v = "overview";
+    if (v === "viz" && !SNAP.tabs.includes("viz")) v = "overview";
+  }
   VIEW = v;
   if (save && SEL) store.set("view:" + SEL, v);
-  for (const x of VALID_VIEWS) { $("#tab-" + x).setAttribute("aria-selected", v === x); $("#v-" + x).hidden = v !== x; }
-  $("#tab-" + v).scrollIntoView({inline: "nearest", block: "nearest"});
+  for (const x of PRIMARY_VIEWS) $("#tab-" + x)?.setAttribute("aria-selected", String(v === x));
+  for (const x of VALID_VIEWS) { const pane = $("#v-" + x); if (pane) pane.hidden = v !== x; }
+  const ws = $("#ws-menu"); if (ws) ws.open = false;
+  syncWorkspaceMenu(v);
+  $("#tab-" + v)?.scrollIntoView?.({inline: "nearest", block: "nearest"});
   if (v !== "memory") { clearTimeout(learnTimer); learnSerial++; }
   if (!SEL) { showTerm(null); return; }
-  if (v === "timeline") enterTimeline();
-  if (v === "explorer") { mountResearch(); loadExplorer(!restore); if (!SNAP) loadBriefing(); }
-  if (v === "slides") loadSlides(true);
+  if (v === "story") enterStory({restore});
+  if (v === "evidence") enterEvidence({restore});
   if (v === "viz" && typeof loadViz === "function") loadViz(true);
   if (v === "memory") loadMemory(false);
   if (v === "code" && typeof loadCodeTree === "function") loadCodeTree(false);
   if (v === "overview") { loadBriefing(); if (!SNAP && ST) refreshProject(); }
   if (v === "agents" && ST) renderAgents(); else showTerm(null);
 }
-$("#tab-timeline").onclick = () => setView("timeline");
 $("#tab-overview").onclick = () => setView("overview");
-$("#tab-agents").onclick = () => setView("agents");
-$("#tab-explorer").onclick = () => setView("explorer");
-$("#tab-slides").onclick = () => setView("slides");
-$("#tab-viz").onclick = () => setView("viz");
-$("#tab-memory").onclick = () => setView("memory");
-$("#tab-code").onclick = () => setView("code");
+$("#tab-story").onclick = () => setView("story");
+$("#tab-evidence").onclick = () => setView("evidence");
+for (const btn of document.querySelectorAll("#ws-menu [data-ws-view]")) {
+  btn.onclick = () => setView(btn.dataset.wsView);
+}
 function selectProject(p) {
   if (p === SEL) return;
   if (SEL) {
@@ -1773,11 +1802,12 @@ let lastActivityKey = "";
 function renderProject() {
   if (!ST) return;
   renderHeader();
+  syncWorkspaceMenu();
   const activity = JSON.stringify([SEL, ST.running, ST.state?.paused, !!ST.state?.waiting_checkin, ST.state?.phase]);
   if (lastActivityKey !== activity) {
     lastActivityKey = activity;
     if (VIEW === "overview" && BR) { updateStatusPanel(); loadBriefing(true); }
-    if (VIEW === "explorer" && XP) loadExplorer(true);
+    if (inExplorerView() && XP) loadExplorer(true);
   }
   if (chOpen && CH) renderChat();
   const clNow = ST.running ? ST.state.cleanup?.now : null;
@@ -1799,8 +1829,8 @@ function renderProject() {
   syncPlannerDrawer();
   historyInvitation();
   if (VIEW === "agents") renderAgents();
-  if (VIEW === "explorer" && xpRepo !== SEL) loadExplorer(true);
-  if (VIEW === "slides") { if (slRepo !== SEL) loadSlides(true); else if (SL) renderSlides(); }
+  if (inExplorerView() && xpRepo !== SEL) loadExplorer(true);
+  if (inStorySlides()) { if (slRepo !== SEL) loadSlides(true); else if (SL) renderSlides(); }
   if (VIEW === "viz" && typeof vzRepo !== "undefined" && vzRepo !== SEL) loadViz(true);
   if (clFinished && typeof invalidateCodeCache === "function") {
     invalidateCodeCache(VIEW === "code");
@@ -1860,7 +1890,15 @@ if (SNAP && typeof DecompressionStream === "undefined") {   // the snapshot's da
     <p class="prose">Open the file in a recent version of Chrome, Safari, Edge or Firefox.</p></div>`;
 } else if (SNAP) {
   document.body.classList.add("snap");
-  for (const x of ["explorer", "slides", "viz"]) $("#tab-" + x).hidden = !SNAP.tabs.includes(x);
+  const hasRec = SNAP.tabs.includes("explorer");
+  const hasSlides = SNAP.tabs.includes("slides");
+  const hasViz = SNAP.tabs.includes("viz");
+  const howBtn = $('[data-story-mode="how"]'); if (howBtn) howBtn.hidden = !hasRec;
+  const slBtn = $('[data-story-mode="slides"]'); if (slBtn) slBtn.hidden = !hasSlides;
+  const expBtn = $('[data-ev-mode="experiments"]'); if (expBtn) expBtn.hidden = !hasRec;
+  const recBtn = $('[data-ev-mode="records"]'); if (recBtn) recBtn.hidden = !hasRec;
+  if (!hasRec) evMode = "activity";
+  const wsMenu = $("#ws-menu"); if (wsMenu) wsMenu.hidden = !hasViz;
   setView(VIEW, {save: false}); setDrawer("", {save: false, focus: false}); refreshAll();
 } else if (PRINT.get("print") === "slides") printDeck(PRINT.get("repo") || "");
 else {

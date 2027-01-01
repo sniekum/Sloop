@@ -42,7 +42,7 @@ function openResearchSlide(slide) {
   slDestination = {...slide, repo:SEL};
   slViewMode = "slides";
   slCompare = false;
-  setView("slides");
+  showStory("slides");
 }
 function currentSlideRef() {
   return {id:slList(SL)[slIdx]?.id, v:SL.v, index:slIdx};
@@ -88,7 +88,7 @@ async function loadSlides(force = false) {
     slSig = sig; SL = r; renderSlides();
   } catch (e) { } finally {
     slLoading = false;
-    if (slPendingForce !== null && SEL && VIEW === "slides") return loadSlides(slPendingForce);
+    if (slPendingForce !== null && SEL && inStorySlides()) return loadSlides(slPendingForce);
   }
 }
 function resetSlides() { slDestination = null; SL = null; slSig = ""; slRepo = null; slCompare = false; slViewMode = "slides"; $("#slides").innerHTML = ""; }
@@ -415,8 +415,8 @@ function renderSlides() {
     return lbl || (row.step ? `Step ${row.step}` : "");
   };
   const action = (SNAP && !SNAP.tabs.includes("explorer") ? "" :
-    `<button type="button" class="link" data-slresearch="${esc(target)}">${target === "research" ? "Research overview" : "Explore in Research"} ↗</button>`) +
-    (SNAP && !SNAP.tabs.includes("timeline") ? "" : results.map((id,i) => {
+    `<button type="button" class="link" data-slresearch="${esc(target)}">${target === "research" ? "How it works overview" : "Explore in How it works"} ↗</button>`) +
+    (SNAP && !SNAP.tabs.includes("explorer") ? "" : results.map((id,i) => {
       const hint = expHint(id);
       const lbl = hint ? `Experiment: ${hint}` : `Follow the experiment${results.length > 1 ? " " + (i+1) : ""}`;
       return `<button type="button" class="link" data-slresearch="${esc(id)}">${esc(lbl)} ↗</button>`;
@@ -543,13 +543,13 @@ document.addEventListener("click", async (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (VIEW !== "slides" || slViewMode !== "slides" || !SL || e.metaKey || e.ctrlKey || e.altKey || $("#dlg").open || $("#search-dlg")?.open || $("#story-dlg")?.open || e.target.closest("input,textarea,select,.xterm")) return;
+  if (!inStorySlides() || slViewMode !== "slides" || !SL || e.metaKey || e.ctrlKey || e.altKey || $("#dlg").open || $("#search-dlg")?.open || $("#story-dlg")?.open || e.target.closest("input,textarea,select,.xterm")) return;
   const n = slList(SL).length; if (!n) return;
   const to = {ArrowRight: slIdx + 1, ArrowDown: slIdx + 1, PageDown: slIdx + 1, " ": slIdx + 1, ArrowLeft: slIdx - 1, ArrowUp: slIdx - 1, PageUp: slIdx - 1, Home: 0, End: n - 1}[e.key];
   if (to === undefined) return;
   e.preventDefault(); if (to >= 0 && to < n && to !== slIdx) goSlide(to);
 });
-setInterval(() => { if (VIEW === "slides" && (!window.SSE_OK || (SL && SL.busy))) loadSlides(); }, 2500);
+setInterval(() => { if (inStorySlides() && (!window.SSE_OK || (SL && SL.busy))) loadSlides(); }, 2500);
 
 // ── the print view: every slide, one per page ──
 async function printDeck(repo) {

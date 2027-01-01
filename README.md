@@ -8,7 +8,7 @@
 
 Suppose you ask an agent to make a model faster without losing accuracy. By morning it has tried 30 configurations. Which ones beat the baseline on the same workload? Did the fastest one drop difficult examples? What did the team rule out, and is the best candidate ready for a held-out test?
 
-Sloop keeps the work and the decisions together. The **Project Brief** explains what changed and what to try next. **Timeline** shows why the team changed its mind and lets you inspect comparisons and objections. **Research** explains how the pieces fit together. Use the **Advisor** to question the evidence and the **Planner** to change what happens next.
+Sloop keeps the work and the decisions together. **Command Center** shows what is happening now, recent human decisions, and independent strategic advice. **Story** explains both how the research progressed over time (`Progress`), how the system works (`How it works`), and the presentation deck (`Slides`). **Evidence** lets you verify every comparison (`Experiments`), chronological event (`Activity`), and formal ledger (`Records`). Live tools (**Agents**, **Agent Skills**, **Visualizations**, and **File Explorer**) sit in the compact **Workspace ▾** menu beside **Planner** and **Advisor**.
 
 ![Reading a Timeline chapter with a reviewer objection and three linked reports](screenshots/timeline.png)
 
@@ -26,15 +26,16 @@ Sloop keeps the work and the decisions together. The **Project Brief** explains 
 
 | If you want to… | Open |
 |---|---|
-| Catch up on an overnight run | [Timeline](#timeline) → Story |
-| Answer a question | [Command Center](#command-center) → Requests |
-| Explain the project to a collaborator | [Overview Slides](#overview-slides) |
-| Understand a method or check a conclusion | [Research](#research) |
-| Check a prediction, comparison or objection | [Timeline](#timeline) → Experiments or All activity |
-| See what agents have learned to do or avoid | [Agent Skills](#agent-skills) |
-| Plot results or illustrate how a method works | [Visualization](#visualization) |
-| Inspect changes, refactor code, or free disk space | [File Explorer](#file-explorer) |
-| Inspect a live terminal or handle a permission prompt | [Agents](#agents) |
+| Answer a question or check independent strategic advice | [Command Center](#command-center) |
+| Catch up on an overnight run | [Story](#timeline) → Progress |
+| Understand the method, capabilities, and conclusions | [Story](#research) → How it works |
+| Explain the project to a collaborator | [Story](#overview-slides) → Slides |
+| Check a prediction, comparison, or objection | [Evidence](#research) → Experiments or Activity |
+| Audit specifications, claims, hypotheses, or decisions | [Evidence](#research) → Records |
+| See what agents have learned to do or avoid | Workspace ▾ → [Agent Skills](#agent-skills) |
+| Plot results or illustrate how a method works | Workspace ▾ → [Visualizations](#visualization) |
+| Inspect changes, refactor code, or free disk space | Workspace ▾ → [File Explorer](#file-explorer) |
+| Inspect a live terminal or handle a permission prompt | Workspace ▾ → [Agents](#agents) |
 
 Open the [Planner](#direct-the-planner) or [Advisor](#research-advisor) beside any tab.
 
@@ -394,7 +395,7 @@ Press **⌘K** or **Ctrl+K** to search the record, reviewed experiments, decisio
 
 ### Sharing a snapshot
 
-**Export snapshot** saves a read-only HTML file that opens offline. It includes Current Status, the brief, Timeline, the Research Record, slides, saved visualizations, and available previews of linked evidence. Commit messages and filenames can appear. The snapshot omits live agents, steering and Advisor conversations, Agent Skills, File Explorer, code diffs, search, and the app’s access token.
+**Export snapshot** saves a read-only HTML file that opens offline. It includes Command Center (Current Status, brief, objective context, and public decisions), Story (Progress, How it works, and Slides), Evidence (Experiments, public Activity, and Records), saved Visualizations, and available previews of linked evidence. Commit messages and filenames can appear. The snapshot omits live agents, steering and Advisor conversations, Agent Skills, File Explorer, code diffs, search, and the app’s access token.
 
 The snapshot includes public entries from the most recent 500 feed events. It excludes pending edits and their file previews. Review the export before sharing. Reports, decisions, figures, and evidence previews can contain sensitive project information. Anyone with the file can read and redistribute it.
 

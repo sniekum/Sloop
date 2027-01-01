@@ -342,13 +342,62 @@ async function mountVizFrame(d) {
 
 window.addEventListener("message", (e) => {
   if (!e.data || typeof e.data.sloopVizHeight !== "number") return;
-  const iframe = $("#vz-stage iframe.viz-frame");
-  if (!iframe || e.source !== iframe.contentWindow) return;
-  const h = Math.max(340, Math.min(2200, Math.round(e.data.sloopVizHeight)));
-  iframe.style.height = h + "px";
+  for (const iframe of document.querySelectorAll("iframe.viz-frame")) {
+    if (e.source === iframe.contentWindow) {
+      const h = Math.max(300, Math.min(2200, Math.round(e.data.sloopVizHeight)));
+      iframe.style.height = h + "px";
+      break;
+    }
+  }
 });
+let vzStoryFetching = false;
+async function ensureStoryViz() {
+  if (!SEL || vzStoryFetching || (VZ && vzRepo === SEL)) return;
+  if (SNAP && !SNAP.tabs.includes("viz")) return;
+  vzStoryFetching = true;
+  const repo = SEL;
+  try {
+    const r = await readSelected("/api/viz?repo=" + encodeURIComponent(repo));
+    if (repo !== SEL || !r || r.ok === false) return;
+    vzRepo = repo;
+    VZ = r;
+    if (inStoryHow() && typeof renderExplorer === "function" && XP) renderExplorer();
+  } catch (e) {} finally { vzStoryFetching = false; }
+}
+async function mountEmbeddedViz(host, vid, ver) {
+  if (!host || !SEL || !vid) return;
+  const theme = vzDark() ? "dark" : "light";
+  const key = `${SEL}|${vid}|${ver}|${theme}`;
+  if (host.dataset.vzKey === key && host.querySelector("iframe.viz-frame")) return;
+  host.dataset.vzKey = key;
+  host.innerHTML = `<p class="hint">Loading visualization…</p>`;
+  try {
+    let docHtml = SNAP && await snapFrame(vid, ver, theme);
+    if (!SNAP) {
+      const url = withT(`/api/viz/frame?repo=${encodeURIComponent(SEL)}&id=${encodeURIComponent(vid)}&v=${encodeURIComponent(ver || 0)}&theme=${theme}`);
+      const resp = await fetch(url);
+      if (!resp.ok || host.dataset.vzKey !== key) return;
+      docHtml = await resp.text();
+    }
+    if (!docHtml || host.dataset.vzKey !== key) return;
+    const iframe = document.createElement("iframe");
+    iframe.className = "viz-frame";
+    iframe.setAttribute("sandbox", "allow-scripts allow-downloads");
+    iframe.setAttribute("referrerpolicy", "no-referrer");
+    iframe.setAttribute("title", "Embedded visualization");
+    iframe.style.height = "420px";
+    iframe.srcdoc = docHtml;
+    host.innerHTML = "";
+    host.append(iframe);
+  } catch (e) {
+    host.innerHTML = `<p class="hint">Couldn't load embedded visualization.</p>`;
+  }
+}
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
   if (VIEW === "viz" && vzMode === "view" && vzDetail) { vzFrameKey = ""; mountVizFrame(vzDetail); }
+  for (const h of document.querySelectorAll(".story-viz-stage[data-vz-id]")) {
+    if (h.closest("details")?.open) { h.dataset.vzKey = ""; mountEmbeddedViz(h, h.dataset.vzId, +h.dataset.vzVer || 0); }
+  }
 });
 
 // ── rendering ──
