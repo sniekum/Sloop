@@ -1,6 +1,7 @@
 """The Timeline is a reading view of published events. Its prose never certifies a result."""
 from __future__ import annotations
 
+import math
 import re
 
 from . import comparisons
@@ -156,9 +157,19 @@ _NUMBER = re.compile(r"(?<!\w)[-−+]?\d+(?:[,.]\d+)*%?")
 _SMALL = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split()
 
 
+def _norm_num(tok):
+    """Canonicalize thousands commas, Unicode minus, and trailing .0 for numeric comparison."""
+    s = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", str(tok or "")).replace("−", "-")
+    pct = "%" if s.endswith("%") else ""
+    body = s[:-1] if pct else s
+    if "." in body:
+        body = body.rstrip("0").rstrip(".")
+    return body + pct
+
+
 def _numbers(text):
     words = set(re.findall(r"\b[a-z]+\b", text.lower()))
-    return set(_NUMBER.findall(text)) | {str(n) for n, word in enumerate(_SMALL) if word in words}
+    return {_norm_num(n) for n in _NUMBER.findall(text)} | {str(n) for n, word in enumerate(_SMALL) if word in words}
 
 
 _RATIO_RE = re.compile(r"(?i)\b(\d+(?:\.\d+)?)\s*(?:of|out of|/)\s*(\d+(?:\.\d+)?)\b")
@@ -174,19 +185,34 @@ def _pct_forms(ratio):
     return out
 
 
+_PCT_UNIT_RE = re.compile(r"(?i)(?:%|percent|ratio|fraction|proportion|rate|share)")
+_PCT_NAME_RE = re.compile(r"(?i)(?:^|_)(?:acc|accuracy|rate|ratio|frac|fraction|prop|proportion|share|pct|percent|precision|recall|f1|auc|fidelity|agreement|coverage|prob|probability|pass|win|hit|match|success|error)(?:$|_)")
+
+
 def _derived_percentages(fact_text, group):
     out = set()
     for event in group:
         for arm in event.get("measurements", []):
             denom = arm.get("denominator")
-            denom_num = float(denom) if isinstance(denom, (int, float)) and denom > 0 else None
-            for v in (arm.get("metrics") or {}).values():
+            denom_num = float(denom) if isinstance(denom, (int, float)) and not isinstance(denom, bool) and denom > 1 else None
+            units_map = arm.get("units") if isinstance(arm.get("units"), dict) else {}
+            prim = arm.get("primary_metric") or ""
+            prim_unit = str(arm.get("unit") or "")
+            for mk, v in (arm.get("metrics") or {}).items():
                 if isinstance(v, bool) or not isinstance(v, (int, float)):
                     continue
-                if 0.0 <= v <= 1.0:
+                m_unit = str(units_map.get(mk) or (prim_unit if mk == prim else "") or "")
+                # If paired with a denominator > 1, treat v as a numerator out of denom_num (never as a [0,1] proportion itself).
+                if denom_num is not None:
+                    if 0.0 <= v <= denom_num:
+                        out.update(_pct_forms(float(v) / denom_num))
+                    continue
+                # Otherwise only convert values in [0, 1] when the unit or metric name indicates a true proportion/rate
+                # (never convert bare integer counts 0 or 1 unless the unit explicitly marks a proportion/ratio).
+                is_prop_unit = bool(_PCT_UNIT_RE.search(m_unit))
+                is_prop_float = isinstance(v, float) and 0.0 < v < 1.0 and bool(_PCT_NAME_RE.search(str(mk)))
+                if 0.0 <= v <= 1.0 and (is_prop_unit or is_prop_float):
                     out.update(_pct_forms(float(v)))
-                if denom_num and 0.0 <= v <= denom_num:
-                    out.update(_pct_forms(float(v) / denom_num))
     for a_s, b_s in _RATIO_RE.findall(fact_text):
         try:
             a, b = float(a_s), float(b_s)
@@ -197,11 +223,15 @@ def _derived_percentages(fact_text, group):
     return out
 
 
+_MODEL_TAG_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-\d+(?:\.\d+)?\b")
+
+
 def _unsupported(text, group, preceding):
-    # Identifiers do not license using a step number as a measured score.
+    # Identifiers do not license using a step number or arm name (like C40) as a measured score.
     ids = {str(e[k]) for e in group for k in ("step", "checkpoint") if k in e}
     text = re.sub(r"(?i)\b(?:step|checkpoint)\s+(\d+)\b",
                   lambda m: "" if m[1] in ids else m[0], text)
+    text = _MODEL_TAG_RE.sub("", text)
     facts = [preceding]
     for event in group:
         facts.extend(event.get(k, "") for k in ("summary", "review", "concern", "predicted_before_launch"))
@@ -209,8 +239,8 @@ def _unsupported(text, group, preceding):
             facts.extend(str(v) for v in arm["metrics"].values())
             facts.extend(str(arm[k]) for k in ("denominator", "budget", "comparison_limits") if k in arm)
     fact_text = " ".join(facts)
-    allowed = _numbers(fact_text) | _derived_percentages(fact_text, group)
-    return sorted(set(_NUMBER.findall(text)) - allowed)
+    allowed = _numbers(fact_text) | {_norm_num(p) for p in _derived_percentages(fact_text, group)}
+    return sorted({n for n in _NUMBER.findall(text) if _norm_num(n) not in allowed})
 
 
 def clean(src, raw, errors=None):
@@ -237,7 +267,7 @@ def clean(src, raw, errors=None):
             return reject(f"Finish the title at event {n} without an ellipsis.")
         if not row["story"] or bool(row["arc"]) != bool(row["overview"]):
             return reject(f"Supply a story at event {n}. A new arc needs both title and overview.")
-        if not row["title"] and (last or row["arc"] or not src["preceding"]):
+        if not row["title"] and (row["arc"] or (not last and not src["preceding"])):
             return reject(f"Supply a chapter title at event {n}.")
         if part.get("uses_preceding") is True:
             if last or not src.get("preceding"):
@@ -264,8 +294,24 @@ def clean(src, raw, errors=None):
             units = arm.get("units")
             unit = (units.get(metric) if isinstance(units, dict) else "") or (
                 arm.get("unit") if arm.get("primary_metric") == metric else "") or ""
-            if type(citation["value"]) not in (int, float) or citation["value"] != arm["metrics"][metric] or citation["unit"] != unit:
-                return reject("Copy the exact measurement and unit for each citation.")
+            raw_v = arm["metrics"][metric]
+            c_val = citation["value"]
+            c_unit = "" if citation["unit"] is None else citation["unit"]
+            val_ok = (type(c_val) in (int, float) and type(raw_v) in (int, float)
+                      and (c_val == raw_v or math.isclose(float(c_val), float(raw_v), rel_tol=1e-6, abs_tol=1e-9)))
+            # When the record declares a unit, require an exact match. When the record omits a unit,
+            # clear harmless descriptive labels rather than inventing a unit or failing the whole batch.
+            bad_pct_label = (not unit and isinstance(c_unit, str)
+                             and ("%" in c_unit or "percent" in c_unit.lower())
+                             and type(raw_v) in (int, float) and float(raw_v) > 1.0)
+            unit_ok = (c_unit == unit) if unit else (isinstance(c_unit, str) and not bad_pct_label)
+            if not val_ok or not unit_ok:
+                return reject(
+                    f"Citation at position {citation['position']} ({citation['result']} · {metric}) "
+                    f"must use exact value={raw_v!r} and unit={unit!r} (got value={c_val!r}, unit={c_unit!r})."
+                )
+            citation["value"] = raw_v
+            citation["unit"] = unit
         text = " ".join(part[k] for k in TEXT)
         missing = _unsupported(text, group, src["preceding"] if part.get("uses_preceding") else "")
         if missing:
@@ -387,11 +433,18 @@ def _comparison_label(r: dict, step) -> str:
     return " · ".join(parts[:2])
 
 
-def _human_pivots(snapshot, included):
+def _human_pivots(snapshot, included, published_events=None):
     """Extract substantive human decisions (planner check-in answers, proposal decisions, goal edits)
-    for chronological surfacing in Story. Never export private answers into offline snapshots."""
+    for chronological surfacing in Story. In offline snapshots (included is not None), read ONLY
+    from already-filtered public events so pending/unapplied or private entries can never leak."""
+    if included is not None:
+        if not published_events:
+            return []
+        source_events = [e for e in published_events if e.get("event_ref") in included]
+    else:
+        source_events = jsonl_dicts(snapshot.p.feed)
     out = []
-    for e in jsonl_dicts(snapshot.p.feed):
+    for e in source_events:
         kind = e.get("kind")
         t = e.get("t")
         if not isinstance(t, (int, float)):
@@ -409,6 +462,9 @@ def _human_pivots(snapshot, included):
                 "summary": clip_words(ans, 260),
             })
         elif kind == "proposal_decided":
+            if included is not None and not any(
+                    r.get("outcome") == "applied" for r in (e.get("receipts") or [])):
+                continue
             pid = str(e.get("id") or "").strip()
             verdict = "approved" if e.get("approved") else "rejected"
             why = " ".join(str(e.get("why") or "").split()).strip()
@@ -462,7 +518,173 @@ def _attach_pivots(arcs, pivots):
             target.setdefault("decisions", []).append(piv)
 
 
-def view(repo, *, snapshot=None, included=None):
+_MONTH_MAP = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+              "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+
+
+def _parse_era_date_bounds(text: str):
+    """Best-effort calendar (start_ts, end_ts) from an era's date_range string like 'Dec 17 – Dec 20, 2026'."""
+    import calendar
+    from datetime import datetime, timezone
+    s = str(text or "").strip()
+    if not s:
+        return None
+    years = [int(y) for y in re.findall(r"\b(20\d{2})\b", s)]
+    parts = re.split(r"\s*[–—-]\s*", s, maxsplit=1)
+    def parse_side(part: str, default_year, is_end: bool):
+        m = re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*(\d{1,2})?(?:,?\s*(20\d{2}))?", part, re.I)
+        if not m:
+            return None
+        mo = _MONTH_MAP[m.group(1).lower()[:3]]
+        yr = int(m.group(3)) if m.group(3) else default_year
+        if not yr:
+            return None
+        if m.group(2):
+            day = min(int(m.group(2)), calendar.monthrange(yr, mo)[1])
+            dt = datetime(yr, mo, day, 23 if is_end else 0, 59 if is_end else 0, 59 if is_end else 0, tzinfo=timezone.utc)
+        else:
+            day = calendar.monthrange(yr, mo)[1] if is_end else 1
+            dt = datetime(yr, mo, day, 23 if is_end else 0, 59 if is_end else 0, 59 if is_end else 0, tzinfo=timezone.utc)
+        return dt.timestamp()
+    default_yr = years[-1] if years else None
+    lo = parse_side(parts[0], years[0] if years else default_yr, False)
+    hi = parse_side(parts[1], years[-1] if years else default_yr, True) if len(parts) > 1 else parse_side(parts[0], default_yr, True)
+    if lo is None and hi is None:
+        return None
+    if lo is None:
+        lo = hi - 86400 * 30
+    if hi is None:
+        hi = lo + 86400 * 30
+    return (min(lo, hi), max(lo, hi))
+
+
+def _bind_eras_to_chapters(eras: list, arcs: list, snapshot) -> list:
+    """Connect each historical era to its actual chronological chapters (first_ref, last_ref, chapter_refs)."""
+    if not eras:
+        return []
+    all_ch = [c for a in arcs for c in (a.get("chapters") or []) if c.get("events")]
+    if not all_ch:
+        return [dict(e, first_ref=e.get("first_ref") or "", last_ref=e.get("last_ref") or "",
+                     chapter_refs=[], chapter_count=0, decision_count=0) for e in eras]
+
+    ref_to_idx, res_to_idx, ms_to_idxs, ch_spans = {}, {}, {}, []
+    for idx, ch in enumerate(all_ch):
+        ref_to_idx[ch["ref"]] = idx
+        ts = []
+        for ev in ch.get("events") or []:
+            ref_to_idx[ev["ref"]] = idx
+            if isinstance(ev.get("t"), (int, float)):
+                ts.append(float(ev["t"]))
+            for rid in ev.get("results") or []:
+                res_to_idx.setdefault(str(rid), idx)
+                r = snapshot.results.get(str(rid)) or {}
+                ms = str(r.get("milestone") or "").upper()
+                if ms:
+                    ms_to_idxs.setdefault(ms, []).append(idx)
+        ch_spans.append((min(ts), max(ts)) if ts else None)
+
+    claim_to_idxs = {}
+    for c in snapshot.claims:
+        cid = str(c.get("id") or "")
+        if not cid:
+            continue
+        idxs = set()
+        for ev in c.get("evidence") or []:
+            if ev.get("kind") == "result" and str(ev.get("ref") or "") in res_to_idx:
+                idxs.add(res_to_idx[str(ev["ref"])])
+        if idxs:
+            claim_to_idxs[cid] = idxs
+
+    raw_spans = []
+    for era in eras:
+        hits = set()
+        for rk in ("first_ref", "last_ref"):
+            rv = str(era.get(rk) or "").strip()
+            if rv in ref_to_idx:
+                hits.add(ref_to_idx[rv])
+        ev_refs = list(era.get("evidence") or [])
+        for b in era.get("beats") or []:
+            ev_refs.extend(b.get("evidence") or [])
+        for ref in ev_refs:
+            s = str(ref or "").strip()
+            if s.startswith("result:") and s[7:] in res_to_idx:
+                hits.add(res_to_idx[s[7:]])
+            elif s.startswith("claim:") and s[6:] in claim_to_idxs:
+                hits.update(claim_to_idxs[s[6:]])
+            elif s.startswith("milestone:"):
+                hits.update(ms_to_idxs.get(s[10:].upper(), ()))
+        # Milestone tags like M1–M4 in title / date_range
+        tag_text = f"{era.get('date_range') or ''} {era.get('title') or ''}"
+        for m in re.finditer(r"\bM(\d+)\s*[–—-]\s*M(\d+)\b", tag_text, re.I):
+            a_n, b_n = int(m.group(1)), int(m.group(2))
+            for k_n in range(min(a_n, b_n), max(a_n, b_n) + 1):
+                hits.update(ms_to_idxs.get(f"M{k_n}", ()))
+        for m in re.finditer(r"\b(M\d+)\b", tag_text, re.I):
+            hits.update(ms_to_idxs.get(m.group(1).upper(), ()))
+        # Calendar date range fallback when evidence/milestones didn't pin it (or to extend coverage)
+        bounds = _parse_era_date_bounds(era.get("date_range") or "")
+        if bounds:
+            b_lo, b_hi = bounds
+            for idx, sp in enumerate(ch_spans):
+                if sp and sp[1] >= b_lo - 43200 and sp[0] <= b_hi + 43200:
+                    hits.add(idx)
+        raw_spans.append((min(hits), max(hits)) if hits else None)
+
+    # Enforce monotonic, non-overlapping chronological partitions across matched eras
+    resolved = [list(sp) if sp else None for sp in raw_spans]
+    n_ch = len(all_ch)
+    matched_idxs = [i for i, sp in enumerate(resolved) if sp is not None]
+    if matched_idxs:
+        # Ensure starts are non-decreasing and resolve overlaps cleanly
+        for pos in range(1, len(matched_idxs)):
+            prev_i, cur_i = matched_idxs[pos - 1], matched_idxs[pos]
+            p_lo, p_hi = resolved[prev_i]
+            c_lo, c_hi = resolved[cur_i]
+            if c_lo <= p_hi:
+                if c_hi <= p_lo:
+                    resolved[cur_i] = None
+                    continue
+                cut = max(p_lo + 1, min(c_hi, (p_hi + c_lo) // 2 + 1)) if p_hi > p_lo else min(c_hi, p_hi + 1)
+                if cut <= c_hi and cut > p_lo:
+                    resolved[prev_i][1] = cut - 1
+                    resolved[cur_i][0] = cut
+                else:
+                    resolved[cur_i] = None
+        # Close small gaps between consecutive matched eras so historical chapters stay inside the era hierarchy
+        active_idxs = [i for i, sp in enumerate(resolved) if sp is not None]
+        if active_idxs:
+            if resolved[active_idxs[0]][0] > 0:
+                resolved[active_idxs[0]][0] = 0
+            for pos in range(len(active_idxs) - 1):
+                a_i, b_i = active_idxs[pos], active_idxs[pos + 1]
+                if resolved[a_i][1] + 1 < resolved[b_i][0]:
+                    resolved[a_i][1] = resolved[b_i][0] - 1
+            last_i = active_idxs[-1]
+            if eras[last_i].get("status") == "active" and resolved[last_i][1] < n_ch - 1:
+                resolved[last_i][1] = n_ch - 1
+
+    out = []
+    for era, sp in zip(eras, resolved):
+        item = dict(era)
+        if sp and 0 <= sp[0] <= sp[1] < n_ch:
+            lo, hi = sp
+            owned = all_ch[lo:hi + 1]
+            item["first_ref"] = owned[0]["ref"]
+            item["last_ref"] = owned[-1]["ref"]
+            item["chapter_refs"] = [c["ref"] for c in owned]
+            item["chapter_count"] = len(owned)
+            item["decision_count"] = sum(len(c.get("decisions") or []) for c in owned)
+        else:
+            item["first_ref"] = str(item.get("first_ref") or "")
+            item["last_ref"] = str(item.get("last_ref") or "")
+            item["chapter_refs"] = []
+            item["chapter_count"] = 0
+            item["decision_count"] = 0
+        out.append(item)
+    return out
+
+
+def view(repo, *, snapshot=None, included=None, published_events=None):
     """Exports only include passages whose entire input is in the public snapshot."""
     snapshot = snapshot or EvidenceSnapshot(repo)
     store = load_json(snapshot.p.root / "plain.json", {})
@@ -542,12 +764,12 @@ def view(repo, *, snapshot=None, included=None):
                 chapter["paragraphs"].append(part["story"])
                 chapter.setdefault("citations", []).append(part.get("citations", []))
                 chapter.setdefault("sources", []).append([r["ref"] for r in rows])
-    _attach_pivots(arcs, _human_pivots(snapshot, included))
+    _attach_pivots(arcs, _human_pivots(snapshot, included, published_events=published_events))
     earlier = [size for size in reversed(old[:-2]) if size]
     from .slides_story import outline_state_file, storyline_eras
     storyline = load_json(snapshot.p.slides / "storyline.json", {})
     main_point = str(storyline.get("main_point") or "").strip() if isinstance(storyline, dict) else ""
-    eras = storyline_eras(storyline) if isinstance(storyline, dict) else []
+    eras = _bind_eras_to_chapters(storyline_eras(storyline) if isinstance(storyline, dict) else [], arcs, snapshot)
     outline_st = load_json(outline_state_file(snapshot.p.repo), {}) or {}
     return dict(
         arcs=arcs, eras=eras, ranges=ranges,

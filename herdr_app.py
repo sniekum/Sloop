@@ -1601,6 +1601,10 @@ def make_handler(conf: dict):
                 if u.path == "/api/record/summary":  # fast lightweight summary (<100 KB gzipped)
                     repo = known_project(q.get("repo", ""))
                     return self._send(200, _cached_record_summary_json(repo), "application/json")
+                if u.path == "/api/record/story":  # validated Story -> How it works slice (no full experiment dump)
+                    repo = known_project(q.get("repo", ""))
+                    data, _ = _cached_record_data(repo, False)
+                    return self._json(H.slice_story(data))
                 if u.path == "/api/record/experiments":  # paginated, server-filtered scientific comparisons
                     repo = known_project(q.get("repo", ""))
                     data, _ = _cached_record_data(repo, False)

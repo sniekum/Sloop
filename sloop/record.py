@@ -1928,6 +1928,45 @@ def is_operational_experiment(e: dict) -> bool:
     return bool(ks) and all(_OPS_METRIC_RE.match(str(k)) for k in ks)
 
 
+_OOS_NEG_RE = re.compile(
+    r"(?i)\b(?:not|never|haven['’]t|hasn['’]t|didn['’]t|don['’]t|won['’]t|cannot|can['’]t|"
+    r"without|untested|deferred?|postponed?|exclud(?:ed|ing)|outside|out of scope|wait(?:ing)? for|later test|not yet)\b"
+)
+_MIXED_RESTRICTION_RE = re.compile(r"(?i)(?:\band\b|\bor\b|\bplus\b|\bas well as\b|;)")
+
+
+def _has_affirmative_mention(texts: list, tok: str) -> bool:
+    """True only when `tok` appears in an affirmative active statement, not a negation/deferral like 'have not tried IOI'."""
+    pat = re.compile(rf"\b{re.escape(tok)}\b", re.I)
+    for raw in texts:
+        for sent in re.split(r"[.!?\n]+", str(raw or "")):
+            for m in pat.finditer(sent):
+                prefix = sent[max(0, m.start() - 55):m.start()]
+                suffix = sent[m.end():m.end() + 45]
+                if _OOS_NEG_RE.search(prefix) or re.search(r"(?i)^\s*(?:is|are|has|have|was|were|remains?)\s+(?:not|never|still\s+out|untested|deferred)", suffix):
+                    continue
+                return True
+    return False
+
+
+def _is_single_subject_oos_line(line: str, terms: list) -> bool:
+    """True only when an Out-of-scope bullet is solely about `terms` and carries no unrelated restrictions."""
+    body = re.sub(r"^\s*[-*•]\s*", "", line).strip()
+    if not body:
+        return False
+    # Strip parenthetical acronyms/glosses like "(IOI)" before testing for compound restrictions
+    no_paren = re.sub(r"\([^)]*\)", "", body)
+    # Check the clause before the first predicate/verb ("is", "are", "must", "remains", "will", "stays")
+    subj = re.split(r"(?i)\b(?:is|are|must|remains?|will|stays?|waits?)\b", no_paren, maxsplit=1)[0]
+    if _MIXED_RESTRICTION_RE.search(subj):
+        return False
+    # Also ensure the rest of the line doesn't bundle another distinct restricted item via "and/or/;"
+    # (allow benign appositives like "the field's best-known circuit, is a later test of the method, not the goal.")
+    if ";" in no_paren or re.search(r"(?i)\b(?:must wait|out of scope|excluded|forbidden|prohibited)\b", body) and _MIXED_RESTRICTION_RE.search(no_paren):
+        return False
+    return any(re.search(rf"\b{re.escape(tok)}\b", line) for tok in terms)
+
+
 def objective_drift(repo: Path, rv: dict = None) -> list:
     """Detect concrete drift between research/OBJECTIVE.md and live research activity (read-only)."""
     p = Paths(repo)
@@ -1966,9 +2005,8 @@ def objective_drift(repo: Path, rv: dict = None) -> list:
                 for c in jsonl_dicts(p.claims)[-25:]
                 if c.get("status") in ("supported", "proposed")
             ]
-        active_low = " ".join(active_bits).lower()
         oos_acronyms = [t for t in dict.fromkeys(re.findall(r"\b[A-Z]{2,6}\b", oos_body)) if t not in _OOS_GENERIC]
-        conflicts = [tok for tok in oos_acronyms if re.search(rf"\b{re.escape(tok.lower())}\b", active_low)]
+        conflicts = [tok for tok in oos_acronyms if _has_affirmative_mention(active_bits, tok)]
         if conflicts:
             drift.append({
                 "kind": "out_of_scope",
@@ -2004,7 +2042,9 @@ def objective_drift(repo: Path, rv: dict = None) -> list:
 
 
 def draft_objective_amendment(repo: Path) -> dict:
-    """Build a reviewable proposed OBJECTIVE.md amendment without modifying any file on disk."""
+    """Build a reviewable proposed OBJECTIVE.md amendment without modifying any file on disk.
+    Preserves unrelated restrictions verbatim and returns a line-level before/after diff."""
+    import difflib
     p = Paths(repo)
     current = read_text(p.objective) or read_text(p.record / cfg.OLD_OBJECTIVE_FILE)
     if not current.strip():
@@ -2012,6 +2052,7 @@ def draft_objective_amendment(repo: Path) -> dict:
     drift = objective_drift(repo)
     proposed = current
     reasons = []
+    preserved_mixed = []
 
     oos_terms = [t for d in drift if d["kind"] == "out_of_scope" for t in (d.get("terms") or [])]
     if oos_terms:
@@ -2020,21 +2061,27 @@ def draft_objective_amendment(repo: Path) -> dict:
             block = oos_m.group(1)
             kept_lines, moved_lines = [], []
             for line in block.splitlines(keepends=True):
-                if any(re.search(rf"\b{re.escape(tok)}\b", line) for tok in oos_terms):
+                matched = any(re.search(rf"\b{re.escape(tok)}\b", line) for tok in oos_terms)
+                if matched and _is_single_subject_oos_line(line, oos_terms):
                     moved_lines.append(line.strip())
                 else:
+                    if matched:
+                        preserved_mixed.append(line.strip())
                     kept_lines.append(line)
-            if moved_lines:
+            if moved_lines or preserved_mixed:
                 new_block = "".join(kept_lines)
                 if not new_block.strip():
                     new_block = "- (Updated — earlier deferred items are now in active scope.)\n\n"
+                caveat = (
+                    " (Other restrictions in the Out of scope bullet were preserved verbatim — review and edit manually if needed.)"
+                    if preserved_mixed else " (previously deferred under Out of scope)."
+                )
                 note = (
                     f"\n## Scope update\n\n"
-                    f"- Brought into active exploratory scope: {', '.join(oos_terms)} "
-                    f"(previously deferred under Out of scope).\n"
+                    f"- Brought into active exploratory scope: {', '.join(oos_terms)}{caveat}\n"
                 )
                 proposed = proposed[:oos_m.start(1)] + new_block + proposed[oos_m.end(1):].rstrip() + "\n" + note
-                reasons.append(f"moved {', '.join(oos_terms)} out of Out of scope")
+                reasons.append(f"clarified active exploratory scope for {', '.join(oos_terms)}")
 
     if any(d["kind"] == "registration_policy" for d in drift):
         updated, n_sub = re.subn(
@@ -2047,12 +2094,25 @@ def draft_objective_amendment(repo: Path) -> dict:
             proposed = updated
             reasons.append("aligned pre-registration policy with two-speed exploration vs. confirmation")
 
+    diff_rows = []
+    if proposed != current:
+        for line in difflib.unified_diff(
+            current.splitlines(), proposed.splitlines(),
+            fromfile="research/OBJECTIVE.md (current)", tofile="research/OBJECTIVE.md (proposed)", n=2, lineterm="",
+        ):
+            if line.startswith(("---", "+++")):
+                continue
+            kind = "hdr" if line.startswith("@@") else "add" if line.startswith("+") else "del" if line.startswith("-") else "ctx"
+            diff_rows.append({"kind": kind, "text": line})
+
     why = ("Reconcile OBJECTIVE.md with current research: " + "; ".join(reasons) + ".") if reasons else "Review and update the scientific objective."
     return {
         "ok": True,
         "current": current,
         "proposed": proposed,
         "changed": proposed != current,
+        "diff": diff_rows,
+        "preserved_mixed": preserved_mixed,
         "why": why,
         "drift": drift,
     }
@@ -2124,11 +2184,155 @@ def record_summary_view(repo: Path) -> dict:
     }
 
 
+def _slim_experiment(e: dict) -> dict:
+    """Copy an experiment row omitting bulky raw_metrics for compact slices."""
+    if "raw_metrics" not in e or e.get("raw_metrics") is None:
+        return e
+    return {k: v for k, v in e.items() if k != "raw_metrics"}
+
+
+_STORY_EXP_KEYS = (
+    "id", "original_id", "arm", "method", "agent", "team", "step", "run", "mode", "split",
+    "primary_metric", "metric_direction", "metrics", "paired_metrics", "unit", "units",
+    "is_baseline", "eligible", "best_feasible", "highest_observed", "review_status",
+    "evidence_status", "group_key", "key_evidence", "lineage_head", "superseded_by",
+    "hypothesis", "hypothesis_ids", "claims", "milestone", "t", "result_kind", "directive_kind",
+)
+
+
+def _story_exp_compact(e: dict) -> dict:
+    return {k: e[k] for k in _STORY_EXP_KEYS if k in e}
+
+
+def slice_story(data: dict) -> dict:
+    """Validated, lightweight Story -> How it works slice (~60-120 KB gz, zero full experiment list)."""
+    if not data.get("on"):
+        return {"on": False, "candidates": data.get("candidates") or []}
+    all_exps = {e["id"]: e for e in (data.get("experiments") or []) if isinstance(e, dict) and e.get("id")}
+    caps = data.get("capabilities") or []
+    questions = data.get("questions") or []
+    wanted_exp_ids = []
+    seen_exp = set()
+
+    def _add_exp(eid):
+        if eid and eid in all_exps and eid not in seen_exp:
+            seen_exp.add(eid)
+            wanted_exp_ids.append(eid)
+
+    for c in caps:
+        if c.get("status") == "dropped":
+            continue
+        for eid in (c.get("comparison") or []):
+            _add_exp(eid)
+        for eid in (c.get("results") or [])[:20]:
+            _add_exp(eid)
+        # Prioritize scientific comparison groups (cg:, non-operational) before single runs
+        sh_rows = [all_exps[eid] for eid in (c.get("shared_results") or []) if eid in all_exps]
+        sh_ordered = (
+            [r for r in sh_rows if str(r.get("group_key") or "").startswith("cg:") and not is_operational_experiment(r)]
+            + [r for r in sh_rows if not str(r.get("group_key") or "").startswith("cg:") and not is_operational_experiment(r)]
+        )
+        seen_gk = set()
+        shared_added = 0
+        for r in sh_ordered:
+            eid = r["id"]
+            gk = r.get("group_key") or ("id:" + eid)
+            if gk in seen_gk:
+                continue
+            seen_gk.add(gk)
+            _add_exp(eid)
+            shared_added += 1
+            if shared_added >= 16:
+                break
+    for q in questions:
+        if q.get("suspended"):
+            continue
+        for eid in (q.get("experiments") or [])[:12]:
+            _add_exp(eid)
+
+    plain_full = data.get("plain") or {}
+    plain_items = {
+        k: v for k, v in (plain_full.get("items") or {}).items()
+        if k == "research" or k.startswith(("part:", "q:"))
+    }
+    plain_slice = {k: v for k, v in plain_full.items() if k != "items"}
+    plain_slice["items"] = plain_items
+
+    all_claims = data.get("claims") or {}
+    wanted_claims = set()
+    for it in plain_items.values():
+        if isinstance(it, dict):
+            for cid in (it.get("invalidated") or {}):
+                if cid in all_claims:
+                    wanted_claims.add(cid)
+            for c_obj in (it.get("contrary_since") or []):
+                if isinstance(c_obj, dict) and c_obj.get("kind") == "claim" and c_obj.get("id") in all_claims:
+                    wanted_claims.add(c_obj["id"])
+    for q in questions:
+        for cid in (q.get("claims") or []):
+            if cid in all_claims:
+                wanted_claims.add(cid)
+
+    active_subgoals = {
+        k: v for k, v in (data.get("subgoals") or {}).items()
+        if isinstance(v, dict) and v.get("status") == "active"
+    }
+    ms_headers = [
+        {k: m.get(k) for k in ("id", "title", "status")}
+        for m in (data.get("milestones") or []) if isinstance(m, dict)
+    ]
+    wanted_hyps = {hid for q in questions for hid in (q.get("hypotheses") or [])}
+    story_hyps = [
+        {**h, "experiments": [
+            {k: v[:120] if k == "metrics_text" and isinstance(v, str) else v for k, v in ex.items()}
+            for ex in (h.get("experiments") or [])[:12]
+        ]}
+        for h in (data.get("hypotheses") or []) if h.get("id") in wanted_hyps
+    ]
+    story_claims = {}
+    for cid in wanted_claims:
+        c = dict(all_claims[cid])
+        if c.get("evidence"):
+            c["evidence"] = [
+                {**ev, "result": {k: (v[:120] if k == "metrics" and isinstance(v, str) else v) for k, v in ev["result"].items()}}
+                if isinstance(ev, dict) and isinstance(ev.get("result"), dict) else ev
+                for ev in c["evidence"]
+            ]
+        story_claims[cid] = c
+    return {
+        "on": True,
+        "slice": "story",
+        "goals": data.get("goals") or "",
+        "terms": data.get("terms") or [],
+        "objective_drift": data.get("objective_drift") or [],
+        "objective_verified": bool(data.get("objective_verified")),
+        "capabilities": caps,
+        "assessments": data.get("assessments") or {},
+        "subgoals": active_subgoals,
+        "questions": questions,
+        "knowledge": data.get("knowledge") or [],
+        "milestones": ms_headers,
+        "reading_links": data.get("reading_links") or [],
+        "slide_nav": data.get("slide_nav") or {},
+        "proposals": data.get("proposals") or [],
+        "has_outline": bool(data.get("has_outline")),
+        "integration_results": (data.get("integration_results") or [])[:40],
+        "run": data.get("run"),
+        "plain": plain_slice,
+        "experiments": [_story_exp_compact(all_exps[eid]) for eid in wanted_exp_ids],
+        "claims": story_claims,
+        "hypotheses": story_hyps,
+    }
+
+
 def slice_experiments(data: dict, params: dict) -> dict:
     """Server-side filtered, paginated Experiments slice with step-level visual grouping (preserving comparability)."""
+    if not data.get("on"):
+        return {"ok": True, "on": False, "candidates": data.get("candidates") or [], "experiments": [], "total": 0}
     all_exps = data.get("experiments") or []
     reports = data.get("experiment_reports") or {}
-    plain_items = (data.get("plain") or {}).get("items") or {}
+    plain_full = data.get("plain") or {}
+    plain_items = plain_full.get("items") or {}
     flt = str(params.get("filter") or "all").strip()
     mode = str(params.get("mode") or "all").strip()
     ms = str(params.get("milestone") or "all").strip()
@@ -2136,6 +2340,9 @@ def slice_experiments(data: dict, params: dict) -> dict:
     kind = str(params.get("kind") or "all").strip()
     hyp = str(params.get("hyp") or "all").strip()
     step_s = str(params.get("step") or "").strip()
+    focus_id = str(params.get("focus") or "").strip()
+    ids_raw = str(params.get("ids") or "").strip()
+    ids_set = {x.strip() for x in ids_raw.split(",") if x.strip()} if ids_raw else set()
     q = str(params.get("q") or "").strip().lower()
     include_ops = str(params.get("include_ops") or "").strip().lower() in ("1", "true", "yes")
     try:
@@ -2151,8 +2358,26 @@ def slice_experiments(data: dict, params: dict) -> dict:
         return e.get("group_key") or ("exp:" + str(e.get("id") or ""))
 
     complete = Counter(gkey(e) for e in all_exps)
+    ops_total = sum(1 for e in all_exps if is_operational_experiment(e))
+    reg_counts = Counter(e.get("registration_state") for e in all_exps if e.get("registration_state"))
+    facets = {
+        "total_all": len(all_exps),
+        "ops_count": ops_total,
+        "key_count": sum(1 for e in all_exps if e.get("key_evidence")),
+        "prereg_count": sum(1 for e in all_exps if e.get("preregistered")),
+        "unlinked_count": sum(1 for e in all_exps if not e.get("claims")),
+        "reg_counts": dict(reg_counts),
+        "modes": sorted({e.get("mode") for e in all_exps if e.get("mode")}),
+        "milestones": sorted({e.get("milestone") for e in all_exps if e.get("milestone")}),
+        "teams": sorted({e.get("team") for e in all_exps if e.get("team")}),
+        "hypotheses": sorted({hid for e in all_exps for hid in (e.get("hypothesis_ids") or [])}),
+        "kinds": [k for k in ("scout", "test", "build") if any(e.get("directive_kind") == k for e in all_exps)],
+    }
+
     base = []
     for e in all_exps:
+        if ids_set and e.get("id") not in ids_set:
+            continue
         if step_s and str(e.get("step") or "") != step_s:
             continue
         if flt == "key" and not e.get("key_evidence"):
@@ -2188,7 +2413,7 @@ def slice_experiments(data: dict, params: dict) -> dict:
         base.append(e)
 
     ops_hidden = 0
-    if not include_ops and not step_s:
+    if not include_ops and not step_s and not ids_set:
         sci = [e for e in base if not is_operational_experiment(e)]
         ops_hidden = len(base) - len(sci)
         filtered = sci if (sci or not ops_hidden) else base
@@ -2200,6 +2425,14 @@ def slice_experiments(data: dict, params: dict) -> dict:
         groups_map.setdefault(gkey(e), []).append(e)
     ordered_keys = list(groups_map.keys())
     page_keys = ordered_keys[offset:offset + limit]
+    if focus_id:
+        f_row = next((e for e in all_exps if e.get("id") == focus_id), None)
+        if f_row:
+            fgk = gkey(f_row)
+            if fgk not in page_keys:
+                f_rows = [e for e in all_exps if gkey(e) == fgk]
+                groups_map.setdefault(fgk, f_rows)
+                page_keys = [fgk] + page_keys
     page_groups = []
     page_exps = []
     page_reports = {}
@@ -2207,7 +2440,7 @@ def slice_experiments(data: dict, params: dict) -> dict:
     step_buckets = {}
     for gk in page_keys:
         rows = groups_map[gk]
-        page_exps.extend(rows)
+        page_exps.extend(_slim_experiment(r) for r in rows)
         first = rows[0]
         if gk in reports:
             page_reports[gk] = reports[gk]
@@ -2236,8 +2469,11 @@ def slice_experiments(data: dict, params: dict) -> dict:
         {"bucket": bid, "groups": gks, "count": len(gks)}
         for bid, gks in step_buckets.items() if len(gks) >= 2
     ]
+    plain_meta = {k: v for k, v in plain_full.items() if k != "items"}
     return {
         "ok": True,
+        "on": True,
+        "slice": "experiments",
         "total": len(all_exps),
         "matching": len(filtered),
         "total_groups": len(ordered_keys),
@@ -2245,11 +2481,15 @@ def slice_experiments(data: dict, params: dict) -> dict:
         "offset": offset,
         "limit": limit,
         "has_more": offset + limit < len(ordered_keys),
+        "facets": facets,
         "groups": page_groups,
         "step_groups": step_groups,
         "experiments": page_exps,
         "reports": page_reports,
         "plain_items": page_plain,
+        "plain_meta": plain_meta,
+        "run": data.get("run"),
+        "milestones": [{k: m.get(k) for k in ("id", "title", "status")} for m in (data.get("milestones") or []) if isinstance(m, dict)],
     }
 
 
@@ -2277,13 +2517,25 @@ def slice_experiment_detail(data: dict, eid: str) -> dict:
 
 def slice_records(data: dict) -> dict:
     """Return formal audit records (claims, hypotheses, decisions, specs, legacy milestones/knowledge)."""
+    if not data.get("on"):
+        return {"on": False, "candidates": data.get("candidates") or []}
     keys = (
         "on", "goals", "terms", "objective_drift", "capabilities_text", "capabilities",
         "objective_verified", "assessments", "milestones_text", "milestones",
-        "claims", "findings", "hypotheses", "knowledge", "pending", "decisions",
+        "claims", "findings", "hypotheses", "knowledge", "pending", "decisions", "steering",
         "proposals", "project", "unlinked", "subgoals", "timeline", "run",
+        "reading_links", "slide_nav", "questions", "has_outline",
     )
-    return {k: data.get(k) for k in keys if k in data}
+    out = {k: data.get(k) for k in keys if k in data}
+    out["slice"] = "records"
+    plain_full = data.get("plain") or {}
+    plain_slice = {k: v for k, v in plain_full.items() if k != "items"}
+    plain_slice["items"] = {
+        k: v for k, v in (plain_full.get("items") or {}).items()
+        if not k.startswith(("expgrp:", "exp:", "story:"))
+    }
+    out["plain"] = plain_slice
+    return out
 
 
 def research_timeline(rv):

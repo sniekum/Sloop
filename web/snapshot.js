@@ -24,6 +24,7 @@ async function snapGet(path) {
   switch (u.pathname) {
     case "/api/record": return snapCopy(D.record);
     case "/api/record/summary": return snapRecordSummary(D.record);
+    case "/api/record/story": return snapRecordStory(D.record);
     case "/api/record/experiments": return snapRecordExperiments(D.record, q);
     case "/api/record/experiment": return snapRecordExperiment(D.record, q.id || "");
     case "/api/record/records": return snapRecordRecords(D.record);
@@ -105,17 +106,75 @@ function snapRecordSummary(R) {
     focus: R.focus || {}, run: R.run || null,
   });
 }
+function snapRecordStory(R) {
+  if (!R || !R.on) return snapCopy(R || {on: false, candidates: R?.candidates || []});
+  const byId = new Map((R.experiments || []).map(e => [e.id, e]));
+  const wanted = [], seen = new Set();
+  const add = id => { if (id && byId.has(id) && !seen.has(id)) { seen.add(id); wanted.push(byId.get(id)); } };
+  for (const c of R.capabilities || []) {
+    if (c.status === "dropped") continue;
+    for (const id of c.comparison || []) add(id);
+    for (const id of (c.results || []).slice(0, 20)) add(id);
+    const seenGk = new Set(); let n = 0;
+    for (const id of c.shared_results || []) {
+      const r = byId.get(id); if (!r) continue;
+      const gk = r.group_key || ("id:" + id);
+      if (seenGk.has(gk)) continue;
+      seenGk.add(gk); add(id); if (++n >= 16) break;
+    }
+  }
+  for (const q of R.questions || []) if (!q.suspended) for (const id of (q.experiments || []).slice(0, 12)) add(id);
+  const pFull = R.plain || {}, pItems = Object.fromEntries(Object.entries(pFull.items || {}).filter(([k]) => k === "research" || k.startsWith("part:") || k.startsWith("q:")));
+  const cMap = R.claims || {}, cIds = new Set();
+  for (const it of Object.values(pItems)) {
+    for (const id of Object.keys(it?.invalidated || {})) if (cMap[id]) cIds.add(id);
+    for (const x of it?.contrary_since || []) if (x?.kind === "claim" && cMap[x.id]) cIds.add(x.id);
+  }
+  for (const q of R.questions || []) for (const id of q.claims || []) if (cMap[id]) cIds.add(id);
+  const hIds = new Set((R.questions || []).flatMap(q => q.hypotheses || []));
+  return snapCopy({
+    on: true, slice: "story", goals: R.goals || "", terms: R.terms || [], objective_drift: R.objective_drift || [],
+    objective_verified: !!R.objective_verified, capabilities: R.capabilities || [], assessments: R.assessments || {},
+    subgoals: Object.fromEntries(Object.entries(R.subgoals || {}).filter(([, v]) => v?.status === "active")),
+    questions: R.questions || [], knowledge: R.knowledge || [],
+    milestones: (R.milestones || []).map(m => ({id: m.id, title: m.title, status: m.status})),
+    reading_links: R.reading_links || [], slide_nav: R.slide_nav || {}, proposals: R.proposals || [],
+    has_outline: !!R.has_outline, integration_results: (R.integration_results || []).slice(0, 40), run: R.run || null,
+    plain: {...pFull, items: pItems}, experiments: wanted,
+    claims: Object.fromEntries([...cIds].map(id => [id, cMap[id]])),
+    hypotheses: (R.hypotheses || []).filter(h => hIds.has(h.id)),
+  });
+}
 function snapRecordExperiments(R, q) {
-  const all = R?.experiments || [], reports = R?.experiment_reports || {}, pItems = R?.plain?.items || {};
+  if (!R || !R.on) return snapCopy({ok: true, on: false, candidates: R?.candidates || [], experiments: [], total: 0});
+  const all = R?.experiments || [], reports = R?.experiment_reports || {}, pFull = R?.plain || {}, pItems = pFull.items || {};
   const gkey = e => e.group_key || ("exp:" + e.id);
   const complete = new Map();
   for (const e of all) complete.set(gkey(e), (complete.get(gkey(e)) || 0) + 1);
   const flt = q.filter || "all", mode = q.mode || "all", ms = q.milestone || "all", team = q.team || "all";
-  const kind = q.kind || "all", hyp = q.hyp || "all", step = q.step || "", query = (q.q || "").trim().toLowerCase();
+  const kind = q.kind || "all", hyp = q.hyp || "all", step = q.step || "", focusId = q.focus || "";
+  const idsSet = q.ids ? new Set(String(q.ids).split(",").map(s => s.trim()).filter(Boolean)) : null;
+  const query = (q.q || "").trim().toLowerCase();
   const incOps = ["1", "true", "yes"].includes(String(q.include_ops || "").toLowerCase());
   const offset = Math.max(0, parseInt(q.offset || "0", 10) || 0);
   const limit = Math.max(1, Math.min(parseInt(q.limit || "30", 10) || 30, 200));
+  const regCounts = {};
+  for (const e of all) if (e.registration_state) regCounts[e.registration_state] = (regCounts[e.registration_state] || 0) + 1;
+  const facets = {
+    total_all: all.length,
+    ops_count: typeof isOperationalRun === "function" ? all.filter(isOperationalRun).length : 0,
+    key_count: all.filter(e => e.key_evidence).length,
+    prereg_count: all.filter(e => e.preregistered).length,
+    unlinked_count: all.filter(e => !e.claims?.length).length,
+    reg_counts: regCounts,
+    modes: [...new Set(all.map(e => e.mode).filter(Boolean))].sort(),
+    milestones: [...new Set(all.map(e => e.milestone).filter(Boolean))].sort(),
+    teams: [...new Set(all.map(e => e.team).filter(Boolean))].sort(),
+    hypotheses: [...new Set(all.flatMap(e => e.hypothesis_ids || []))].sort(),
+    kinds: ["scout","test","build"].filter(k => all.some(e => e.directive_kind === k)),
+  };
   const base = all.filter(e => {
+    if (idsSet && !idsSet.has(e.id)) return false;
     if (step && String(e.step ?? "") !== step) return false;
     if (flt === "key" && !e.key_evidence) return false;
     if (flt === "prereg" && !e.preregistered) return false;
@@ -135,7 +194,7 @@ function snapRecordExperiments(R, q) {
     return true;
   });
   let hiddenOps = 0, filtered = base;
-  if (!incOps && !step && typeof isOperationalRun === "function") {
+  if (!incOps && !step && !idsSet && typeof isOperationalRun === "function") {
     const sci = base.filter(e => !isOperationalRun(e));
     hiddenOps = base.length - sci.length;
     filtered = (sci.length || !hiddenOps) ? sci : base;
@@ -147,6 +206,16 @@ function snapRecordExperiments(R, q) {
     gmap.get(k).push(e);
   }
   const ordered = [...gmap.keys()], pageKeys = ordered.slice(offset, offset + limit);
+  if (focusId) {
+    const fRow = all.find(e => e.id === focusId);
+    if (fRow) {
+      const fgk = gkey(fRow);
+      if (!pageKeys.includes(fgk)) {
+        if (!gmap.has(fgk)) gmap.set(fgk, all.filter(e => gkey(e) === fgk));
+        pageKeys.unshift(fgk);
+      }
+    }
+  }
   const groups = [], experiments = [], pageReports = {}, pagePlain = {}, stepBuckets = new Map();
   for (const gk of pageKeys) {
     const rows = gmap.get(gk), first = rows[0];
@@ -160,9 +229,11 @@ function snapRecordExperiments(R, q) {
     if (sb) { if (!stepBuckets.has(sb)) stepBuckets.set(sb, []); stepBuckets.get(sb).push(gk); }
   }
   const step_groups = [...stepBuckets.entries()].filter(([, gks]) => gks.length >= 2).map(([bucket, gks]) => ({bucket, groups: gks, count: gks.length}));
-  return snapCopy({ok: true, total: all.length, matching: filtered.length, total_groups: ordered.length,
-    hidden_ops: hiddenOps, offset, limit, has_more: offset + limit < ordered.length,
-    groups, step_groups, experiments, reports: pageReports, plain_items: pagePlain});
+  const plain_meta = {...pFull}; delete plain_meta.items;
+  return snapCopy({ok: true, on: true, slice: "experiments", total: all.length, matching: filtered.length, total_groups: ordered.length,
+    hidden_ops: hiddenOps, offset, limit, has_more: offset + limit < ordered.length, facets,
+    groups, step_groups, experiments, reports: pageReports, plain_items: pagePlain, plain_meta,
+    run: R.run || null, milestones: (R.milestones || []).map(m => ({id: m.id, title: m.title, status: m.status}))});
 }
 function snapRecordExperiment(R, id) {
   const all = R?.experiments || [], target = all.find(e => e.id === id);
@@ -175,9 +246,12 @@ function snapRecordExperiment(R, id) {
   return snapCopy({ok: true, experiment: target, group_key: gk, group_rows: rows, report: R?.experiment_reports?.[gk] || null, plain});
 }
 function snapRecordRecords(R) {
-  const out = {};
-  for (const k of ["on","goals","terms","objective_drift","capabilities_text","capabilities","objective_verified","assessments","milestones_text","milestones","claims","findings","hypotheses","knowledge","pending","decisions","proposals","project","unlinked","subgoals","timeline","run"])
+  if (!R || !R.on) return snapCopy({on: false, candidates: R?.candidates || []});
+  const out = {slice: "records"};
+  for (const k of ["on","goals","terms","objective_drift","capabilities_text","capabilities","objective_verified","assessments","milestones_text","milestones","claims","findings","hypotheses","knowledge","pending","decisions","steering","proposals","project","unlinked","subgoals","timeline","run","reading_links","slide_nav","questions","has_outline"])
     if (R && k in R) out[k] = R[k];
+  const pFull = R.plain || {};
+  out.plain = {...pFull, items: Object.fromEntries(Object.entries(pFull.items || {}).filter(([k]) => !k.startsWith("expgrp:") && !k.startsWith("exp:") && !k.startsWith("story:")))};
   return snapCopy(out);
 }
 function snapSlides(D, v) {   // a version, with the one before it to compare

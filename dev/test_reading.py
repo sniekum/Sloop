@@ -70,6 +70,33 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(page["arcs"][0]["chapters"][1]["events"][0]["ref"], three)
         self.assertEqual(reading.prepare(self.repo, one, three)["counts"]["changed"], 1)
 
+    def test_revision_deterministic_slip_gets_targeted_repair_before_review(self):
+        one, two = self.feed(step(1, summary="Trial 1 scored 4 of 10."), step(2, summary="Trial 2 improved."))
+        prep = reading.prepare(self.repo, one, two, "story")
+        state = {"w": 0, "r": 0}
+        def scripted(model, prompt, *args):
+            pieces = json.loads(prompt.split("## Pieces\n```json\n")[-1].split("\n```")[0])
+            k = pieces[0]["key"]
+            if model["name"] == "Reviewer":
+                state["r"] += 1
+                if state["r"] == 1:
+                    return {"items": {k: {"pass": False, "answerable": 4, "clarity": 3, "accurate": True,
+                                          "notes": "Mention the second trial too."}}}, ""
+                return {"items": {k: {"pass": True, "answerable": 5, "clarity": 5, "accurate": True}}}, ""
+            state["w"] += 1
+            if state["w"] == 1:
+                return {"items": {k: {"chapters": [passage(story="First trial scored 4 of 10.")]}} }, ""
+            if state["w"] == 2:
+                # Deterministic slip on Round 1 revision: unsupported number 999
+                return {"items": {k: {"chapters": [passage(story="First trial scored 999 of 10.")]}} }, ""
+            # Targeted repair receives its own draft + exact error and fixes it cleanly
+            self.assertIn("999", json.dumps(pieces[0].get("earlier")))
+            self.assertIn("unsupported numbers", pieces[0].get("notes", ""))
+            return {"items": {k: {"chapters": [passage(story="First trial scored 4 of 10, and trial 2 improved.")]}} }, ""
+        res = plain.generate_plain(self.repo, milestone=prep["scope"], call=scripted)
+        self.assertEqual(res["written"], 1)
+        self.assertEqual(state, {"w": 3, "r": 2})
+
     def test_resume_only_unfinished_windows(self):
         refs = self.feed(*(step(i) for i in range(1, 26)))
         preview = reading.prepare(self.repo, refs[0], refs[-1], "story")
@@ -370,18 +397,21 @@ class ReadingTests(unittest.TestCase):
                         "metrics": {"score": 0.8}, "result_kind": "measurement"}) + "\n"
             + json.dumps({"id": "r-broad", "team": "t1", "step": 2, "mode": "exploration",
                           "capabilities": ["C2", "C3", "C4"], "metrics": {"score": 0.9}}) + "\n"
+            + json.dumps({"id": "r-broad-new", "team": "t1", "step": 3, "mode": "exploration",
+                          "capabilities": ["C2", "C3", "C4"], "metrics": {"score": 0.95}}) + "\n"
         )
         self.p.feed.write_text(
             json.dumps(step(1, run="run1", results=["r-narrow"], summary="Narrow C4 test.")) + "\n"
-            + json.dumps(step(2, run="run1", results=["r-broad"], summary="End-to-end integration test.")) + "\n"
+            + json.dumps(step(2, run="run1", results=["r-broad"], summary="Earlier integration test.")) + "\n"
+            + json.dumps(step(3, run="run1", results=["r-broad-new"], summary="Newer integration test.")) + "\n"
         )
         rv = record.record_view(self.repo)
         by_cap = {c["id"]: c for c in rv["capabilities"]}
         self.assertEqual(by_cap["C4"]["results"], ["r-narrow"])
-        self.assertEqual(by_cap["C4"]["shared_results"], ["r-broad"])
+        self.assertEqual(by_cap["C4"]["shared_results"], ["r-broad-new", "r-broad"])
         self.assertEqual(by_cap["C2"]["results"], [])
         self.assertEqual(by_cap["C3"]["results"], [])
-        self.assertEqual(rv["integration_results"], ["r-broad"])
+        self.assertEqual(rv["integration_results"], ["r-broad-new", "r-broad"])
 
         # Retiring questions must NEVER reactivate routine cl:* rewrites on capability-led projects.
         self.assertEqual(questions.planner_notes(self.p, None, False), [])
@@ -494,6 +524,8 @@ class ReadingTests(unittest.TestCase):
                 "slides": [
                     {"id": "cover", "section": "system", "kind": "cover", "headline": "Finding Circuits", "sub": "Goal.", "beat": "system:cover", "teaches": [], "uses": [], "evidence": [], "numbers": [], "layout": "cover"},
                     {"id": "obj", "section": "system", "kind": "content", "headline": "Scientific Objective", "sub": "Test swaps.", "beat": "system:objective", "teaches": [], "uses": [], "evidence": [], "numbers": [], "layout": "cards"},
+                    {"id": "c1-idea", "section": "system", "kind": "content", "headline": "C1 (Idea): Find Sites", "sub": "Screen heads.", "beat": "piece:c1:idea", "teaches": [], "uses": [], "evidence": [], "numbers": [], "layout": "cards"},
+                    {"id": "c1-method", "section": "system", "kind": "content", "headline": "C1 (Method): Find Sites", "sub": "Score gradients.", "beat": "piece:c1:method", "teaches": [], "uses": [], "evidence": ["result:r1"], "numbers": [], "layout": "cards"},
                 ],
             }),
             "```",
@@ -611,3 +643,133 @@ class ReadingTests(unittest.TestCase):
         recs = record.slice_records(full)
         self.assertIn("cl-ioi", recs["claims"])
         self.assertNotIn("experiments", recs)
+
+    def test_scientific_record_protections_regression(self):
+        """Regression checks for Bugs #1, #2, #3, #4, #9 from adversarial review."""
+        from sloop import app_snapshot, slides, slides_story
+
+        # Bug #1: Rejected replacement for an approved capability summary must NOT destroy the prior approved summary
+        self.p.capabilities.write_text("## C1: Find sites\n- Status: partial\n- Idea: Screen attention heads.\n")
+        self.p.results.write_text(json.dumps({"id": "r1", "run": "first", "team": "t1", "step": 1, "mode": "exploration",
+                                              "capabilities": ["C1"], "metrics": {"score": 0.8}, "t": 100.0}) + "\n")
+        self.p.feed.write_text(json.dumps(step(1, results=["r1"], summary="Screened heads.", t=100.0)) + "\n")
+        rv1 = record.record_view(self.repo)
+        dhash1 = questions.research_evidence_meta(rv1, "part:C1")["design_hash"]
+        (self.p.root / "plain.json").write_text(json.dumps({"items": {
+            "part:C1": {
+                "src": "old-src-hash", "design_hash": dhash1, "as_of": 200.0, "cited_evidence": ["r1"],
+                "review": {"pass": True, "answerable": 5, "clarity": 5, "accurate": True},
+                "plain": {"title": "Find sites", "how_it_works": "Screens heads.", "short_answer": "Approved v1.",
+                          "what_we_know": "Found active heads on r1.", "why_uncertain": "Dev only.", "whats_next": ""},
+            }
+        }}))
+        def reject_replacement(model, prompt, *args):
+            pieces = json.loads(prompt.split("## Pieces\n```json\n")[-1].split("\n```")[0])
+            if model["name"] == "Reviewer":
+                return {"items": {p["key"]: {"pass": False, "answerable": 2, "clarity": 2, "accurate": False,
+                                             "notes": "Inaccurate replacement."} for p in pieces}}, ""
+            return {"items": {p["key"]: {"title": "Find sites", "how_it_works": "Bad.", "short_answer": "Bad v2.",
+                                         "what_we_know": "Bad v2.", "why_uncertain": "Bad.", "whats_next": ""} for p in pieces}}, ""
+        plain.generate_plain(self.repo, milestone="chapters", call=reject_replacement)
+        pv_after = plain.plain_view(self.repo, record.record_view(self.repo))
+        self.assertIn("part:C1", pv_after["items"])
+        self.assertEqual(pv_after["items"]["part:C1"]["plain"]["short_answer"], "Approved v1.")
+
+        # Bug #2a: Deleting a cited experiment invalidates the conclusion even when no longer linked to the capability
+        self.p.results.write_text(json.dumps({"id": "r2", "team": "t1", "step": 2, "mode": "exploration",
+                                              "capabilities": ["C1"], "metrics": {"score": 0.9}, "t": 300.0}) + "\n")
+        pv_del = plain.plain_view(self.repo, record.record_view(self.repo))
+        self.assertEqual(pv_del["items"]["part:C1"]["state"], "invalidated")
+        self.assertIn("r1", pv_del["items"]["part:C1"]["invalidated"])
+        self.assertNotIn("what_we_know", pv_del["items"]["part:C1"]["plain"])
+
+        # Bug #2b: Replacing capability method (design_ok=False) hides old how_it_works
+        self.p.results.write_text(json.dumps({"id": "r1", "run": "first", "team": "t1", "step": 1, "mode": "exploration",
+                                              "capabilities": ["C1"], "metrics": {"score": 0.8}, "t": 100.0}) + "\n")
+        self.p.capabilities.write_text("## C1: Find sites\n- Status: partial\n- Idea: Completely new sparse probe method.\n")
+        pv_method = plain.plain_view(self.repo, record.record_view(self.repo))
+        self.assertIs(pv_method["items"]["part:C1"]["design_ok"], False)
+        self.assertNotIn("how_it_works", pv_method["items"]["part:C1"]["plain"])
+
+        # Bug #2c: Introducing a dispute on an older experiment (t=100 < legacy as_of=500) still invalidates legacy summary
+        self.p.feed.write_text(json.dumps(step(1, results=["r1"], summary="Screened heads.", t=100.0,
+                                               verdicts={"bugs": "OK", "science": "CHANGES"},
+                                               objections={"science": ["Data leak."]})) + "\n")
+        (self.p.root / "plain.json").write_text(json.dumps({"items": {
+            "part:C1": {"src": "old-legacy", "t": 500.0, "as_of": 500.0, "review": {"pass": True},
+                        "plain": {"title": "Find sites", "short_answer": "Legacy.", "what_we_know": "Old.",
+                                  "why_uncertain": "Old.", "whats_next": ""}}
+        }}))
+        pv_leg = plain.plain_view(self.repo, record.record_view(self.repo))
+        self.assertNotIn("part:C1", pv_leg["items"])
+
+        # Bug #3: Rejected outline (validation errors or critic rejection) is NOT published, and concurrent human story.md edit is never overwritten
+        self.p.slides.mkdir(parents=True, exist_ok=True)
+        (self.p.slides / "story.md").write_text("## Readers\nHuman original.\n")
+        bad_outline = "```story\n## Readers\nOverwritten.\n```\n```storyline\n" + json.dumps({
+            "main_point": "Bad outline.",
+            "pieces": [],
+            "concepts": [],
+            "slides": [
+                {"id": "dup", "section": "system", "kind": "content", "headline": "One", "sub": "S", "evidence": ["claim:nonexistent"]},
+                {"id": "dup", "section": "system", "kind": "content", "headline": "Two", "sub": "S", "evidence": []},
+            ],
+        }) + "\n```"
+        model = {"kind": "claude", "name": "fake-writer", "ok": True}
+        rev_model = {"kind": "agy", "name": "fake-critic", "ok": True}
+        with patch.object(slides, "resolve_reporter_model", return_value=(model, "", "fake-writer", [])), \
+                patch.object(slides, "slides_reviewer_model", return_value=(rev_model, "", "fake-critic")):
+            res_bad = slides.generate_outline(
+                self.repo,
+                call=lambda m, *a, **kw: (bad_outline if m["name"] == "fake-writer" else '{"pass": false, "summary": "Needs work"}', ""),
+                reason="manual",
+            )
+        self.assertFalse(res_bad["ok"])
+        self.assertEqual((self.p.slides / "story.md").read_text(), "## Readers\nHuman original.\n")
+        self.assertFalse((self.p.slides / "storyline.json").exists())
+        self.assertFalse(slides_story.outline_state_file(self.repo).exists())
+
+        # Concurrent human edit during outline generation is preserved
+        good_outline = "```story\n## Readers\nModel draft.\n```\n```storyline\n" + json.dumps({
+            "main_point": "Clean outline.",
+            "pieces": [{"id": "c1", "name": "Find sites", "role": "Screen", "milestones": [], "status": "partial"}],
+            "concepts": [],
+            "slides": [
+                {"id": "cover", "section": "system", "kind": "cover", "headline": "Clean Title", "sub": "Sub", "beat": "system:cover", "evidence": []},
+                {"id": "c1-idea", "section": "system", "kind": "content", "headline": "C1 (Idea): Find Sites", "sub": "Sub", "beat": "piece:c1:idea", "evidence": []},
+                {"id": "c1-method", "section": "system", "kind": "content", "headline": "C1 (Method): Find Sites", "sub": "Sub", "beat": "piece:c1:method", "evidence": []},
+            ],
+        }) + "\n```"
+        def edit_during_call(m, *a, **kw):
+            (self.p.slides / "story.md").write_text("## Readers\nHuman concurrent edit!\n")
+            return good_outline, ""
+        with patch.object(slides, "resolve_reporter_model", return_value=(model, "", "fake-writer", [])), \
+                patch.object(slides, "slides_reviewer_model", return_value=(None, "", "")):
+            res_race = slides.generate_outline(self.repo, call=edit_during_call, reason="manual")
+        self.assertFalse(res_race["ok"])
+        self.assertEqual((self.p.slides / "story.md").read_text(), "## Readers\nHuman concurrent edit!\n")
+
+        # Bug #4: Unapplied proposal_decided awaiting checkpoint must NEVER leak into exported Story snapshots
+        self.p.feed.write_text(
+            json.dumps(step(1, run="r1", results=["r1"], summary="Initial screen.", t=100.0)) + "\n"
+            + json.dumps({"kind": "proposal_decided", "id": "mp9", "approved": True, "t": 150.0,
+                          "why": "SECRET_PENDING_RATIONALE", "receipts": [{"outcome": "pending"}]}) + "\n"
+        )
+        pub_feed = app_snapshot._published_feed(self.repo)
+        self.assertNotIn("SECRET_PENDING_RATIONALE", json.dumps(pub_feed))
+        snap_tl = narrative.view(self.repo, included={e["event_ref"] for e in pub_feed["entries"]},
+                                 published_events=pub_feed["entries"])
+        self.assertNotIn("SECRET_PENDING_RATIONALE", json.dumps(snap_tl))
+
+        # Bug #9: Negated claim ("have not tried IOI") does not trigger drift, and mixed Out-of-scope bullets preserve unrelated restrictions verbatim
+        self.p.objective.write_text(
+            "# Objective\n\n## Out of scope, for now\n- IOI and proprietary data must wait for approval.\n"
+        )
+        self.p.claims.write_text(json.dumps({"id": "c-neg", "status": "supported", "statement": "We have not tried IOI."}) + "\n")
+        self.assertEqual(record.objective_drift(self.repo), [])
+        self.p.claims.write_text(json.dumps({"id": "c-pos", "status": "supported", "statement": "IOI sender circuits recovered."}) + "\n")
+        draft = record.draft_objective_amendment(self.repo)
+        self.assertTrue(draft["ok"] and draft["changed"])
+        self.assertIn("proprietary data must wait for approval", draft["proposed"])
+        self.assertTrue(draft["preserved_mixed"])
+        self.assertTrue(draft["diff"])

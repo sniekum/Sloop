@@ -411,6 +411,8 @@ def storyline_eras(story: dict) -> list:
                 "takeaway": " ".join(str(item.get("takeaway") or "").split()).strip(),
                 "status": str(item.get("status") or "completed").strip().lower(),
                 "evidence": [str(x) for x in (item.get("evidence") or []) if isinstance(x, str)],
+                "first_ref": str(item.get("first_ref") or "").strip(),
+                "last_ref": str(item.get("last_ref") or "").strip(),
                 "beats": beats,
                 "derived": False,
             })

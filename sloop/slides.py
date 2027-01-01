@@ -1260,6 +1260,7 @@ def generate_outline(
     inputs = build_inputs(root, since)
     story_needed, story_reason = story_needs_revision(root, rebuild=(reason == "manual"))
     sf, slf = story_file(root), storyline_file(root)
+    orig_story = read_story(root)
     L = [
         "# Narrative outline update (Stage 1, read-only)",
         "",
@@ -1282,14 +1283,14 @@ def generate_outline(
     if req_clean:
         L += ["## Requested focus", "> " + req_clean.replace("\n", "\n> "), ""]
     L += ["## Output format"]
-    if story_needed or not read_story(root).strip():
+    if story_needed or not orig_story.strip():
         L.append("- First, a fenced ```story block containing the complete `story.md` with every required `##` heading"
                  + (f" ({story_reason})." if story_reason else "."))
     else:
         L.append("- Reuse the existing `story.md` unchanged (no ```story block needed).")
     L += [
         "- A fenced ```storyline block containing valid JSON (`main_point`, `pieces`, `concepts`, `eras`, `slides`).",
-        "  Include 3–7 concise chronological `eras` (`id`, `title`, `date_range`, `question`, `takeaway`, `status`, `evidence`) covering the project's historical phases without relying on milestones.",
+        "  Include 3–7 concise chronological `eras` (`id`, `title`, `date_range`, `question`, `takeaway`, `status`, `evidence`, optional `first_ref`/`last_ref`) covering the project's historical phases without relying on milestones.",
         "- Do NOT output slide HTML.",
         "",
     ]
@@ -1307,20 +1308,45 @@ def generate_outline(
     if err:
         return {"ok": False, "error": err}
     s_md, sl_obj = extract_story_and_storyline(text)
-    if s_md and (story_needed or not read_story(root).strip()):
-        write_story(root, s_md, human_edited=False)
     if not sl_obj.get("slides"):
         return {"ok": False, "error": "The outline reply did not include a valid storyline block."}
-    save_storyline(root, sl_obj)
+    update_story = bool(s_md and (story_needed or not orig_story.strip()))
+    candidate_story = s_md if update_story else orig_story
     rv = record_view(root)
     results = jsonl_dicts(p.results)
-    checks = check_storyline(sl_obj, rv=rv, results=results, story_text=read_story(root))
+    checks = check_storyline(sl_obj, rv=rv, results=results, story_text=candidate_story)
     critic = {}
     if reviewer and not (is_stopped and is_stopped()):
         critic, _ = critique_storyline(
-            root, read_story(root), sl_obj, reviewer, story_checks=checks,
+            root, candidate_story, sl_obj, reviewer, story_checks=checks,
             env=env, on_proc=on_proc, is_stopped=is_stopped, call=call,
         )
+    if is_stopped and is_stopped():
+        return {"ok": False, "stopped": True, "error": ""}
+    if not checks.get("ok"):
+        return {
+            "ok": False,
+            "error": "Outline validation failed: " + "; ".join(checks.get("errors") or [])[:400],
+            "checks": checks,
+            "critic": critic,
+        }
+    if isinstance(critic, dict) and critic.get("pass") is False:
+        return {
+            "ok": False,
+            "error": "Outline critique requested revisions: " + str(critic.get("summary") or "See critique notes.")[:400],
+            "checks": checks,
+            "critic": critic,
+        }
+    if read_story(root) != orig_story:
+        return {
+            "ok": False,
+            "error": "story.md changed while the outline was generating; preserved your edits without publishing.",
+            "checks": checks,
+            "critic": critic,
+        }
+    if update_story:
+        write_story(root, s_md, human_edited=False)
+    save_storyline(root, sl_obj)
     st = save_outline_state(root, reason=reason, model=chosen["name"], critic=critic)
     return {
         "ok": True,

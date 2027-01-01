@@ -480,6 +480,12 @@ button.link:hover{text-decoration:underline}
 .tl-era-beat{padding:12px 0;border-top:1px solid var(--rule)}
 .tl-era-beat h3{margin:0 0 6px;font-size:17px;line-height:1.3}
 .tl-era-beat p{margin:0 0 6px;font-size:15px;line-height:1.5}
+.tl-era-chapters{margin:16px 0;padding:12px 14px;border:1px solid var(--rule);border-radius:8px;background:var(--sheet)}
+.tl-era-chapters h3{margin:0 0 8px;font-size:14px;font-weight:650}
+.tl-era-ch{padding:4px 0;border-top:1px solid var(--rule);font-size:13.5px;line-height:1.45}
+.tl-era-ch:first-of-type{border-top:none}
+.tl-era-all{margin-top:8px;padding-top:6px;border-top:1px solid var(--rule)}
+.tl-era-all > summary{cursor:pointer;font-size:12.5px;color:var(--soft)}
 .tl-eras-h{margin:22px 0 8px;font-size:14px;text-transform:uppercase;letter-spacing:.04em;color:var(--soft)}
 .sl-fresh{width:100%;margin-top:4px;font-size:13px}
 .tl-reader .tl-event.target{border-inline-start:3px solid var(--work);padding-inline-start:14px}
@@ -1504,6 +1510,12 @@ button.q-row:hover{background:var(--sheet)}
 .obj-drift-acts{display:flex;gap:12px;align-items:center;margin-top:8px}
 .obj-amend-lbl{display:block;margin-top:10px;font-size:13px;font-weight:600}
 .obj-amend-lbl input,.obj-amend-lbl textarea{display:block;width:100%;margin-top:4px;font:13px/1.45 var(--mono);padding:8px;border:1px solid var(--rule);border-radius:6px;background:var(--sheet);color:var(--ink)}
+.obj-diff-wrap{margin:10px 0}
+.obj-diff-wrap > summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--soft)}
+.obj-diff{margin:6px 0 0;padding:8px;border:1px solid var(--rule);border-radius:6px;background:var(--bg);max-height:190px;overflow:auto;font:12px/1.45 var(--mono);white-space:pre-wrap}
+.obj-diff-line.add{background:rgba(15,123,82,.12);color:var(--ok)}
+.obj-diff-line.del{background:rgba(185,28,28,.11);color:var(--bad)}
+.obj-diff-line.hdr{color:var(--soft);font-weight:600}
 .exp-applied{margin:6px 0 10px;font-size:13px;overflow-wrap:anywhere}
 .exp-applied .link{margin-left:10px}
 .exp-extra .exp-controls{margin:7px 0}

@@ -135,7 +135,7 @@ def prepare(repo, start, end, mode="both"):
     todo, preview = select(snap, rv, sources, items, start, end, mode, context)
     chunks = plain.summary_chunks(todo, ordered=True)
     return dict(preview, writer=writer["name"], reviewer=reviewer["name"],
-                calls=len(chunks)*(2 + cold), max_calls=len(chunks)*(3 + cold + 2*plain.REWRITES))
+                calls=len(chunks)*(2 + cold), max_calls=len(chunks)*(3 + cold + 3*plain.REWRITES))
 
 
 def same_inputs(scope, other):

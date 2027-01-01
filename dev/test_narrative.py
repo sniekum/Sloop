@@ -68,6 +68,25 @@ class NarrativeTests(unittest.TestCase):
         self.assertTrue(check(cite))
         for change in (dict(position=2),dict(result="y"),dict(metric="wrong"),dict(unit="percent"),dict(value=5)):
             self.assertFalse(check(dict(cite, **change)))
+        # Actionable diagnostic reports the exact expected value & unit, and normalizes unrecorded units / close floats / GPT-2
+        errs = []
+        self.assertIsNone(narrative.clean(src, {"chapters": [
+            passage(citations=[dict(cite, unit="percent")]), passage(2),
+        ]}, errs))
+        self.assertTrue(errs and "x" in errs[0] and "unit='cases'" in errs[0])
+        row_f = dict(id="xf", run="first", team="t1", step=1, arm="C40", denominator=32, primary_metric="wins", metrics={"wins": 1})
+        snap_f = self.snapshot([step(1, results=["xf"], summary="Scored 1885 of 3195."), step(2)], [row_f])
+        src_f = narrative.sources(snap_f)[0][2]
+        # 1/32 = 3.125% -> 3% accepted; 100% from count=1 rejected; 40 from arm="C40" rejected
+        ok_f = narrative.clean(src_f, {"chapters": [
+            passage(story="GPT-2 scored 1,885 of 3,195 and had 3% accuracy.",
+                    citations=[dict(position=1, result="xf", metric="wins", unit="cases", value=1)]),
+            passage(2),
+        ]})
+        self.assertIsNotNone(ok_f)
+        self.assertEqual(ok_f["chapters"][0]["citations"][0]["unit"], "")
+        self.assertIsNone(narrative.clean(src_f, {"chapters": [passage(story="It had 100% accuracy."), passage(2)]}))
+        self.assertIsNone(narrative.clean(src_f, {"chapters": [passage(story="The model succeeded in 40 cases."), passage(2)]}))
 
     def test_correction_withdraws_one_passage_and_retains_neighbors(self):
         snap = self.snapshot([step(1), step(2)])
@@ -131,9 +150,18 @@ class NarrativeTests(unittest.TestCase):
         source = narrative.sources(snap)[0][2]
         self.assertIn("mixed two groups", str(source))
         for parts in ([], [passage(2)], [passage(), passage()], [passage(True)], [passage(1, title="")],
-                      [passage(1, arc="A new direction")], [passage(1, story="It switched 999 answers.")],
+                      [passage(1, arc="A new direction")], [passage(1), passage(2, title="", arc="New arc", overview="Overview.")],
+                      [passage(1, story="It switched 999 answers.")],
                       [passage(1), passage(2, story="It switched 14 answers.")]):
             self.assertIsNone(narrative.clean(source, {"chapters":parts}))
+        # Continuing the same chapter with an untitled follow-up passage inside a batch works cleanly
+        cont = narrative.clean(source, {"chapters": [passage(1, story="It switched 2 of 14 answers."),
+                                                     passage(2, title="", story="The comparison mixed two groups.")]})
+        self.assertIsNotNone(cont)
+        self.publish(snap, *cont["chapters"])
+        cont_ch = narrative.view(self.repo, snapshot=snap)["arcs"][0]["chapters"]
+        self.assertEqual(len(cont_ch), 1)
+        self.assertEqual(len(cont_ch[0]["paragraphs"]), 2)
         self.publish(snap, passage(1, story="It switched 2 of 14 answers.", arc="First tests", overview="A trial."),
                      passage(2, arc="A new test", overview="We tried a different test."))
         arcs = narrative.view(self.repo, snapshot=snap)["arcs"]

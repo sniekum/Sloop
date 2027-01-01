@@ -155,6 +155,7 @@ from sloop.record import (  # noqa: E402, F401
     slice_experiment_detail,
     slice_experiments,
     slice_records,
+    slice_story,
     set_milestone_status,
     write_record,
 )
@@ -371,7 +372,7 @@ __all__ = [
     "parse_notes_blocks", "parse_notes_items", "parse_plan", "parse_question_options", "parse_record_lines",
     "parse_terms", "parse_wait_for", "parse_wait_log", "placed_claims", "plan_milestone", "plan_mode", "protocol_text",
     "read_live_briefing_settings", "read_marker", "read_text", "record_summary_view", "record_view", "rel", "reload_config",
-    "draft_objective_amendment", "is_operational_experiment", "objective_drift", "slice_experiment_detail", "slice_experiments", "slice_records",
+    "draft_objective_amendment", "is_operational_experiment", "objective_drift", "slice_experiment_detail", "slice_experiments", "slice_records", "slice_story",
     "rename_objective", "render_claims_md", "resolve_reporter_model",
     "request", "resolve_briefing_model", "rules_dir", "rules_signature", "run_headless_turn", "save_json", "search_project", "section",
     "set_milestone_field", "set_milestone_status", "setup_logging", "shared_entries", "slides_busy_file", "slides_diff", "slides_models", "slides_reviewer_model", "slides_view",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import re
 
 from . import comparisons, knowledge
 from .record import parse_milestones, parse_capabilities, record_view
@@ -223,26 +224,52 @@ def attach(p, rv, entries=None, *, events=None):
         measured = [r for r in [q, *children] if r["experiments"] and not r["suspended"]]
         q["dev_only"] = bool(measured) and all(c["dev_only"] for c in measured)
     groups = _comparisons(results)
-    rv["integration_results"] = [i for i, r in reversed(list(results.items()))
-                                 if len(r.get("capabilities") or []) >= 3]
+    claims_map = rv.get("claims") or {}
+    # Attribute results backed by single-capability non-retracted claims (bounded historical attribution)
+    cap_ids_all = set(caps)
+    claim_primary_by_res = {}
+    for c in claims_map.values():
+        if not isinstance(c, dict) or c.get("status") == "retracted":
+            continue
+        stmt = str(c.get("statement") or "")
+        mentioned = [cid for cid in cap_ids_all if re.search(rf"\b{re.escape(cid)}\b", stmt)]
+        if len(mentioned) == 1:
+            for ev in c.get("evidence") or []:
+                if ev.get("kind") == "result" and ev.get("ref"):
+                    claim_primary_by_res.setdefault(str(ev["ref"]), set()).add(mentioned[0])
+    rv["integration_results"] = [i for i, r in results.items()
+                                 if len(r.get("capabilities") or []) >= 3 and not r.get("primary_capability")]
     for cap in caps.values():
         related = [q for q in rv["questions"] if q["id"] in cap["questions"] and not q.get("earlier")]
-        # Broadcast-tagged multi-capability runs (3+ capabilities at once) belong to whole-system
-        # integration rather than duplicating identical pools onto every individual system part.
-        direct = [i for i, r in reversed(list(results.items()))
-                  if cap["id"] in (r.get("capabilities") or []) and len(r.get("capabilities") or []) <= 2]
-        shared = [i for i, r in reversed(list(results.items()))
-                  if cap["id"] in (r.get("capabilities") or []) and len(r.get("capabilities") or []) >= 3]
+        # Direct attribution: explicit primary_capability, <=2 tagged capabilities, or single-capability claim ownership.
+        # Broadly tagged 3+-capability runs stay available in shared_results as contextual multi-capability evidence.
+        # Note: `results` is already ordered newest-first (from rv["experiments"]).
+        direct, shared = [], []
+        for i, r in results.items():
+            rcaps = r.get("capabilities") or []
+            prim = r.get("primary_capability") or ""
+            claim_owners = claim_primary_by_res.get(i) or set()
+            if prim == cap["id"] or (cap["id"] in rcaps and len(rcaps) <= 2) or (claim_owners == {cap["id"]}):
+                direct.append(i)
+            elif cap["id"] in rcaps and len(rcaps) >= 3:
+                shared.append(i)
         cap["results"] = direct
         cap["shared_results"] = shared
         cap["concerns"] = {i: objections[i] for i in direct if objections.get(i)}
+        cap["shared_concerns"] = {i: objections[i] for i in shared[:200] if objections.get(i)}
         if direct:
             related.insert(0, dict(work=True, key_results=direct, direct=[], experiments=[]))
         comparison = _part_comparison(related, results, groups)
+        comparison_shared = False
+        if not comparison and shared:
+            comparison = _part_comparison([dict(work=True, key_results=shared, direct=[], experiments=[])], results, groups)
+            comparison_shared = bool(comparison)
         if comparison:
             cap["comparison"] = comparison
+            cap["comparison_shared"] = comparison_shared
         else:
             cap.pop("comparison", None)
+            cap.pop("comparison_shared", None)
 
 
 def _comparisons(results):
@@ -295,35 +322,44 @@ def _part_sources(rv, material):
             continue
         related = [material[k] for k in c.get("questions", []) if k in material]
         linked = [results[i] for i in c.get("results", []) if i in results]
+        shared_linked = [results[i] for i in (c.get("shared_results") or [])[:120] if i in results]
         current = [r for r in linked if comparisons.cleared(r)]
         warnings = [dict(id=r["id"], status=r.get("evidence_status"), review=r.get("review_status"))
                     for r in linked if not comparisons.cleared(r)]
         chosen = comparisons.select(current, 5, c.get("comparison") or ())
+        shared_chosen = comparisons.select([r for r in shared_linked if comparisons.cleared(r)], 3) if not chosen and shared_linked else []
         src = dict(recent=[comparisons.compact_arm(r) for r in reversed(chosen)],
                    exclude=warnings[:5], concerns=list(c.get("concerns", {}).values())[:3],
                    part=_pick(c, "id name status idea approach success_bar verification_issue"),
                    branches=[_digest(item) for item in related[:5]],
-                   source_hash=stable_hash([rv.get("goals"), related, [comparisons.compact_arm(r) for r in linked], warnings]))
+                   source_hash=stable_hash([rv.get("goals"), related,
+                                            [comparisons.compact_arm(r) for r in linked],
+                                            [comparisons.compact_arm(r) for r in shared_chosen], warnings]))
+        if shared_chosen:
+            src["shared_context"] = [comparisons.compact_arm(r) for r in reversed(shared_chosen)]
         if c.get("status") == "done" and not c.get("verified"):
             src["part"]["status"] = "Marked done, verification outstanding"
         if c.get("comparison"):
             src["comparison"] = [comparisons.compact_arm(results[i]) for i in c["comparison"] if i in results]
+            if c.get("comparison_shared"):
+                src["comparison_shared"] = True
         yield ("part:" + c["id"], "research", src, c["name"])
 
 
-def research_evidence_meta(rv: dict, key: str) -> dict:
+def research_evidence_meta(rv: dict, key: str, extra_ids=()) -> dict:
     """Live evidence status for 3-layer capability / synthesis lifecycle caching."""
     results = {r["id"]: r for r in (rv.get("experiments") or [])}
     claims = rv.get("claims") or {}
     qs_by_id = {q["id"]: q for q in (rv.get("questions") or []) if not q.get("suspended")}
     caps = [c for c in (rv.get("capabilities") or []) if c.get("status") != "dropped"]
-    claim_ids, exp_ids = set(), set()
+    claim_ids, exp_ids, missing_ids = set(), set(), set()
     if key.startswith("part:"):
         cid = key[5:]
         cap = next((c for c in caps if c["id"] == cid), None)
         dhash = _design_hash(rv, cap) if cap else ""
         if cap:
             exp_ids.update(cap.get("results") or [])
+            exp_ids.update(cap.get("shared_results") or [])
             exp_ids.update(cap.get("comparison") or [])
             for qid in cap.get("questions") or []:
                 q = qs_by_id.get(qid)
@@ -335,16 +371,28 @@ def research_evidence_meta(rv: dict, key: str) -> dict:
         exp_ids.update(rv.get("integration_results") or [])
         for c in caps:
             exp_ids.update(c.get("results") or [])
+            exp_ids.update(c.get("shared_results") or [])
             exp_ids.update(c.get("comparison") or [])
         for q in qs_by_id.values():
             if not q.get("earlier"):
                 claim_ids.update(q.get("claims") or [])
                 exp_ids.update(q.get("experiments") or [])
+    for xid in extra_ids or ():
+        if not isinstance(xid, str) or not xid:
+            continue
+        if xid in claims:
+            claim_ids.add(xid)
+        elif xid in results:
+            exp_ids.add(xid)
+        else:
+            missing_ids.add(xid)
     for cid in list(claim_ids):
         for ev in (claims.get(cid) or {}).get("evidence") or []:
             if ev.get("kind") == "result" and ev.get("ref"):
                 exp_ids.add(str(ev["ref"]))
     bad_ids, contrary = {}, []
+    for mid in sorted(missing_ids):
+        bad_ids[mid] = {"reason": f"Cited evidence {mid} is no longer present.", "t": None, "pending": False}
     for cid in sorted(claim_ids):
         c = claims.get(cid)
         if not c:
@@ -352,11 +400,9 @@ def research_evidence_meta(rv: dict, key: str) -> dict:
             continue
         st = c.get("status") or ""
         pending = [x for x in (c.get("pending") or []) if x.get("status") in ("contested", "refuted", "retracted")]
-        hist_ts = [float(h["t"]) for h in (c.get("history") or []) if isinstance(h.get("t"), (int, float))]
-        ev_ts = [float(results[str(ev["ref"])]["t"]) for ev in (c.get("evidence") or [])
-                 if ev.get("kind") == "result" and str(ev.get("ref")) in results
-                 and isinstance(results[str(ev["ref"])].get("t"), (int, float))]
-        c_t = max(hist_ts + ev_ts) if (hist_ts or ev_ts) else None
+        hist_ts = [float(h["t"]) for h in (c.get("history") or [])
+                   if isinstance(h.get("t"), (int, float)) and h.get("status") in ("contested", "refuted", "retracted")]
+        c_t = max(hist_ts) if hist_ts else None
         if st in ("contested", "refuted", "retracted"):
             bad_ids[cid] = {"reason": f"Claim {cid} is {st}.", "t": c_t, "pending": False}
             if st in ("contested", "refuted"):
@@ -373,7 +419,7 @@ def research_evidence_meta(rv: dict, key: str) -> dict:
                        if str(nid) in results and isinstance(results[str(nid)].get("t"), (int, float))]
             has_unparsed_corr = any(str(nid) not in results or not isinstance(results[str(nid)].get("t"), (int, float))
                                     for nid in (c.get("corrections") or {}).values())
-            nr_t = None if has_unparsed_corr else (max(corr_ts) if corr_ts else c_t)
+            nr_t = None if has_unparsed_corr else (max(corr_ts) if corr_ts else None)
             bad_ids[cid] = {"reason": f"Evidence for claim {cid} changed and needs review.", "t": nr_t, "pending": False}
     for rid in sorted(exp_ids):
         e = results.get(rid)
@@ -382,13 +428,15 @@ def research_evidence_meta(rv: dict, key: str) -> dict:
             continue
         ev_st = e.get("evidence_status") or "current"
         rev_st = e.get("review_status") or ""
-        e_t = float(e["t"]) if isinstance(e.get("t"), (int, float)) else None
-        if ev_st != "current":
-            head = results.get(e.get("lineage_head") or e.get("superseded_by") or "")
-            h_t = float(head["t"]) if head and isinstance(head.get("t"), (int, float)) else (None if head else e_t)
+        if ev_st == "disputed" or rev_st == "disputed":
+            # Never infer dispute time from the original measurement timestamp: old runs can be disputed later.
+            d_t = float(e["disputed_t"]) if isinstance(e.get("disputed_t"), (int, float)) else None
+            bad_ids[rid] = {"reason": f"Measurement {rid} was disputed in review.", "t": d_t, "pending": False}
+        elif ev_st != "current":
+            head_id = e.get("lineage_head") or e.get("superseded_by") or ""
+            head = results.get(head_id) if (head_id and head_id != rid) else None
+            h_t = float(head["t"]) if head and isinstance(head.get("t"), (int, float)) else None
             bad_ids[rid] = {"reason": f"Measurement {rid} is {ev_st.replace('_', ' ')}.", "t": h_t, "pending": False}
-        elif rev_st == "disputed":
-            bad_ids[rid] = {"reason": f"Measurement {rid} was disputed in review.", "t": e_t, "pending": False}
         if e.get("mode") == "confirmation" and (rev_st == "disputed" or e.get("feasible") is False):
             contrary.append({"id": rid, "kind": "experiment", "status": "failed_confirmation",
                              "t": float(e.get("t") or 0),

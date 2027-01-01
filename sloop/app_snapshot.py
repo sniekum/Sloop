@@ -181,7 +181,8 @@ def snapshot_data(repo: Path) -> tuple:
         brief["assessment"].pop("token", None)
         (brief["assessment"].get("coverage") or {}).pop("inputs", None)
     brief["horizon"] = [h for h in brief.get("horizon", []) if h.get("src") != "NOTEBOOK"]
-    timeline = narrative.view(repo, snapshot=snapshot, included={e["event_ref"] for e in feed["entries"]})
+    timeline = narrative.view(repo, snapshot=snapshot, included={e["event_ref"] for e in feed["entries"]},
+                              published_events=feed["entries"])
     timeline["truncated"] = feed["truncated"]
     data = _snap_scrub({"timeline": timeline, "record": rec, "feed": feed, "briefing": brief,
                         "glossary": glossary_view(repo),

@@ -3857,7 +3857,7 @@ def explorer_checks(pg, app: App, toy: Path, fresh: Path, out: Path) -> None:
       let calls = 0, release;
       const delayed = new Promise(r => { release = r; });
       get = async url => {
-        if (!url.startsWith("/api/record?")) return original(url);
+        if (!url.startsWith("/api/record")) return original(url);
         const seq = ++calls;
         if (seq === 1) await delayed;
         return {...first, refreshSequence:seq};

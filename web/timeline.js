@@ -83,8 +83,9 @@ function enterStory({restore = false} = {}) {
   if (storyMode === "how") {
     mountExplorer("st-how");
     if (typeof syncExplorerForHost === "function") syncExplorerForHost("how");
-    if (XP) renderExplorer();
-    loadExplorer(!restore);
+    if (XP && (!XP._slices || XP._slices.story)) renderExplorer();
+    else if ($("#explorer")) $("#explorer").innerHTML = '<div class="xlist"></div><div class="xdetail"><p class="hint" style="padding:24px 28px">Loading research story…</p></div>';
+    loadExplorer(!restore || !XP?._slices?.story);
     if (typeof ensureStoryViz === "function") ensureStoryViz();
     if (!SNAP) loadBriefing();
     return;
@@ -102,15 +103,17 @@ function enterEvidence({restore = false} = {}) {
   if (evMode === "experiments") {
     mountExplorer("ev-experiments");
     if (typeof syncExplorerForHost === "function") syncExplorerForHost("experiments");
-    if (XP) renderExplorer();
-    loadExplorer(!restore && (!XP || XP.summary_only));
+    if (XP && (!XP._slices || XP._slices.experiments)) renderExplorer();
+    else if ($("#explorer")) $("#explorer").innerHTML = '<div class="xdetail"><p class="hint" style="padding:24px 28px">Loading experiments…</p></div>';
+    loadExplorer(!restore || !XP?._slices?.experiments);
     return;
   }
   if (evMode === "records") {
     mountExplorer("ev-records");
     if (typeof syncExplorerForHost === "function") syncExplorerForHost("records");
-    if (XP) renderExplorer();
-    loadExplorer(!restore && (!XP || XP.summary_only));
+    if (XP && (!XP._slices || XP._slices.records)) renderExplorer();
+    else if ($("#explorer")) $("#explorer").innerHTML = '<div class="xlist"></div><div class="xdetail"><p class="hint" style="padding:24px 28px">Loading records…</p></div>';
+    loadExplorer(!restore || !XP?._slices?.records);
     return;
   }
   if (evMode === "activity") loadFeed(false);
@@ -118,7 +121,7 @@ function enterEvidence({restore = false} = {}) {
 async function refreshTimeline(force = false) {
   if (!SEL) return;
   if (inEvidenceActivity()) return loadFeed(force);
-  if (inEvidenceExperiments()) return loadExplorer(force && (!XP || XP.summary_only));
+  if (inEvidenceExperiments()) return loadExplorer(force || !XP?._slices?.experiments);
   if (!inStoryProgress()) return;
   const request = ++tlRequest;
   try {
@@ -197,23 +200,32 @@ function timelineNav(arcs, current, active, activeEra = null) {
       ${early.map(chapter).join("")}</details>` + a.chapters.slice(cut).map(chapter).join("");
   };
   const eras = tlData?.eras || [];
-  const eraBtn = e => `<button class="xi${activeEra === e ? " sel" : ""}" data-era="${esc(e.id)}"${activeEra === e ? ' aria-current="page"' : ""}>
-    ${e.date_range ? `<span class="xs">${esc(e.date_range)}</span>` : ""}<span class="xt">${esc(e.title)}</span></button>`;
+  const ownedByEras = new Set(eras.flatMap(e => e.chapter_refs || []));
+  const eraForCurrent = current ? eras.find(e => (e.chapter_refs || []).includes(current.ref)) : null;
+  const eraBtn = e => {
+    const meta = [e.date_range, e.chapter_count ? plural(e.chapter_count, "chapter") : ""].filter(Boolean).join(" · ");
+    const isSel = activeEra === e || (!activeEra && eraForCurrent === e);
+    return `<button class="xi${isSel ? " sel" : ""}" data-era="${esc(e.id)}"${activeEra === e ? ' aria-current="page"' : ""}>
+      ${meta ? `<span class="xs">${esc(meta)}</span>` : ""}<span class="xt">${esc(e.title)}</span></button>`;
+  };
   if (arcs.length === 1 && !eras.length) return rows(arcs[0]);
   const summaryLabel = a => a.title || `Earlier research · ${tlRange(a.chapters.flatMap(c => c.events)).replace(/&[^;]+;/g, "–")}`;
   const isCollapsedHistorical = a => eras.length > 0 && !a.title && a.chapters.length > 12;
   const arcItems = [...arcs].reverse().map(a => {
     if (isCollapsedHistorical(a)) {
-      const inRaw = a === active;
-      return `<details data-tl-eras${activeEra || !inRaw ? " open" : ""}><summary>Earlier research eras (${eras.length})</summary>
-        ${[...eras].reverse().map(eraBtn).join("")}
-        <details${inRaw ? " open" : ""}><summary>Browse ${a.chapters.length} raw reports</summary>${rows(a)}</details></details>`;
+      const unmapped = a.chapters.filter(c => !ownedByEras.has(c.ref));
+      const inUnmapped = unmapped.includes(current);
+      const extraRaw = unmapped.length
+        ? `<details${inUnmapped ? " open" : ""}><summary>Other earlier reports (${unmapped.length})</summary>${unmapped.map(chapter).join("")}</details>`
+        : "";
+      return `<details data-tl-eras open><summary>Research eras (${eras.length})</summary>
+        ${[...eras].reverse().map(eraBtn).join("")}${extraRaw}</details>`;
     }
     return `<details data-tl-arc="${esc(a.ref)}"${a === active ? " open" : ""}>
       <summary>${esc(summaryLabel(a))}</summary>${rows(a)}</details>`;
   }).join("");
   const extraEras = eras.length && !arcs.some(isCollapsedHistorical)
-    ? `<details data-tl-eras${activeEra ? " open" : ""}><summary>Earlier research eras (${eras.length})</summary>${[...eras].reverse().map(eraBtn).join("")}</details>`
+    ? `<details data-tl-eras${activeEra || eraForCurrent ? " open" : ""}><summary>Research eras (${eras.length})</summary>${[...eras].reverse().map(eraBtn).join("")}</details>`
     : "";
   return `<button class="xi${!current && !activeEra ? " sel" : ""}" data-chapter="history"><span class="xt">Project history</span></button>` + arcItems + extraEras;
 }
@@ -317,10 +329,12 @@ function chapterBody(c, arc, chapters) {
   const pivots = (c.decisions || []).map(d => `<div class="tl-pivot">
     <div class="tl-meta"><strong>${esc(d.label || "Decision")}</strong>${d.t ? " · " + esc(fdWhen(d.t)) : ""}</div>
     <p>${esc(d.summary || "")}</p></div>`).join("");
+  const ownerEra = (tlData?.eras || []).find(e => (e.chapter_refs || []).includes(c.ref));
   return `${tlOrigin?.fromOverview ? '<button class="link" data-return-overview>← Return to Command Center</button>' : ""}
     ${tlOrigin?.fromReader ? `<button class="link" data-xback>← Return to ${tlOrigin.fromExperiment ? "Experiments" : tlOrigin.fromRecords ? "Records" : "How it works"}</button>` : ""}
     ${tlOrigin?.activity ? '<button class="link" data-return-activity>← Return to Activity</button>' : ""}
     ${part ? `<button class="link" data-xpart="${esc(tlOrigin.part)}">← ${esc(part)}</button>` : ""}
+    ${ownerEra ? `<button class="link" data-era="${esc(ownerEra.id)}">← ${esc(ownerEra.title)}</button>` : ""}
     <div class="tl-meta">${tlRange(c.events)}${mode.length === 1 ? " · " + esc(mode[0]) : ""}</div>
     ${arc.title ? `<div class="tl-arc-title">${esc(arc.title)}</div>` : ""}
     <h2>${esc(c.title)}</h2>
@@ -356,12 +370,36 @@ function eraBody(era, eras, chapters) {
   }).join("");
   const ev = !beats ? eraEvidenceLinks(era.evidence) : "";
   const latestCh = chapters.at(-1);
-  return `<div class="tl-meta">${[era.date_range, era.derived ? "Summarized from the project outline" : "From the narrative outline"].filter(Boolean).map(esc).join(" · ")}</div>
+  const owned = (era.chapter_refs || []).map(ref => chapters.find(c => c.ref === ref)).filter(Boolean);
+  const chRow = c => {
+    const decs = (c.decisions || []).map(d => `<span class="hint"> · ${esc(d.label || "Decision")}</span>`).join("");
+    return `<div class="tl-era-ch"><button class="link" data-chapter="${esc(c.ref)}">${esc(c.title)}</button> <span class="hint">${tlRange(c.events)}${c.paragraphs?.length ? " · reviewed" : ""}</span>${decs}</div>`;
+  };
+  let chBlock = "";
+  if (owned.length) {
+    if (owned.length <= 12) {
+      chBlock = `<section class="tl-era-chapters"><h3>Chapters in this era (${owned.length})</h3>${owned.map(chRow).join("")}</section>`;
+    } else {
+      const keySet = new Set();
+      const picked = [];
+      for (const c of [owned[0], ...owned.filter(x => x.paragraphs?.length || x.decisions?.length), owned.at(-1)]) {
+        if (c && !keySet.has(c.ref)) { keySet.add(c.ref); picked.push(c); }
+      }
+      chBlock = `<section class="tl-era-chapters"><h3>Chapters in this era (${owned.length})</h3>
+        ${picked.slice(0, 8).map(chRow).join("")}
+        <details class="tl-era-all"><summary>Browse all ${owned.length} chronological chapters in this era</summary>${owned.map(chRow).join("")}</details></section>`;
+    }
+  }
+  const metaBits = [era.date_range, owned.length ? plural(owned.length, "chapter") : "",
+    era.decision_count ? plural(era.decision_count, "decision") : "",
+    era.derived ? "Summarized from the project outline" : "From the narrative outline"].filter(Boolean);
+  return `<div class="tl-meta">${metaBits.map(esc).join(" · ")}</div>
     <h2>${esc(era.title)}</h2>
     ${era.question ? `<p class="hint">${esc(era.question)}</p>` : ""}
     ${era.takeaway ? `<p>${esc(era.takeaway)}</p>` : ""}
     ${ev ? `<div class="tl-meta">${ev}</div>` : ""}
     ${beats}
+    ${chBlock}
     <div class="tl-actions">
       ${prev ? `<button class="link" data-era="${esc(prev.id)}">← ${esc(prev.title)}</button>` : ""}
       ${next ? `<button class="link" data-era="${esc(next.id)}">${esc(next.title)} →</button>` : (latestCh ? `<button class="link" data-chapter="${esc(latestCh.ref)}">Recent chapters →</button>` : "")}

@@ -322,8 +322,9 @@ def lint_plain_piece(kind: str, piece: dict, *, rules: dict, known_ac: set, know
         for part in piece["chapters"]:
             for label, limit in zip(narrative.TEXT, (16, 110, 16, 42)):
                 if part[label]:
-                    chk(label, part[label], limit, limit + 12,
-                        numbers_max=6 if label == "story" else 4, compounds_as_warnings=True)
+                    cap = limit + max(10, limit // 3)
+                    chk(label, part[label], limit, cap,
+                        numbers_max=8 if label == "story" else 4, compounds_as_warnings=True)
         return {"failures": fails, "warnings": warns}
     if kind in ("research", "experiment"):
         # Small overruns are advice for the editor. Still reject substantially oversized text.
@@ -757,7 +758,7 @@ def _annotations(src, raw):
         value = (row.get("metrics") or {}).get(key)
         if (type(value) not in (int, float) or (rid, key) in seen or len(label) > 64 or
                 not 8 <= len(quote) <= 300 or quote not in report or re.search(r"[\n`<>]", label)
-                or set(narrative._NUMBER.findall(label)) - narrative._numbers(quote)):
+                or {narrative._norm_num(n) for n in narrative._NUMBER.findall(label)} - narrative._numbers(quote)):
             continue
         start = report.index(quote)
         seen.add((rid, key))
@@ -814,7 +815,7 @@ def _previous_feedback(item, src):
     """Reuse specific review advice on retry only while the source is identical."""
     review = item.get("review") or {}
     if item.get("failed_src") == _hash(src) and item.get("failure"):
-        return {"earlier": {}, "notes": item["failure"]}
+        return {"earlier": item.get("draft_plain") or {}, "notes": item["failure"]}
     if review.get("pass") is False and review.get("notes") and item.get("src") == _hash(src):
         return {"earlier": item.get("plain") or {}, "notes": review["notes"]}
     return {}
@@ -1056,7 +1057,7 @@ def generate_plain(
     }
 
     turns = int(job.get("turns", 0))
-    cap = int(job.get("turn_limit", len(chunks) * (3 + int(cold_on) + 2 * REWRITES)))
+    cap = int(job.get("turn_limit", len(chunks) * (3 + int(cold_on) + 3 * REWRITES)))
     approved = int(job.get("approved", 0))
 
     def _save_job_locked(pid_val: int = None) -> None:
@@ -1126,6 +1127,7 @@ def generate_plain(
                      for key, kind, src, _ in chunk if kind == "story"}
 
         failures = {}
+        rejected_drafts = {}
 
         def clean_reply(k, reply):
             raw = (reply.get("items") or {}).get(k)
@@ -1136,8 +1138,11 @@ def generate_plain(
                     result["chapters"][0].pop("continue_run", None)
                 if errors:
                     failures[k] = errors[0]
+                    if isinstance(raw, dict) and raw:
+                        rejected_drafts[k] = raw
                 else:
                     failures.pop(k, None)
+                    rejected_drafts.pop(k, None)
                 return result
             return _clean(by_key[k][1], by_key[k][2], raw)
 
@@ -1168,7 +1173,7 @@ def generate_plain(
                     base_terms = list(terms)
                 shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items_snap, texts) for k in by_key}
                 pieces = [{"key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": shown_map[k],
-                           **({"earlier": texts.get(k, {}), "notes": notes[k]} if k in notes else
+                           **({"earlier": texts.get(k) or rejected_drafts.get(k) or {}, "notes": notes[k]} if k in notes else
                               _previous_feedback(items_snap.get(k, {}), by_key[k][2]))} for k in want]
                 for piece in pieces:
                     if note := continuity.get(piece["key"]):
@@ -1212,14 +1217,26 @@ def generate_plain(
                     k: lint_plain_piece(by_key[k][1], texts[k], rules=lrules, known_ac=known_ac, known_hy=known_hy)
                     for k in want if k in texts
                 }
-                # Pre-review automatic lint-fix pass on round 0 for ONLY the pieces with blocking failures
+                # Pre-review automatic deterministic repair pass (schema/number/citation + plain-language lint)
+                # Runs on any round so a deterministic slip after reviewer edits never discards the whole batch.
+                clean_bad = [k for k in want if k not in texts and k in failures and k in rejected_drafts]
                 lint_bad = [k for k, lr in lint_by_key.items() if lr["failures"]]
-                if rnd == 0 and lint_bad and not stopped():
+                fix_bad = list(dict.fromkeys(clean_bad + lint_bad))
+                if fix_bad and not stopped():
                     shown_map = {k: _shown_under_plain(k, by_key[k][3], pmap, items_snap, texts) for k in by_key}
-                    fix_pieces = [{
-                        "key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": shown_map[k],
-                        "earlier": texts[k], "notes": " ".join(lint_by_key[k]["failures"][:4]),
-                    } for k in lint_bad]
+                    fix_pieces = []
+                    for k in fix_bad:
+                        errs_k = ([failures[k]] if k in clean_bad else []) + (lint_by_key.get(k, {}).get("failures") or [])[:4]
+                        fp = {
+                            "key": k, "kind": by_key[k][1], "record": by_key[k][2], "shown_under": shown_map[k],
+                            "earlier": texts.get(k) or rejected_drafts.get(k) or {},
+                            "notes": " ".join(errs_k),
+                        }
+                        if note := continuity.get(k):
+                            fp["continuity"] = note
+                        if previous := prior.get(k):
+                            fp["prior_chapters"] = previous
+                        fix_pieces.append(fp)
                     _set_stage(cidx, "fixing_lint", rnd)
                     fx_json = "\n## Pieces\n```json\n" + _prompt_pieces(fix_pieces) + "\n```\n"
                     full_fx_prompt = prules["writer"] + LINT_FIX_NOTE + ctx + fx_json
@@ -1237,14 +1254,17 @@ def generate_plain(
                     if fx_e or stopped():
                         chunk_err = fx_e or "Stopped."
                         break
-                    for k in lint_bad:
+                    for k in fix_bad:
                         got = clean_reply(k, fx_reply)
                         if got:
                             texts[k] = got
+                        elif k in prior:
+                            texts.pop(k, None)
+                            reviews.pop(k, None)
                     chunk_terms += [t for t in fx_reply.get("glossary") or [] if isinstance(t, dict)]
                     all_terms = base_terms + chunk_terms
                     lrules, known_ac, known_hy = _repo_term_context(repo, extra_glossary=all_terms)
-                    for k in lint_bad:
+                    for k in fix_bad:
                         if k in texts:
                             lint_by_key[k] = lint_plain_piece(
                                 by_key[k][1], texts[k], rules=lrules, known_ac=known_ac, known_hy=known_hy
@@ -1363,6 +1383,23 @@ def generate_plain(
                                 else:
                                     items[k] = {"src": _hash(src), "review": reviews.get(k) or {"pass": False},
                                                 "failed_src": _hash(src), "failure": notes.get(k, "")[:400]}
+                                continue
+                            if kind == "research":
+                                withheld.append(k)
+                                reason = (notes.get(k) or (reviews.get(k) or {}).get("notes")
+                                          or "Review did not approve this summary.")
+                                draft_t = dict(texts[k]) if isinstance(texts.get(k), dict) else None
+                                if (previous.get("review") or {}).get("pass") is True and previous.get("plain"):
+                                    kept = dict(previous, failed_src=_hash(src), failure=str(reason)[:400])
+                                    if draft_t:
+                                        kept["draft_plain"] = draft_t
+                                    items[k] = kept
+                                else:
+                                    rec = {"src": _hash(src), "review": reviews.get(k) or {"pass": False},
+                                           "failed_src": _hash(src), "failure": str(reason)[:400]}
+                                    if draft_t:
+                                        rec["draft_plain"] = draft_t
+                                    items[k] = rec
                                 continue
                         if k not in texts:
                             continue
@@ -1560,16 +1597,22 @@ def plain_view(repo: Path, rv: dict) -> dict:
                     entry["cited_evidence"] = it["cited_evidence"]
                 items[key] = entry
             elif passed and not key.startswith("q:"):
-                meta = research_evidence_meta(rv, key)
-                as_of = float(it.get("as_of") or it.get("t") or 0)
                 cited = [cid for cid in (it.get("cited_evidence") or []) if isinstance(cid, str)]
+                meta = research_evidence_meta(rv, key, extra_ids=cited)
+                as_of = float(it.get("as_of") or it.get("t") or 0)
                 design_ok = bool(it.get("design_hash") and it.get("design_hash") == meta["design_hash"])
                 contrary_since = [c for c in meta["contrary"]
                                   if (not cited or c["id"] not in cited) and (not as_of or not c.get("t") or c["t"] >= as_of)]
+                shown_plain = (dict(it["plain"]) if design_ok
+                               else {pk: pv for pk, pv in it["plain"].items() if pk != "how_it_works"})
                 research_stale += 1
                 stale += 1
                 if cited:
-                    invalidated = {cid: meta["bad_ids"][cid]["reason"] for cid in cited if cid in meta["bad_ids"]}
+                    invalidated = {
+                        cid: (meta["bad_ids"][cid]["reason"] if cid in meta["bad_ids"]
+                              else f"Cited evidence {cid} is no longer present.")
+                        for cid in cited if cid in meta["bad_ids"] or cid not in meta["valid_ids"]
+                    }
                     if invalidated:
                         outdated.append(key)
                         kept = {"how_it_works": it["plain"]["how_it_works"]} if (design_ok and it["plain"].get("how_it_works")) else {}
@@ -1577,7 +1620,7 @@ def plain_view(repo: Path, rv: dict) -> dict:
                                       "state": "invalidated", "as_of": as_of, "design_ok": design_ok,
                                       "invalidated": invalidated}
                     else:
-                        items[key] = {"plain": it["plain"], "review": {"pass": True, "notes": r.get("notes", "")},
+                        items[key] = {"plain": shown_plain, "review": {"pass": True, "notes": r.get("notes", "")},
                                       "state": "stale_evidence", "as_of": as_of, "design_ok": design_ok,
                                       "cited_evidence": cited,
                                       **({"contrary_since": contrary_since[:4]} if contrary_since else {})}
@@ -1595,8 +1638,8 @@ def plain_view(repo: Path, rv: dict) -> dict:
                                           "state": "invalidated", "as_of": as_of, "design_ok": True,
                                           "invalidated": dict(list(recent_bad.items())[:6])}
                     else:
-                        items[key] = {"plain": it["plain"], "review": {"pass": True, "notes": r.get("notes", "")},
-                                      "state": "legacy", "as_of": as_of, "legacy": True,
+                        items[key] = {"plain": shown_plain, "review": {"pass": True, "notes": r.get("notes", "")},
+                                      "state": "legacy", "as_of": as_of, "design_ok": design_ok, "legacy": True,
                                       **({"contrary_since": contrary_since[:4]} if contrary_since else {})}
             else:
                 if it:
