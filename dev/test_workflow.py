@@ -181,6 +181,44 @@ class NetworkAccessTests(unittest.TestCase):
                     self.assertIn("Network access is allowed", run.call_args.args[-1])
             self.assertEqual(spec["args"], ["--sandbox", "workspace-write", "--ask-for-approval", "never"])
 
+    def test_stopped_agent_syncs_provider_kind_with_role_args(self):
+        """A dead/inactive agent whose role switched CLIs in Settings must launch with the new --kind, not old kind + new flags."""
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder).resolve()
+            loop = _make_loop(repo)
+            bugs = loop.agent_of("t1", "bugs")
+            bugs.kind = "agy"
+            loop.st["agents"][bugs.id].update(kind="agy", pane="wOld:p1", started_args=["--mode=auto"])
+            loop.st["agents"][bugs.id].pop("args", None)
+            new_spec = {"role": "bugs", "kind": "claude",
+                        "args": ["--permission-mode", "auto", "--model", "claude-opus-5-5"],
+                        "installed": True}
+            sent = []
+            with patch.object(loop, "role_spec", return_value=new_spec), \
+                 patch.object(loop, "agent_alive", return_value=False), \
+                 patch.object(loop, "new_workspace", return_value="wNew:p1"), \
+                 patch("sloop.loop.time.sleep"), \
+                 patch.object(cfg, "_supports_session_settings", return_value=False), \
+                 patch("sloop.loop.herdr", side_effect=lambda *cmd: sent.append(cmd) or {}):
+                loop.ensure_group([bugs], "loop:test:t1", repo)
+            start_cmds = [c for c in sent if c[:2] == ("agent", "start")]
+            self.assertEqual(len(start_cmds), 1)
+            self.assertIn("--kind", start_cmds[0])
+            self.assertEqual(start_cmds[0][start_cmds[0].index("--kind") + 1], "claude")
+            self.assertIn("--permission-mode", start_cmds[0])
+            self.assertEqual(bugs.kind, "claude")
+            self.assertEqual(loop.st["agents"][bugs.id]["kind"], "claude")
+            # Direct start_agent call also never mixes stale kind with new role args.
+            bugs.kind = "agy"
+            loop.st["agents"][bugs.id]["kind"] = "agy"
+            sent.clear()
+            with patch.object(loop, "role_spec", return_value=new_spec), \
+                 patch.object(cfg, "_supports_session_settings", return_value=False), \
+                 patch("sloop.loop.herdr", side_effect=lambda *cmd: sent.append(cmd) or {}):
+                loop.start_agent(bugs, "wDirect:p1")
+            self.assertEqual(sent[0][sent[0].index("--kind") + 1], "claude")
+            self.assertEqual(loop.st["agents"][bugs.id]["kind"], "claude")
+
 
 class TeamDisplayTests(unittest.TestCase):
     def test_team_names_are_display_only(self):

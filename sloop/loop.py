@@ -463,7 +463,17 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
 
     def start_agent(self, a: Agent, pane: str) -> None:
         ast = self.st["agents"].get(a.id, {})
-        args = list(ast["args"]) if ast.get("args") is not None else list(self.role_spec(a.role).get("args") or [])
+        if ast.get("args") is not None:
+            args = list(ast["args"])
+        else:
+            spec = self.role_spec(a.role)
+            if (a.role == "planner" or a.role in cfg.TEAM_ROLES) and spec.get("kind") and spec["kind"] != a.kind:
+                a.kind = spec["kind"]
+                with self.lock:
+                    if a.id in self.st["agents"]:
+                        self.st["agents"][a.id]["kind"] = a.kind
+                        self.save()
+            args = list(spec.get("args") or [])
         if a.kind == "agy":
             # A replacement process can have its own trust prompt inside the previous one's debounce window.
             with self.trust_lock:
@@ -486,7 +496,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 if not self.agent_alive(a):
                     raise
         with self.lock:
-            self.st["agents"][a.id].update(pane=pane, fresh=True, compact=False, turns=0,
+            self.st["agents"][a.id].update(kind=a.kind, pane=pane, fresh=True, compact=False, turns=0,
                                            turns_since_reset=0, turns_since_compact=0,
                                            compact_status=None, compact_cooldown=0, compact_kind=a.kind,
                                            started_args=list(args), started_network=network)
@@ -588,18 +598,23 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         them (a busy one switches before its next task, in turn())."""
         for a in agents:
             why = self.settings_changed(a)
-            if why and self.agent_alive(a) and self.agent_idle(a):
+            if not why:
+                continue
+            alive = self.agent_alive(a)
+            if alive and not self.agent_idle(a):
+                continue
+            if alive:
                 self.ev(f"{a.label}: {why}; restarting it")
-                old_pane = self.st["agents"][a.id].get("pane")
-                with self.lock:
-                    a.kind = self.role_spec(a.role)["kind"]
-                    self.st["agents"][a.id].update(kind=a.kind, pane=None)
-                    self.save()
-                if old_pane:
-                    try:
-                        herdr("pane", "close", str(old_pane))
-                    except HerdrError:
-                        pass
+            old_pane = self.st["agents"][a.id].get("pane")
+            with self.lock:
+                a.kind = self.role_spec(a.role)["kind"]
+                self.st["agents"][a.id].update(kind=a.kind, pane=None)
+                self.save()
+            if alive and old_pane:
+                try:
+                    herdr("pane", "close", str(old_pane))
+                except HerdrError:
+                    pass
         missing = [a for a in agents if not self.agent_alive(a)]
         if not missing:
             return
