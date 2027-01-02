@@ -8,7 +8,7 @@
 
 Suppose you ask an agent to make a model faster without losing accuracy. By morning it has tried 30 configurations. Which ones beat the baseline on the same workload? Did the fastest one drop difficult examples? What did the team rule out, and is the best candidate ready for a held-out test?
 
-Sloop keeps the work and the decisions together. **Overview** shows what is happening now, recent human decisions, and independent strategic advice. **Story** explains how the research progressed over time (`Progress`), how the system works (`How it works`), and the presentation deck (`Slides`). **Evidence** lets you verify every comparison (`Experiments`), chronological event (`Activity`), and formal ledger (`Records`). **Agent Skills**, **Visualizations**, **File Explorer**, and **Agents** sit inline beside them, with **Planner** and **Advisor** on the right.
+Sloop keeps the work and the decisions together. **Overview** shows what is happening now, recent progress, sticking points, and what to do next. **Story** explains how the research progressed over time (`Progress`), how the system works (`How it works`), and the presentation deck (`Slides`). **Evidence** lets you verify every comparison (`Experiments`), chronological event (`Activity`), and formal ledger (`Records`). **Agent Skills**, **Visualizations**, **File Explorer**, and **Agents** sit inline beside them, with **Planner** and **Advisor** on the right.
 
 ![Reading a Timeline chapter with a reviewer objection and three linked reports](screenshots/timeline.png)
 
@@ -395,7 +395,7 @@ Press **⌘K** or **Ctrl+K** to search the record, reviewed experiments, decisio
 
 ### Sharing a snapshot
 
-**Export snapshot** saves a read-only HTML file that opens offline. It includes Overview (Current Status, brief, objective context, and public decisions), Story (Progress, How it works, and Slides), Evidence (Experiments, public Activity, and Records), saved Visualizations, and available previews of linked evidence. Commit messages and filenames can appear. The snapshot omits live agents, steering and Advisor conversations, Agent Skills, File Explorer, code diffs, search, and the app’s access token.
+**Export snapshot** saves a read-only HTML file that opens offline. It includes Overview (Current Status, brief, and objective context), Story (Progress, How it works, and Slides), Evidence (Experiments, public Activity, and Records), saved Visualizations, and available previews of linked evidence. Commit messages and filenames can appear. The snapshot omits live agents, steering and Advisor conversations, Agent Skills, File Explorer, code diffs, search, and the app’s access token.
 
 The snapshot includes public entries from the most recent 500 feed events. It excludes pending edits and their file previews. Review the export before sharing. Reports, decisions, figures, and evidence previews can contain sensitive project information. Anyone with the file can read and redistribute it.
 

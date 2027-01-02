@@ -3729,17 +3729,21 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(pg.locator(".fe:has-text('Watchpoint')").count() >= 1, "a fired watchpoint is acknowledged, and is in Activity")
     pg.click("#tab-overview")
     pg.evaluate("() => loadBriefing(true)")
-    pg.wait_for_selector("#cc-decisions:not([hidden])", timeout=10000)
-    dec_txt = pg.inner_text("#cc-decisions")
-    check("recent human decisions" in dec_txt.lower() and "all decisions" in dec_txt.lower()
-          and any(w in dec_txt for w in ("Moved to objective plan", "q1", "held-out benchmark"))
-          and "499" not in dec_txt,
-          f"Command Center surfaces recent human decisions cleanly ({dec_txt!r})")
-    pg.click("#cc-decisions [data-open-decisions]")
-    pg.wait_for_selector("#ev-records:not([hidden]) .xdetail", timeout=10000)
-    check("Your decisions" in pg.inner_text("#ev-records .xdetail"),
-          "All decisions links straight from Command Center into Evidence → Records → Your decisions")
-    pg.click("#tab-overview")
+    pg.wait_for_selector("#assessment", timeout=10000)
+    bg_check = pg.evaluate("""() => {
+      const rgb = el => {
+        const s = getComputedStyle(el).backgroundColor;
+        const n = s.match(/[\\d.]+/g).map(Number);
+        return s.startsWith("color(") ? n.map(x => Math.round(x * 255)) : n;
+      };
+      const now = rgb(document.querySelector("#status-slot .br-now"));
+      const next = rgb(document.querySelector("#assessment"));
+      const sheet = rgb(document.querySelector("#briefing-slot .briefing"));
+      const dist = (a, b) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);
+      return {now, next, sheet, lighterBlue: next[2] > next[0] && dist(next, sheet) > 0 && dist(next, sheet) < dist(now, sheet)};
+    }""")
+    check(pg.locator("#cc-decisions").count() == 0 and bg_check["lighterBlue"],
+          f"Overview omits Recent human decisions and tints What should we do next lighter blue than Current Status ({bg_check})")
     # An agent stuck at a menu in its terminal: the request says what it asks, and the menu's options are buttons
     name = next(c["args"][0] for c in fake_calls(app)
                 if c.get("cmd") == "agent start" and c["args"][0].endswith("-t1-science"))

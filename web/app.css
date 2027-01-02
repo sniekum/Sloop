@@ -87,14 +87,6 @@ h1{margin:0;font-size:22px;font-weight:600;letter-spacing:-.01em}
 .cc-obj-lbl{font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--soft);flex:none}
 .cc-obj-txt{color:var(--ink);flex:1 1 320px;min-width:0}
 .cc-obj-link{flex:none;font-size:13px}
-.cc-decisions{margin:0 28px 16px;padding:10px 14px;max-width:1440px;background:var(--sheet);border:1px solid var(--rule);border-radius:8px;font-size:13.5px}
-.cc-dec-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:6px}
-.cc-dec-title{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.03em;color:var(--soft)}
-.cc-dec-row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;padding:4px 0;border-top:1px solid var(--rule)}
-.cc-dec-row:first-of-type{border-top:none;padding-top:0}
-.cc-dec-lbl{font-weight:600;color:var(--ink);flex:none}
-.cc-dec-txt{color:var(--ink);flex:1 1 260px;min-width:0}
-.cc-dec-when{flex:none;font-size:12px}
 .view{flex:1;overflow:auto;min-height:0}
 .view[hidden]{display:none}
 .banner{margin:16px 28px 0;padding:10px 14px;border:1px solid var(--rule);border-radius:6px;background:var(--sheet)}
@@ -853,10 +845,10 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .br-acts .msel{max-width:185px}
 .br-body{margin-top:10px;padding-top:10px;border-top:1px solid var(--rule)}
 .br-body[hidden],.advice-link[hidden]{display:none}
-.br-assessment{border-top:1px solid var(--rule);padding:14px 4px 4px;margin-top:10px;overflow-wrap:anywhere}
+.br-assessment{border-radius:8px;padding:12px 15px 14px;margin-top:10px;background:color-mix(in srgb,var(--work) 8%,var(--sheet));overflow-wrap:anywhere}
 .br-assess-head,.advice-acts{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap}
 .br-assess-head{margin-bottom:6px}
-.br-assess-head .br-h{margin:0;color:var(--ink)}
+.br-assess-head .br-h{margin:0;color:color-mix(in srgb,var(--work) 76%,var(--ink))}
 .br-assessment details,.advice-acts{margin-top:9px}
 .br-assessment summary{cursor:pointer;color:var(--soft);font-size:13px}
 .br-assessment details[open] summary{margin-bottom:6px}
