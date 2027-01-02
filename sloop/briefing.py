@@ -26,7 +26,7 @@ from .jobs import (
 from .prompts import load_rules
 from .record import parse_capabilities, parse_milestones
 from .summary_util import summary_sentence
-from .util import Paths, clip_words, communicate_generation, jsonl_dicts, load_json, read_text, save_json, section
+from .util import Paths, clip_words, communicate_generation, directive_plain, jsonl_dicts, load_json, read_text, save_json, section, team_name
 
 BRIEFING_PROMPT = """# Project Brief (read-only synthesis)
 
@@ -43,9 +43,9 @@ executive-grade briefing the researcher can take in within a minute. **Say each 
 summary, and each section adds what the others don't. Start your reply with the lead itself: no notes about what you
 read or couldn't read, and no horizontal rules. Use this exact structure:
 
-1. **Lead takeaway (first paragraph, NO heading):** Sloop shows it as **Current status**. 1–2 plain sentences, at
-   most 50 words: where the work stands now, including the main snag, tension, or open risk. State the headline
-   takeaway; leave the supporting results to Recent progress. Avoid recapping the project or its history.
+1. **Lead takeaway (first paragraph, NO heading):** 1 plain sentence, at most 40 words: the headline takeaway
+   for the brief (live in-flight activity is shown separately under Currently running; leave supporting results to
+   Recent progress). Avoid recapping project history.
 2. `### Recent progress` — up to 3 bullets, each at most 50 words and with no nested bullets, on what was actually
    done, tested, or learned over the last 1–2 checkpoints. Give the concrete results and comparisons behind the lead
    rather than repeating it, and state key caveats honestly inline.
@@ -305,14 +305,21 @@ def run_readonly_turn(
     return text, (sid or session), err
 
 
-STATUS_PROMPT = """# Current status (read-only)
+STATUS_PROMPT = """# Currently running (read-only)
 
-Write only the current takeaway for the researcher. Read .herdr-loop/STATUS.md, the latest entries of
-.herdr-loop/feed.jsonl and the latest team reports or reviews as needed. Use the current assignment in .herdr-loop/NOTEBOOK.md and
-plan for context. Distinguish work in progress from verified results. Name the main obstacle or decision
-if there is one. Describe the latest evidence independently of live activity. The app shows running state. Never change files, run experiments or take actions.
-Return one short paragraph of one or two plain sentences, at most 50 words. No heading, bullets, preamble,
-glossary or other sections. Use plain language that makes sense on its own. If naming a team, write Team 1 for t1, Team 2 for t2, and so on."""
+Describe what the teams are actively running RIGHT NOW for the researcher — NOT a recap of the last completed
+step or checkpoint. Use the live run state and active assignments supplied below (and inspect .herdr-loop/STATUS.md
+or active directive files if needed).
+
+Rules:
+- Lead with what is actively happening right now: which team is building, testing, reviewing, waiting on a job,
+  or planning what, and what specific question or check that work targets.
+- If multiple teams are active, cover each concisely (write Team 1 for t1, Team 2 for t2, and so on).
+- Clearly distinguish unreviewed in-flight work or active reviews from verified results.
+- If the run is paused, waiting for check-in, or stopped, say so plainly and note what is paused or waiting.
+- Never change files, run experiments, or take actions.
+- Return one short paragraph of 1–3 plain sentences, at most 60 words. No heading, bullets, preamble, glossary,
+  or other sections. Use everyday plain language (skip raw file paths, commit hashes, or run IDs)."""
 
 
 def _controller_pid(repo):
@@ -469,25 +476,184 @@ def _check_status(text, sources):
             raise ValueError("A figure in the status could not be traced to current evidence.")
 
 
+def live_running_state(repo: Path, *, snapshot=None) -> dict:
+    """Deterministic snapshot of what is actively running right now, plus prompt context and change signature."""
+    p = snapshot.p if snapshot else Paths(repo)
+    state = (snapshot.state if snapshot else load_json(p.state, {})) or {}
+    pid_alive = bool(_controller_pid(repo))
+    if not pid_alive:
+        controller = "stopped"
+    elif state.get("waiting_checkin"):
+        controller = "checkin"
+    elif state.get("paused"):
+        controller = "paused"
+    else:
+        controller = "running"
+    running = controller == "running"
+
+    cp = state.get("checkpoint") if isinstance(state.get("checkpoint"), dict) else None
+    cl = state.get("code_cleanup") if isinstance(state.get("code_cleanup"), dict) else None
+    if cl and cl.get("stage") == "complete":
+        cl = None
+    active_teams = [
+        (tid, t) for tid, t in sorted((state.get("teams") or {}).items())
+        if isinstance(t, dict) and t.get("active")
+    ]
+    pending = [q for q in (state.get("pending") or []) if isinstance(q, dict) and not q.get("answered")]
+
+    teams_sig = []
+    times = []
+    summary_parts = []
+    ctx_lines = [f"\n## Live run state right now\nController: {controller}"]
+
+    if cp:
+        cp_id = cp.get("id")
+        stage = str(cp.get("stage") or "checkpoint")
+        crit_v = (cp.get("plan_critique") or {}).get("verdict")
+        if cp.get("started"):
+            times.append(float(cp["started"]))
+        stage_lbl = {
+            "review": "running checkpoint reviews",
+            "planner": "planner drafting the next plan",
+            "critic": "Plan Critic reviewing the proposed plan",
+            "revise": "planner revising the plan after critique",
+        }.get(stage, stage)
+        if running:
+            label = f"c{int(cp_id):02d}" if isinstance(cp_id, int) else str(cp_id or "")
+            summary_parts.append(f"Checkpoint {label} is in progress ({stage_lbl}).".replace("  ", " "))
+        ctx_lines.append(f"Active checkpoint: id={cp_id}, stage={stage}, reason={cp.get('reason') or ''}, critic={crit_v or 'none'}")
+
+    if cl:
+        mode_lbl = "refactor" if cl.get("mode") == "refactor" else "code cleanup"
+        stage = str(cl.get("stage") or "working")
+        if cl.get("started"):
+            times.append(float(cl["started"]))
+        if running:
+            summary_parts.append(f"Code {mode_lbl} is running ({stage}).")
+        ctx_lines.append(f"Active cleanup: mode={mode_lbl}, stage={stage}, team={cl.get('team') or ''}, error={cl.get('error') or ''}")
+
+    for tid, t in active_teams:
+        w = t.get("wait") if isinstance(t.get("wait"), dict) else None
+        sw = t.get("swarm") if isinstance(t.get("swarm"), dict) else None
+        wait_desc = str((w or {}).get("desc") or (w or {}).get("job") or (w or {}).get("target") or (w or {}).get("command") or "").strip()
+        wait_key = (bool(w), wait_desc[:120])
+        swarm_key = (sw.get("round"), sw.get("phase"), sw.get("active")) if sw else None
+        step_no = t.get("step")
+        phase = str(t.get("phase") or "coder")
+        mode = str(t.get("step_mode") or t.get("mode") or "exploration")
+        teams_sig.append((
+            tid, t.get("directive"), t.get("workstream"), phase, step_no, mode,
+            wait_key, swarm_key, bool(t.get("error")),
+        ))
+        for tk in (t.get("phase_started"), (w or {}).get("since")):
+            if isinstance(tk, (int, float)) and tk > 0:
+                times.append(float(tk))
+        plain = directive_plain(p.root, t.get("directive"), tid)
+        title = (plain.get("title") or t.get("title") or t.get("workstream") or "").strip()
+        purpose = (plain.get("summary") or "").strip()
+        if t.get("error"):
+            phase_s = "stopped on an error"
+        elif sw:
+            phase_s = f"swarm round {sw.get('round') or 1} ({sw.get('phase') or 'exploring'})"
+        elif w:
+            phase_s = f"waiting on background job ({clip_words(wait_desc, 50)})" if wait_desc else "waiting on a background job"
+        elif phase == "review":
+            phase_s = "in bug and science review"
+        else:
+            phase_s = "working"
+        if running:
+            who = team_name(tid)
+            tag = f"Step {step_no}, {phase_s}" if step_no else phase_s
+            line = f"{who} ({tag}): {title}" if title else f"{who} ({tag})"
+            if not line.endswith((".", "!", "?")):
+                line += "."
+            summary_parts.append(line)
+        ctx_lines.append(
+            f"- {team_name(tid)} ({tid}): step={step_no}, phase={phase_s}, mode={mode}, "
+            f"directive={t.get('directive') or ''}, workstream={t.get('workstream') or ''}, title={title}"
+        )
+        if purpose:
+            ctx_lines.append(f"  Plain summary: {clip_words(purpose, 180)}")
+        body = strategy.applied_directive(p, tid, t)
+        if body:
+            obj_s = section(body, "Objective") or section(body, "In plain words") or body
+            ctx_lines.append(f"  Active assignment excerpt: {clip_words(' '.join(obj_s.split()), 240)}")
+        if w and wait_desc:
+            ctx_lines.append(f"  Active background job: {clip_words(wait_desc, 160)}")
+        if phase == "review" and isinstance(step_no, int):
+            wd = p.repo if t.get("workdir", ".") == "." else p.repo / str(t["workdir"])
+            rep = read_text(wd / cfg.LOOP / "steps" / f"{step_no:04d}" / "coder.md")
+            if rep:
+                snip = section(rep, "For the human") or section(rep, "Summary") or rep
+                ctx_lines.append(f"  UNREVIEWED in-flight step report under review: {clip_words(' '.join(snip.split()), 180)}")
+
+    if pending:
+        q_desc = ", ".join(f"{q.get('id')} ({clip_words(str(q.get('question') or q.get('reason') or ''), 80)})" for q in pending[:3])
+        ctx_lines.append(f"Open human requests: {q_desc}")
+        if running:
+            summary_parts.append(f"Waiting on {len(pending)} open request{'s' if len(pending) != 1 else ''}.")
+
+    if controller == "running":
+        summary = " ".join(summary_parts) if summary_parts else "Agents are starting up."
+    elif controller == "checkin":
+        summary = "Nothing is running right now — waiting for your next task."
+    elif controller == "paused":
+        reason = str(state.get("pause_reason") or "").strip()
+        summary = (f"Nothing is running right now — paused ({clip_words(reason, 100)})."
+                   if reason else "Nothing is running right now — the run is paused.")
+    else:
+        summary = "Nothing is running right now — the run is stopped."
+
+    sig = _digest([
+        state.get("run_id"),
+        controller,
+        state.get("phase"),
+        (cp.get("id"), cp.get("stage"), (cp.get("plan_critique") or {}).get("verdict")) if cp else None,
+        (cl.get("mode"), cl.get("stage"), cl.get("team"), bool(cl.get("error"))) if cl else None,
+        teams_sig,
+        [q.get("id") for q in pending],
+    ])
+    return {
+        "controller": controller,
+        "running": running,
+        "running_sig": sig,
+        "summary": summary,
+        "context": "\n".join(ctx_lines),
+        "t": max(times) if times else 0.0,
+    }
+
+
+def running_signature(repo: Path, *, snapshot=None) -> str:
+    return live_running_state(repo, snapshot=snapshot)["running_sig"]
+
+
 def status_busy(repo: Path) -> bool:
     return bool(active_busy_marker(Paths(repo).root / "briefing-status.busy", max(cfg.CHAT_TIMEOUT_SEC + 30, 960)))
 
 
 def status_due(repo: Path, started: float) -> bool:
-    """Time from the latest full brief or status attempt. A failed call waits a whole interval too."""
+    """Refresh whenever something new starts running, plus periodically on long turns (0 = manual only)."""
     key = "BRIEFING_STATUS_MIN"
     minutes = int(read_live_config_values({key: cfg.BRIEFING_STATUS_MIN})[key])
     if minutes <= 0:
         return False
-    brief = load_json(briefing_file(repo), {})
+    live = live_running_state(repo)
+    if not live["running"]:
+        return False
     status = load_json(Paths(repo).root / "briefing-status.json", {})
-    last = max(brief.get("t", 0) if brief.get("text") else 0, status.get("attempted", 0)) or started
+    sig = live["running_sig"]
+    if sig != status.get("running_sig") and sig != status.get("attempted_running_sig"):
+        # Brief coalesce so multi-team dispatches a couple seconds apart combine into one call.
+        if live["t"] and (time.time() - live["t"]) < 3.0:
+            return False
+        return True
+    last = status.get("attempted", 0) or started
     return time.time() - last >= minutes * 60
 
 
 def generate_status(repo: Path, trigger: str = "manual", model_override: str = "",
                     env: dict = None, on_proc=None, is_stopped=None, *, loop_started=None) -> dict:
-    """Refresh only the lead. The dashboard and loop are separate processes sharing this lock."""
+    """Refresh only Currently running, completely independent of the full Project Brief."""
     root = Paths(repo).root
     root.mkdir(parents=True, exist_ok=True)
     dest = root / "briefing-status.json"
@@ -497,10 +663,11 @@ def generate_status(repo: Path, trigger: str = "manual", model_override: str = "
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {}
-        if is_briefing_busy(repo) or (loop_started is not None and not status_due(repo, loop_started)):
+        if loop_started is not None and not status_due(repo, loop_started):
             return {}
         started = time.time()
         save_json(busy, {"pid": os.getpid(), "t": started, "trigger": trigger})
+        live_sig = ""
         try:
             try:
                 chosen, _, name, _ = resolve_briefing_model(model_override)
@@ -508,22 +675,39 @@ def generate_status(repo: Path, trigger: str = "manual", model_override: str = "
                     raise ValueError(f"Project Brief model '{name}' is unavailable.")
                 view = EvidenceSnapshot(repo)
                 revision = _revision(repo, snapshot=view)
+                live = live_running_state(repo, snapshot=view)
+                live_sig = live["running_sig"]
                 context, sources = _grounding(repo, snapshot=view)
-                text, _, err = run_readonly_turn(chosen, STATUS_PROMPT + context, repo, env=env, on_proc=on_proc,
-                                                is_stopped=is_stopped, what="Current status")
+                text, _, err = run_readonly_turn(
+                    chosen, STATUS_PROMPT + live["context"] + context, repo, env=env, on_proc=on_proc,
+                    is_stopped=is_stopped, what="Currently running",
+                )
                 if is_stopped and is_stopped():
                     return {}
                 text = _strip_preamble(text)
-                if err or not text or re.search(r"(?m)^\s*(?:#|```|[-*] )", text) or len(text.split()) > 80:
+                if err or not text or re.search(r"(?m)^\s*(?:#|```|[-*] )", text) or len(text.split()) > 90:
                     raise ValueError(err or "Expected a short status paragraph.")
-                _check_status(text, sources)
+                _check_status(text, sources + "\n" + live["context"])
                 if revision != _revision(repo):
                     raise ValueError("Evidence changed during the refresh.")
-                data = {"revision": revision, "text": " ".join(text.split()), "model": chosen["name"], "started": started,
-                        "t": time.time(), "trigger": trigger}
+                if live_sig != running_signature(repo):
+                    raise ValueError("Running activity changed during the refresh.")
+                data = {
+                    "revision": revision,
+                    "running_sig": live_sig,
+                    "attempted_running_sig": live_sig,
+                    "controller": live["controller"],
+                    "text": " ".join(text.split()),
+                    "model": chosen["name"],
+                    "started": started,
+                    "t": time.time(),
+                    "trigger": trigger,
+                }
             except (OSError, ValueError) as e:
                 data = load_json(dest, {})
                 data.update(error=str(e)[:300], error_t=started)
+                if live_sig:
+                    data["attempted_running_sig"] = live_sig
             data["attempted"] = time.time()
             save_json(dest, data)
             return data
@@ -546,24 +730,27 @@ def _reviewed_fallback(repo, *, snapshot=None):
 
 
 def _current_status(repo: Path, brief: dict, fallback=None, *, snapshot=None) -> dict:
-    """A full brief supersedes older status text, including an earlier refresh that finished late."""
+    """Return what is actively running right now, decoupled from the full Project Brief's timestamp."""
     status = load_json(Paths(repo).root / "briefing-status.json", {})
     rev = _revision(repo, snapshot=snapshot)
-    if status.get("revision") and status["revision"] != rev:
-        status = {"stale": True}
-    published = brief.get("t", 0) if brief and brief.get("text") else 0
-    current = {}
-    if status.get("text") and status.get("started", 0) > published:
+    live = live_running_state(repo, snapshot=snapshot)
+    sig = live["running_sig"]
+    rev_ok = (not status.get("revision")) or status["revision"] == rev
+    sig_ok = status.get("running_sig") == sig
+    if status.get("text") and rev_ok and sig_ok:
         current = {k: status.get(k) for k in ("text", "model", "t")}
-        if status.get("revision"):
-            state = load_json(Paths(repo).state, {})
-            current["controller"] = ("stopped" if not _controller_pid(repo) else
-                                     "paused" if state.get("paused") or state.get("waiting_checkin") else "running")
-        current["headline"] = _extract_headline(current["text"])
-    if not current and (((brief or {}).get("status_revision") or rev) != rev
-                        or (status.get("stale") and not published)):
-        current.update(fallback or _reviewed_fallback(repo, snapshot=snapshot))
-    if status.get("error_t", 0) > published:
+        current.update(controller=live["controller"], running=live["running"], running_sig=sig,
+                       headline=_extract_headline(status["text"]))
+    else:
+        current = {
+            "text": live["summary"],
+            "t": live["t"] or None,
+            "controller": live["controller"],
+            "running": live["running"],
+            "running_sig": sig,
+            "deterministic": True,
+        }
+    if status.get("error_t", 0) > (current.get("t") or 0):
         current["error"] = status.get("error")
     return current
 
@@ -839,8 +1026,7 @@ def briefing_view(repo: Path, since: float = 0.0, *, snapshot=None) -> dict:
         "reviewed_t": fallback.get("t"),
         "reviewed_ref": fallback.get("ref"),
         "reviewed_step": fallback.get("step"),
-        "status": _current_status(repo, brief, fallback, snapshot=snapshot) or
-                  (fallback if stale or (not brief and fallback.get("t")) else {}),
+        "status": _current_status(repo, brief, fallback, snapshot=snapshot),
         "status_busy": status_busy(repo),
         "busy": bool(busy),
         "busy_model": busy.get("model", "") if busy else "",

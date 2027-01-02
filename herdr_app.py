@@ -868,7 +868,8 @@ def briefing_post(repo: Path, body: dict) -> dict:
     if not chosen or not chosen.get("ok"):
         return {"ok": False, "msg": f"Briefing model '{eff_name}' isn't available on PATH."}
     with BRIEF_LOCK:
-        if key in BRIEF_RUNS or H.is_briefing_busy(repo) or (status_only and H.status_busy(repo)):
+        busy_now = H.status_busy(repo) if status_only else H.is_briefing_busy(repo)
+        if key in BRIEF_RUNS or busy_now:
             return {"ok": True, "busy": True, "model": eff_name}
         BRIEF_RUNS[key] = {"proc": None, "stopped": False, "model": chosen["name"]}
 

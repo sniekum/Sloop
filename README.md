@@ -143,17 +143,16 @@ Turn on **No-ask** in the project header to let agents resolve research question
 
 ### Overview
 
-Start here after a long run. Check **Requests**, read **Current Status**, then use **Project Brief** to decide which evidence to inspect.
+Start here after a long run. Check **Requests**, then read **Project Brief** (opening with **Currently running**) to see what is active and decide which evidence to inspect.
 
 | Area | What to look for |
 |---|---|
 | **Requests** | Questions, terminal prompts, review outages, fired triggers, team errors, and cleanup suggestions. |
-| **Current Status** | A short update above the brief. It refreshes every 15 minutes while the loop runs. Click **↻** beside the timestamp to refresh only this text. Change **Current status refresh interval (minutes)** in Settings or set it to 0 for manual updates. |
-| **Project Brief** | An independent assessment of the strongest evidence, what remains uncertain, and what to try next. Longer assessments put the details under **Reasoning and evidence**. |
+| **Project Brief** | Opens with **Currently running** (what the teams are actively executing right now; refreshes automatically whenever new work starts, on its timer, or independently via **↻**), followed by **Recent progress**, **Sticking points & tensions**, **Coming next**, and an independent **Strategic assessment**. Longer assessments put the details under **Reasoning and evidence**. |
 | **Teams** | See each team’s assignment, what it aims to learn, and what it’s doing now. Click an agent to open its terminal. Expand **Job details** to inspect a monitored job. **Run statistics** shows timing and review counts. |
 | **Run health** | Look for review gaps, long turns, stalled checkpoints, repeated preparation, and storage warnings. If a request is holding up a checkpoint, the request itself says so. Click **Waiting for you** in the header to jump to Requests. |
 
-The Project Brief is a read-only synthesis. Sloop gives the writer a shortlist of evidence, including counterexamples, corrected results, and disagreements. The writer weighs the original question and standard of proof against the adopted plan at every research checkpoint, including check-ins. Significant new reviews, corrections and scientific requests can trigger a shorter reassessment between checkpoints. Both use the Brief model and count toward its usage. Switch off automatic updates in Settings to use **Refresh** manually. Current Status has its own timer.
+The Project Brief is a read-only synthesis. Sloop gives the writer a shortlist of evidence, including counterexamples, corrected results, and disagreements. The writer weighs the original question and standard of proof against the adopted plan at every research checkpoint, including check-ins. Significant new reviews, corrections and scientific requests can trigger a shorter reassessment between checkpoints. Both use the Brief model and count toward its usage. Switch off automatic updates in Settings to use **Refresh** manually. **Currently running** updates independently whenever new work starts, on its own timer (**Currently running refresh interval (minutes)** in Settings, 0 for manual only), or via its **↻** button.
 
 **Discuss with Advisor** attaches the assessment to a follow-up. When the writer suggests a change, **Edit in Planner** opens the draft for you to review and send. Advice never starts a task or changes the plan by itself. If the evidence or instructions behind the recommendation change, Sloop withdraws the recommendation even with automatic updates off. Your edits stay in Planner. Check the reason before choosing **Keep as my own draft** and sending it yourself.
 

@@ -832,7 +832,7 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .herdr.warned{cursor:pointer;color:var(--ink)}.herdr.warned:hover span:not(.dot){text-decoration:underline}
 
 /* Project Brief, Run Health warnings, Option cards, Review Outage, POE, Experiments, Glossary Popover, Search & Settings */
-.br-now,.briefing{margin:16px 28px 0;max-width:1440px;padding:12px 16px}
+.briefing{margin:16px 28px 0;max-width:1440px;padding:12px 16px}
 .br-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .br-toggle{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 300px;min-width:0;border:none;background:none;
  padding:0;text-align:left;color:inherit;cursor:pointer;font:inherit}
@@ -843,7 +843,7 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .br-sep{opacity:.5}
 .br-acts{max-width:100%;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .br-acts .msel{max-width:185px}
-.br-body{margin-top:10px;padding-top:10px;border-top:1px solid var(--rule)}
+.br-body{margin-top:10px}
 .br-body[hidden],.advice-link[hidden]{display:none}
 .br-assessment{border-radius:8px;padding:12px 15px 14px;margin-top:10px;background:color-mix(in srgb,var(--work) 8%,var(--sheet));overflow-wrap:anywhere}
 .br-assess-head,.advice-acts{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap}
@@ -879,13 +879,13 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .br-sec .br-md{max-width:100ch}
 .br-md > :first-child{margin-top:0}.br-md > :last-child{margin-bottom:0}
 .br-sec .br-md ul{padding-left:18px}
-.br-now{background:color-mix(in srgb,var(--work) 17%,var(--sheet))}
-.br-now-head{display:flex;align-items:center;gap:8px;margin-bottom:5px;color:color-mix(in srgb,var(--soft) 65%,var(--ink));font-size:12.5px}
-.br-now .br-title{font-size:18px;margin:0}
-.br-now .br-title,.br-lead a:not(.file){color:color-mix(in srgb,var(--work) 76%,var(--ink))}
-.br-now-head button{background:transparent;border:0;min-width:26px;padding:1px 4px;line-height:22px;font-size:19px;color:var(--work)}
+.br-now{margin-top:10px;background:color-mix(in srgb,var(--work) 17%,var(--sheet))}
+.br-now-head{display:flex;align-items:center;gap:8px;margin-bottom:6px;color:color-mix(in srgb,var(--soft) 65%,var(--ink));font-size:12px}
+.br-now .br-h{margin:0;color:color-mix(in srgb,var(--work) 76%,var(--ink))}
+.br-now .br-lead a:not(.file){color:color-mix(in srgb,var(--work) 76%,var(--ink))}
+.br-now-head button{background:transparent;border:0;min-width:24px;padding:0 4px;line-height:20px;font-size:15px;color:var(--work)}
 .br-now-head button:hover:not(:disabled){background:var(--sheet)}
-.br-lead,.br-dig{font-size:15px;font-weight:400;line-height:1.5;color:var(--ink);margin:0;overflow-wrap:anywhere}
+.br-lead,.br-dig{font-size:14px;font-weight:400;line-height:1.55;color:var(--ink);margin:0;overflow-wrap:anywhere}
 .br-now .br-lead :is(strong,b){font-weight:inherit}
 .br-done{background:color-mix(in srgb,var(--good) 8%,var(--sheet))}
 .br-done .br-h{color:var(--good)}
@@ -1390,7 +1390,7 @@ dialog.wide{width:min(860px,95vw)}
 .st-acts{display:flex;gap:4px;flex:none}
 
 @media (max-width:820px){
- .br-now,.briefing,.steer-wrap{margin:10px 10px 0;padding:10px 12px}
+ .briefing,.steer-wrap{margin:10px 10px 0;padding:10px 12px}
  .steer-wrap{padding:0}
  .health-bar,.triggers-bar{margin:8px 10px 0}
  .opt-grid,.poe-cols,.slcmp,.vz-layout,.cd-layout{grid-template-columns:1fr}

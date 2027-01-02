@@ -146,31 +146,33 @@ class GenerationTests(unittest.TestCase):
                 patch.object(briefing, "resolve_briefing_model", return_value=(MODEL, "", "", [])), \
                 patch.object(briefing, "run_readonly_turn", return_value=("Updated.", "", "")) as run, \
                 patch.object(briefing.time, "time", return_value=999) as clock:
-            self.assertFalse(briefing.status_due(self.repo, 1))
-            clock.return_value = 1000
-            self.assertTrue(briefing.status_due(self.repo, 1))
-            briefing.generate_status(self.repo, trigger="timer", loop_started=1)
-            self.assertEqual(bf.read_bytes(), before)
-            self.assertIn("# Current status", run.call_args.args[1])
-            self.assertNotIn("### Big picture", run.call_args.args[1])
-            self.assertFalse(briefing.status_busy(self.repo))
-            clock.return_value = 1060
-            self.assertFalse(briefing.status_due(self.repo, 1))
-            live["BRIEFING_STATUS_MIN"] = 1
-            self.assertTrue(briefing.status_due(self.repo, 1))
-            live["BRIEFING_STATUS_MIN"] = 0
-            self.assertFalse(briefing.status_due(self.repo, 1))
-            self.assertEqual(briefing.generate_status(self.repo, trigger="timer", loop_started=1), {})
-            run.assert_called_once()
-            run.return_value = ("", "", "offline")
-            briefing.generate_status(self.repo)
-            status = briefing._current_status(self.repo, {"t": 100, "text": "Old."})
-            self.assertEqual((status["text"], status["error"]), ("Updated.", "offline"))
-            live["BRIEFING_STATUS_MIN"] = 1
-            self.assertFalse(briefing.status_due(self.repo, 1))
-            self.assertEqual(bf.read_bytes(), before)
+            self.assertFalse(briefing.status_due(self.repo, 1))  # stopped runs don't auto-refresh
+            with patch.object(briefing, "_controller_pid", return_value=12345):
+                clock.return_value = 1000
+                self.assertTrue(briefing.status_due(self.repo, 1))
+                briefing.generate_status(self.repo, trigger="activity", loop_started=1)
+                self.assertEqual(bf.read_bytes(), before)
+                self.assertIn("# Currently running", run.call_args.args[1])
+                self.assertNotIn("### Big picture", run.call_args.args[1])
+                self.assertFalse(briefing.status_busy(self.repo))
+                clock.return_value = 1060
+                self.assertFalse(briefing.status_due(self.repo, 1))
+                live["BRIEFING_STATUS_MIN"] = 1
+                self.assertTrue(briefing.status_due(self.repo, 1))
+                live["BRIEFING_STATUS_MIN"] = 0
+                self.assertFalse(briefing.status_due(self.repo, 1))
+                self.assertEqual(briefing.generate_status(self.repo, trigger="timer", loop_started=1), {})
+                run.assert_called_once()
+                clock.return_value = 1065
+                run.return_value = ("", "", "offline")
+                briefing.generate_status(self.repo)
+                status = briefing._current_status(self.repo, {"t": 100, "text": "Old."})
+                self.assertEqual((status["text"], status["error"]), ("Updated.", "offline"))
+                live["BRIEFING_STATUS_MIN"] = 1
+                self.assertFalse(briefing.status_due(self.repo, 1))
+                self.assertEqual(bf.read_bytes(), before)
 
-    def test_status_before_first_brief_and_late_status(self):
+    def test_status_before_first_brief_and_independent_of_full_brief(self):
         def writer(*args, **kw):
             self.assertTrue(briefing.status_busy(self.repo))
             self.assertEqual(briefing.generate_status(self.repo), {})  # a concurrent manual refresh
@@ -184,19 +186,38 @@ class GenerationTests(unittest.TestCase):
             self.assertFalse(briefing.status_busy(self.repo))
             self.assertEqual(briefing._current_status(self.repo, None)["text"], "Late status.")
             view = briefing.briefing_view(self.repo)
-            self.assertEqual(view["status"], {})
+            self.assertEqual(view["status"]["text"], "Late status.")
             self.assertEqual(view["brief"]["text"], "Full.")
 
     def test_status_worker_skips_paused_and_stopping_runs(self):
-        with patch.object(self.loop.exiting, "wait", side_effect=[False, False, False, True]), \
-                patch.object(self.loop.stop_req, "is_set", side_effect=[True, False, False]), \
+        # Loop iterations: (1) stop_req=True -> skip; (2) paused=True -> skip;
+        # (3) waiting_checkin=True -> skip; (4) active sig1 -> trigger="activity";
+        # (5) active same sig1 -> trigger="timer"; (6) exiting=True -> stop.
+        it = iter([
+            {"paused": False, "waiting_checkin": False},
+            {"paused": True, "waiting_checkin": False},
+            {"paused": False, "waiting_checkin": True},
+            {"paused": False, "waiting_checkin": False},
+            {"paused": False, "waiting_checkin": False},
+        ])
+        cur = [{}]
+
+        def wait_side(_sec):
+            try:
+                cur[0] = next(it)
+                return False
+            except StopIteration:
+                return True
+
+        with patch.object(self.loop.exiting, "wait", side_effect=wait_side), \
+                patch.object(self.loop.stop_req, "is_set", side_effect=[True, False, False, False, False]), \
                 patch.object(self.loop, "st") as state, \
                 patch("sloop.loop_slides.status_due", return_value=True), \
-                patch("sloop.loop_slides.generate_status") as generate:
-            state.get.side_effect = [True, False]
+                patch("sloop.loop_slides.running_signature", return_value="sig1"), \
+                patch("sloop.loop_slides.generate_status", return_value={"running_sig": "sig1"}) as generate:
+            state.get.side_effect = lambda k, d=None: cur[0].get(k, d)
             self.loop.status_worker()
-            generate.assert_called_once()
-            self.assertEqual(generate.call_args.kwargs["trigger"], "timer")
+            self.assertEqual([c.kwargs["trigger"] for c in generate.call_args_list], ["activity", "timer"])
 
     def test_standalone_quit_resume_then_cancel(self):
         writing = threading.Event()

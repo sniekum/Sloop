@@ -346,8 +346,8 @@ if "# Overview Slides (read-only generation)" in prompt or "# Incremental slide 
     else:
         print(json.dumps({"conversation_id": sid, "status": "SUCCESS", "response": reply}))
     sys.exit(0)
-if "# Project Brief" in prompt or "# Current status (read-only)" in prompt:
-    status_only = "# Current status (read-only)" in prompt
+if "# Project Brief" in prompt or "# Currently running (read-only)" in prompt or "# Current status (read-only)" in prompt:
+    status_only = "# Currently running (read-only)" in prompt or "# Current status (read-only)" in prompt
     with open(fd / ("status-calls.jsonl" if status_only else "briefing-calls.jsonl"), "a") as f:
         f.write(json.dumps({"kind": kind, "model": model_arg, "effort": effort_arg, "cwd": os.getcwd()}) + "\n")
     reply = (

@@ -633,9 +633,9 @@ class Evolution(unittest.TestCase):
             data = briefing.briefing_view(p.repo)
         self.assertIn("Shared goal", data["brief"]["text"])
         self.assertNotIn("Approve", data["brief"]["text"])
-        self.assertIn("baseline won", data["status"]["text"])
-        self.assertEqual(data["status"]["t"], 2)
+        self.assertIn("Nothing is running right now", data["status"]["text"])
         self.assertEqual(data["reviewed_t"], 2)
+        self.assertIn("baseline won", data["reviewed_update"])
         p.pending.write_text('{"events":[{"claim":"c","status":"contested"}]}')
         self.assertNotEqual(briefing._revision(p.repo, full=True), version)
 
@@ -653,13 +653,65 @@ class Evolution(unittest.TestCase):
         self.assertFalse(summary_sentence("### Layout\n| a | b |\n+docs/raw.py\nBadly truncated…"))
         self.assertFalse(summary_sentence("A _raw_token spoils this line."))
         with patch.object(briefing, "resolve_briefing_model", return_value=(None,"","",[])):
-            status = briefing.briefing_view(p.repo)["status"]
-        self.assertEqual(status["t"], 19)
-        self.assertEqual(status["text"], "Last reviewed step · Team 1 found a 0.25 gain.")
+            view = briefing.briefing_view(p.repo)
+        self.assertEqual(view["reviewed_t"], 19)
+        self.assertEqual(view["reviewed_update"], "Last reviewed step · Team 1 found a 0.25 gain.")
+        self.assertIn("Nothing is running right now", view["status"]["text"])
         rows = [dict(id="r2", team="t1", run="r", step=2, group_key="step:g", evidence_status="current")]
         report = record.experiment_reports(p, rows, [event])["step:g"]
         self.assertEqual(report["headline"], summary_sentence(text))
         self.assertEqual(report["summary"], text)
+
+    def test_currently_running_tracks_live_work_and_updates_independently(self):
+        import os, time as _time
+        from sloop import briefing
+        from sloop.util import save_json
+        p = self.p
+        p.directives.mkdir(parents=True, exist_ok=True)
+        (p.directives / "D005-t1.md").write_text("### In plain words\nTest 192-sentence IOI readout\nChecking backup heads.\n")
+        p.feed.write_text(json.dumps(memory.event(2, finalized=True, verdict="OK", t=2, results=["r2"],
+                                                 summary="Older step finished.")) + "\n")
+        save_json(p.state, {
+            "run_id": "r", "phase": "running", "paused": False,
+            "teams": {"t1": {"id": "t1", "active": True, "directive": "D005", "workstream": "ioi",
+                             "phase": "coder", "step": 5, "mode": "exploration", "phase_started": _time.time() - 10}},
+        })
+        with patch.object(briefing, "_controller_pid", return_value=12345), \
+             patch.object(briefing, "resolve_briefing_model", return_value=({"ok": True, "name": "test"}, "", "", [])), \
+             patch.object(briefing, "read_live_config_values", return_value={"BRIEFING_STATUS_MIN": 15}):
+            live = briefing._current_status(p.repo, None)
+            self.assertIn("Step 5", live["text"])
+            self.assertIn("192-sentence IOI readout", live["text"])
+            self.assertNotIn("Older step finished", live["text"])
+            self.assertTrue(briefing.status_due(p.repo, _time.time()))
+            # Even while full Project Brief is busy, Currently running generates independently.
+            save_json(briefing.briefing_busy_file(p.repo), {"pid": os.getpid(), "t": _time.time()})
+            try:
+                with patch.object(briefing, "run_readonly_turn",
+                                  return_value=("Team 1 is running the 192-sentence IOI readout on Step 5.", "", "")):
+                    res = briefing.generate_status(p.repo, trigger="activity")
+            finally:
+                briefing.briefing_busy_file(p.repo).unlink(missing_ok=True)
+            self.assertIn("192-sentence IOI readout", res["text"])
+            self.assertFalse(briefing.status_due(p.repo, _time.time()))
+            # A later full Project Brief never clobbers the live Currently running text.
+            later_brief = {"text": "Old checkpoint lead.", "t": _time.time() + 100}
+            cur = briefing._current_status(p.repo, later_brief)
+            self.assertEqual(cur["text"], "Team 1 is running the 192-sentence IOI readout on Step 5.")
+            # When a new step starts, status_due triggers immediately and live text switches to Step 6.
+            save_json(p.state, {
+                "run_id": "r", "phase": "running", "paused": False,
+                "teams": {"t1": {"id": "t1", "active": True, "directive": "D005", "workstream": "ioi",
+                                 "phase": "review", "step": 6, "mode": "exploration", "phase_started": _time.time() - 10}},
+            })
+            self.assertTrue(briefing.status_due(p.repo, _time.time()))
+            cur2 = briefing._current_status(p.repo, later_brief)
+            self.assertIn("Step 6", cur2["text"])
+            self.assertIn("review", cur2["text"])
+            self.assertNotIn("Step 5", cur2["text"])
+        with patch.object(briefing, "_controller_pid", return_value=12345), \
+             patch.object(briefing, "read_live_config_values", return_value={"BRIEFING_STATUS_MIN": 0}):
+            self.assertFalse(briefing.status_due(p.repo, 0))
 
     def test_registration_file_is_distinct_from_prospective_timing(self):
         from sloop import record
@@ -705,7 +757,7 @@ class Evolution(unittest.TestCase):
              patch.object(briefing, "run_readonly_turn", side_effect=writer):
             result = briefing.generate_status(p.repo)
             self.assertIn("changed", result["error"])
-            self.assertNotIn("text", briefing._current_status(p.repo, None))
+            self.assertNotIn("96%", briefing._current_status(p.repo, None).get("text", ""))
 
     def test_mixed_receipt_replay(self):
         from sloop.feed import feed_view

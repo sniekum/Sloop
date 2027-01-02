@@ -8,7 +8,7 @@ import time
 import traceback
 
 from . import config as cfg, reports, slides_update
-from .briefing import generate_briefing, generate_status, is_briefing_busy, read_live_briefing_settings, status_due
+from .briefing import generate_briefing, generate_status, is_briefing_busy, read_live_briefing_settings, running_signature, status_due
 from .herdr import HerdrError, herdr
 from .plain import generate_plain, is_plain_busy, read_live_plain_settings
 from .record import milestones_diff
@@ -209,16 +209,21 @@ class SlidesMixin:
         self.deck_wake.set()
 
     def status_worker(self) -> None:
-        """Run independently so checkpoints, milestone rewrites and slides never wait on a status update."""
+        """Run independently so checkpoints, rewrites and slides never wait on Currently running updates."""
         started = time.time()
-        while not self.exiting.wait(5):
-            if self.stop_req.is_set() or self.st.get("paused"):
+        last_sig = ""
+        while not self.exiting.wait(3):
+            if self.stop_req.is_set() or self.st.get("paused") or self.st.get("waiting_checkin"):
                 continue
             try:
                 if status_due(self.repo, started):
-                    generate_status(self.repo, trigger="timer", loop_started=started, is_stopped=self.exiting.is_set)
+                    cur_sig = running_signature(self.repo)
+                    trigger = "activity" if cur_sig != last_sig else "timer"
+                    res = generate_status(self.repo, trigger=trigger, loop_started=started, is_stopped=self.exiting.is_set)
+                    if res.get("running_sig"):
+                        last_sig = res["running_sig"]
             except Exception as e:
-                self.ev(f"Current status update skipped ({e})")
+                self.ev(f"Currently running update skipped ({e})")
                 self.exiting.wait(60)
 
     def briefing_worker(self) -> None:

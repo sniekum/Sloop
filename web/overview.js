@@ -51,7 +51,6 @@ async function loadBriefing(force = false) {
 function resetBriefing() {
   clearTimeout(brPoll); BR = null; brSig = ""; brRepo = null; brLastT = 0;
   const obj = $("#cc-objective"); if (obj) { obj.hidden = true; obj.innerHTML = ""; delete obj.dataset.sig; }
-  const st = $("#status-slot"); if (st) st.innerHTML = "";
   const el = $("#briefing-slot"); if (el) el.innerHTML = "";
 }
 function briefSections(text) {   // the lead (before any heading), then each "### Heading" with its body, in order
@@ -72,29 +71,46 @@ function briefKind(title) {
 function briefSecHtml(kind, title, inner, extra = "") {
   return `<div class="br-sec br-${kind}${extra}"><h4 class="br-h">${esc(title)}</h4>${inner}</div>`;
 }
-function statusPanelHtml(lead) {
+function liveStateFallback() {
+  if (!ST?.running) return "Nothing is running right now — the run is stopped.";
+  const s = ST.state || {};
+  if (s.waiting_checkin) return "Nothing is running right now — waiting for your next task.";
+  if (s.paused) return s.pause_reason ? `Nothing is running right now — paused (${s.pause_reason}).` : "Nothing is running right now — the run is paused.";
+  const parts = [];
+  if (s.checkpoint) parts.push(`Checkpoint c${String(s.checkpoint.id).padStart(2, "0")} (${s.checkpoint.stage || "in progress"}).`);
+  if (s.cleanup?.now && s.cleanup.now.stage !== "complete") parts.push(`Code ${s.cleanup.now.mode === "refactor" ? "refactor" : "cleanup"} (${s.cleanup.now.stage || "running"}).`);
+  for (const t of s.teams || []) {
+    const who = teamName(t.id);
+    const what = t.plain || t.workstream || "";
+    const ph = t.error ? "stopped on an error" : t.swarm ? `swarm round ${t.swarm.round || 1}` : t.wait ? "waiting on a background job" : t.phase === "review" ? "in bug and science review" : "working";
+    const tag = t.step ? `Step ${t.step}, ${ph}` : ph;
+    parts.push(what ? `${who} (${tag}): ${what}.` : `${who} (${tag}).`);
+  }
+  return parts.join(" ") || "Agents are starting up.";
+}
+function statusPanelHtml() {
   const s = BR.status || {};
   const inactive = !SNAP && ST && (!ST.running || ST.state?.paused || ST.state?.waiting_checkin);
+  const state = !ST?.running ? "stopped" : ST.state?.waiting_checkin ? "checkin" : ST.state?.paused ? "paused" : "running";
   const label = inactive ? (!ST.running ? "Stopped" : ST.state?.waiting_checkin ? "Waiting for your next task" : "Paused") : "";
-  const state = !ST?.running ? "stopped" : inactive ? "paused" : "running";
-  const fallback = !SNAP && ST && (inactive || s.controller) && s.controller !== state;
-  const t = fallback ? BR.reviewed_t : s.text ? s.t : lead ? BR.brief?.t : BR.digest_t;
+  const mismatch = !SNAP && ST && s.controller && s.controller !== state;
+  const text = mismatch ? liveStateFallback() : (s.text || (!SNAP ? liveStateFallback() : "No active run when snapshot was taken."));
+  const t = mismatch ? null : s.t;
   const when = t ? new Date(t * 1000) : null;
   const stamp = when ? `<time title="${esc(when.toLocaleString())}">${esc(when.toDateString() === new Date().toDateString() ? clock(t) : when.toLocaleDateString())}</time>` : "";
   const action = SNAP ? "" : BR.status_busy ? `<span role="status">Updating…</span>`
-    : `<button type="button" data-status-refresh title="Refresh current status" aria-label="Refresh current status"${BR.busy || !BR.model_ok ? " disabled" : ""}>↻</button>`;
-  const text = fallback ? BR.reviewed_update || label : s.text || lead;
-  const summary = text ? `<div class="prose br-md br-lead">${md(text)}</div>`
-    : `<p class="br-dig">${esc(teamText(BR.latest_digest || "No status yet."))}</p>`;
-  return `<section class="br-now" aria-labelledby="status-title">
-    <div class="br-now-head"><h2 class="br-title" id="status-title">Current Status</h2>${label && label !== text ? esc(label) : ""}${stamp}${action}</div>
-    ${summary}${BR.reviewed_ref ? `<button type="button" class="link tl-bridge" data-story-step="${esc(BR.reviewed_ref)}" data-from-overview>Last reviewed step · Step ${esc(BR.reviewed_step)} →</button>` : ""}${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</section>`;
+    : `<button type="button" data-status-refresh title="Refresh currently running" aria-label="Refresh currently running"${!BR.model_ok ? " disabled" : ""}>↻</button>`;
+  const showLbl = label && !text.toLowerCase().includes(label.toLowerCase());
+  return `<div class="br-sec br-now" id="running-panel" role="region" aria-labelledby="status-title">
+    <div class="br-now-head"><h4 class="br-h" id="status-title">Currently running</h4>${showLbl ? `<span>${esc(label)}</span>` : ""}${stamp}${action}</div>
+    <div class="prose br-md br-lead">${md(text)}</div>
+    ${s.error && !SNAP ? `<div class="hint br-err">${esc(s.error)}</div>` : ""}</div>`;
 }
 function updateStatusPanel() {
-  const slot = $("#status-slot"), panel = slot?.querySelector(".br-now");
+  const panel = $("#briefing-slot .br-now");
   if (!panel) return false;
-  panel.outerHTML = statusPanelHtml(briefSections(BR.brief?.text).lead);
-  markTerms($("#status-slot .br-now"));
+  panel.outerHTML = statusPanelHtml();
+  markTerms($("#briefing-slot .br-now"));
   return true;
 }
 function assessmentHtml() {
@@ -183,7 +199,7 @@ document.addEventListener("click", async e => {
 });
 
 function renderBriefing() {
-  const slot = $("#briefing-slot"), statusSlot = $("#status-slot");
+  const slot = $("#briefing-slot");
   const objSlot = $("#cc-objective");
   if (!slot) return;
   if (objSlot) {
@@ -197,8 +213,7 @@ function renderBriefing() {
   }
   const b = BR && BR.brief;
   const hasText = !!(b && b.text);
-  if (!BR || (!BR.has_activity && !BR.assessment?.text && !BR.review_note && !hasText && !BR.busy && !BR.status?.text && !BR.status_busy)) {
-    if (statusSlot) statusSlot.innerHTML = "";
+  if (!BR || (!BR.has_activity && !BR.assessment?.text && !BR.review_note && !hasText && !BR.busy && !BR.status?.running && !BR.status_busy && !(ST?.running))) {
     slot.innerHTML = "";
     return;
   }
@@ -244,10 +259,6 @@ function renderBriefing() {
     bodyHtml = `
       ${SNAP ? "" : `<p class="hint">No synthesized brief yet. Click <strong>Generate brief</strong> for recent progress, sticking points, what's coming next, and independent advice${BR.auto_refresh ? " (auto-refreshes after each checkpoint)" : ""}.</p>`}${errNote}`;
   }
-  if (statusSlot) {
-    statusSlot.innerHTML = statusPanelHtml(lead);
-    markTerms(statusSlot);
-  }
   slot.innerHTML = `<section class="briefing">
     <div class="br-head">
       <button type="button" class="br-toggle" id="br-toggle" aria-controls="br-body" aria-expanded="${open}">
@@ -257,6 +268,7 @@ function renderBriefing() {
       </button>
       <span class="br-acts">${actions}</span>
     </div>
+    ${statusPanelHtml()}
     <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div>
     ${assessmentHtml()}
     ${BR.assessment?.coverage?.step && BR.assessment.coverage.run ?
@@ -1263,7 +1275,7 @@ document.addEventListener("click", async (e) => {
     const r = await post("/api/briefing", {repo, op: "status"});
     if (repo !== SEL) return;
     b.disabled = false;
-    if (!r.ok) tell("Couldn't refresh current status", `<p>${esc(r.msg || "Failed.")}</p>`);
+    if (!r.ok) tell("Couldn't refresh currently running", `<p>${esc(r.msg || "Failed.")}</p>`);
     else loadBriefing(true);
     return;
   }

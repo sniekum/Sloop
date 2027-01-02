@@ -1145,15 +1145,16 @@ def system_part_checks(pg, app, repo, out):
     fallback = pg.evaluate("""() => {
       const before = BR, previous = ST;
       try {
-        BR = {brief:{t:3650000}, status:{text:"A recent update."}, reviewed_update:"The earlier model lost.", reviewed_t:1200};
-        ST = {running:true};
-        const first = statusPanelHtml("Brief lead.");
+        BR = {brief:{t:3650000}, status:{text:"Team 1 is running a swap test.", controller:"running"}};
+        ST = {running:true, state:{}};
+        const first = statusPanelHtml();
         ST = {running:false};
-        const second = statusPanelHtml("Brief lead.");
-        return [!first.includes("<time"),second.includes(new Date(1200000).toLocaleString()),second.includes("earlier model lost")];
+        const second = statusPanelHtml();
+        return [!first.includes("<time"), first.includes("swap test"),
+                !second.includes("swap test"), second.includes("Nothing is running right now")];
       } finally { BR = before; ST = previous; }
     }""")
-    check(all(fallback), "Status never borrows the Brief’s date or shows running text after a stop")
+    check(all(fallback), "Currently running never borrows the Brief’s date or shows running text after a stop")
 
 
 def task_record_checks(pg, app, repo):
@@ -1290,11 +1291,11 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     sp.on("request", lambda r: outside.append(r.url) if not r.url.startswith(("file:", "data:", "about:", "blob:")) else None)
     sp.goto(saved[0].as_uri())
     sp.wait_for_selector("#briefing-slot .briefing", timeout=10000)
-    snap_st = sp.locator("#status-slot .br-now").bounding_box()
+    snap_st = sp.locator("#briefing-slot .br-now").bounding_box()
     snap_br = sp.locator("#briefing-slot .briefing").bounding_box()
-    check(snap_st and snap_br and snap_st["y"] + snap_st["height"] <= snap_br["y"] + 2
-          and sp.locator(".br-now .br-lead").is_visible() and not sp.locator("[data-status-refresh]").count(),
-          "Current Status appears above Project Brief without a refresh control in snapshots")
+    check(snap_st and snap_br and snap_st["y"] >= snap_br["y"] and snap_st["y"] + snap_st["height"] <= snap_br["y"] + snap_br["height"] + 2
+          and sp.locator("#briefing-slot .br-now .br-lead").is_visible() and not sp.locator("[data-status-refresh]").count(),
+          "Currently running sits inside Project Brief without a refresh control in snapshots")
     sp.screenshot(path=str(out / "snapshot-overview.png"))
     check(sp.locator("#pname").inner_text() == "toy" and sp.locator("#state").inner_text() == "Read-only snapshot"
           and sp.locator("#sub").inner_text().startswith("taken "), "the snapshot opens on its own, saying what it is")
@@ -1318,15 +1319,15 @@ def snapshot_checks(pg, app: App, toy: Path, out: Path, browser) -> None:
     sp.wait_for_selector('#feed-checkpoints[aria-pressed="false"]')
     check(sp.evaluate("post('/api/cmd', {cmd: 'stop'}).then(r => r.ok)") is False, "nothing in it can act")
     sp.click("#tab-overview")
-    sp.wait_for_selector("#status-slot .term, #briefing-slot .term", timeout=10000)
+    sp.wait_for_selector("#briefing-slot .term", timeout=10000)
     # Scrolling closes the popover. Finish scrolling back from the feed before hovering.
-    term = sp.locator("#status-slot .term, #briefing-slot .term").first
+    term = sp.locator("#briefing-slot .term").first
     term.scroll_into_view_if_needed()
     sp.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
     term.hover()
     sp.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
     pop = sp.locator("#term-pop").inner_text()
-    sp.evaluate("""() => { const n = document.querySelector('#status-slot .br-lead'); const r = document.createRange();
+    sp.evaluate("""() => { const n = document.querySelector('#briefing-slot .br-done .br-md') || document.querySelector('#briefing-slot .br-lead'); const r = document.createRange();
       r.selectNodeContents(n.querySelector('.term') || n); getSelection().removeAllRanges(); getSelection().addRange(r);
       n.dispatchEvent(new MouseEvent('mouseup', {bubbles: true})); }""")
     sp.wait_for_timeout(300)
@@ -2987,16 +2988,17 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#briefing-slot [data-brief-refresh]")
     pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).textContent?.includes('Strategic assessment')", timeout=30000)
     req_box = pg.locator("#requests").bounding_box()
-    status = pg.get_by_role("region", name="Current Status")
+    status = pg.get_by_role("region", name="Currently running")
     status_box = status.bounding_box()
     teams_box = pg.locator("#teams-sec").bounding_box()
     brief_box = pg.locator("#briefing-slot > .briefing").bounding_box()
     check(req_box and status_box and brief_box and teams_box and pg.is_hidden("#instr")
-          and req_box["y"] < status_box["y"]
-          and pg.locator("#health-bar + #status-slot + #briefing-slot").count() == 1
-          and 0 <= brief_box["y"] - status_box["y"] - status_box["height"] <= 24
+          and req_box["y"] < brief_box["y"]
+          and pg.locator("#status-slot").count() == 0
+          and pg.locator("#health-bar + #briefing-slot").count() == 1
+          and brief_box["y"] <= status_box["y"] and status_box["y"] + status_box["height"] <= brief_box["y"] + brief_box["height"] + 2
           and brief_box["y"] + brief_box["height"] <= teams_box["y"] + 40,
-          f"Current Status sits directly above Project Brief below requests and run health ({status_box}, {brief_box})")
+          f"Currently running sits inside Project Brief below requests and run health ({status_box}, {brief_box})")
     pg.click("#planner-toggle")
     pane = pg.locator("#instr").bounding_box()
     brief = pg.locator("#briefing-slot > .briefing").bounding_box()
@@ -3033,7 +3035,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           and "since last visit" not in pg.inner_text("#briefing-slot .br-head"),
           "The Project Brief header omits the visit count and feed link")
     br_txt = pg.locator("#briefing-slot .briefing").text_content() or ""
-    check("Project Brief" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt
+    check("Project Brief" in br_txt and "Currently running" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt
           and "Sticking points" in br_txt and "Coming next" in br_txt
           and "Strategic assessment" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
           f"Refreshed Project Brief has structured sections, clear model badge, and stripped glossary fence ({br_txt[:160]!r})")
@@ -3113,20 +3115,20 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     }""")
     check(labels, "Legacy checkpoints, feed and jobs show team numbers while code, paths, links and originals stay intact")
     # Hover glossary: terms auto-harvested from Project Brief + core terms work immediately without reload race
-    pg.wait_for_selector("#status-slot .term, #briefing-slot .term", timeout=10000)
-    term_el = pg.locator("#status-slot .term, #briefing-slot .term").first
+    pg.wait_for_selector("#briefing-slot .term", timeout=10000)
+    term_el = pg.locator("#briefing-slot .term").first
     term_el.scroll_into_view_if_needed()
     pg.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
     term_el.hover()
     pg.wait_for_selector("#term-pop:not([hidden])", timeout=5000)
     pop_txt = pg.locator("#term-pop").inner_text()
     check(bool(pop_txt.strip()) and "Ask Advisor" in pop_txt,
-          f"hovering a technical term in Current Status shows instant glossary popover ({pop_txt[:90]!r})")
+          f"hovering a technical term in Project Brief shows instant glossary popover ({pop_txt[:90]!r})")
     pg.mouse.move(0, 0)
     pg.keyboard.press("Escape")
     # On-demand Explain: selecting an un-underlined phrase shows floating Explain pill, explains, and caches to glossary
     sel_ok = pg.evaluate("""() => {
-      const root = document.querySelector('#status-slot .br-lead');
+      const root = document.querySelector('#briefing-slot .br-done .br-md') || document.querySelector('#briefing-slot .br-lead');
       if (!root) return false;
       const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       for (let n = walk.nextNode(); n; n = walk.nextNode()) {
@@ -3141,7 +3143,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
       }
       return false;
     }""")
-    check(sel_ok, "selected an un-underlined phrase in Current Status")
+    check(sel_ok, "selected an un-underlined phrase in Project Brief")
     pg.wait_for_selector("#explain-pill:not([hidden])", timeout=5000)
     pg.click("#explain-pill")
     pg.wait_for_function("() => { const p = document.querySelector('#term-pop'); return p && !p.hidden && p.innerText.includes('plain words'); }", timeout=20000)
@@ -3167,22 +3169,27 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     before = brief_file.read_bytes()
     calls_file = app.tmp / "f" / "briefing-calls.jsonl"
     full_calls = calls_file.read_bytes()
-    pg.evaluate("() => {window.originalBig = document.querySelector('#briefing-slot .br-sec')}")
+    pg.evaluate("() => {window.originalBig = document.querySelector('#br-body .br-sec')}")
     pg.click("#br-toggle")
-    check(pg.locator("#br-body").is_hidden() and status.locator("time").is_visible()
-          and status.locator(".br-lead").is_visible(), "Collapsing Project Brief leaves Current Status visible")
+    check(pg.locator("#br-body").is_hidden()
+          and status.locator(".br-lead").is_visible(), "Collapsing Project Brief leaves Currently running visible")
+    status_calls = app.tmp / "f" / "status-calls.jsonl"
+    sc_before = status_calls.read_bytes() if status_calls.exists() else b""
     status.locator("[data-status-refresh]").click()
-    pg.wait_for_function("() => document.querySelector('#status-slot .br-lead')?.textContent.includes('Replication is under way')",
+    pg.wait_for_function("() => document.querySelector('#briefing-slot .br-now .br-lead')?.textContent.includes('Replication is under way')",
                          timeout=15000)
+    pg.wait_for_function("() => !BR?.status_busy", timeout=15000)
     check(status.locator(".br-lead strong").evaluate("el => getComputedStyle(el).fontWeight") == "400"
           and status.locator(".br-lead").evaluate("el => getComputedStyle(el).fontWeight") == "400"
-          and status.locator(".br-title").evaluate("el => Number(getComputedStyle(el).fontWeight) >= 600"),
-          "Current Status keeps its heading and uses regular weight even for Markdown emphasis")
+          and status.locator(".br-h").evaluate("el => Number(getComputedStyle(el).fontWeight) >= 600")
+          and status.locator(".br-h").evaluate("el => getComputedStyle(el).fontSize") == pg.locator("#br-body .br-h").first.evaluate("el => getComputedStyle(el).fontSize"),
+          "Currently running matches Project Brief's section heading and body font conventions")
     check(brief_file.read_bytes() == before and full_calls == calls_file.read_bytes()
-          and pg.evaluate("() => window.originalBig === document.querySelector('#briefing-slot .br-sec')")
+          and (status_calls.read_bytes() if status_calls.exists() else b"") != sc_before
+          and pg.evaluate("() => window.originalBig === document.querySelector('#br-body .br-sec')")
           and pg.locator("#br-body").is_hidden() and "Replication is under way" in status.inner_text()
-          and "Replication is under way" not in pg.locator(".briefing").text_content(),
-          "Refreshing Current Status leaves the full brief collapsed, unchanged and free of duplicate status text")
+          and "Replication is under way" not in pg.locator("#br-body").text_content(),
+          "Refreshing Currently running leaves the full brief collapsed and unchanged")
     pg.click("#br-toggle")
     pg.click("#briefing-slot [data-ask='briefing']")
     check("About the Project Brief" in pg.locator("#chat-about").inner_text() and pg.locator("#chat").is_visible(),
@@ -3327,9 +3334,9 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.select_option("#briefing-slot select[data-model-key='BRIEFING_MODEL']", "Codex")
     pg.wait_for_timeout(300)
     pg.click("#briefing-slot [data-brief-refresh]")
-    pg.wait_for_function("() => ((document.querySelector('#status-slot')?.innerText || '') + (document.querySelector('#briefing-slot')?.innerText || '')).includes('synthesized by codex')", timeout=30000)
-    check("Replication is under way" not in pg.locator("#status-slot .br-lead").inner_text(),
-          "A later full brief supersedes the interim status")
+    pg.wait_for_function("() => (document.querySelector('#briefing-slot .br-meta')?.innerText || '').includes('Codex')", timeout=30000)
+    check("Replication is under way" in pg.locator("#briefing-slot .br-now .br-lead").inner_text(),
+          "Refreshing the full brief leaves Currently running independent")
     check("Codex" in pg.locator("#briefing-slot .br-meta").inner_text(),
           "switching Project Brief model inline updates manual Refresh to use Codex and shows it clearly")
     app.post("/api/config", {"values": {"BRIEFING_MODEL": ""}})
@@ -3736,7 +3743,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
         const n = s.match(/[\\d.]+/g).map(Number);
         return s.startsWith("color(") ? n.map(x => Math.round(x * 255)) : n;
       };
-      const now = rgb(document.querySelector("#status-slot .br-now"));
+      const now = rgb(document.querySelector("#briefing-slot .br-now"));
       const next = rgb(document.querySelector("#assessment"));
       const sheet = rgb(document.querySelector("#briefing-slot .briefing"));
       const dist = (a, b) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);

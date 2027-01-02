@@ -1173,7 +1173,7 @@ const SETTING_META = {
   SLIDES_STORY: ["Plan slides from a story contract", "Keep a stable story contract (story.md) and headlines-only storyline before writing slide HTML"],
   SLIDES_COLD_READ: ["Cold-read slide review", "Have the slides reviewer answer newcomer and operator questions from the deck alone before checking accuracy against the record"],
   BRIEFING_AFTER_CHECKPOINT: ["Automatic Project Brief and strategic advice", "Update after checkpoints and reassess important new evidence between checkpoints using the Brief model"],
-  BRIEFING_STATUS_MIN: ["Current status refresh interval (minutes)", "Update only Current status while the loop runs. Default 15 minutes. Set to 0 to turn off the timer."],
+  BRIEFING_STATUS_MIN: ["Currently running refresh interval (minutes)", "Also refreshes automatically whenever a new step, review, job, or checkpoint starts. Set to 0 for manual refresh only."],
   ADVISOR_TERMINALS: ["Allow the Advisor to read agent terminals", "Across all projects, the Advisor can request recent output from the current project’s planner, coders and reviewers. Excerpts go to your selected model and may contain sensitive text."],
   PLAIN_AFTER_CHECKPOINT: ["Research and Timeline summaries after checkpoints", "Summarize changes to the research record and recent Timeline reports. A second model checks the wording and evidence."],
   PLAIN_COLD_READ: ["Cold-read Milestones review", "Have the Milestones reviewer answer newcomer questions from the plain text alone before checking accuracy against the record"],
@@ -1783,10 +1783,13 @@ let lastActivityKey = "";
 function renderProject() {
   if (!ST) return;
   renderHeader();
-  const activity = JSON.stringify([SEL, ST.running, ST.state?.paused, !!ST.state?.waiting_checkin, ST.state?.phase]);
+  const teamSig = (ST.state?.teams || []).map(t => [t.id, t.directive, t.step, t.phase, !!t.wait, t.swarm?.round, t.swarm?.phase, !!t.error]);
+  const cpSig = ST.state?.checkpoint ? [ST.state.checkpoint.id, ST.state.checkpoint.stage] : null;
+  const clSig = ST.state?.cleanup?.now ? [ST.state.cleanup.now.mode, ST.state.cleanup.now.stage] : null;
+  const activity = JSON.stringify([SEL, ST.running, ST.state?.paused, !!ST.state?.waiting_checkin, ST.state?.phase, cpSig, clSig, teamSig]);
   if (lastActivityKey !== activity) {
     lastActivityKey = activity;
-    if (VIEW === "overview" && BR) { updateStatusPanel(); loadBriefing(true); }
+    if (VIEW === "overview" && BR) { if (!updateStatusPanel()) renderBriefing(); loadBriefing(true); }
     if (inExplorerView() && XP) loadExplorer(true);
   }
   if (chOpen && CH) renderChat();

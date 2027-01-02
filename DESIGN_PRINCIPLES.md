@@ -58,17 +58,17 @@ The interface is for a researcher steering science, not debugging the loop's int
 
 Never force the user to parse raw logs, flattened text walls, or mechanical counters to figure out what is going on.
 
-- **Overview summarizes what is happening now.** Show the quiet 1-line scientific objective, requests, current status, recent progress, sticking points, what to do next (planner recommendation + independent assessment), and teams. Link directly to the underlying Story chapter or Evidence record.
+- **Overview summarizes what is happening now.** Show the quiet 1-line scientific objective, requests, Project Brief (with Currently running, Recent progress, Sticking points, and What should we do next), and teams. Link directly to the underlying Story chapter or Evidence record.
 - **Story is for understanding the research.** Three lenses share one narrative backbone: **Progress** (default — newest chapter first, human check-in pivots, and expandable earlier research eras), **How it works** (scientific objective, 3-layer capability cards with embedded visuals, and Putting it together), and **Slides** (the presentation deck and storyline). Start at the newest chapter in Progress, reveal reports or measurements in place, and keep Story’s unread gaps independent of the Activity counter. Preview historical writing costs before using model quota.
 - **Evidence is for verifying the research.** Three audit lenses: **Experiments** (step-grouped scientific comparisons with safe operational-check hiding), **Activity** (complete chronological audit trail and Checkpoints), and **Records** (specifications with objective drift detection, Claims, Hypotheses, Your decisions, Historical knowledge, and Earlier milestones when present).
 - **Tool tabs sit inline in the top bar.** **Agent Skills**, **Visualizations**, **File Explorer**, and **Agents** sit directly beside **Overview**, **Story**, and **Evidence** (with private tabs hidden in exported snapshots), while **Planner** and **Advisor** open as shared right-side drawers.
   - **Say each thing once:** no section restates another or the Teams panel.
-  - Each part is its own panel with a gentle tint (Current status blue, Recent progress green, Sticking points amber, the rest neutral), so a long brief is easy to scan. The tints belong to the sections and never change with what's in them, so they aren't alerts.
+  - Each part is its own panel with a gentle tint (Currently running blue, Recent progress green, Sticking points amber, What should we do next lighter blue), so a long brief is easy to scan. The tints belong to the sections and never change with what's in them, so they aren't alerts.
   - Auto-refresh in the background after checkpoints, always display clearly **which model** generated it, and let the user switch concrete models inline right beside `Refresh`.
 - **Give Planner and Advisor one shared drawer beside any tab.**
   - Make the distinction visible. Planner can direct work. Advisor provides read-only help. Switching preserves each draft and the current tab.
   - Keep the private transcript and action receipts above the composer. Signal unread replies on the Planner button and preserve the reader’s place when they scroll up.
-  - Leave requests, completed-task handoffs, watchpoints and run health in Overview above Current Status. Project Brief follows Current Status directly.
+  - Leave requests, completed-task handoffs, watchpoints and run health in Overview above Project Brief (which opens with Currently running).
   - Instruct the planner to keep routine steering replies brief (2–4 lines, no boilerplate headers).
 - **Maintain lasting constraints in Project instructions.** Route Add, Revise and Retire through the Planner. Show the exact saved wording from `## Human constraints` in `NOTEBOOK.md`, with the scope of each instruction (Always or Confirmation only). Honor existing `NOTES.md` in older projects.
 - **Keep pending instructions in Agents.** Group identical one-off messages together, allow withdrawal per recipient and hide the section when the queue is empty.
