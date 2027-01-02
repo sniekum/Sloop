@@ -594,6 +594,37 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(sv["checkpoints_behind"], 1)
         self.assertGreater(sv["outline_t"], 0)
 
+    def test_experiment_history_uses_published_result_ownership_before_paging(self):
+        def chapter(ref, ids):
+            event = dict(ref=ref, results=ids, step=7, t=3)
+            return dict(ref=ref, title=ref.title(), events=[event])
+
+        chapters = [chapter("a", ["a1", "a2"]), chapter("empty", []), chapter("b", ["b"])]
+        timeline = dict(arcs=[dict(title="Whole", ref="a", chapters=chapters)],
+                        eras=[dict(id="early", title="Early", chapter_refs=["a", "empty"])])
+        sections, locations = index = narrative.experiment_index(timeline)
+        self.assertEqual([s["key"] for s in sections], ["era:early", "other"])
+        self.assertEqual([c["key"] for c in sections[0]["chapters"]], ["a"])
+        self.assertEqual(locations["b"]["ref"], "b")
+        self.assertEqual(narrative.experiment_index(dict(arcs=timeline["arcs"]))[0][0]["title"], "Whole")
+        data = dict(on=True, experiments=[dict(id=k, step=7, group_key="cg:X" if k in ("a1", "b") else k)
+                                         for k in ("b", "outside", "a1", "a2")])
+
+        def page(scope, **kw):
+            return record.slice_experiments(data, dict(scope=scope, **kw), index=index)
+
+        first = page("era:early", limit=1)
+        self.assertEqual(first["facets"]["total_all"], 2)
+        self.assertEqual(first["experiments"][0]["story"]["ref"], "a")
+        self.assertEqual(first["groups"][0]["total"], 2)  # comparison spans chapters
+        self.assertEqual(page("a", offset=1)["experiments"][0]["id"], "a2")
+        self.assertEqual(page("a", q="a1")["matching"], 1)
+        self.assertEqual(page("a", q="outside")["matching"], 0)
+        self.assertEqual(page("unassigned")["experiments"][0]["id"], "outside")
+        self.assertEqual(page("stale")["experiments"], [])
+        self.assertEqual(page("")["matching"], 4)
+        self.assertNotIn("story", data["experiments"][0])
+
     def test_split_record_slices_step_grouping_and_objective_amendment(self):
         self.p.objective.write_text(
             "# Scientific objective\n\n## Question\nRecover circuits.\n\n"

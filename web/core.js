@@ -63,8 +63,7 @@ function ask({title, body = "", input = null, ok = "OK", cancel = "Cancel", dang
   });
 }
 const tell = (title, body, wide = false) => ask({title, body, cancel: null, wide});
-// an Ask button: opens the read-only Advisor about one item (aboutItem in chat.js says what it is told)
-const askBtn = (kind, id) => `<button class="askit" data-ask="${kind}" data-askid="${esc(id)}" title="Ask the Research Advisor about this">Ask</button>`;
+
 
 // ── universal instant glossary popover (OBJECTIVE.md + auto-harvested brief terms + core fallback + on-demand Explain) ──
 let GLOSSARY = [], GLOSS_MAP = new Map(), GLOSS_RE = null;
@@ -185,7 +184,7 @@ function markTerms(root) {
 }
 function markVisibleTerms() {
   if (!GLOSS_RE) return;
-  for (const sel of ["#cc-objective", "#requests", "#briefing-slot", "#notes", "#convo", "#feed", "#slides .slide", "#viz .vz-cap", "#code .cd-md", "#chat-msgs"]) {
+  for (const sel of ["#requests", "#briefing-slot", "#notes", "#convo", "#feed", "#slides .slide", "#viz .vz-cap", "#code .cd-md", "#chat-msgs"]) {
     const el = $(sel);
     if (el && !el.hidden) markTerms(el);
   }
@@ -203,15 +202,12 @@ function positionTermPop(rect) {
   const top = (rect.bottom + 8 + ph < window.innerHeight) ? (rect.bottom + 8) : Math.max(10, rect.top - ph - 8);
   pop.style.left = left + "px"; pop.style.top = top + "px";
 }
-function showTermPopContent(term, def, rect, ex = "", loading = false, isErr = false, showAsk = true) {
+function showTermPopContent(term, def, rect, ex = "", loading = false, isErr = false) {
   const pop = $("#term-pop"); if (!pop || !rect) return;
   clearTimeout(popHideTimer);
-  const ask = showAsk && !SNAP && !loading && !isErr && def
-    ? `<button type="button" class="quiet" data-ask-term="${esc(term)}" data-ask-def="${esc(def)}">Ask Advisor</button>`
-    : "";
   const body = loading ? `<div class="tp-b hint">${esc(def || "Explaining…")}</div>`
     : `<div class="tp-b${isErr ? " err" : ""}">${esc(def)}</div>${ex ? `<div class="tp-ex">Example: ${esc(ex)}</div>` : ""}`;
-  pop.innerHTML = (term || ask ? `<div class="tp-h"><strong>${esc(term)}</strong>${ask}</div>` : "") + body;
+  pop.innerHTML = (term ? `<div class="tp-h"><strong>${esc(term)}</strong></div>` : "") + body;
   pop.hidden = false;
   positionTermPop(rect);
 }
@@ -219,12 +215,12 @@ function showTermPop(el) {
   if (!el) return;
   if (el.dataset.tip) {
     const title = el.dataset.tipTitle || "";
-    showTermPopContent(title, el.dataset.tip, el.getBoundingClientRect(), "", false, false, false);
+    showTermPopContent(title, el.dataset.tip, el.getBoundingClientRect());
     return;
   }
   const term = el.dataset.term || el.textContent, def = el.dataset.def || "";
   if (!def) return;
-  showTermPopContent(term, def, el.getBoundingClientRect(), el.dataset.ex || "", false, false, true);
+  showTermPopContent(term, def, el.getBoundingClientRect(), el.dataset.ex || "");
 }
 function hideTermPop(delay = 0) {
   const pop = $("#term-pop"); if (!pop) return;
@@ -262,7 +258,7 @@ function showExplainPillForSelection() {
   const range = sel.getRangeAt(0), anc = range.commonAncestorContainer;
   const el = anc.nodeType === 3 ? anc.parentElement : anc;
   if (!el || el.closest("input, textarea, select, code, pre, #term-pop, #explain-pill, dialog, .side")) { hideExplainPill(); return; }
-  if (!el.closest("#v-overview, #v-story, #v-evidence, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) { hideExplainPill(); return; }
+  if (!el.closest("#v-overview, #v-story, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) { hideExplainPill(); return; }
   const raw = sel.toString().trim();
   const termEl = el.closest(".term");
   if (termEl && raw.toLowerCase() === termEl.textContent.trim().toLowerCase()) { hideExplainPill(); return; }
@@ -278,7 +274,6 @@ function showExplainPillForSelection() {
   const left = Math.max(10, Math.min(window.innerWidth - pw - 10, rect.left + (rect.width - pw) / 2));
   const top = rect.top - ph - 8 > 8 ? rect.top - ph - 8 : rect.bottom + 8;
   pill.style.left = left + "px"; pill.style.top = top + "px";
-  const sa = $(".selask"); if (sa) sa.hidden = true;
 }
 async function explainTermAt(term, context, rect) {
   if (!SEL || !term || SNAP) return;
@@ -334,16 +329,10 @@ document.addEventListener("click", e => {
     if (tgt) explainTermAt(tgt.term, tgt.context, tgt.rect);
     return;
   }
-  const askT = e.target.closest("[data-ask-term]");
-  if (askT) {
-    hideTermPop(0);
-    if (typeof askAbout === "function") askAbout({kind: "term", label: `the term “${askT.dataset.askTerm}”`, detail: `Glossary term: **${askT.dataset.askTerm}** — ${askT.dataset.askDef}`});
-    return;
-  }
   const t = e.target.closest(".term, [data-tip]");
   if (t && !t.matches("button, a")) { showTermPop(t); return; }
   if (e.altKey && !e.target.closest("a, button, input, textarea, select, code, pre, #term-pop, .side")
-      && e.target.closest("#v-overview, #v-story, #v-evidence, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) {
+      && e.target.closest("#v-overview, #v-story, #v-viz, #v-memory, #v-code, #instr, #chat-msgs")) {
     const hit = wordAtPoint(e.clientX, e.clientY);
     if (hit) { e.preventDefault(); explainTermAt(hit.term, hit.context, hit.rect); return; }
   }
@@ -544,20 +533,19 @@ document.addEventListener("change", async (e) => {
 });
 
 // ── state ──
-const VALID_VIEWS = new Set(["overview", "story", "evidence", "memory", "viz", "code", "agents"]);
-let storyMode = "progress", evMode = "experiments";
+const VALID_VIEWS = new Set(["overview", "story", "memory", "viz", "code", "agents"]);
+let storyMode = "progress";
 const inStoryProgress = () => VIEW === "story" && storyMode === "progress";
 const inStoryHow = () => VIEW === "story" && storyMode === "how";
 const inStorySlides = () => VIEW === "story" && storyMode === "slides";
-const inEvidenceExperiments = () => VIEW === "evidence" && evMode === "experiments";
-const inEvidenceActivity = () => VIEW === "evidence" && evMode === "activity";
-const inEvidenceRecords = () => VIEW === "evidence" && evMode === "records";
-const inExplorerView = () => inStoryHow() || inEvidenceExperiments() || inEvidenceRecords();
-const inTimelineExperiments = () => inEvidenceExperiments();
+const inStoryExperiments = () => VIEW === "story" && storyMode === "experiments";
+const inActivity = () => VIEW === "story" && storyMode === "activity";
+const inRecords = () => VIEW === "story" && storyMode === "records";
+const inExplorerView = () => inStoryHow() || inStoryExperiments() || inRecords();
 let OV = null, SEL = SNAP ? SNAP.repo : store.get("sel", null), ST = null, startSig = "", seenQ = new Set(), firstLoad = true;
 function savedView(repo = SEL) {
   let v = repo ? store.get("view:" + repo, "overview") : "overview";
-  if (v === "timeline" || v === "explorer" || v === "slides") v = "story";
+  if (v === "evidence" || v === "timeline" || v === "explorer" || v === "slides") v = "story";
   return VALID_VIEWS.has(v) ? v : "overview";
 }
 let VIEW = savedView(SEL);

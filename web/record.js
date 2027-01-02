@@ -89,7 +89,7 @@ function closeRecordEditor(saved = false) {
 }
 function reSync() {   // the editor stays open for its project across tabs and project switches
   const on = !!(RE && RE.repo === SEL);
-  $("#record-ed").hidden = !on; $("#explorer").hidden = on && !inEvidenceExperiments();
+  $("#record-ed").hidden = !on; $("#explorer").hidden = on && !inStoryExperiments();
   return on;
 }
 

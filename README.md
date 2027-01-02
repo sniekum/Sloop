@@ -8,7 +8,7 @@
 
 Suppose you ask an agent to make a model faster without losing accuracy. By morning it has tried 30 configurations. Which ones beat the baseline on the same workload? Did the fastest one drop difficult examples? What did the team rule out, and is the best candidate ready for a held-out test?
 
-Sloop keeps the work and the decisions together. **Overview** shows what is happening now, recent progress, sticking points, and what to do next. **Story** explains how the research progressed over time (`Progress`), how the system works (`How it works`), and the presentation deck (`Slides`). **Evidence** lets you verify every comparison (`Experiments`), chronological event (`Activity`), and formal ledger (`Records`). **Agent Skills**, **Visualizations**, **File Explorer**, and **Agents** sit inline beside them, with **Planner** and **Advisor** on the right.
+**Overview** shows what’s running, what changed, and where a decision would help. **Story** brings together **Progress**, **Capabilities**, **Experiments**, and **Slides**. Follow an investigation over time or start with a capability and trace its evidence back to the original work. **Agent Skills**, **Visualizations**, **File Explorer**, and **Agents** sit beside Story, with **Planner** and **Advisor** on the right.
 
 ![Reading a Timeline chapter with a reviewer objection and three linked reports](screenshots/timeline.png)
 
@@ -28,10 +28,11 @@ Sloop keeps the work and the decisions together. **Overview** shows what is happ
 |---|---|
 | Answer a question or check independent strategic advice | [Overview](#overview) |
 | Catch up on an overnight run | [Story](#timeline) → Progress |
-| Understand the method, capabilities, and conclusions | [Story](#research) → How it works |
+| Understand the method, capabilities, and conclusions | [Story](#research) → Capabilities |
 | Explain the project to a collaborator | [Story](#overview-slides) → Slides |
-| Check a prediction, comparison, or objection | [Evidence](#research) → Experiments or Activity |
-| Audit specifications, claims, hypotheses, or decisions | [Evidence](#research) → Records |
+| Check a prediction or compare results | [Story](#compare-experiments) → Experiments |
+| Inspect a checkpoint, review, or rollback | [Story](#timeline) → Progress → Activity |
+| Audit specifications, claims, hypotheses, or decisions | [Story](#research) → Capabilities → Records |
 | See what agents have learned to do or avoid | [Agent Skills](#agent-skills) |
 | Plot results or illustrate how a method works | [Visualizations](#visualization) |
 | Inspect changes, refactor code, or free disk space | [File Explorer](#file-explorer) |
@@ -156,7 +157,7 @@ The Project Brief is a read-only synthesis. Sloop gives the writer a shortlist o
 
 If a new review arrives, **Earlier assessment** shows the last comparison with its date and the new review above it. It's read-only. Sloop hides it if the assignment, instructions or underlying evidence change. A reassessment can run while Sloop writes longer research summaries.
 
-**Discuss with Advisor** brings the Planner’s recommendation and the writer’s assessment into a follow-up. When the writer suggests a change, **Edit in Planner** opens the draft for you to review and send. Advice never starts a task or changes the plan by itself. Sloop withdraws outdated drafts even with automatic updates off. Your edits stay in Planner. Check the reason before choosing **Keep as my own draft** and sending it yourself.
+Select any part of the assessment and open **Advisor** to discuss it. When the writer suggests a change, **Edit in Planner** opens the draft for you to review and send. Advice never starts a task or changes the plan by itself. Sloop withdraws outdated drafts even with automatic updates off. Your edits stay in Planner. Check the reason before choosing **Keep as my own draft** and sending it yourself.
 
 **Responding to a request**
 
@@ -183,7 +184,7 @@ Answering a Planner question guides the current assignment. Sloop records the an
 
 Use **Advisor** for questions about the project. For example, “What evidence would distinguish a real speedup from a change in the workload?” Choose **Plain** for a conceptual explanation or **Technical** for equations, metrics, and code details.
 
-- Select text or use **Ask** or **Ask Advisor** on a claim, experiment, request, file, slide, or feed entry to attach it to the question.
+- To ask about a passage, select it and open **Advisor**. Sloop attaches the selection to a blank draft. You can remove it before sending. **Explain this experiment** opens a new conversation about that test.
 - Ask what the teams are doing. The Advisor gets a fresh guide to saved plans, task cards, reviews, handoffs, job markers, and available lessons on each question. Work in progress can be ahead of that record.
 - For questions like “Why is Team 2 stuck?”, the Advisor can request recent terminal output from the running project’s planner, coders and interactive reviewers. You don’t need to attach anything. The reply identifies each terminal consulted and when Sloop read it. Treat these observations as provisional. A line saying a test started doesn’t establish that it passed.
 - The Advisor can draft a planner message, a slide change, or a Visualization request. Review or edit it before sending. The Advisor itself has no loop controls.
@@ -199,7 +200,7 @@ Sloop requests read-only access for Advisor calls. On macOS with `sandbox-exec`,
 
 **Story** opens at the latest chapter. **Project history** lists eras with the newest first. Select an era title to read its overview or use the arrow beside it to browse its chapters without losing your place. Chapters run in reading order, so **Next chapter** takes you forward in time. **Catch up** opens the first unread chapter. **Mark chapter as read** marks only the events in that chapter on this device. **Catch up** still finds earlier gaps. Jumping straight to **Latest** keeps your place in unread work.
 
-Published steps and checkpoints appear immediately. **Progress** connects a team’s earlier work and public assignment to the results. A new era explains why the project took that direction. The usual post-checkpoint summary job can write and independently review passages from the two most recent groups of up to ten reports. **Summarize recent activity** uses the configured writer and reviewer on that same small window. Earlier work stays available as dated reports. Select a step beneath a paragraph to read its assignment, measurements and reviews in the chapter. Search and experiment cards open the same step. **How it works** dates each capability by its latest linked published step, including shared work.
+Published steps and checkpoints appear immediately. **Progress** connects a team’s earlier work and public assignment to the results. A new era explains why the project took that direction. The usual post-checkpoint summary job can write and independently review passages from the two most recent groups of up to ten reports. **Summarize recent activity** uses the configured writer and reviewer on that same small window. Earlier work stays available as dated reports. Select a step beneath a paragraph to read its assignment, measurements and reviews in the chapter. Search and experiment cards open the same step. **Capabilities** dates each capability by its latest linked published step, including shared work.
 
 **Update reading history** previews up to 100 published entries at a time. Select a starting batch and a final entry, then choose Story alone or Story and Experiments. The preview shows the models, source size, review gaps, expected calls and an estimate with revisions. Opening Timeline or previewing a range uses no model quota. Starting the update sends the selected evidence and project context to those models. It leaves experiments and scientific records untouched.
 
@@ -207,11 +208,11 @@ Each finished batch is saved independently. If you cancel, restart Sloop or a li
 
 To connect older comparisons to system components, choose **Update reading history → Review links to Research**. Inspect why each link was suggested and save the ones that help explain the method. These links are local reading aids. They use no model calls, leave the original assignment intact and confer no scientific approval.
 
-**Experiments** shows the complete registry, including early tests. Use **Scouting or no question** to find work outside the outline.
+Open the experiments for an era or chapter directly from **Progress**. In **Experiments**, the same titles appear in the sidebar. Choose **Browse chapters** in a narrow window. A linked step number opens the original report in Progress. **All experiments** includes runs outside published chapters. When some runs have no chapter, **Outside the Story** lists them separately.
 
-**All activity** lists events newest first. Search the reports and review objections or narrow the list to issues. Use **Show older** and **Show newer** to page through history. Search can take you directly to an old step or checkpoint. Select **Filter** to narrow the results by team, entry type, or milestone. **Mark all as read** clears the activity count and dots independently of your Story position.
+Open **Activity** from **Progress** to see events newest first. Search the reports and review objections or narrow the list to issues. Use **Show older** and **Show newer** to page through history. Search can take you directly to an old step or checkpoint. Select **Filter** to narrow the results by team, entry type, or milestone. **Mark all as read** clears the activity count and dots independently of your Story position.
 
-- Select a published step to open the same report inside Story. **Return to All activity** brings you back to the index. Displaced steps retain their dated records. Open a report for the assignment, predictions, measurements, review objections and commits. Follow a commit or **View step code** into File Explorer.
+- Select a published step to open the same report inside Story. **Return to Activity** brings you back to the index. Displaced steps retain their dated records. Open a report for the assignment, predictions, measurements, review objections and commits. Follow a commit or **View step code** into File Explorer.
 - Select **Checkpoints** to see checkpoints and rollbacks. Expand a checkpoint for the planner’s decision, reviewer verdicts, Plan Critic objections, assignments, merge notes, and record changes. For the current run’s 20 most recent checkpoints, Sloop also links available reports and offers rollback where the checkpoint, run and Git tag still agree. **Rolled back** marks earlier work outside the current history. Select **Checkpoints** again to return to recent events.
 - Swarm rounds, questions, answers, and decisions have their own entries.
 - When evaluating a prediction, distinguish the expectation in the assignment at launch, the prediction the coder reported with the result, and the planner’s later explanation. Only the first is known to have been in that assignment before the step.
@@ -231,7 +232,7 @@ The deck introduces the scientific objective and any outlined capabilities, expl
 
 After checkpoints, automatic updates normally wait up to 15 minutes for refreshed Research Record summaries. The reporter prepares a story and headlines, then builds the deck. Sloop checks structure, numbers, citations, and wording. A separate reviewer can read the deck without project context, check it against the record, and inspect rendered slides when a browser is available. Incremental updates focus visual review on changed pages. Inspect any remaining warnings in the deck.
 
-Use **Explore in Research** to go from a saved slide to the related system part or question. **Follow the experiment** leads to linked evidence when available. **Return to Overview Slides** takes you back to that version and position. If there is no reliable chapter match, use **Research overview**.
+Use **Explore in Capabilities** to go from a saved slide to the related system part or question. **Follow the experiment** leads to linked evidence when available. **Return to Overview Slides** takes you back to that version and position. If there is no reliable chapter match, use **Research overview**.
 
 Open **Models** in the toolbar to pick the writer and reviewer. **Export HTML** saves a standalone deck. Storyline also offers an export with a **Check yourself** quiz. Use **Print / PDF** to print through your browser. The live deck and versions are under `.herdr-loop/slides/`. The copy in `research/slides/` reflects the most recent checkpoint that saved it.
 
@@ -241,18 +242,12 @@ Use the record to answer *What do we know, how do we know it, and what is still 
 
 Select an assignment in **Current focus** or a source on a claim to read it in place. Select it again to close it. Use the path above a question to move up to its parent or the Research overview. When you follow a link to related evidence, **Return to…** restores your previous view, including filters and reading position.
 
-- **Research** starts with the scientific objective and the method. Follow the capability chapters in the same order as Slides. Each chapter explains the current approach, how it evolved, the evidence against it, and what to try next. A link to Timeline returns you to the original comparison. **Putting it together** covers the whole system and findings that cut across chapters.
-- **Project details** holds the editable objective, technical specifications, decisions and earlier milestones. The planner’s current strategy is in **Direct the Planner**.
+- **Story → Capabilities** starts with the scientific objective and the method. Follow the capability chapters in the same order as Slides. Each chapter explains the current approach, how it evolved, the evidence against it, and what to try next. A link to Timeline returns you to the original comparison. **Putting it together** covers the whole system and findings that cut across chapters.
+- **Records** in Capabilities holds the editable objective, technical specifications, decisions and earlier milestones. The planner’s current strategy is in **Direct the Planner**.
 
-**All records** opens the complete claim and hypothesis lists. Older questions remain available under the related chapter or the end-to-end account. A link to a capability indicates relevance. Verification requires an independent assessment.
+**Records** also holds the complete claim and hypothesis lists. Older questions remain available where they are linked from a capability or the end-to-end account. A link indicates relevance. Verification requires an independent assessment.
 
-#### Organize an existing project
-
-Existing Knowledge remains readable. In **Research**, choose **Organize existing research** to have the configured writer propose questions and links from the record. The preview uses one model call. Discard it freely. To save it, pause or stop the run, let active turns finish and ensure the research record has no uncommitted changes. Saving makes a local commit to `research/knowledge.jsonl` and keeps the original evidence intact.
-
-Already have questions? Choose **Review suggested links** in Research. The writer uses one call to suggest system parts and up to three key comparisons per question. Review the additions and removals, then discard the preview or choose **Save links** under the same conditions as saving an outline. This preserves titles, evidence and revision history. You can skip this step and browse the existing outline immediately. Opening Research does not start a model call.
-
-Choose **Update chapters** to write and independently review missing or outdated chapter summaries. **Research summaries** lets you select the writer and reviewer. With automatic summaries on, Sloop refreshes changed chapters after checkpoints. The planner maintains question titles and links. A separate writer explains the results. The Project Brief and Overview Slides can reuse these reviewed answers.
+Choose **Update chapters** to write and independently review missing or outdated chapter summaries. **Research summaries** lets you select the writer and reviewer. With automatic summaries on, Sloop refreshes changed chapters after checkpoints. A separate writer explains the results. The Project Brief and Overview Slides can reuse these reviewed answers.
 
 At each regular checkpoint, science reviewers revisit up to two earlier claims with corrections. Each reviewer checks claims proposed by someone else. A corrected measurement counts toward a supported claim only after it is linked to the claim and independently reviewed. Updating the written summary cannot clear this check.
 
@@ -274,7 +269,7 @@ Only the science reviewer can mark a claim supported or refuted, and it cannot c
 
 #### Compare experiments
 
-1. Open **Evidence → Experiments**. Use **Key evidence** for cited or designated results, or filter by milestone, hypothesis, team, mode, kind, registration or search text. When only some runs match, choose **Show full comparison** to see the others alongside the marked matches. **Back** restores your filters.
+1. Open **Story → Experiments**. Choose an era, a chapter, or **All experiments**. Use **Key evidence** for cited or designated results, or filter by milestone, hypothesis, team, mode, kind, registration or search text. When only some runs match, choose **Show full comparison** to see the others alongside the marked matches. **Back** restores your filters.
 2. **Explain this experiment** asks the Research Advisor about the selected test, comparison or individual run in a new conversation. It uses your configured model. Ask follow-up questions there or open an editable visualization draft. You decide whether to generate the chart. **Write reviewed summary** creates a short account for the card through the usual writer and reviewer. Expand **Run details and original evidence** for the predictions, measurements, linked claims, commit and files.
 3. Read paired measures and required limits together. Larger groups open with selected measurements. Expand the table for all methods. A shortcut can score highly on one measure by failing another. Where ranking conditions are missing, Sloop shows the measurements without choosing a winner. Check any disputed or unreviewed result alongside the matched baseline. A development result stays exploratory even when both reviewers agree.
 4. Switch to **Table**, sort by a metric, and select two runs to see the differences, including **B − A** for shared numeric metrics. The comparison uses recorded data and requires no model call.
@@ -362,7 +357,7 @@ Data-backed figures can execute model-written Python on your computer. Sloop aud
 
 ### File Explorer
 
-Browse the project tree, filter files, inspect commit history, switch between Markdown source and rendered views, or select line ranges with Shift-click. **Ask Advisor** can attach a file or selected lines. The browser filters ignored and sensitive filenames. Treat that as a convenience when navigating.
+Browse the project tree, filter files, inspect commit history, switch between Markdown source and rendered views, or select line ranges with Shift-click. Open **Advisor** with a file selected to ask about the file or highlighted lines. The browser filters ignored and sensitive filenames. Treat that as a convenience when navigating.
 
 Follow **View code** from a claim or **View step code** from the feed to see the relevant changes. **Referenced by** takes you back from a file to the claims and experiments that cite it.
 
@@ -398,7 +393,7 @@ Press **⌘K** or **Ctrl+K** to search the record, reviewed experiments, decisio
 
 ### Sharing a snapshot
 
-**Export snapshot** saves a read-only HTML file that opens offline. It includes Overview (Current Status, brief, and objective context), Story (Progress, How it works, and Slides), Evidence (Experiments, public Activity, and Records), saved Visualizations, and available previews of linked evidence. Commit messages and filenames can appear. The snapshot omits live agents, steering and Advisor conversations, Agent Skills, File Explorer, code diffs, search, and the app’s access token.
+**Export snapshot** saves a read-only HTML file that opens offline. It includes Overview (Current Status and brief), Story (Progress, Capabilities, Experiments, Slides, public Activity, and Records), saved Visualizations, and available previews of linked evidence. Commit messages and filenames can appear. The snapshot omits live agents, steering and Advisor conversations, Agent Skills, File Explorer, code diffs, search, and the app’s access token.
 
 The snapshot includes public entries from the most recent 500 feed events. It excludes pending edits and their file previews. Review the export before sharing. Reports, decisions, figures, and evidence previews can contain sensitive project information. Anyone with the file can read and redistribute it.
 

@@ -636,7 +636,6 @@ function vizViewHtml(d) {
     ? ""
     : `${verSel}
        <button type="button" class="tool" id="vz-refine-btn">${vzRefineOpen ? "Close refine" : "Refine"}</button>
-       <button type="button" class="tool" data-ask="viz" data-askid="${esc(d.id)}">Ask Advisor</button>
        ${(d.has_spec || d.has_html) ? `<a class="btn-link tool" href="${esc(exportUrl)}" download>Export HTML</a>` : ""}
        <button type="button" class="tool danger" data-vz-del="${esc(d.id)}">Delete</button>`;
 

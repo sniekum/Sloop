@@ -96,43 +96,6 @@ function cdCurrent() {
   if (cdFile) return {kind: "file", path: cdFile.path, title: cdFile.path, lines: fmtRanges(cdHlRanges)};
   return null;
 }
-function cdAboutDetail() {
-  if (cdCommit) {
-    return {
-      kind: "other",
-      label: `commit ${cdCommit.short} (“${cdCommit.subject || ""}”)`,
-      detail: `Commit \`${cdCommit.sha}\` by ${cdCommit.author} (${cdCommit.date}): ${cdCommit.subject}\n\n`
-        + (cdCommit.stat ? `Files changed:\n${cdCommit.stat}\n\n` : "")
-        + "```diff\n" + String(cdCommit.patch || "").slice(0, 5500) + "\n```",
-    };
-  }
-  if (!cdFile) return null;
-  const rangeStr = fmtRanges(cdHlRanges);
-  let snippet = "";
-  if (cdFile.kind === "file" && cdFile.content) {
-    const all = cdFile.content.split("\n");
-    if (cdHlRanges.length) {
-      const chunks = [];
-      for (const [a, b] of cdHlRanges.slice(0, 4)) {
-        const s = Math.max(1, a - 2), e = Math.min(all.length, b + 2);
-        chunks.push(all.slice(s - 1, e).map((l, idx) => `${s + idx}: ${l}`).join("\n"));
-      }
-      snippet = chunks.join("\n...\n").slice(0, 5500);
-    } else {
-      snippet = all.slice(0, 120).map((l, idx) => `${idx + 1}: ${l}`).join("\n").slice(0, 5500);
-    }
-  }
-  const refs = (cdFile.refs || []).map(r => `${r.kind} ${r.id}`).join(", ");
-  return {
-    kind: "other",
-    label: `\`${cdFile.path}\`${rangeStr ? ` (${rangeStr})` : ""}`,
-    detail: `File \`${cdFile.path}\`${rangeStr ? ` (highlighted ${rangeStr})` : ""}`
-      + (refs ? `\nReferenced by: ${refs}` : "")
-      + (cdContext ? `\nOpened in context of: ${cdContext.label}` : "")
-      + (snippet ? `\n\n\`\`\`${cdFile.lang || ""}\n${snippet}\n\`\`\`` : ""),
-  };
-}
-
 // ── unified extensible entry point (Explorer, Feed, Visualization, Markdown links, Global Search) ──
 async function openCode({file = "", lines = null, commit = "", contextKind = "", contextId = ""} = {}) {
   if ($("#dlg") && $("#dlg").open) $("#dlg").close();
@@ -367,7 +330,6 @@ function fileViewHtml(f) {
     f.markdown ? `<button type="button" class="tool" id="cd-md-toggle">${cdMdRaw ? "Rendered" : "Source"}</button>` : "",
     isData ? `<button type="button" class="tool" data-viz="file" data-vizid="${esc(f.path)}">Visualize</button>` : "",
     (f.commits || []).length ? `<button type="button" class="tool" id="cd-hist-btn">${cdHistOpen ? "Hide history" : `History (${f.commits.length})`}</button>` : "",
-    `<button type="button" class="tool" data-ask="code" data-askid="${esc(f.path)}">Ask Advisor${cdHlRanges.length ? ` (${esc(fmtRanges(cdHlRanges.slice(0, 1)))})` : ""}</button>`,
   ].filter(Boolean).join("");
 
   const refsBar = (f.refs || []).length
@@ -418,7 +380,6 @@ function commitViewHtml(cm) {
   return `<div class="cd-view">
     <div class="cd-head">
       <div class="cd-crumb"><strong>Commit <code>${esc(cm.short)}</code></strong></div>
-      <div class="cd-acts"><button type="button" class="tool" data-ask="code" data-askid="commit:${esc(cm.sha)}">Ask Advisor</button></div>
     </div>
     <p class="cd-csubj"><strong>${esc(cm.subject)}</strong> <span class="hint">· ${esc(cm.author)} · ${esc(cm.date)}</span></p>
     ${filesHtml}

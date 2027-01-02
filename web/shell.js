@@ -183,10 +183,10 @@ async function runCmd(cmd, args = []) {
     while (true) {
       await new Promise(res => setTimeout(res, 1000));
       const j = await get("/api/job?id=" + r.job);
-      if (j.done) { refreshProject(); if (inStoryProgress()) refreshTimeline(); else if (inEvidenceActivity()) loadFeed(true); const last = (j.responses || []).slice(-1)[0] || {}; return {...last, ok: !!last.ok, msg: last.msg || ""}; }
+      if (j.done) { refreshProject(); if (inStoryProgress()) refreshTimeline(); else if (inActivity()) loadFeed(true); const last = (j.responses || []).slice(-1)[0] || {}; return {...last, ok: !!last.ok, msg: last.msg || ""}; }
     }
   }
-  setTimeout(() => { refreshProject(); if (inStoryProgress()) refreshTimeline(); else if (inEvidenceActivity()) loadFeed(true); }, 150);
+  setTimeout(() => { refreshProject(); if (inStoryProgress()) refreshTimeline(); else if (inActivity()) loadFeed(true); }, 150);
   const last = (r.responses || []).slice(-1)[0] || {};
   return {ok: !!r.ok, msg: last.msg || r.msg || ""};
 }
@@ -1027,7 +1027,7 @@ function openSearch() {
   if (!SEL || SNAP) return;
   const dlg = $("#search-dlg"), inp = $("#search-q"), res = $("#search-res");
   inp.value = "";
-  res.innerHTML = `<div class="hint">Type to search Story, Evidence, Slides, experiments, decisions, skills, and code.</div>`;
+  res.innerHTML = `<div class="hint">Type to search Story, experiments, records, skills, and code.</div>`;
   dlg.showModal();
   inp.focus();
 }
@@ -1717,7 +1717,7 @@ function connectEvents(repo) {
       if (fp.state !== ssePrev.state) { refreshProject(); refreshAll(); }
       const changed = (...keys) => keys.some(k => fp[k] !== ssePrev[k]);
       if (changed("record", "feed", "plain") && inStoryProgress()) refreshTimeline();
-      if (changed("record", "feed") && inEvidenceActivity()) loadFeed();
+      if (changed("record", "feed") && inActivity()) loadFeed();
       if (changed("briefing", "record", "feed") && (VIEW === "overview" || inStoryHow())) loadBriefing();
       if (changed("record")) glossRepo = null;
       if (changed("record", "glossary")) ensureGlossary(SEL, true);
@@ -1741,7 +1741,7 @@ function setView(v, {save = true, restore = false} = {}) {
   if (v === "timeline") { v = "story"; }
   else if (v === "slides") { storyMode = "slides"; v = "story"; }
   else if (v === "explorer") {
-    if (typeof isRecordPage === "function" && isRecordPage(xpSel)) { evMode = "records"; v = "evidence"; }
+    if (typeof isRecordPage === "function" && isRecordPage(xpSel)) { storyMode = "records"; v = "story"; }
     else { storyMode = "how"; v = "story"; }
   }
   if (!VALID_VIEWS.has(v)) v = "overview";
@@ -1759,7 +1759,6 @@ function setView(v, {save = true, restore = false} = {}) {
   if (v !== "memory") { clearTimeout(learnTimer); learnSerial++; }
   if (!SEL) { showTerm(null); return; }
   if (v === "story") enterStory({restore});
-  if (v === "evidence") enterEvidence({restore});
   if (v === "viz" && typeof loadViz === "function") loadViz(true);
   if (v === "memory") loadMemory(false);
   if (v === "code" && typeof loadCodeTree === "function") loadCodeTree(false);
@@ -1892,14 +1891,13 @@ if (SNAP && typeof DecompressionStream === "undefined") {   // the snapshot's da
   const hasViz = SNAP.tabs.includes("viz");
   const howBtn = $('[data-story-mode="how"]'); if (howBtn) howBtn.hidden = !hasRec;
   const slBtn = $('[data-story-mode="slides"]'); if (slBtn) slBtn.hidden = !hasSlides;
-  const expBtn = $('[data-ev-mode="experiments"]'); if (expBtn) expBtn.hidden = !hasRec;
-  const recBtn = $('[data-ev-mode="records"]'); if (recBtn) recBtn.hidden = !hasRec;
-  if (!hasRec) evMode = "activity";
+  const expBtn = $('[data-story-mode="experiments"]'); if (expBtn) expBtn.hidden = !hasRec;
   const vizTab = $("#tab-viz"); if (vizTab) vizTab.hidden = !hasViz;
   setView(VIEW, {save: false}); setDrawer("", {save: false, focus: false}); refreshAll();
 } else if (PRINT.get("print") === "slides") printDeck(PRINT.get("repo") || "");
 else {
   ensureModels();
+  if (SEL) resetTimeline();
   setView(VIEW, {save: false}); setDrawer(savedDrawer(SEL), {save: false, focus: false}); refreshAll();
   setInterval(() => { if (!window.SSE_OK) refreshAll(); }, 3000);
   setInterval(() => { if (!window.SSE_OK) refreshProject(); }, 2000);

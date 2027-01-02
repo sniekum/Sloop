@@ -261,7 +261,7 @@ function renderSlides() {
       ${viewToggle}
       <span class="hint grow">${esc(status)}</span>
       ${slViewMode === "slides" && canCompare ? `<button data-slcmp class="tool${slCompare ? " primary" : ""}">${slCompare ? "Hide diff" : `Compare with v${SL.v - 1}`}</button>` : ""}
-      ${n ? `<button class="tool" data-ask="slide" data-askid="${slIdx}">Ask Advisor</button><button class="tool" data-slexport>Export HTML</button><button class="tool" data-slprint>Print / PDF</button>` : ""}</div>`;
+      ${n ? `<button class="tool" data-slexport>Export HTML</button><button class="tool" data-slprint>Print / PDF</button>` : ""}</div>`;
   const autoLbl = SL.model_default ? `Default (${SL.model_default})` : "Default";
   const writerSel = typeof modelSelectHtml === "function"
     ? `<span class="msel-lbl"><span>Writer</span>${modelSelectHtml("REPORTER_MODEL", SL.model_configured, {ariaLabel: "Overview Slides writer model", autoLabel: autoLbl})}</span>`
@@ -415,7 +415,7 @@ function renderSlides() {
     return lbl || (row.step ? `Step ${row.step}` : "");
   };
   const action = (SNAP && !SNAP.tabs.includes("explorer") ? "" :
-    `<button type="button" class="link" data-slresearch="${esc(target)}">${target === "research" ? "How it works overview" : "Explore in How it works"} ↗</button>`) +
+    `<button type="button" class="link" data-slresearch="${esc(target)}">${target === "research" ? "Capabilities overview" : "Explore in Capabilities"} ↗</button>`) +
     (SNAP && !SNAP.tabs.includes("explorer") ? "" : results.map((id,i) => {
       const hint = expHint(id);
       const lbl = hint ? `Experiment: ${hint}` : `Follow the experiment${results.length > 1 ? " " + (i+1) : ""}`;

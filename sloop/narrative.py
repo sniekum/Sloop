@@ -782,6 +782,39 @@ def _bind_eras_to_chapters(eras: list, arcs: list, snapshot) -> list:
     return out
 
 
+def experiment_index(timeline):
+    """Navigation only. Use the exact current results of published events, never step numbers."""
+    arcs, eras = timeline["arcs"], timeline.get("eras") or []
+    chapters = {c["ref"]: c for arc in arcs for c in arc["chapters"]}
+    sections, locations = [], {}
+
+    def add(key, title, refs):
+        entries = []
+        for ref in refs:
+            ch = chapters.pop(ref, None)
+            if not ch:
+                continue
+            events = [e for e in ch["events"] if e.get("results")]
+            if not events:
+                continue
+            entries.append(dict(key=ref, title=ch["title"], start=ch["events"][0].get("t"),
+                                end=ch["events"][-1].get("t")))
+            for event in events:
+                for rid in event["results"]:
+                    locations[rid] = dict(section=key, chapter=ref, ref=event["ref"], step=event.get("step"))
+        if entries:
+            sections.append(dict(key=key, title=title, chapters=entries))
+
+    if eras:
+        for era in reversed(eras):
+            add("era:" + era["id"], era["title"], era["chapter_refs"])
+        add("other", "Other chapters", list(chapters))
+    else:
+        for arc in reversed(arcs):
+            add("arc:" + arc["ref"], arc["title"] or "Research progress", [c["ref"] for c in arc["chapters"]])
+    return sections, locations
+
+
 def view(repo, *, snapshot=None, included=None, published_events=None):
     """Exports only include passages whose entire input is in the public snapshot."""
     snapshot = snapshot or EvidenceSnapshot(repo)

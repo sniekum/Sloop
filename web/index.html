@@ -43,7 +43,7 @@
      <button id="stop" disabled>Stop run</button>
     </div>
     <div class="controls" id="controls-off">
-     <button class="quiet" id="search-btn" title="Search Story, Evidence, Slides, skills, and code (⌘K)">Search</button>
+     <button class="quiet" id="search-btn" title="Search Story, records, skills, and code (⌘K)">Search</button>
      <button class="quiet" id="settings-btn" title="Edit Sloop settings (herdr_loop_config.py)">Settings</button>
      <button class="quiet" id="snapshot-btn" title="Save a read-only copy of this project in one file, to send to someone">Export snapshot</button>
      <button class="quiet" id="reveal">Show in Finder</button>
@@ -53,18 +53,16 @@
     <nav class="tab-list" role="tablist" aria-label="Project views">
      <button role="tab" id="tab-overview" aria-selected="true">Overview</button>
      <button role="tab" id="tab-story" aria-selected="false">Story</button>
-     <button role="tab" id="tab-evidence" aria-selected="false">Evidence</button>
      <button role="tab" id="tab-memory" aria-selected="false">Agent Skills</button>
      <button role="tab" id="tab-viz" aria-selected="false">Visualizations</button>
      <button role="tab" id="tab-code" aria-selected="false">File Explorer</button>
      <button role="tab" id="tab-agents" aria-selected="false">Agents</button>
     </nav>
     <button id="planner-toggle" class="chat-toggle" aria-pressed="false" aria-controls="instr" disabled>Planner<span id="planner-note" aria-live="polite"></span></button>
-    <button id="chat-toggle" class="chat-toggle" aria-pressed="false" aria-controls="chat" title="Open the read-only Research Advisor">Advisor</button>
+    <button id="chat-toggle" class="chat-toggle" aria-pressed="false" aria-controls="chat" title="Open the Research Advisor. Select text first to attach it.">Advisor</button>
    </div>
    <div class="pbody">
    <div id="v-overview" class="view">
-    <div id="cc-objective" class="cc-objective" hidden></div>
     <div id="banners"></div>
     <section id="requests" class="requests" hidden><h2>Requests <span id="req-count" class="hint"></span></h2><div id="reqs"></div></section>
     <section id="learn-invite" hidden aria-labelledby="learn-invite-title"></section>
@@ -89,26 +87,19 @@
     <div class="tl-bar story-bar">
      <nav aria-label="Story views">
       <button data-story-mode="progress" aria-pressed="true">Progress</button>
-      <button data-story-mode="how" aria-pressed="false">How it works</button>
+      <button data-story-mode="how" aria-pressed="false">Capabilities</button>
+      <button data-story-mode="experiments" aria-pressed="false">Experiments</button>
       <button data-story-mode="slides" aria-pressed="false">Slides</button>
      </nav>
      <button class="link" id="tl-catch" hidden>Catch up</button>
      <button class="link" id="tl-latest" hidden>Latest</button>
+     <button class="link" id="story-extra" data-story-extra="activity">Activity</button>
     </div>
     <div id="st-progress"><div id="tl-story"></div></div>
     <div id="st-how" hidden><div id="explorer"></div><div id="record-ed" hidden></div></div>
     <div id="st-slides" hidden><div id="slides"></div></div>
-   </div>
-   <div id="v-evidence" class="view" hidden>
-    <div class="tl-bar ev-bar">
-     <nav aria-label="Evidence views">
-      <button data-ev-mode="experiments" aria-pressed="true">Experiments</button>
-      <button data-ev-mode="activity" aria-pressed="false">Activity</button>
-      <button data-ev-mode="records" aria-pressed="false">Records</button>
-     </nav>
-    </div>
-    <div id="ev-experiments"></div>
-    <div id="ev-activity" hidden>
+    <div id="st-experiments" hidden></div>
+    <div id="st-activity" hidden>
     <section id="feedsec" class="feedsec" hidden>
      <div class="feedhead"><h2>Activity <span id="feed-new" tabindex="0" hidden
        data-tip="Entries since you last marked the activity as read. The count follows your filters."></span></h2>
@@ -129,7 +120,7 @@
      <div class="row feed-controls"><button type="button" id="feed-more" class="link" hidden>Show more</button><button type="button" class="quiet" id="feed-less" hidden>Latest</button></div>
     </section>
     </div>
-    <div id="ev-records" hidden></div>
+    <div id="st-records" hidden></div>
    </div>
    <div id="v-viz" class="view" hidden><div id="viz"></div></div>
    <div id="v-memory" class="view" hidden>
@@ -172,7 +163,7 @@
       <div class="mem-col mem-notebook">
        <details id="mem-nb-panel" class="mem-panel mem-legacy">
         <summary>Planner’s internal scratchpad (NOTEBOOK.md) <span class="hint" id="mem-nb-meta"></span></summary>
-        <p class="hint">These are the planner’s original notes. See Overview and Evidence → Records → Hypotheses for current beliefs.</p>
+        <p class="hint">These are the planner’s original notes. See Story → Capabilities → Records → Hypotheses for current beliefs.</p>
         <div id="mem-notebook" class="prose mem-nb"></div>
        </details>
        <details id="mem-legacy-box" class="mem-panel mem-legacy" hidden>
@@ -283,7 +274,7 @@
 </form></dialog>
 <dialog id="search-dlg" aria-labelledby="search-title"><form method="dialog">
  <div class="search-head"><h3 id="search-title">Search project</h3><span class="hint">⌘K · Esc to close</span></div>
- <input type="search" id="search-q" placeholder="Search Story, Evidence, Slides, experiments, decisions, skills, code…" autocomplete="off">
+ <input type="search" id="search-q" placeholder="Search Story, experiments, records, skills, and code…" autocomplete="off">
  <div id="search-res" class="search-res"></div>
  <div class="row"><button type="button" class="quiet" id="memory-open">Open Agent Skills…</button><span class="grow"></span><button value="close">Close</button></div>
 </form></dialog>

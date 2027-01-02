@@ -2207,7 +2207,7 @@ def _story_exp_compact(e: dict) -> dict:
 
 
 def slice_story(data: dict) -> dict:
-    """Validated, lightweight Story -> How it works slice (~60-120 KB gz, zero full experiment list)."""
+    """Validated, lightweight Story -> Capabilities slice (~60-120 KB gz, zero full experiment list)."""
     if not data.get("on"):
         return {"on": False, "candidates": data.get("candidates") or []}
     all_exps = {e["id"]: e for e in (data.get("experiments") or []) if isinstance(e, dict) and e.get("id")}
@@ -2330,11 +2330,24 @@ def slice_story(data: dict) -> dict:
     }
 
 
-def slice_experiments(data: dict, params: dict) -> dict:
+def slice_experiments(data: dict, params: dict, *, index=None) -> dict:
     """Server-side filtered, paginated Experiments slice with step-level visual grouping (preserving comparability)."""
     if not data.get("on"):
         return {"ok": True, "on": False, "candidates": data.get("candidates") or [], "experiments": [], "total": 0}
     all_exps = data.get("experiments") or []
+    sections, locations = index or ([], {})
+    scope = params.get("scope") or ""
+    # Scope before faceting and pagination. Keep the original group size so a
+    # comparison crossing a boundary is shown as partial, never silently reranked.
+    def gkey(e):
+        return e.get("group_key") or ("exp:" + str(e.get("id") or ""))
+
+    complete = Counter(gkey(e) for e in all_exps)
+    if scope:
+        def belongs(row):
+            loc = locations.get(row["id"])
+            return scope in (loc["section"], loc["chapter"]) if loc else scope == "unassigned"
+        all_exps = [e for e in all_exps if belongs(e)]
     reports = data.get("experiment_reports") or {}
     plain_full = data.get("plain") or {}
     plain_items = plain_full.get("items") or {}
@@ -2359,10 +2372,6 @@ def slice_experiments(data: dict, params: dict) -> dict:
     except (TypeError, ValueError):
         limit = 30
 
-    def gkey(e):
-        return e.get("group_key") or ("exp:" + str(e.get("id") or ""))
-
-    complete = Counter(gkey(e) for e in all_exps)
     ops_total = sum(1 for e in all_exps if is_operational_experiment(e))
     reg_counts = Counter(e.get("registration_state") for e in all_exps if e.get("registration_state"))
     facets = {
@@ -2459,7 +2468,10 @@ def slice_experiments(data: dict, params: dict) -> dict:
     step_buckets = {}
     for gk in page_keys:
         rows = groups_map[gk]
-        page_exps.extend(_slim_experiment(r) for r in rows)
+        for row in rows:
+            slim = _slim_experiment(row)
+            loc = locations.get(row["id"])
+            page_exps.append(dict(slim, story=loc) if loc else slim)
         first = rows[0]
         if gk in reports:
             page_reports[gk] = reports[gk]
@@ -2493,6 +2505,9 @@ def slice_experiments(data: dict, params: dict) -> dict:
         "ok": True,
         "on": True,
         "slice": "experiments",
+        "sections": sections if not offset else [],
+        "scope": scope,
+        "unassigned": any(e["id"] not in locations for e in (data.get("experiments") or [])),
         "total": len(all_exps),
         "matching": len(filtered),
         "total_groups": len(ordered_keys),

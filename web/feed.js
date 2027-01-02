@@ -44,7 +44,7 @@ async function loadFeed(force = false) {
     if (fdJump) finishFeedJump();
   } catch (e) {
     if (fdJump && !fdAgain) { fdJump = null; toast("Couldn’t load that part of Activity."); }
-  } finally { fdLoading = false; if (fdAgain !== null && SEL && inEvidenceActivity()) return loadFeed(fdAgain); }
+  } finally { fdLoading = false; if (fdAgain !== null && SEL && inActivity()) return loadFeed(fdAgain); }
 }
 function resetFeed() { FD = null; fdSig = ""; fdRepo = null; fdPage = ""; fdJump = null; $("#feed").innerHTML = ""; $("#feedsec").hidden = true; }
 
@@ -54,7 +54,7 @@ function showFeedPage(direction, ref, run) {
   loadFeed(true);
 }
 function openFeedEvent(ref, run) {
-  showEvidence("activity");
+  showStory("activity");
   $("#f-query").value = $("#f-team").value = $("#f-kind").value = $("#f-ms").value = "";
   showFilters(false);
   showFeedPage("around", ref, run);
@@ -62,7 +62,7 @@ function openFeedEvent(ref, run) {
 function finishFeedJump() {
   const {ref, run} = fdJump;
   fdJump = null;
-  if (!inEvidenceActivity()) return;
+  if (!inActivity()) return;
   const entry = ref && FD.entries.find(e => e.event_ref === ref || "event:" + e.n === ref);
   const card = entry && (!run || run === entry.run) && $("#feed").querySelector(`[data-event="event:${entry.n}"]`);
   if (ref && !card) toast(SNAP ? "This entry isn’t included in the snapshot." : "This Feed entry is unavailable.");
@@ -118,7 +118,7 @@ function renderFeed() {
   badge.hidden = !count;
   badge.textContent = count ? `${count} new` : "";
   $("#feed-read").hidden = !count;
-  const scroller = $("#ev-activity"), top = scroller.scrollTop;
+  const scroller = $("#st-activity"), top = scroller.scrollTop;
   const checkpoints = $("#f-kind").value === "checkpoints";
   $("#feed-checkpoints").setAttribute("aria-pressed", String(checkpoints));
   $("#feed-checkpoints").title = checkpoints ? "Return to all activity" : "Show checkpoints and rollbacks";
@@ -345,7 +345,6 @@ function checkpointHtml(e, isNew, key, time) {
       <div class="cp-acts">
         <div class="cp-acts-l">
           ${reportBtn}
-          <button type="button" class="quiet" data-ask="checkpoint" data-askid="event:${esc(e.n)}">Ask Advisor</button>
         </div>
         ${live?.tag && !SNAP ? (live.rollback_eligible && (live.event_id || "") === (e.event_id || "") ?
           `<button type="button" class="quiet cp-rb" data-rollback="${esc(id)}" data-run="${esc(e.run)}" data-event-id="${esc(e.event_id || "")}" title="Git tag: ${esc(c.tag)}">Roll back to here</button>` :
@@ -403,7 +402,7 @@ function entryHtml(e, inStory = false) {
         ${inStory === true ? `<div class="prose fsum">${md(e.summary || title)}</div>` : longProse(key, e.summary || title)}
         ${e.science_note ? `<div class="f-science"><strong>Science review</strong> ${md(e.science_note)}</div>` : ""}
         ${e.rolled_back ? "" : adviceLink(`step:${e.run}:${e.team}:${e.step}`)}
-        ${detail || !SNAP ? det(key + "d", "Step details", `<div class="feed-detail">${detail}${askBtn("step", e.n)}</div>`) : ""}
+        ${detail ? det(key + "d", "Step details", `<div class="feed-detail">${detail}</div>`) : ""}
       </article>`;
     }
     case "checkpoint": return checkpointHtml(e, isNew, key, time);
@@ -470,7 +469,7 @@ function entryHtml(e, inStory = false) {
         ? `<button class="link" data-preview-commit="${esc(e.promoted_commit)}"><code>${esc(e.promoted_commit.slice(0, 7))}</code></button>`
         : "";
       return `<article class="fe swarm${isNew}" data-event="event:${esc(e.n)}" data-swarm-key="${esc(e.swarm_id || "")}:${esc(e.round || 1)}"><div class="fhead"><span class="fteam">${esc(teamName(e.team))}</span><strong>Swarm Round ${esc(e.round || 1)}/${esc(e.max_rounds || 1)}</strong>
-          <span class="ws" title="${esc(e.workstream || "")}">${esc(e.goal || e.workstream || "")}</span>${msChip(e.milestone)}<span class="spill ${decCls}">${esc(decLabel)}</span>${commitBtn}${time}${askBtn("swarm", e.n)}</div>
+          <span class="ws" title="${esc(e.workstream || "")}">${esc(e.goal || e.workstream || "")}</span>${msChip(e.milestone)}<span class="spill ${decCls}">${esc(decLabel)}</span>${commitBtn}${time}</div>
         ${longProse(key, e.summary)}
         ${tbl}
       </article>`;
@@ -502,7 +501,7 @@ $("#feed-checkpoints").onclick = () => {
   filterFeed();
 };
 $("#feed-more").onclick = () => { if (FD?.more) showFeedPage("before", FD.entries.at(-1).event_ref); };
-$("#feed-less").onclick = () => { filterFeed(); $("#ev-activity").scrollTop = 0; };
+$("#feed-less").onclick = () => { filterFeed(); $("#st-activity").scrollTop = 0; };
 $("#feed-read").onclick = () => { if (FD && FD.entries.length) { fdSeen = Math.max(fdSeen, FD.newest || FD.entries[0].t); store.set("feedSeen:" + SEL, fdSeen); } loadFeed(true); };
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-feed-newer]")) return showFeedPage("after", FD.entries[0].event_ref);
@@ -512,4 +511,4 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-fmore]"); if (!b) return;
   const k = b.dataset.fmore; fdOpen.has(k) ? fdOpen.delete(k) : fdOpen.add(k); renderFeed();
 });
-setInterval(() => { if ((inStoryProgress() || inEvidenceActivity()) && !window.SSE_OK && !SNAP) refreshTimeline(); }, 4000);
+setInterval(() => { if ((inStoryProgress() || inActivity()) && !window.SSE_OK && !SNAP) refreshTimeline(); }, 4000);

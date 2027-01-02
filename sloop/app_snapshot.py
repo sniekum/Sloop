@@ -247,6 +247,12 @@ def snapshot_data(repo: Path) -> tuple:
     timeline = narrative.view(repo, snapshot=snapshot, included={e["event_ref"] for e in feed["entries"]},
                               published_events=feed["entries"])
     timeline["truncated"] = feed["truncated"]
+    if rec.get("experiments"):
+        # Use only chapters present in the export, even for a shortened history.
+        rec["experiment_sections"], locations = narrative.experiment_index(timeline)
+        for row in rec["experiments"]:
+            if row["id"] in locations:
+                row["story"] = locations[row["id"]]
     data = _snap_scrub({"timeline": timeline, "record": rec, "feed": feed, "briefing": brief,
                         "glossary": glossary_view(repo),
                         "slides": slides, "slidesLatest": s0["v"], "viz": viz, "vizItems": items, "frames": frames}, subs)

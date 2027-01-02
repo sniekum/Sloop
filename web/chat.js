@@ -21,14 +21,14 @@ function chatLooking() {
   if (inStoryProgress()) return "Story · Progress — " + ($("#tl-story h2")?.textContent || "latest");
   if (inStoryHow() && XP && XP.on) {
     const part = XP.capabilities?.find(c => "part:" + c.id === xpSel);
-    if (part) return `Story · How it works — ${part.id} (“${part.name}”)`;
-    return `Story · How it works (${xpSel === "synthesis" ? "Putting it together" : "Overview"})`;
+    if (part) return `Story · Capabilities — ${part.id} (“${part.name}”)`;
+    return `Story · Capabilities (${xpSel === "synthesis" ? "Putting it together" : "Overview"})`;
   }
-  if (inEvidenceExperiments()) return "Evidence · Experiments";
-  if (inEvidenceActivity()) return "Evidence · Activity";
-  if (inEvidenceRecords() && XP && XP.on) {
+  if (inStoryExperiments()) return "Story · Experiments" + (xpExpScope ? " — " + experimentScopeTitle() : "");
+  if (inActivity()) return "Story · Activity";
+  if (inRecords() && XP && XP.on) {
     const m = (XP.milestones || []).find(m => m.id === xpSel);
-    return m ? `Evidence · Records, milestone ${m.id} (“${m.title}”)` : `Evidence · Records (${xpSel || "records"})`;
+    return m ? `Story · Records, milestone ${m.id} (“${m.title}”)` : `Story · Records (${xpSel || "records"})`;
   }
   if (VIEW === "viz" && typeof vzCurrent === "function" && vzCurrent()) {
     const v = vzCurrent();
@@ -45,153 +45,14 @@ function chatLooking() {
   return "Overview: requests, status, next steps, independent assessment, teams, and steering";
 }
 
-// ── asking about one thing: an Ask button on an item, or text selected anywhere ──
+// Explicit Advisor context from a text selection or an experiment.
 const ABOUT_MAX = 8000;
 const clip = (t, n) => (t = String(t || "").replace(/\s+/g, " ").trim()).length > n ? t.slice(0, n - 1) + "…" : t;
-function aboutItem(kind, id) {
-  const L = [];
-  if (kind === "research" && XP) {
-    const q = XP.questions?.find(x => x.id === id);
-    if (!q) return null;
-    const a = answerFor(q);
-    L.push(q.question, ...q.issues, a.what_we_know, a.why_uncertain, a.whats_next,
-      "Check these underlying records before relying on the summary.",
-      ...["claims", "hypotheses", "experiments", "milestones"].map(k => k + " " + q[k].join(", ")));
-    return {kind, label:q.question, detail:L.filter(Boolean).join("\n")};
-  }
-  if (kind === "claim" && XP && XP.claims[id]) {
-    const c = XP.claims[id], m = XP.milestones.find(x => x.id === c.milestone);
-    L.push(`Claim \`${c.id}\`${m ? ` under milestone ${m.id} (“${m.title}”)` : " in the project record"}. Status: ${c.status}.`, `Statement: ${c.statement}`);
-    if (c.evidence.length) L.push("Evidence:", ...c.evidence.map(e => `- ${e.kind} \`${e.ref}\`${e.shows ? `: ${e.shows}` : ""}`));
-    L.push("History:", ...c.history.map(h => `- ${h.status}, by ${whoName(h.by)}${where(h)}, ${when(h.t)}${h.why ? `: ${h.why}` : ""}`));
-    if ((c.origin || []).length) L.push("It came from:", ...c.origin.map(o => `- “${o.title}” (${teamName(o.team)}'s work, directive file .herdr-loop/directives/${o.work}.md${o.steps.length ? `, steps ${o.steps.join(", ")}` : ""})`));
-    return {kind, label: `the claim “${clip(c.statement, 70)}”`, detail: L.join("\n")};
-  }
-  if (kind === "finding" && XP && (XP.findings || {})[id]) {
-    const f = XP.findings[id], m = XP.milestones.find(x => x.id === f.milestone);
-    L.push(`Finding \`${f.id}\`${m ? ` under milestone ${m.id} (“${m.title}”)` : " in the project record"}: what the project has learned, written by the planner. Status: ${f.status} (it follows from its claims).`,
-      `Statement: ${f.statement}`);
-    if (f.why) L.push(`Why it matters: ${f.why}`);
-    if (f.dropped) L.push(`Dropped: ${f.drop_why || ""}`);
-    L.push("The claims it rests on:", ...f.claims.map(k => XP.claims[k] ? `- \`${k}\` [${XP.claims[k].status}] ${XP.claims[k].statement}` : `- \`${k}\``));
-    return {kind, label: `the finding “${clip(f.statement, 70)}”`, detail: L.join("\n")};
-  }
-  if (kind === "milestone" && XP) {
-    const m = XP.milestones.find(x => x.id === id); if (!m) return null;
-    L.push(`Milestone ${m.id}, “${m.title}”. Status: ${m.status || "none"}.`);
-    if (m.objective) L.push(`Objective: ${m.objective}`);
-    if (m.stands) L.push(`Where it stands: ${m.stands}`);
-    if (m.done_when.length) L.push("Done when:", ...m.done_when.map((d, i) => `- ${d}${m.checks && m.checks[i] ? ` [${m.checks[i].state}: ${m.checks[i].why}]` : ""}`));
-    if (m.depends_on) L.push(`Depends on: ${m.depends_on}`);
-    if (m.notes.length) L.push("Notes:", ...m.notes);
-    const important = m.claims.map(k => XP.claims[k]).filter(c => c.status === "contested" || c.needs_review
-      || [m.stands, ...m.checks.map(x => x?.why)].some(text => text?.includes("#claim-" + c.id + ")")));
-    if (important.length) L.push("Cited or disputed claims:", ...important.map(c => `- \`${c.id}\` [${c.status}] ${c.statement}`));
-    L.push("Other claims and evidence are in research/CLAIMS.md.");
-    if ((m.now || []).length) L.push("Being worked on now (the teams' directives, in .herdr-loop/directives/):", ...m.now.map(k => { const s = XP.subgoals[k]; return `- ${k}: ${s.title || s.workstream || ""}${s.summary ? ` — ${s.summary}` : ""}`; }));
-    return {kind, label: `milestone ${m.id}, “${clip(m.title, 60)}”`, detail: L.join("\n")};
-  }
-  if (kind === "goals" && XP) return {kind, label: "the project's scientific objective", detail: "The scientific objective, from research/OBJECTIVE.md:\n\n" + XP.goals};
-  if (kind === "capabilities" && XP) return {kind, label: "the project's technical capabilities", detail: "Technical capabilities, from research/CAPABILITIES.md:\n\n" + (XP.capabilities_text || "(none outlined yet)")};
-  if (kind === "subgoal" && XP && XP.subgoals[id]) {
-    const s = XP.subgoals[id];
-    L.push(`A piece of the teams' work: ${teamName(s.team)}'s directive ${s.directive} (workstream \`${s.workstream || "?"}\`) toward milestone ${s.milestone || "none"}. Status: ${s.status}; ${s.steps} steps so far.`,
-      `The directive is in .herdr-loop/directives/${s.id}.md.`);
-    if (s.summary) L.push(`In plain words: ${s.summary}`);
-    if (s.objective) L.push(`Objective: ${s.objective}`);
-    if (s.done_when) L.push(`Done when:\n${s.done_when}`);
-    return {kind, label: `the work “${clip(s.title || s.workstream || s.directive, 60)}”`, detail: L.join("\n")};
-  }
-  if (kind === "now" && XP) {
-    const m = XP.milestones.find(x => x.id === id);
-    if (!m || !(m.now || []).length) return null;
-    L.push(`Active work right now toward milestone ${m.id} (“${m.title}”):`);
-    for (const k of m.now) {
-      const s = XP.subgoals[k]; if (!s) continue;
-      L.push(`- ${teamName(s.team)} — ${s.title || s.workstream || s.directive} (${s.steps} steps; .herdr-loop/directives/${s.id}.md)${s.summary ? `: ${s.summary}` : ""}`);
-      if (s.objective) L.push(`  Objective: ${s.objective}`);
-    }
-    return {kind: "subgoal", label: `current work on ${m.id}`, detail: L.join("\n")};
-  }
-  if (kind === "slide" && SL) {
-    const sl = slList(SL), x = sl[+id]; if (!x) return null;
-    const text = x.sec ? x.sec.textContent : x.text;
-    return {kind, label: `slide ${+id + 1}, “${clip(x.title, 60)}”`, detail: `Slide ${+id + 1} of ${sl.length} in the deck (.herdr-loop/slides/), “${x.title}”. Its text:\n\n${clip(text, 4000)}`};
-  }
-  if (kind === "step" && FD) {
-    const e = FD.entries.find(x => String(x.n) === String(id)); if (!e) return null;
-    L.push(`Step ${e.step} of ${teamName(e.team)} (workstream \`${e.workstream || "?"}\`${e.milestone ? `, toward ${e.milestone}` : ""}), ${when(e.t)}. Status: ${e.status || "?"}.`,
-      `Its reports are in .herdr-loop/steps/ (or archived). Summary:\n\n${e.summary || ""}`);
-    if ((e.commits || []).length) L.push("Commits:", ...e.commits.map(c => "- " + c));
-    if ((e.results || []).length) L.push("Experiments:", ...e.results.map(r => `- ${typeof r === "string" ? r : r.id}`));
-    return {kind, label: `step ${e.step} of ${teamName(e.team)}`, detail: L.join("\n")};
-  }
-  if (kind === "swarm" && FD) {
-    const e = FD.entries.find(x => String(x.n) === String(id)); if (!e) return null;
-    L.push(`Swarm ${e.swarm_id || ""} round ${e.round || 1}/${e.max_rounds || 1} on ${teamName(e.team)} (goal: ${e.goal || e.workstream || "?"}), ${when(e.t)}. Decision: ${e.decision || "?"}${e.winner ? ` (${e.winner})` : ""}.`,
-      `Artifacts are in .herdr-loop/swarms/${e.swarm_id || ""}/.`);
-    if (e.summary) L.push(`Summary:\n\n${e.summary}`);
-    if ((e.candidates || []).length) {
-      L.push("Candidates:", ...e.candidates.map(c => `- ${c.slot} (${c.approach || ""}, ${c.model || ""}, ${c.status || ""}): ${c.metrics || ""}${c.bug_note ? ` | Bugs: ${c.bug_note}` : ""}${c.science_note ? ` | Science: ${c.science_note}` : ""}`));
-    }
-    return {kind: "step", label: `swarm round ${e.round || 1} of ${teamName(e.team)}`, detail: L.join("\n")};
-  }
-  if (kind === "checkpoint") {
-    const event = FD && feedRows().find(x => x.kind === "checkpoint" && "event:" + x.n === id);
-    const c = event ? checkpointData(event) : ST?.state?.checkpoint_list?.find(x => String(x.id) === String(id));
-    if (!c) return null;
-    const cid = "c" + String(c.id).padStart(2, "0");
-    L.push(`Checkpoint ${cid}${c.reason ? ` (${c.reason})` : ""}${c.plan ? `, planner decision: ${c.plan}` : ""}${c.at || c.t ? `, ${when(c.at || c.t)}` : ""}.`);
-    if (c.commit) L.push(`Git commit: ${c.commit}${c.tag ? ` (tag ${c.tag})` : ""}.`);
-    if (c.planner_file) L.push(`Full planner report: ${c.planner_file}`);
-    if (c.digest) L.push(`Planner summary:\n\n${c.digest}`);
-    const teams = Array.isArray(c.teams)
-      ? c.teams
-      : Object.entries(c.teams || {}).map(([tid, w]) => ({id: tid, ...(typeof w === "object" ? w : {workstream: w})}));
-    if (teams.length) {
-      L.push("Assigned teams:", ...teams.map(t => `- ${teamName(t.id)}: ${t.plain || t.workstream || "?"}${t.milestone ? ` (milestone ${t.milestone})` : ""}`));
-    }
-    if ((c.experiments || []).length) L.push(`Experiments leading into ${cid}: ${c.experiments.join(", ")}`);
-    if ((c.reviews || []).length) L.push("Checkpoint reviews:", ...c.reviews.map(r => `- ${teamName(r.team)} ${nice[r.role] || r.role}: ${r.verdict || "written"}${r.file ? ` (${r.file})` : ""}`));
-    if ((c.record || []).length) L.push("Record updates applied:", ...c.record.map(r => `- ${r}`));
-    if ((c.merge_notes || []).length) L.push("Merge notes:", ...c.merge_notes.map(n => `- ${n}`));
-    return {kind: "checkpoint", id: cid, label: `checkpoint ${cid}`, detail: L.join("\n")};
-  }
-  if (kind === "briefing" && BR && BR.brief && BR.brief.text) {
-    const full = BR.brief.text;
-    const text = BR.status?.text ? BR.status.text + "\n\n" + full.slice(briefSections(full).lead.length).trim() : full;
-    return {kind: "other", label: "the Project Brief",
-            detail: `The current Project Brief (written by ${BR.brief.model || "the briefing model"}):\n\n${clip(text, 6000)}`
-              + (BR.assessment?.text ? "\n\nIndependent assessment (advisory only):\n" + BR.assessment.text : "")};
-  }
-  if (kind === "viz" && typeof vzAboutDetail === "function") {
-    return vzAboutDetail(id);
-  }
-  if (kind === "code" && typeof cdAboutDetail === "function") {
-    return cdAboutDetail();
-  }
-  if (kind === "request" && ST && ST.running) {
-    const q = (ST.state.requests || []).find(x => x.id === id); if (!q) return null;
-    L.push(`A question to the researcher from ${whoIs(q.agent)} (${q.id}), still waiting for an answer.`);
-    if (q.team) L.push(`${teamName(q.team)} is working on \`${q.workstream || "its directive"}\`${q.milestone ? ` toward ${q.milestone}` : ""}${q.step ? `, step ${q.step}` : ""}.`);
-    if (q.objective) L.push(`Its directive: ${q.objective}`);
-    L.push(`The question:\n\n${q.question}`);
-    if (q.report && q.report.trim() !== q.question.trim()) L.push(`Its report so far:\n\n${clip(q.report, 3000)}`);
-    return {kind, id: q.id, label: `${whoIs(q.agent)}'s question ${q.id}`, detail: L.join("\n")};
-  }
-  return null;
-}
-
 function renderDepth() {
   $("#depth-plain")?.setAttribute("aria-pressed", chDepth === "plain");
   $("#depth-tech")?.setAttribute("aria-pressed", chDepth === "technical");
 }
 
-function askAbout(a) {
-  if (!a) return;
-  chAbout = {kind: a.kind || "other", id: a.id || "", label: a.label, detail: String(a.detail || "").slice(0, ABOUT_MAX)};
-  renderAbout(); setDrawer("advisor");
-}
 // A filtered card may omit the control. Ask from the full comparison and
 // identify the specific arm or step the reader clicked, even after paging.
 function experimentAbout(data, scope, siblings) {
@@ -219,8 +80,8 @@ document.addEventListener("click", async ev => {
   if (!b || SNAP || !SEL) return;
   const repo = SEL, id = b.dataset.explainExp, scope = b.dataset.explainScope;
   if (explaining.has(repo)) return;
-  const siblings = [...(b.closest(".exp-step-group")?.querySelectorAll('[data-explain-scope="comparison"]') || [])]
-    .map(x => x.dataset.explainExp);
+  const siblings = [...(b.closest(".exp-step-group")?.querySelectorAll("[data-representative]") || [])]
+    .map(x => x.dataset.representative);
   explaining.add(repo);
   b.disabled = true;
   b.textContent = "Asking Advisor…";
@@ -231,7 +92,7 @@ document.addEventListener("click", async ev => {
     const about = experimentAbout(data, scope, siblings);
     const text = "Explain this experiment in plain language. Why did we run it, how did it work, and what did we learn? Walk me through the decisive numbers and baseline, what remains uncertain, and how this affects the larger goal. Keep distinct comparisons separate. If a chart would help, suggest one using a VIZ: draft with the exact experiment IDs.";
     // Use a separate thread. Never submit or clear a draft in the composer.
-    const r = await post("/api/chat", {repo, op:"ask", thread:"", depth:"plain", text, about, looking:"Evidence · Experiments"});
+    const r = await post("/api/chat", {repo, op:"ask", thread:"", depth:"plain", text, about, looking:"Story · Experiments"});
     if (repo !== SEL) return;
     setDrawer("advisor", {focus:false});
     if (!r.ok) throw new Error(r.msg || "Could not ask the Advisor.");
@@ -251,42 +112,16 @@ function renderAbout() {
   ta.placeholder = chAbout ? "Your question about it" : "Ask anything about the project, red-team a claim, or draft a change";
   if (chAbout) $("#chat-about-x").onclick = () => { chAbout = null; renderAbout(); ta.focus(); };
 }
-document.addEventListener("click", (e) => {
-  const b = e.target.closest("[data-ask]"); if (!b) return;
-  e.preventDefault(); e.stopPropagation();
-  askAbout(aboutItem(b.dataset.ask, b.dataset.askid));
-}, true);
-
-// selected text: a small button next to it
-const selAsk = document.createElement("button");
-selAsk.className = "selask"; selAsk.type = "button"; selAsk.textContent = "Ask Advisor"; selAsk.hidden = true;
-document.body.append(selAsk);
 function selectionToAsk() {
   const s = window.getSelection(), text = s && !s.isCollapsed ? s.toString().trim() : "";
   if (text.length < 3 || !s.rangeCount) return null;
   const n = s.getRangeAt(0).commonAncestorContainer, el = n.nodeType === 1 ? n : n.parentElement;
   if (!el || !el.closest(".view, #instr, #dlg") || el.closest("input, textarea, select, .xterm, #chat")) return null;
-  return {text, rect: s.getRangeAt(0).getBoundingClientRect()};
+  const request = openReqById(el.closest(".rq")?.querySelector(".qid")?.textContent);
+  return {kind:request ? "request" : "other", id:request?.id || "",
+    label:request ? "question " + request.id : "“" + clip(text, 60) + "”",
+    detail:"Text selected in " + chatLooking() + ":\n\n" + text.slice(0, 3000)};
 }
-document.addEventListener("mouseup", (e) => {
-  if (e.target === selAsk) return;
-  setTimeout(() => {
-    const ep = $("#explain-pill");
-    if (ep && !ep.hidden) { selAsk.hidden = true; return; }
-    const x = selectionToAsk();
-    if (!x) { selAsk.hidden = true; return; }
-    selAsk.style.left = Math.max(8, Math.min(window.innerWidth - 130, x.rect.right - 60)) + "px";
-    selAsk.style.top = Math.max(8, Math.min(window.innerHeight - 40, x.rect.bottom + 8)) + "px";
-    selAsk.dataset.text = x.text.slice(0, 3000); selAsk.hidden = false;
-  }, 0);
-});
-document.addEventListener("mousedown", (e) => { if (e.target !== selAsk) selAsk.hidden = true; });
-document.addEventListener("scroll", () => { selAsk.hidden = true; }, true);
-selAsk.onmousedown = (e) => e.preventDefault();
-selAsk.onclick = () => {
-  const t = selAsk.dataset.text; selAsk.hidden = true;
-  askAbout({kind: "other", label: `“${clip(t, 60)}”`, detail: `Text they selected in the app, on ${chatLooking()}:\n\n${t.split("\n").map(x => "> " + x).join("\n")}`});
-};
 
 // The two panels share one width preference. Clamping it for a smaller window is temporary.
 function initDrawerResize() {
@@ -546,7 +381,17 @@ async function sendDraft(i, j, text, {asAnswerQid = ""} = {}) {
 }
 
 $("#planner-toggle").onclick = () => setDrawer(drawer === "planner" ? "" : "planner");
-$("#chat-toggle").onclick = () => setDrawer(chOpen ? "" : "advisor");
+// Keep the selection through the click. Opening the drawer never sends a message.
+$("#chat-toggle").onmousedown = e => { if (!chOpen && selectionToAsk()) e.preventDefault(); };
+$("#chat-toggle").onclick = () => {
+  const selected = !chOpen && !chAbout && !$("#chat-text").value.trim() && selectionToAsk();
+  if (selected) {
+    chAbout = selected;
+    renderAbout();
+    window.getSelection().removeAllRanges();
+  }
+  setDrawer(chOpen ? "" : "advisor");
+};
 $("#planner-close").onclick = () => { setDrawer(""); $("#planner-toggle").focus(); };
 $("#chat-close").onclick = () => { setDrawer(""); $("#chat-toggle").focus(); };
 $("#chat-thread").onchange = async () => { await post("/api/chat", {repo: SEL, op: "open", thread: $("#chat-thread").value}); chSig = ""; loadChat(); $("#chat-text").focus(); };

@@ -17,6 +17,7 @@ from __future__ import annotations
 import atexit
 import base64
 import fcntl
+from functools import lru_cache
 import gzip
 import hashlib
 import json
@@ -954,6 +955,13 @@ def _cached_record_data(repo: Path, editor: bool) -> tuple:
     return data, raw
 
 
+@lru_cache(maxsize=4)
+def _experiment_index(repo, signature):
+    # Keep only the small navigation index. Searching and paging must not rebuild Progress.
+    from sloop import narrative
+    return narrative.experiment_index(narrative.view(repo))
+
+
 def _cached_record_json(repo: Path, editor: bool) -> bytes:
     return _cached_record_data(repo, editor)[1]
 
@@ -1602,14 +1610,15 @@ def make_handler(conf: dict):
                 if u.path == "/api/record/summary":  # fast lightweight summary (<100 KB gzipped)
                     repo = known_project(q.get("repo", ""))
                     return self._send(200, _cached_record_summary_json(repo), "application/json")
-                if u.path == "/api/record/story":  # validated Story -> How it works slice (no full experiment dump)
+                if u.path == "/api/record/story":  # validated Story -> Capabilities slice (no full experiment dump)
                     repo = known_project(q.get("repo", ""))
                     data, _ = _cached_record_data(repo, False)
                     return self._json(H.slice_story(data))
                 if u.path == "/api/record/experiments":  # paginated, server-filtered scientific comparisons
                     repo = known_project(q.get("repo", ""))
                     data, _ = _cached_record_data(repo, False)
-                    return self._json(H.slice_experiments(data, q))
+                    index = _experiment_index(repo, _record_cache_sig(repo, False)) if data.get("experiments") else None
+                    return self._json(H.slice_experiments(data, q, index=index))
                 if u.path == "/api/record/experiment":  # single experiment + comparison group detail
                     repo = known_project(q.get("repo", ""))
                     data, _ = _cached_record_data(repo, False)

@@ -148,10 +148,12 @@ function snapRecordStory(R) {
 }
 function snapRecordExperiments(R, q) {
   if (!R || !R.on) return snapCopy({ok: true, on: false, candidates: R?.candidates || [], experiments: [], total: 0});
-  const all = R?.experiments || [], reports = R?.experiment_reports || {}, pFull = R?.plain || {}, pItems = pFull.items || {};
+  const rows = R.experiments || [], reports = R.experiment_reports || {}, pFull = R.plain || {}, pItems = pFull.items || {};
+  const scope = q.scope || "";
+  const all = scope ? rows.filter(r => r.story ? [r.story.section,r.story.chapter].includes(scope) : scope === "unassigned") : rows;
   const gkey = e => e.group_key || ("exp:" + e.id);
   const complete = new Map();
-  for (const e of all) complete.set(gkey(e), (complete.get(gkey(e)) || 0) + 1);
+  for (const e of rows) complete.set(gkey(e), (complete.get(gkey(e)) || 0) + 1);
   const flt = q.filter || "all", mode = q.mode || "all", ms = q.milestone || "all", team = q.team || "all";
   const kind = q.kind || "all", hyp = q.hyp || "all", step = q.step || "", focusId = q.focus || "";
   const idsSet = q.ids ? new Set(String(q.ids).split(",").map(s => s.trim()).filter(Boolean)) : null;
@@ -246,6 +248,7 @@ function snapRecordExperiments(R, q) {
   return snapCopy({ok: true, on: true, slice: "experiments", total: all.length, matching: filtered.length, total_groups: ordered.length,
     hidden_ops: hiddenOps, offset, next_offset: nextOffset, limit, has_more: nextOffset < ordered.length,
     query, focused_id: focusId, matched_ids: matchedIds.filter(id => pageExpSet.has(id)), facets,
+    scope, sections: offset ? [] : R.experiment_sections || [], unassigned: rows.some(e => !e.story),
     groups, step_groups, experiments, reports: pageReports, plain_items: pagePlain, plain_meta,
     run: R.run || null, milestones: (R.milestones || []).map(m => ({id: m.id, title: m.title, status: m.status}))});
 }

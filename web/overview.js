@@ -50,7 +50,6 @@ async function loadBriefing(force = false) {
 }
 function resetBriefing() {
   clearTimeout(brPoll); BR = null; brSig = ""; brRepo = null; brLastT = 0;
-  const obj = $("#cc-objective"); if (obj) { obj.hidden = true; obj.innerHTML = ""; delete obj.dataset.sig; }
   const el = $("#briefing-slot"); if (el) el.innerHTML = "";
 }
 function briefSections(text) {   // the lead (before any heading), then each "### Heading" with its body, in order
@@ -141,7 +140,6 @@ function decisionHtml(next) {
     if (lead && a.draft && a.token) actions.push('<button type="button" class="tool" data-advice-edit>Edit in Planner</button>');
     else if (next) actions.push('<button type="button" class="link" data-brief-steer>Direct the Planner</button>');
   }
-  if (!previous && !SNAP && lead) actions.push('<button type="button" class="link" data-advice-discuss>Discuss with Advisor</button>');
   const part = (label, body, more = "") => body ? `<div class="br-col"><h4 class="br-k">${esc(label)}</h4>
     <div class="prose br-md">${md(body)}</div>${more}</div>` : "";
   const reasoning = rest.length ? `<details id="assessment-details"${$("#assessment-details")?.open ? " open" : ""}>
@@ -193,7 +191,7 @@ function syncAdviceLinks(root = document) {
 }
 
 document.addEventListener("click", async e => {
-  const btn = e.target.closest("[data-advice-link],[data-advice-edit],[data-advice-discuss]");
+  const btn = e.target.closest("[data-advice-link],[data-advice-edit]");
   if (!btn) return;
   const repo = SEL, shown = BR?.assessment;
   if (!shown?.text) return;
@@ -208,12 +206,6 @@ document.addEventListener("click", async e => {
   if (btn.hasAttribute("data-advice-edit")) {
     if ($("#msg")?.value.trim()) { setDrawer("planner"); toast("Your unsent message is still here."); return; }
     fillPlannerComposer(shown.draft, shown.token);
-  } else if (btn.hasAttribute("data-advice-discuss")) {
-    if ($("#chat-text")?.value.trim()) { setDrawer("advisor"); toast("Your unsent question is still here."); return; }
-    const next = shown.plan || briefSections(BR.brief?.text).next;
-    askAbout({kind:"other", label:"what to do next",
-      detail:(next ? "Planner’s recommendation in the brief:\n" + next + "\n\n" : "")
-        + "Independent advice, not an adopted instruction. Recheck the evidence and remaining uncertainty.\n" + shown.text});
   } else {
     if (VIEW !== "overview") setView("overview");
     const box = $("#assessment");
@@ -225,17 +217,7 @@ document.addEventListener("click", async e => {
 
 function renderBriefing() {
   const slot = $("#briefing-slot");
-  const objSlot = $("#cc-objective");
   if (!slot) return;
-  if (objSlot) {
-    const q = String(BR?.context?.question || "").trim();
-    objSlot.hidden = !q;
-    if (q) {
-      const shortQ = q.length > 220 ? q.slice(0, 217).replace(/\s+\S*$/, "") + "…" : q;
-      const howBtn = SNAP && !SNAP.tabs.includes("explorer") ? "" : '<button type="button" class="link cc-obj-link" data-open-how>How it works →</button>';
-      if (setHtml(objSlot, `<span class="cc-obj-lbl">Objective</span><span class="cc-obj-txt">${mdInline(shortQ)}</span>${howBtn}`)) markTerms(objSlot);
-    } else setHtml(objSlot, "");
-  }
   const b = BR && BR.brief;
   const hasText = !!(b && b.text);
   if (!BR || (!BR.has_activity && !BR.assessment?.text && !BR.review_note && !hasText && !BR.busy && !BR.status?.running && !BR.status_busy && !(ST?.running))) {
@@ -261,8 +243,7 @@ function renderBriefing() {
   const modelSel = !SNAP && !BR.busy ? modelSelectHtml("BRIEFING_MODEL", BR.model_configured, {ariaLabel: "Project Brief model", autoLabel: BR.model_effective ? "Auto · " + BR.model_effective : "Auto"}) : "";
   const actions = BR.busy
     ? `<button type="button" class="tool" data-brief-stop="1">Stop</button>`
-    : `${modelSel}<button type="button" class="tool" data-brief-refresh="1"${BR.model_ok ? "" : " disabled"}>${hasText ? "Refresh" : "Generate brief"}</button>`
-      + (hasText ? `<button type="button" class="tool" data-ask="briefing" data-askid="briefing">Ask Advisor</button>` : "");
+    : `${modelSel}<button type="button" class="tool" data-brief-refresh="1"${BR.model_ok ? "" : " disabled"}>${hasText ? "Refresh" : "Generate brief"}</button>`;
   const errNote = (b && (b.last_error || b.error)) ? `<div class="hint br-err">Last update issue: ${esc(b.last_error || b.error)}</div>` : "";
   const {secs, next} = briefSections(b?.text);
   let bodyHtml;
@@ -850,7 +831,7 @@ function renderRequests(s) {
 
 function buildQuestion(el, q) {
   el.classList.add("rq");
-  el.innerHTML = `<div class="rhead"><mark>${esc(whoIs(q.agent))} needs you</mark><span class="qid">${esc(q.id)}</span><span class="hint since"></span><span class="rq-hold"></span>${askBtn("request", q.id)}</div>
+  el.innerHTML = `<div class="rhead"><mark>${esc(whoIs(q.agent))} needs you</mark><span class="qid">${esc(q.id)}</span><span class="hint since"></span><span class="rq-hold"></span></div>
     <div class="ctx"></div>
     <div class="note prose" data-advice-choice="request:${esc(q.id)}" hidden></div>
     ${adviceLink("request:" + q.id)}
@@ -1338,9 +1319,8 @@ document.addEventListener("click", async (e) => {
   if (e.target.closest("[data-fix-instructions]")) {
     setDrawer("planner"); $("#msg").focus(); return;
   }
-  const b = e.target.closest("[data-open-how],[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-report]"); if (!b) return;
+  const b = e.target.closest("[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-report]"); if (!b) return;
   const d = b.dataset;
-  if (d.openHow !== undefined) { showStory("how"); return; }
   if (d.instAdd) {
     fillPlannerComposer("Please remember this project instruction: ");
     return;
