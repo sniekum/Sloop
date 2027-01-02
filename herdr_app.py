@@ -276,18 +276,18 @@ def project_fingerprint(repo: Path) -> dict:
         "briefing": ":".join(sig(f) for f in (rec / "hypotheses.jsonl", rec / "claims.jsonl", rec / "knowledge.jsonl",
                                                repo / H.RESULTS_FILE, root / "feed.jsonl")) + ":".join(sig(root / name) for name in (
             "briefing.json", "briefing.busy", "briefing-status.json", "briefing-status.busy",
-            "knowledge-state.json", "NOTEBOOK.md")),
+            "knowledge-state.json", "NOTEBOOK.md", "INSTRUCTIONS.md")),
         "glossary": sig(root / "glossary.json"),
         "plain": f"{sig(root / 'plain.json')}:{sig(root / 'plain.busy')}",
         "slides": ":".join(sig(p) for p in (
             root / "slides" / "versions.jsonl", root / "slides" / "deck.html",
             root / "slides" / "busy.json", root / "slides" / "last-error.json",
-            root / "slides" / "update-state.json", root / "slides" / "story.md", root / "NOTEBOOK.md",
+            root / "slides" / "update-state.json", root / "slides" / "story.md", root / "NOTEBOOK.md", root / "INSTRUCTIONS.md",
         )),
         "chat": sig(chat_file(repo)),
         "viz": sig(H.viz_index_file(repo)),
         "memory": ":".join(sig(p) for p in (
-            root / "NOTEBOOK.md", root / "NOTES.md", root / "state.json", memory_words.cache_file(repo),
+            root / "NOTEBOOK.md", root / "INSTRUCTIONS.md", root / "NOTES.md", root / "state.json", memory_words.cache_file(repo),
             rec / "hypotheses.jsonl", root / "skills" / "global-drafts.json", root / "skills" / "assessments.jsonl",
             root / "skills" / "settings.json", root / "skills" / "recovered.json", root / "skills" / "learned.json", root / "skills" / "learning.json",
         )),

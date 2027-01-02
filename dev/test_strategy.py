@@ -182,6 +182,57 @@ class StrategyTests(unittest.TestCase):
         self.p.decisions.write_text('{"kind":"answer","answer":"Change the scope"}\n')
         self.assertFalse(briefing.briefing_view(repo)["assessment"])
 
+    def test_new_objection_dates_the_comparison_without_reauthorizing_it(self):
+        repo = self.p.repo
+        plan = "### Coming next\nThe Planner favors repeating the control."
+        test = "#### What would change our mind\nStop if the control fails."
+        answer = "Early results.\n\n" + plan + "\n\n" + ADVICE.replace("PLANNER:", test + "\nPLANNER:")
+        for kind, raw in (("claude", json.dumps({"result": answer})),
+                          ("codex", json.dumps({"type": "item.completed", "item": {
+                              "type": "agent_message", "phase": "final_answer", "text": answer}}))):
+            text, error = briefing._parse_cli_output(kind, raw)
+            self.assertFalse(error)
+            with patch.dict(MODEL, kind=kind):
+                self.write(text)
+            view = briefing.briefing_view(repo)
+            self.assertIn(plan, view["brief"]["text"])
+            self.assertIn(test, view["assessment"]["text"])
+        token = view["assessment"]["token"]
+        self.emit(kind="step", step=661, team="t1", finalized=True, verdicts={"science": "CHANGES"},
+                  objections={"science": ["The control failed."]})
+        view = briefing.briefing_view(repo)
+        self.assertFalse(view["assessment"])
+        prior = view["review_note"]["previous"]
+        self.assertIn("control failed", view["review_note"]["text"])
+        self.assertIn(test, prior["text"])
+        self.assertIn("repeating the control", prior["plan"])
+        self.assertFalse({"token", "draft", "coverage"} & prior.keys())
+        self.assertNotIn("Try the control", str(prior))
+        with self.assertRaises(ValueError):
+            briefing.require_current_draft(repo, token)
+        self.assertNotIn("known case", slides_story._brief(repo)[2])
+        self.p.notebook.write_text("## Human constraints\nDo not run the control again.")
+        self.assertNotIn("previous", briefing.briefing_view(repo)["review_note"])
+
+    def test_corrections_do_not_show_an_earlier_recommendation(self):
+        self.write()
+        self.emit(kind="step", step=661, team="t1", finalized=True, invalidates_evidence=True,
+                  verdicts={"science": "CHANGES", "bugs": "OK"})
+        view = briefing.briefing_view(self.p.repo)
+        self.assertFalse(view["assessment"])
+        self.assertNotIn("previous", view["review_note"])
+
+    def test_focused_update_has_its_own_planner_comparison(self):
+        self.write(FULL)
+        before = briefing.briefing_view(self.p.repo)["brief"]
+        prompt = self.write("### Coming next\nTest the baseline.\n\n" + ADVICE, focused=True)
+        self.assertIn("### Coming next", prompt)
+        view = briefing.briefing_view(self.p.repo)
+        self.assertEqual(view["assessment"]["plan"], "Test the baseline.")
+        self.assertNotIn("Test the baseline", view["assessment"]["text"])
+        self.assertEqual(before["text"], view["brief"]["text"])
+        self.assertEqual(before["t"], view["brief"]["t"])
+
     def test_failed_control_and_refresh_race(self):
         p, loop = self.p, self.loop
         d = loop.step_dir("t1", 661)
@@ -201,6 +252,28 @@ class StrategyTests(unittest.TestCase):
         self.assertTrue(loop.advice_trigger)
         self.assertFalse(briefing.is_briefing_busy(p.repo))
         self.assertFalse(briefing.briefing_file(p.repo).exists())
+
+    def test_decision_uses_separate_plan_and_validated_advice(self):
+        plan = "### Coming next\nThe Planner recommends a larger run."
+        test = "#### What would change our mind\nIf the gain holds on fresh examples, expand the run."
+        advice = "### Strategic assessment\n**Check for memorization first.**\n\n" + test
+        prompt = self.write("Results are in.\n\n" + plan + "\n\n" + advice)
+        self.assertIn("#### What would change our mind", prompt)
+        view = briefing.briefing_view(self.p.repo)
+        self.assertIn(plan, view["brief"]["text"])
+        self.assertNotIn(test, view["brief"]["text"])
+        self.assertIn(test, view["assessment"]["text"])
+        self.assertNotIn(plan, view["assessment"]["text"])
+        self.write("### Strategic assessment\nI agree because the controls held.", focused=True)
+        updated = briefing.briefing_view(self.p.repo)
+        self.assertEqual(updated["brief"]["text"], view["brief"]["text"])
+        self.assertEqual(updated["assessment"]["text"], "I agree because the controls held.")
+        for heading in ("####", "###"):
+            bad = advice.replace("####", heading).replace("holds", "reaches 97.8%")
+            narrative, assessment, error = strategy.parse(bad, "")
+            self.assertFalse(assessment)
+            self.assertNotIn("97.8%", narrative)
+            self.assertIn("verification", error)
 
     def test_correction_and_untraceable_numbers(self):
         self.write(FULL.replace("A hand-built", "At 97.8% a hand-built"))

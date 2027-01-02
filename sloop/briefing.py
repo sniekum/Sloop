@@ -26,7 +26,7 @@ from .jobs import (
 from .prompts import load_rules
 from .record import parse_capabilities, parse_milestones
 from .summary_util import summary_sentence
-from .util import Paths, clip_words, communicate_generation, directive_plain, jsonl_dicts, load_json, read_text, save_json, section, team_name
+from .util import Paths, clip_words, communicate_generation, directive_plain, heading_body, jsonl_dicts, load_json, read_text, save_json, section, team_name
 
 BRIEFING_PROMPT = """# Project Brief (read-only synthesis)
 
@@ -52,14 +52,12 @@ read or couldn't read, and no horizontal rules. Use this exact structure:
 3. `### Sticking points & tensions` — up to 3 bullets, each at most 50 words and with no nested bullets, on what is
    holding back a decisive test or slowing progress: unresolved scientific gates, **any overruled reviewer concerns or planner–reviewer
    disagreements** you find in recent reviews, and multi-round engineering/audit churn.
-4. `### Coming next` — 1–3 plain sentences (or up to 2 short bullets) on what the planner and teams are actually
-   scheduled to test or build next under the adopted plan — or, when paused at a decision, the concrete options
-   waiting on the researcher. Sloop displays live requests separately; never ask for approval, invent future plans,
-   or treat a pending proposal as decided. Leave independent critiques and alternative recommendations to Strategic
-   assessment.
-5. `### Strategic assessment` — form your own judgment before comparing it with the adopted plan.
-   Follow the decision guidance below. Focus on blind spots, rival explanations, and whether to stay the course or
-   pivot — do not rehash Current status or Recent progress. Leave instructions to the Planner draft.
+4. `### Coming next` — Sloop shows this as the Planner’s recommendation. In one or two sentences, name the
+   next action the Planner favors and why. Distinguish assigned work from a proposal awaiting a decision.
+   If the Planner has no preference, say so and name the open choice. Requests already lists the options.
+   Never invent a plan, ask for approval or put your own advice here.
+5. `### Strategic assessment` — form your own judgment from the evidence before comparing it with the
+   Planner’s recommendation. The researcher will read the two together. Follow the decision guidance below.
 6. Optionally, if the brief or recent project work uses domain-specific technical terms or jargon that aren't everyday
    English (skip ordinary words), append a compact fenced ```` ```glossary ```` JSON array at the very end (stripped
    before display and merged into Sloop's hover glossary):
@@ -367,7 +365,7 @@ def _revision(repo, *, full=False, background=False, snapshot=None):
         parts.extend([_controller_pid(repo), state.get("phase"), state.get("paused"), state.get("waiting_checkin"),
                       [(x.get("id"), x.get("status"), x.get("decided")) for x in state.get("proposals", [])],
                       latest, [x for x in view.decisions if strategy.substantive(x)],
-                      section(view.notebook, "Current assignment"), section(view.notebook, "Human constraints")])
+                      section(view.notebook, "Current assignment"), view.instructions])
     return _evidence_digest(view, parts, background=background)
 
 
@@ -801,7 +799,10 @@ def _write_brief(repo, trigger, model_override, env, on_proc, is_stopped, focuse
     selected = [a[5:] for a in anchors if a.startswith("#exp-")]
     decision, coverage, _, requests = strategy.decision(p, snapshot=snapshot, selected=selected)
     task = ("# Project Brief (read-only decision update)\nRead the scientific record and finalized reviews. "
-            "Never change files or take action. Return only the Strategic assessment in plain language."
+            "Never change files or take action. Return only the following two sections in plain language.\n"
+            "### Coming next\nName the Planner’s preferred action and why, or identify the open choice. "
+            "Distinguish assignments from proposals. Do not put your own recommendation here.\n"
+            "### Strategic assessment\nGive your independent assessment as specified below."
             if focused else BRIEFING_PROMPT)
     prompt = (task + "\n" + strategy.ASSESS + strategy.instruction(p, requests, snapshot=snapshot) + context + candidates
               + "\n\n## How to write for the researcher\n\n" + rules.get("writing", ""))
@@ -824,6 +825,8 @@ def _write_brief(repo, trigger, model_override, env, on_proc, is_stopped, focuse
         text = checked_text(text, anchors, allow_table)
         text, assessment, issue = strategy.parse(text, sources, coverage=coverage)
         if assessment:
+            if focused and (plan := heading_body(text, "Coming next")):
+                assessment["plan"] = plan
             assessment.update(revision=revision, decision=decision, coverage=coverage,
                               t=time.time(), model=chosen["name"])
             assessment["token"] = _digest(assessment)
@@ -832,7 +835,8 @@ def _write_brief(repo, trigger, model_override, env, on_proc, is_stopped, focuse
             if old.get("decision") == decision and old.get("revision") == revision:
                 assessment = old
         if focused:
-            data = dict(prev, assessment=assessment, advice_error=issue)
+            # A failed retry must not erase the last comparison. Reads always recheck its scope.
+            data = dict(prev, assessment=assessment or prev.get("assessment") or {}, advice_error=issue)
             save_json(bf, data)
             return data
         try:
@@ -941,9 +945,15 @@ def validated(repo, feed=None, *, snapshot=None):
     issue = saved.pop("advice_error", "")
     feed = snapshot.feed
     selected = (advice.get("coverage") or {}).get("selected", [])
-    stamp, _, recent, _ = strategy.decision(p, snapshot=snapshot, selected=selected)
+    stamp, current, recent, _ = strategy.decision(p, snapshot=snapshot, selected=selected)
     advice_stale = bool(advice and (advice.get("decision") != stamp or advice.get("revision") != revision))
+    previous = None
     if advice_stale:
+        if (freshness == "current" and advice.get("revision") == revision
+                and strategy.newer_reviews_only(snapshot, advice, current, recent)):
+            # Local display only. No action, draft, token, request links or snapshot export.
+            previous = {key: advice.get(key) for key in ("text", "model", "t")}
+            previous["plan"] = advice.get("plan") or heading_body(saved.get("text", ""), "Coming next")
         advice = {}
     if not advice and not issue:
         issue = saved.get("last_error") or saved.get("error")
@@ -953,6 +963,8 @@ def validated(repo, feed=None, *, snapshot=None):
         issues = [item for review in (e.get("objections") or {}).values() for item in review]
         note = {"step": e["step"], "team": e.get("team"), "text": e.get("science_note")
                 or (clip_words(" ".join(issues), 300) if issues else "New review evidence may change the next decision.")}
+        if previous:
+            note["previous"] = previous
     brief = None if freshness == "invalid" else saved
     # A legacy brief may embed a request which has already been resolved.
     if isinstance(brief, dict) and brief.get("text"):

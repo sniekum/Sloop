@@ -58,9 +58,12 @@ function briefSections(text) {   // the lead (before any heading), then each "##
   const heads = [], re = /(^|\n)#{2,3}[ \t]+([^\n]+)(?:\n|$)/g;
   let m;
   while ((m = re.exec(s))) heads.push({title: m[2].trim(), start: m.index + m[1].length, body: m.index + m[0].length});
+  const secs = heads.map((h, i) => ({title:h.title, kind:briefKind(h.title),
+    body:s.slice(h.body, i + 1 < heads.length ? heads[i + 1].start : s.length).trim()}));
   return {
     lead: (heads.length ? s.slice(0, heads[0].start) : s).trim(),
-    secs: heads.map((h, i) => ({title: h.title, body: s.slice(h.body, i + 1 < heads.length ? heads[i + 1].start : s.length).trim()})),
+    next: secs.filter(s => s.kind === "next").map(s => s.body).join("\n\n").trim(),
+    secs: secs.filter(s => s.kind !== "next" && s.kind !== "big"),
   };
 }
 function briefKind(title) {
@@ -113,32 +116,52 @@ function updateStatusPanel() {
   markTerms($("#briefing-slot .br-now"));
   return true;
 }
-function assessmentHtml() {
-  const a = BR?.assessment, note = BR?.review_note;
-  const alert = note ? `<div class="br-md"><span class="hint">Review · Step ${esc(note.step)}</span>
+function decisionHtml(next) {
+  const note = BR?.review_note;
+  const previous = !BR?.assessment?.text && note?.previous;
+  const a = previous || BR?.assessment;
+  next = a?.plan || next;
+  const alert = note ? `<div class="br-md"><span class="hint">${previous ? "New review since this assessment" : "Review"} · Step ${esc(note.step)}</span>
     ${md(note.text)}</div>` : "";
   const state = BR?.reassessing ? "Reassessing…" : BR?.advice_error && !BR?.busy
     ? "Advice couldn't be refreshed. Refresh the brief to try again." : "";
-  if (!a?.text && !alert && !state) return "";
-  const text = a?.text || "";
-  // Keep the challenge, next action and source links visible together. Fold older, longer essays.
+  if (!next && !a?.text && !alert && !state) return "";
+  // The whole assessment, including the test, travels together through freshness checks and exports.
+  // Only split an explicit heading. Older briefs keep their original reasoning intact.
+  const raw = a?.text || "";
+  const change = /^####[ \t]+What would change our mind[ \t]*$/im.exec(raw);
+  const text = change ? raw.slice(0, change.index).trim() : raw;
+  const test = change ? raw.slice(change.index + change[0].length).trim() : "";
   const [lead, ...rest] = text.split(/\s+/).length > 155 ? text.split(/\n\s*\n/) : [text];
   const coverage = a?.coverage || {};
-  const where = ["Independent", coverage.step && "Step " + coverage.step, coverage.checkpoint != null && "Checkpoint " + coverage.checkpoint,
+  const where = [coverage.step && !coverage.run && "Step " + coverage.step,
     a?.model !== BR.brief?.model && a?.model, a?.t && Math.abs(a.t - (BR.brief?.t || 0)) > 2 && ago(a.t)].filter(Boolean).join(" · ");
-  const actions = SNAP || !lead ? "" : `<div class="advice-acts">
-    ${a.draft && a.token && ST?.running ? '<button type="button" class="tool" data-advice-edit>Edit in Planner</button>' : ""}
-    <button type="button" class="link" data-advice-discuss>Discuss with Advisor</button></div>`;
-  return `<div class="br-assessment" id="assessment" role="region" aria-label="Strategic assessment" tabindex="-1">
-    <div class="br-assess-head"><h3 class="br-h">Strategic assessment</h3><span class="hint">${esc(where)}</span></div>
-    ${alert}${lead ? `<div class="prose br-md">${md(lead)}</div>` : ""}
-    ${rest.length ? `<details id="assessment-details"${$("#assessment-details")?.open ? " open" : ""}>
-      <summary>Reasoning and evidence</summary><div class="prose br-md">${md(rest.join("\n\n"))}</div></details>` : ""}
-    ${state ? `<span class="hint">${esc(state)}</span>` : ""}${actions}</div>`;
+  const actions = [];
+  if (!previous && !SNAP && ST?.running) {
+    if (lead && a.draft && a.token) actions.push('<button type="button" class="tool" data-advice-edit>Edit in Planner</button>');
+    else if (next) actions.push('<button type="button" class="link" data-brief-steer>Direct the Planner</button>');
+  }
+  if (!previous && !SNAP && lead) actions.push('<button type="button" class="link" data-advice-discuss>Discuss with Advisor</button>');
+  const part = (label, body, more = "") => body ? `<div class="br-col"><h4 class="br-k">${esc(label)}</h4>
+    <div class="prose br-md">${md(body)}</div>${more}</div>` : "";
+  const reasoning = rest.length ? `<details id="assessment-details"${$("#assessment-details")?.open ? " open" : ""}>
+    <summary>Reasoning and evidence</summary><div class="prose br-md">${md(rest.join("\n\n"))}</div></details>` : "";
+  return `<div class="br-assessment" id="assessment" role="region" aria-labelledby="decision-title" tabindex="-1">
+    <div class="br-assess-head"><h3 id="decision-title">${previous ? "Earlier assessment · " + esc(new Date(a.t * 1000).toLocaleString()) : "What should we do next?"}</h3>
+      ${where ? `<span class="hint">${esc(where)}</span>` : ""}
+      ${coverage.step && coverage.run ? `<button type="button" class="link" data-story-through="${esc(coverage.step)}" data-run="${esc(coverage.run)}">Work covered through step ${esc(coverage.step)} →</button>` : ""}
+    </div>
+    ${alert}<div class="br-cols">
+      ${part(BR.dated && !previous && !a?.plan ? "Planner’s earlier recommendation" : "Planner’s recommendation", next)}
+      ${part("Independent assessment", lead, reasoning)}
+    </div>
+    ${part("What would change our mind", test)}
+    ${state ? `<span class="hint">${esc(state)}</span>` : ""}
+    ${actions.length ? `<div class="advice-acts">${actions.join("")}</div>` : ""}</div>`;
 }
 
 function adviceLink(ref) {
-  return `<button type="button" class="link advice-link" data-advice-link="${esc(ref)}" hidden>See strategic assessment</button>`;
+  return `<button type="button" class="link advice-link" data-advice-link="${esc(ref)}" hidden>See independent assessment</button>`;
 }
 
 function syncAdviceLinks(root = document) {
@@ -187,8 +210,10 @@ document.addEventListener("click", async e => {
     fillPlannerComposer(shown.draft, shown.token);
   } else if (btn.hasAttribute("data-advice-discuss")) {
     if ($("#chat-text")?.value.trim()) { setDrawer("advisor"); toast("Your unsent question is still here."); return; }
-    askAbout({kind:"other", label:"the strategic assessment",
-      detail:"Independent advice, not an adopted instruction. Recheck the evidence and remaining uncertainty.\n" + shown.text});
+    const next = shown.plan || briefSections(BR.brief?.text).next;
+    askAbout({kind:"other", label:"what to do next",
+      detail:(next ? "Planner’s recommendation in the brief:\n" + next + "\n\n" : "")
+        + "Independent advice, not an adopted instruction. Recheck the evidence and remaining uncertainty.\n" + shown.text});
   } else {
     if (VIEW !== "overview") setView("overview");
     const box = $("#assessment");
@@ -239,19 +264,12 @@ function renderBriefing() {
     : `${modelSel}<button type="button" class="tool" data-brief-refresh="1"${BR.model_ok ? "" : " disabled"}>${hasText ? "Refresh" : "Generate brief"}</button>`
       + (hasText ? `<button type="button" class="tool" data-ask="briefing" data-askid="briefing">Ask Advisor</button>` : "");
   const errNote = (b && (b.last_error || b.error)) ? `<div class="hint br-err">Last update issue: ${esc(b.last_error || b.error)}</div>` : "";
-  const {lead, secs} = briefSections(b?.text);
+  const {secs, next} = briefSections(b?.text);
   let bodyHtml;
   if (hasText) {
-    const tiles = [];
-    const rest = secs.filter(x => briefKind(x.title) !== "big");
-    const pair = rest.some(x => briefKind(x.title) === "done") && rest.some(x => briefKind(x.title) === "stuck");
-    if (!secs.length && !lead) tiles.push(`<div class="prose br-md">${md(b.text)}</div>`);
-    for (const x of rest) {
-      const kind = briefKind(x.title);
-      const half = pair && (kind === "done" || kind === "stuck") ? " br-half" : "";
-      const steer = kind === "next" && ST?.running && !SNAP ? '<button class="link" data-brief-steer>Direct the Planner</button>' : "";
-      tiles.push(briefSecHtml(kind, x.title, `<div class="prose br-md">${md(x.body)}</div>${steer}`, half));
-    }
+    const pair = secs.some(x => x.kind === "done") && secs.some(x => x.kind === "stuck");
+    const tiles = secs.map(({kind, title, body}) => briefSecHtml(kind, title, `<div class="prose br-md">${md(body)}</div>`,
+      pair && (kind === "done" || kind === "stuck") ? " br-half" : ""));
     bodyHtml = `<div class="br-grid">${tiles.join("")}</div>${errNote}`;
   } else if (BR.busy) {
     bodyHtml = `<p class="hint">Synthesizing recent progress, sticking points, what's coming next, and independent advice with <strong>${esc(modelLbl)}</strong>…</p>`;
@@ -270,9 +288,7 @@ function renderBriefing() {
     </div>
     ${statusPanelHtml()}
     <div class="br-body" id="br-body"${open ? "" : " hidden"}>${bodyHtml}</div>
-    ${assessmentHtml()}
-    ${BR.assessment?.coverage?.step && BR.assessment.coverage.run ?
-      `<button type="button" class="link" data-story-through="${esc(BR.assessment.coverage.step)}" data-run="${esc(BR.assessment.coverage.run)}">Work covered through step ${esc(BR.assessment.coverage.step)} →</button>` : ""}</section>`;
+    ${decisionHtml(next)}</section>`;
   syncAdviceLinks();
   const steer = slot.querySelector("[data-brief-steer]");
   if (steer) steer.onclick = () => fillPlannerComposer("About the next steps in the Project Brief, ");
@@ -694,9 +710,59 @@ function externalJobNotes(jobs) {
 // ── requests: everything that needs the human, from any agent (including fail-closed review outages) ──
 // Keep drafts only in this window. A restarted coordinator can reuse a question number in a new run.
 const requestDrafts = new Map();
+function instructionDiffHtml(change) {
+  if (Array.isArray(change?.diff) && change.diff.length) {
+    const rows = change.diff.map(d => {
+      if (d.op === "sep") return `<div class="id-row id-sep">…</div>`;
+      const pfx = d.op === "add" ? "+" : d.op === "del" ? "−" : " ";
+      return `<div class="id-row id-${esc(d.op)}"><span class="id-sign" aria-hidden="true">${pfx}</span><span class="id-txt">${esc(d.text)}</span></div>`;
+    }).join("");
+    return `<div class="instruction-diff" role="region" aria-label="Changes to project instructions">${rows}</div>`;
+  }
+  const preview = change?.addition || change?.removed;
+  return preview ? `<pre class="instruction-change">${esc(preview)}</pre>` : "";
+}
 function renderRequests(s) {
   const box = $("#reqs"), want = [];
   const {waiting} = requestBlockers(s);
+  if (s.paused && s.pause_reason) {
+    const change = s.instruction_review;
+    const kind = change?.kind || (change?.removed ? "removed" : change?.addition ? "addition" : "modified");
+    const hasToken = !!(change && change.token);
+    const title = change ? "Project instructions changed during planning" : "Checkpoint paused";
+    const message = kind === "removed"
+      ? "Approved text is missing from your standing instructions. Review the diff below, then restore the approved wording or accept the removal."
+      : kind === "addition"
+      ? "Review the addition below before work continues. Earlier instructions are unchanged."
+      : change?.reason || s.pause_reason;
+    const diffHtml = change ? instructionDiffHtml(change) : "";
+    const busy = s.starting || s.stopping || s.planner_status?.busy ? "disabled" : "";
+    let btns = "";
+    if (change) {
+      const fixBtn = `<button class="quiet" data-fix-instructions>Direct the Planner</button>`;
+      if (hasToken) {
+        if (kind === "addition") {
+          const restBtn = change.can_restore !== false
+            ? `<button data-restore-instructions="${esc(change.token)}" ${busy}>Restore &amp; resume</button>` : "";
+          const appBtn = change.can_approve !== false
+            ? `<button class="primary" data-approve-instructions="${esc(change.token)}" ${busy}>Approve addition &amp; resume</button>` : "";
+          btns = `<div class="row end">${fixBtn}${restBtn}${appBtn}</div>`;
+        } else {
+          const accLabel = kind === "removed" ? "Accept removal &amp; resume" : "Accept change &amp; resume";
+          const accBtn = change.can_approve !== false
+            ? `<button data-approve-instructions="${esc(change.token)}" ${busy}>${accLabel}</button>` : "";
+          const restBtn = change.can_restore !== false
+            ? `<button class="primary" data-restore-instructions="${esc(change.token)}" ${busy}>Restore &amp; resume</button>` : "";
+          btns = `<div class="row end">${fixBtn}${accBtn}${restBtn}</div>`;
+        }
+      } else {
+        btns = `<div class="row end">${fixBtn}</div>`;
+      }
+    }
+    want.push(["checkpoint-pause", `<div class="rhead"><mark>${title}</mark></div>
+      <p>${esc(message)}</p>
+      ${diffHtml}${btns}`]);
+  }
   const checkpointNote = (team, kind) => team && waiting.get(team) === kind
     ? '<span class="hint cp-hold">Holding up the checkpoint</span>' : "";
   // Fail-closed review outages appear at the very top so they are never missed
@@ -1053,11 +1119,12 @@ function renderProjectInstructions(pi, canSteer = true) {
   const countText = items.length
     ? `${items.length} active${confCount ? ` · ${confCount} confirmation-only` : ""}`
     : "None yet";
+  const src = pi?.source || "INSTRUCTIONS.md";
   const explainer = canSteer
-    ? "Planner-maintained in NOTEBOOK.md and carried into applicable team directives. Agents follow these by compliance — for hard file blocks, use Settings → Protected paths."
-    : "Planner-maintained in NOTEBOOK.md and carried into applicable team directives. Resume the run to add, revise, or retire instructions via the planner.";
+    ? `Planner-maintained in ${src} (read-only during checkpoints) and carried into applicable team directives. Agents follow these by compliance — for hard file blocks, use Settings → Protected paths.`
+    : `Planner-maintained in ${src} and carried into applicable team directives. Resume the run to add, revise, or retire instructions via the planner.`;
   const addBar = canSteer
-    ? `<div class="inst-bar"><span class="hint">${plain ? "Plain summary" : items.length ? "From NOTEBOOK.md" : ""}</span><button type="button" class="quiet" data-inst-add="1">+ Add instruction…</button></div>`
+    ? `<div class="inst-bar"><span class="hint">${plain ? "Plain summary" : items.length ? `From ${src}` : ""}</span><button type="button" class="quiet" data-inst-add="1">+ Add instruction…</button></div>`
     : (plain ? `<div class="inst-bar"><span class="hint">Plain summary</span></div>` : "");
   const listHtml = items.length
     ? `<ul class="inst-list">${items.map(it => {
@@ -1254,6 +1321,23 @@ $("#watch-form")?.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
+  const approve = e.target.closest("[data-approve-instructions],[data-restore-instructions]");
+  if (approve) {
+    const repo = SEL;
+    approve.disabled = true;
+    try {
+      const restore = approve.dataset.restoreInstructions;
+      const r = await runCmd(restore ? "restore-instructions" : "approve-instructions", [restore || approve.dataset.approveInstructions]);
+      if (!r.ok && SEL === repo) toast(r.msg || "Review the current instructions before resuming.");
+    } finally {
+      approve.disabled = false;
+      await refreshProject();
+    }
+    return;
+  }
+  if (e.target.closest("[data-fix-instructions]")) {
+    setDrawer("planner"); $("#msg").focus(); return;
+  }
   const b = e.target.closest("[data-open-how],[data-inst-add],[data-inst-revise],[data-inst-retire],[data-sched],[data-ack],[data-xopen],[data-resume],[data-status-refresh],[data-brief-refresh],[data-brief-stop],[data-cp-report]"); if (!b) return;
   const d = b.dataset;
   if (d.openHow !== undefined) { showStory("how"); return; }

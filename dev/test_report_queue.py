@@ -1,6 +1,7 @@
 """Durable checkpoint reporting. All writes use local stand-ins."""
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -69,6 +70,31 @@ class ReportTests(unittest.TestCase):
         self.brief.assert_called_once()
         self.plain.assert_called_once()
         self.assertTrue(l.deck_ready(request))
+
+    def test_review_advice_can_refresh_during_long_summary_pass(self):
+        l = self.loop
+        started, finish = threading.Event(), threading.Event()
+        req = self.queue()
+        def long_pass(*args, **kwargs):
+            started.set()
+            finish.wait(10)
+            return {"ok": True}
+        self.plain.side_effect = long_pass
+        l.refresh_reports(background=True)
+        try:
+            self.assertTrue(started.wait(3))
+            l.request_advice("new review evidence")
+            l.refresh_reports(background=True)
+            self.assertTrue(self.brief.call_args.kwargs["focused"])
+            self.assertFalse(l.advice_trigger)
+            self.assertFalse(l.deck_ready(req))
+            l.refresh_reports(background=True)
+            self.plain.assert_called_once()
+            self.assertEqual(self.brief.call_count, 2)
+        finally:
+            finish.set()
+            l.plain_thread.join(3)
+        self.assertTrue(l.deck_ready(req))
 
     def test_overlapping_checkpoints_wait_for_the_latest(self):
         l = self.loop

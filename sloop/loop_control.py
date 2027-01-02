@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .record import step_directive_kind
 from .steering import LIMIT as STEERING_LIMIT
-from . import config as cfg, exploration
+from . import config as cfg, exploration, research_plan
 from .gitops import dirty, git_head
 from .feed import checkpoint_list_view, question_for_display
 from .slides_story import story_problems, write_story
@@ -147,7 +147,11 @@ class ControlMixin:
             yield {"msg": f"{a.label} is thinking..."}
         if a.role == "planner" and not q:
             self.write_status_md()
+            cp_now = self.st.get("checkpoint") or {}
+            if "protected_instructions" not in cp_now:
+                research_plan.migrate_instructions(self.p)
         notebook = read_text(self.p.notebook)
+        before_instructions = research_plan.instructions(self.p)
         self.turn(a, card, lambda f: self.message_card(a, mid, text, reply, actions, f, q),
                   lambda: True if reply.exists() else None,
                   f"Please write your reply to `{self.R(a, reply)}` now.", "message from the human",
@@ -214,15 +218,21 @@ class ControlMixin:
                     self.save()
         if a.role == "planner":
             after = read_text(self.p.notebook)
-            constraints = section(after, "Human constraints") != section(notebook, "Human constraints")
+            after_instructions = research_plan.instructions(self.p)
+            constraints = after_instructions != before_instructions
             if constraints:
                 # A direct instruction replaces the pre-turn copy even on a paused checkpoint.
                 with self.lock:
                     cp = self.st.get("checkpoint")
                     if cp and "protected_instructions" in cp:
-                        cp["protected_instructions"] = section(after, "Human constraints")
+                        cp["protected_instructions"] = after_instructions
                         self.save()
-                done.append("Updated human constraints in the planner notebook")
+                for tid in self.active_teams():
+                    try:
+                        self.mirror_shared(tid)
+                    except Exception:
+                        pass
+                done.append(f"Updated project instructions in {research_plan.instructions_source(self.p)}")
             if constraints or section(after, "Current assignment") != section(notebook, "Current assignment"):
                 self.request_advice("Updated project instructions")
         with self.lock:
@@ -298,7 +308,7 @@ class ControlMixin:
                         self.save()
                     done.append("queued a message for " + ", ".join(x.label for x in targets))
                 elif do == "note":
-                    done.append("skipped retired action 'note' (keep durable human constraints in NOTEBOOK.md and directives)")
+                    done.append("skipped retired action 'note' (keep durable project instructions in INSTRUCTIONS.md and directives)")
                 elif do == "order":
                     oid = self.add_order(act.get("when"), act.get("event"), str(act.get("then", "notify")).lower(),
                                          milestone=act.get("milestone"), by="planner", replaces=act.get("replaces"))
@@ -538,6 +548,35 @@ class ControlMixin:
             "disk_alerts": storage_alerts_fast(self.repo),
         }
 
+    def _instruction_review(self):
+        cp = self.st.get("checkpoint") or {}
+        if self.st.get("paused") and "protected_instructions" in cp:
+            return research_plan.instruction_review(self.p, cp, research_plan.instructions(self.p))
+
+    def _resolve_instruction_review(self, cmd, token):
+        """Under the controller lock, accept or restore only the exact diff shown at this checkpoint."""
+        cp = self.st.get("checkpoint") or {}
+        if (not self.st.get("paused") or self.stop_req.is_set() or self.starting or self.st.get("waiting_checkin")
+                or self.st.get("pending") or self.st.get("review_errors") or self.agents["planner"].lock.locked()):
+            raise ValueError("Wait for the Planner and any outstanding requests before approving.")
+        current = research_plan.instructions(self.p)
+        review = research_plan.instruction_review(self.p, cp, current)
+        restore = cmd == "restore-instructions"
+        if (not token or not review or token != review.get("token")
+                or not review.get("can_restore" if restore else "can_approve")):
+            raise ValueError("The instructions changed. Review the latest wording in Overview.")
+        if restore:
+            research_plan.restore_instructions(self.p, current, cp["protected_instructions"])
+            self.ev(f"Checkpoint {cp['id']}: restored the approved project instructions")
+        else:
+            cp["protected_instructions"] = current
+            self.ev(f"Checkpoint {cp['id']}: human approved the displayed change to project instructions")
+        for tid in self.active_teams():
+            try:
+                self.mirror_shared(tid)
+            except Exception:
+                pass
+
     def status(self) -> dict:
         with self.lock:
             st = self.st
@@ -570,6 +609,11 @@ class ControlMixin:
             fired_orders = sum(1 for o in st["orders"] if o.get("fired") and not o.get("acked"))
             team_errors = sum(1 for t in teams if t.get("error"))
             cleanup_err = 1 if (st.get("code_cleanup") or {}).get("error") else 0
+            pause_reason = st.get("pause_reason") if st.get("paused") else None
+            if self._instruction_review():
+                pause_reason = research_plan.INSTRUCTION_HOLD
+            elif pause_reason == research_plan.INSTRUCTION_HOLD:
+                pause_reason = None
             needs_human = (
                 len(st["pending"])
                 + len(st.get("review_errors") or [])
@@ -577,13 +621,14 @@ class ControlMixin:
                 + open_proposals
                 + fired_orders
                 + team_errors
-                + cleanup_err + int(bool(st.get("waiting_checkin")))
+                + cleanup_err + int(bool(st.get("waiting_checkin"))) + int(bool(pause_reason))
             )
             return {
                 "repo": str(self.repo), "run": st["run_id"], "phase": st.get("phase"), "no_ask": self.p.no_ask,
                 "checkin": bool(st.get("checkin")), "waiting_checkin": st.get("waiting_checkin"),
                 "suggested_task": st.get("suggested_task", ""),
                 "paused": bool(st.get("paused")), "stopping": self.stop_req.is_set(), "starting": self.starting,
+                "pause_reason": pause_reason,
                 "plan": f"P{st.get('plan_no', 0):03d}",
                 "last_checkpoint": f"c{last['id']:02d}" if last else None,
                 "checkpoint": {"id": cp["id"], "reason": cp["reason"], "stage": cp.get("stage"),
@@ -628,6 +673,8 @@ class ControlMixin:
         s = self.status()
         with self.lock:
             pl = self.agents["planner"]
+            if s["pause_reason"] == research_plan.INSTRUCTION_HOLD:
+                s["instruction_review"] = self._instruction_review()
             s["research_plan"] = self.st.get("research_plan") or {}
             s["planner_status"] = dict(busy=pl.lock.locked(), activity=pl.activity, paused=s.get("paused"),
                                        msg_seq=self.st.get("msg_seq", 0), revision=self.st.get("steering_rev", 0),
@@ -755,10 +802,14 @@ class ControlMixin:
                     self.refresh_rules()
                 self.ev(msg)
                 yield ok(msg)
-            elif cmd in ("pause", "resume", "toggle"):
-                new = {"pause": True, "resume": False}.get(cmd, not self.st.get("paused"))
+            elif cmd in ("pause", "resume", "toggle", "approve-instructions", "restore-instructions"):
                 with self.lock:
+                    new = cmd == "pause" or (cmd == "toggle" and not self.st.get("paused"))
                     handoff = self.st.get("waiting_checkin")
+                    if cmd in ("approve-instructions", "restore-instructions"):
+                        self._resolve_instruction_review(cmd, args[0] if len(args) == 1 else "")
+                    elif not new and self._instruction_review():
+                        raise ValueError(research_plan.INSTRUCTION_HOLD)
                     if not new and handoff:
                         msg = self.resume_assignment(" ".join(args))
                     else:

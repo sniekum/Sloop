@@ -148,13 +148,15 @@ Start here after a long run. Check **Requests**, then read **Project Brief** (op
 | Area | What to look for |
 |---|---|
 | **Requests** | Questions, terminal prompts, review outages, fired triggers, team errors, and cleanup suggestions. |
-| **Project Brief** | Opens with **Currently running** (what the teams are actively executing right now; refreshes automatically whenever new work starts, on its timer, or independently via **↻**), followed by **Recent progress**, **Sticking points & tensions**, **Coming next**, and an independent **Strategic assessment**. Longer assessments put the details under **Reasoning and evidence**. |
+| **Project Brief** | Opens with **Currently running** (what the teams are actively executing right now; refreshes automatically whenever new work starts, on its timer, or independently via **↻**), followed by **Recent progress**, **Sticking points & tensions**, and **What should we do next?** (pairing the Planner’s recommendation with the Brief writer’s independent assessment and **What would change our mind**). |
 | **Teams** | See each team’s assignment, what it aims to learn, and what it’s doing now. Click an agent to open its terminal. Expand **Job details** to inspect a monitored job. **Run statistics** shows timing and review counts. |
 | **Run health** | Look for review gaps, long turns, stalled checkpoints, repeated preparation, and storage warnings. If a request is holding up a checkpoint, the request itself says so. Click **Waiting for you** in the header to jump to Requests. |
 
 The Project Brief is a read-only synthesis. Sloop gives the writer a shortlist of evidence, including counterexamples, corrected results, and disagreements. The writer weighs the original question and standard of proof against the adopted plan at every research checkpoint, including check-ins. Significant new reviews, corrections and scientific requests can trigger a shorter reassessment between checkpoints. Both use the Brief model and count toward its usage. Switch off automatic updates in Settings to use **Refresh** manually. **Currently running** updates independently whenever new work starts, on its own timer (**Currently running refresh interval (minutes)** in Settings, 0 for manual only), or via its **↻** button.
 
-**Discuss with Advisor** attaches the assessment to a follow-up. When the writer suggests a change, **Edit in Planner** opens the draft for you to review and send. Advice never starts a task or changes the plan by itself. If the evidence or instructions behind the recommendation change, Sloop withdraws the recommendation even with automatic updates off. Your edits stay in Planner. Check the reason before choosing **Keep as my own draft** and sending it yourself.
+If a new review arrives, **Earlier assessment** shows the last comparison with its date and the new review above it. It's read-only. Sloop hides it if the assignment, instructions or underlying evidence change. A reassessment can run while Sloop writes longer research summaries.
+
+**Discuss with Advisor** brings the Planner’s recommendation and the writer’s assessment into a follow-up. When the writer suggests a change, **Edit in Planner** opens the draft for you to review and send. Advice never starts a task or changes the plan by itself. Sloop withdraws outdated drafts even with automatic updates off. Your edits stay in Planner. Check the reason before choosing **Keep as my own draft** and sending it yourself.
 
 **Responding to a request**
 
@@ -173,7 +175,9 @@ Click **Planner** beside **Advisor** on any tab. Both use the right side of the 
 
 If you change direction during a background job, **Teams** shows the proposed change. The original assignment still governs collection and review. Once the result is reviewed, the planner reconsiders the next step using the latest instructions and evidence.
 
-Use **Project instructions** for constraints that should survive a new assignment. **Add instruction…**, **Revise**, and **Retire** let you ask the planner to maintain them. Check **Read exact wording** for what the planner saved under `## Human constraints` in `NOTEBOOK.md`. **Always** applies across both modes. **Confirmation only** applies during formal validation. Find one-off messages under **Agents → Pending instructions**.
+Use **Project instructions** for constraints that should survive a new assignment. **Add instruction…**, **Revise**, and **Retire** let you ask the planner to maintain them in dedicated `.herdr-loop/INSTRUCTIONS.md` (read-only during checkpoints; older projects storing `## Human constraints` in `NOTEBOOK.md` migrate automatically). Check **Read exact wording** for the saved text. **Always** applies across both modes. **Confirmation only** applies during formal validation. Find one-off messages under **Agents → Pending instructions**.
+
+Answering a Planner question guides the current assignment. Sloop records the answer separately from your standing instructions. If standing instructions change unexpectedly during planning, **Review instructions** shows the exact diff in **Overview** with one-click **Restore & resume** and **Accept change & resume** (or **Approve addition & resume** for a pure addition), plus **Direct the Planner**. Sloop rechecks the plan before work continues.
 
 ### Research Advisor
 
@@ -193,7 +197,7 @@ Sloop requests read-only access for Advisor calls. On macOS with `sandbox-exec`,
 
 ### Timeline
 
-**Story** opens at the latest chapter. Read forward with **Next chapter** or select an earlier chapter in the outline. When there are several research arcs, **Project history** gives the overview. **Catch up** opens the first unread chapter. **Mark chapter as read** marks only the events in that chapter on this device. **Catch up** still finds earlier gaps. Jumping straight to **Latest** keeps your place in unread work.
+**Story** opens at the latest chapter. **Project history** lists eras with the newest first. Select an era title to read its overview or use the arrow beside it to browse its chapters without losing your place. Chapters run in reading order, so **Next chapter** takes you forward in time. **Catch up** opens the first unread chapter. **Mark chapter as read** marks only the events in that chapter on this device. **Catch up** still finds earlier gaps. Jumping straight to **Latest** keeps your place in unread work.
 
 Published steps and checkpoints appear immediately. **Progress** connects a team’s earlier work and public assignment to the results. A new era explains why the project took that direction. The usual post-checkpoint summary job can write and independently review passages from the two most recent groups of up to ten reports. **Summarize recent activity** uses the configured writer and reviewer on that same small window. Earlier work stays available as dated reports. Select a step beneath a paragraph to read its assignment, measurements and reviews in the chapter. Search and experiment cards open the same step. **How it works** dates each capability by its latest linked published step, including shared work.
 

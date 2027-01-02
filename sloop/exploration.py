@@ -18,12 +18,12 @@ GUIDANCE = (
 )
 
 CONSTRAINTS = (
-    "In `## Human constraints` in NOTEBOOK.md, distinguish `[always]` from `[confirmation-only]`. "
-    "Revisit existing entries against their sources, including on the first checkpoint after an upgrade. "
-    "Keep unclassified constraints binding. Never weaken human instructions, required repository rules, "
+    "Read standing project instructions in `INSTRUCTIONS.md` (read-only during checkpoints — never edit, "
+    "reformat, or re-tag it here; changes happen only through Direct the Planner). "
+    "Treat `[always]` and unclassified constraints as binding in every directive; carry `[confirmation-only]` "
+    "procedures only into confirmation. Never weaken human instructions, required repository rules, "
     "data custody, spend, compute, access, frozen evidence or method requirements. "
-    "Carry relevant always-binding constraints into every directive. Carry confirmation-only procedures "
-    "only into confirmation. A prior planner's checklist is not a human instruction."
+    "A prior planner's checklist is not a human instruction."
 )
 
 CLASSIFY = (

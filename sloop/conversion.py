@@ -17,8 +17,8 @@ RECONCILED = "objective-reconciliation.json"
 
 def _paths(p):
     return dict(objective=p.objective, capabilities=p.capabilities, milestones=p.milestones,
-                decisions=p.decisions, progress=p.progress, notebook=p.notebook, state=p.state,
-                pending=p.pending, plan=p.plan, knowledge=p.knowledge, notes=p.notes)
+                decisions=p.decisions, progress=p.progress, notebook=p.notebook, instructions=p.instructions,
+                state=p.state, pending=p.pending, plan=p.plan, knowledge=p.knowledge, notes=p.notes)
 
 
 def _inputs(p):
@@ -66,11 +66,14 @@ def preview(repo):
     if not (data["objective"] or "").strip():
         blockers.append("Set a scientific objective first.")
     links = {m["id"]: [c["id"] for c in caps if m["id"] in c["milestones"]] for m in ms}
+    from .research_plan import _strip_instructions_header
     return dict(version=VERSION, project=str(repo), revision=stable_hash(data),
                 history=[_commitment(m) for m in ms], proposals=proposals, pending=pending, orders=orders,
                 links_for_review=links, legacy_notes=data["notes"], current_plan=data["plan"],
                 objective=data["objective"], capabilities=data["capabilities"],
-                human_instructions=section(data["notebook"] or "", "Human constraints"),
+                human_instructions=(_strip_instructions_header(data["instructions"])
+                                    if data.get("instructions") is not None
+                                    else section(data["notebook"] or "", "Human constraints")),
                 earlier_strategy=section(data["notebook"] or "", "Research plan"),
                 progress=json.loads(data["progress"] or "{}"), blockers=blockers,
                 review=dict(approved=False, strategy=" ".join(m["objective"] or m["title"] for m in active),
@@ -137,20 +140,24 @@ def _criteria(data, draft):
 
 
 def _updated(data, draft):
-    from .research_plan import _PLAN
+    from .research_plan import _CONSTRAINTS, _PLAN, _format_instructions, _strip_instructions_header
     review, now = draft["review"], time.time()
     updated = dict(data)
     _criteria(updated, draft)
     text = " ".join(review["strategy"].split())
-    notes = _PLAN.sub("", data["notebook"] or "").rstrip()
-    instructions = "\n".join("- " + t for t in review["instructions"])
-    if instructions:
-        heading = re.search(r"(?im)^##[ \t]+Human constraints[ \t]*$", notes)
-        if not heading:
-            notes += "\n\n## Human constraints"
-        pos = heading.end() if heading else len(notes)
-        notes = notes[:pos] + "\n" + instructions + notes[pos:]
-    updated["notebook"] = notes + ("\n\n## Research plan\n" + text if text else "") + "\n"
+    notes = _PLAN.sub("", data["notebook"] or "")
+    existing_inst = (_strip_instructions_header(data["instructions"])
+                     if data.get("instructions") is not None
+                     else section(notes, "Human constraints"))
+    notes = _CONSTRAINTS.sub("", notes, count=1)
+    notes = re.sub(r"\n{3,}", "\n\n", notes).strip()
+    added_inst = "\n".join("- " + t for t in review["instructions"])
+    combined_inst = "\n".join(x for x in (added_inst, existing_inst) if x.strip()).strip()
+    if combined_inst or data.get("instructions") is not None:
+        updated["instructions"] = _format_instructions(combined_inst)
+    plan_block = f"## Research plan\n{text}" if text else ""
+    parts = [x for x in (notes, plan_block) if x]
+    updated["notebook"] = ("\n\n".join(parts) + "\n") if parts else ""
     if data["state"]:
         state = json.loads(data["state"])
         state["planning_basis"] = "objective"
@@ -208,7 +215,8 @@ def inventory(p):
     mapped = journal.get("after") or {}
     verified = bool(receipt and journal.get("finished") and journal.get("direction") == "after"
                     and stable_hash(original) == receipt.get("previous_revision"))
-    current = section(read_text(p.notebook), "Human constraints")
+    from . import research_plan
+    current = research_plan.instructions(p)
     state = json.loads(read_text(p.state) or "{}")
     orders = {o["id"]: o for o in state.get("orders", [])}
     tests = criteria(read_text(p.objective), read_text(p.capabilities))
@@ -217,7 +225,9 @@ def inventory(p):
         issues["local"] = "Local conversion record missing. Restore or review all restrictions, dependencies and stops."
     if verified:
         review = journal["review"]
-        limits = section(original.get("notebook") or "", "Human constraints")
+        limits = (research_plan._strip_instructions_header(original["instructions"])
+                  if original.get("instructions") is not None
+                  else section(original.get("notebook") or "", "Human constraints"))
         for i, line in enumerate([*limits.splitlines(), *review["instructions"]]):
             if not line.strip():
                 continue

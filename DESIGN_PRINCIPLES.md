@@ -70,7 +70,7 @@ Never force the user to parse raw logs, flattened text walls, or mechanical coun
   - Keep the private transcript and action receipts above the composer. Signal unread replies on the Planner button and preserve the reader’s place when they scroll up.
   - Leave requests, completed-task handoffs, watchpoints and run health in Overview above Project Brief (which opens with Currently running).
   - Instruct the planner to keep routine steering replies brief (2–4 lines, no boilerplate headers).
-- **Maintain lasting constraints in Project instructions.** Route Add, Revise and Retire through the Planner. Show the exact saved wording from `## Human constraints` in `NOTEBOOK.md`, with the scope of each instruction (Always or Confirmation only). Honor existing `NOTES.md` in older projects.
+- **Maintain lasting constraints in Project instructions.** Route Add, Revise and Retire through the Planner. Keep standing instructions in dedicated `INSTRUCTIONS.md` (read-only during checkpoints; migrating legacy `## Human constraints` in `NOTEBOOK.md` automatically), with the scope of each instruction (Always or Confirmation only). Honor existing `NOTES.md` in older projects.
 - **Keep pending instructions in Agents.** Group identical one-off messages together, allow withdrawal per recipient and hide the section when the queue is empty.
 
 ---

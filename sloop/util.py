@@ -593,6 +593,7 @@ class Paths:
         self.state = self.root / "state.json"
         self.protocol = self.root / "PROTOCOL.md"
         self.notes = self.root / "NOTES.md"
+        self.instructions = self.root / "INSTRUCTIONS.md"
         self.notebook = self.root / "NOTEBOOK.md"
         self.plan = self.root / "PLAN.md"
         self.kickoff = self.root / "KICKOFF.md"

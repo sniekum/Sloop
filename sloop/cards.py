@@ -51,7 +51,7 @@ def _mode_banner(t):
     mode = _step_mode(t)
     if mode == "unknown":
         return "**Research mode: legacy step.** Preserve its original instructions and evidence scope."
-    banner = f"**Research mode: {mode}** · Follow project restrictions and `NOTEBOOK.md` (`## Human constraints`; legacy `NOTES.md` if present)."
+    banner = f"**Research mode: {mode}** · Follow project restrictions in `INSTRUCTIONS.md` (legacy `NOTES.md` if present)."
     if mode == "exploration":
         banner += (" Keep all safety limits and required controls. Leave confirmation-only checklists, "
                    "replication runs and broad inventories for confirmation.")
@@ -413,6 +413,8 @@ class CardsMixin:
         notes_m = mtime(self.p.notes)
         notes_text = read_text(notes_path).strip() if notes_path.exists() else ""
         inline_notes = bool(notes_text and len(notes_text) <= _INLINE_NOTES_MAX)
+        inst_path = ld / "INSTRUCTIONS.md"
+        inst_m = mtime(self.p.instructions)
         dir_path = ld / "DIRECTIVE.md"
         dir_text = read_text(dir_path).strip() if (a.team and a.role != "planner" and dir_path.exists()) else ""
         inline_dir = bool(dir_text and len(dir_text) <= _INLINE_DIRECTIVE_MAX)
@@ -433,6 +435,7 @@ class CardsMixin:
                 (objective_file(rd), "the project's scientific objective"),
                 (rd / cfg.CAPABILITIES_FILE, "the technical capabilities (stable ideas + evolving approaches)"),
                 (rd / "CLAIMS.md", "the claims so far, with their evidence"),
+                (ld / "INSTRUCTIONS.md", "standing project instructions from the human (read-only during checkpoints)"),
                 (ld / "NOTEBOOK.md", "the objective and progress so far" if not self.record_on() else "progress so far"),
             ]
             if a.role == "planner":
@@ -459,6 +462,10 @@ class CardsMixin:
                 lines += [f"**The human updated `{self.R(a, notes_path)}`.** Re-read it; it overrides the protocol "
                           "where the two conflict.", ""]
         self.st["notes_seen"][a.id] = notes_m
+        inst_seen = self.st.setdefault("instructions_seen", {})
+        if not fresh and inst_path.exists() and inst_m > inst_seen.get(a.id, 0.0):
+            lines += [f"**Standing project instructions in `{self.R(a, inst_path)}` were updated.** Re-read them before starting.", ""]
+        inst_seen[a.id] = inst_m
         proto_m, seen = mtime(self.p.protocol), self.st.setdefault("protocol_seen", {})
         if not fresh and a.id in seen and proto_m > seen[a.id]:
             lines += [f"**The loop's rules changed.** Re-read {proto_ref} before you start.", ""]
@@ -523,7 +530,7 @@ class CardsMixin:
         parts = [
             _mode_banner(t),
             f"Resume step {t['step']} where you left off. Re-read `{self.R(a, card)}` as the original assignment.",
-            f"Check the current PROTOCOL.md, DIRECTIVE.md, NOTEBOOK.md and any NOTES.md in `{self.R(a, ld)}`.",
+            f"Check the current PROTOCOL.md, DIRECTIVE.md, INSTRUCTIONS.md, NOTEBOOK.md and any NOTES.md in `{self.R(a, ld)}`.",
         ]
         if out.exists():
             parts.append(f"Read your partial report `{self.R(a, out)}` and preserve its useful content.")
@@ -638,6 +645,7 @@ class CardsMixin:
                   "declaring `DIRECTIVE_DONE` again.", ""]
             t["directive_held_back"] = False
         L += ["## Context", f"- Your directive: `{self.R(a, ld / 'DIRECTIVE.md')}` ({self.directive_label(tid)})",
+              *([f"- Project instructions: `{self.R(a, ld / 'INSTRUCTIONS.md')}`"] if (ld / "INSTRUCTIONS.md").exists() else []),
               f"- Project notebook: `{self.R(a, ld / 'NOTEBOOK.md')}`"] + self.record_lines(a)
         if t.get("last_step"):
             prev = self.step_dir(tid, t["last_step"])
@@ -818,8 +826,9 @@ class CardsMixin:
                   "Check each result’s original mode. Never upgrade old results when a directive changes.",
                   f"## Checkpoint c{k:02d}: progress review of your team's workstream",
                   f"Why now: {self.st['checkpoint']['reason']}.", "Inputs:",
-                  f"- `{self.R(a, ld / 'NOTEBOOK.md')}`; your directive `{self.R(a, ld / 'DIRECTIVE.md')}` "
-                  f"({self.directive_label(tid)})"] + self.goal_lines(a)
+                  f"- `{self.R(a, ld / 'NOTEBOOK.md')}`"
+                  + (f", `{self.R(a, ld / 'INSTRUCTIONS.md')}`" if (ld / "INSTRUCTIONS.md").exists() else "")
+                  + f"; your directive `{self.R(a, ld / 'DIRECTIVE.md')}` ({self.directive_label(tid)})"] + self.goal_lines(a)
             L += self.record_lines(a)
             L += [f"- Your team's steps since the last checkpoint: {steps}",
                   f"- `{cfg.RESULTS_FILE}`; `git log{(' ' + tag + '..HEAD') if tag and not self.is_isolated(tid) else ''}`", ""]
@@ -880,7 +889,16 @@ class CardsMixin:
                          "Use project for CLAIM_NEW. When the objective is answered, "
                          "return PLAN: CHECK_IN for human sign-off, even in No-ask. A supported claim alone "
                          "does not establish completion. Respect any agreed stop condition.")
-        for edit in self.pending_record():
+        held = self.pending_record()
+        # A fresh planning turn after an interrupted checkpoint may have no chat history.
+        answer = next((e for e in reversed(held) if e.get("do") == "decision" and e.get("kind") == "answer"
+                       and e.get("agent") == "planner" and e.get("by") == "human" and e.get("answer")), None)
+        if answer:
+            L += ["Latest human answer to the Planner, already recorded. Use it in this plan. "
+                  "Leave INSTRUCTIONS.md untouched (and do not add or edit a ## Human constraints section in NOTEBOOK.md). "
+                  "Never restore it from an earlier copy.",
+                  *_quote_block(answer["answer"])]
+        for edit in held:
             if edit.get("do") in ("milestones_replace", "goals_replace", "capabilities_replace"):
                 L += ["Pending human record edit for this checkpoint. Plan for the revised scope:",
                       *_quote_block(edit.get("text", ""))]
@@ -919,7 +937,9 @@ class CardsMixin:
         for note in cp.get("merge_notes") or []:
             L.append(f"- Merge: {note}")
         L += ["", "### Inputs"] + self.goal_lines(a)
-        L += [f"- `{self.R(a, self.p.notebook)}`" + (" (create it)" if not self.p.notebook.exists() else ""),
+        L += [f"- `{self.R(a, self.p.instructions)}` (standing project instructions — read-only during checkpoints)"
+              if self.p.instructions.exists() else "",
+              f"- `{self.R(a, self.p.notebook)}`" + (" (create it)" if not self.p.notebook.exists() else ""),
               f"- The current plan: `{self.R(a, self.p.plan)}`" if self.p.plan.exists() else "- No plan yet.",
               f"- `{cfg.RESULTS_FILE}`; `git log`", f"- `{self.R(a, self.p.notes)}`" if self.p.notes.exists() else ""]
         for pm in (self.st.get("prior", []) if k == 0 else []):
@@ -927,7 +947,7 @@ class CardsMixin:
         pw = repo_prior_work(self.repo) if k == 0 else {}
         if k == 0 and pw.get("agent_docs"):
             L.append("- Existing repo conventions: " + ", ".join(f"`{f}`" for f in pw["agent_docs"])
-                     + " (preserve binding rules in NOTEBOOK.md and mark confirmation-only procedures separately)")
+                     + " (honor binding rules in directives and plans; keep confirmation-only procedures separate)")
         rec = self.record_on()
         if rec:
             L += self.record_lines(a) + [f"- The human's decisions so far: `{self.R(a, self.p.decisions)}`"
@@ -936,7 +956,6 @@ class CardsMixin:
             if issues:
                 L.append("- Recheck milestone wording against changed sources. Preserve genuine counterexamples. "
                          + ", ".join(issues[:8]))
-            held = self.pending_record()
             if held:
                 L.append("- Record changes from the agents and the human since the last checkpoint (the loop applies "
                          "them when this checkpoint finishes):")
@@ -1343,8 +1362,9 @@ class CardsMixin:
                   "   If nothing should change, write `{\"actions\": []}`.",
                   "   Current standing orders: " + (", ".join(orders) or "none") + ".",
                   "3. For durable human preferences, guardrails, or persistent constraints (\"from now on...\", \"never...\"), "
-                  f"update the `## Human constraints` section of `{self.R(a, self.p.notebook)}` directly (pruning any "
-                  "superseded ones), use `tell` if active teams need to hear it immediately, and propagate active "
+                  f"update `{self.R(a, self.p.instructions)}` directly (use one short topic heading and one bullet per rule "
+                  "tagged `[always]` or `[confirmation-only]`, pruning any superseded ones; do not duplicate them in "
+                  "NOTEBOOK.md), use `tell` if active teams need to hear it immediately, and propagate active "
                   "constraints into directives at the next checkpoint.",
                   ("4. Then stop. Leave PLAN.md and project code untouched. Only resume starts a new assignment."
                    if handoff else "4. Then stop. Don't change `PLAN.md` or project code here. Use the checkpoint "
@@ -1362,8 +1382,9 @@ class CardsMixin:
         """A common snapshot without sibling proposals, model identities or Planner assignments."""
         directive = read_text(self.loop_dir(tid) / "DIRECTIVE.md")
         directive = re.sub(r"(?ims)^###\s+Swarm\b.*?(?=^#{1,3}\s|\Z)", "", directive)
+        from . import research_plan
         notebook = read_text(self.p.notebook)
-        constraints = section(notebook, "Human constraints")
+        constraints = research_plan.instructions(self.p)
         history = re.sub(r"(?ims)^## +Human constraints[^\n]*\n.*?(?=^## +|\Z)", "", notebook)
         parts = [("Objective", sw["goal"]), ("Human constraints", constraints),
                  ("Team task", directive[:6000]),

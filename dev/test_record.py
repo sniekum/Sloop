@@ -3891,10 +3891,11 @@ def run_converted_record(tmp: Path, code: Path, py: str) -> None:
         events = jsonl(r.proj / ".herdr-loop/feed.jsonl")
         check([e["workstream"] for e in events if e["kind"] == "step"] == ["baseline", "diagnose"],
               "conversion never replays the original assignment")
-        check("No additional spending." in text(r.proj / ".herdr-loop/NOTEBOOK.md")
+        check("No additional spending." in text(r.proj / ".herdr-loop/INSTRUCTIONS.md")
+              and "## Human constraints" not in text(r.proj / ".herdr-loop/NOTEBOOK.md")
               and "[confirmation] Beat chance" in text(record / "OBJECTIVE.md")
               and text(record / "MILESTONES.md") == history,
-              "the planner rewrite preserves converted restrictions, criteria and history")
+              "the planner rewrite preserves converted restrictions in INSTRUCTIONS.md, criteria and history")
     finally:
         r.stop()
 

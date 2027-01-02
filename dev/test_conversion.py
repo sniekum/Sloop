@@ -75,7 +75,8 @@ class Conversion(TestCase):
         self.assertNotIn("Old test", self.p.objective.read_text())
         self.assertEqual(self.before["milestones"], self.p.milestones.read_text())
         self.assertTrue(json.loads(self.p.state.read_text())["paused"])
-        self.assertIn("Do not spend", self.p.notebook.read_text())
+        self.assertIn("Do not spend", self.p.instructions.read_text())
+        self.assertNotIn("## Human constraints", self.p.notebook.read_text())
         conversion.convert(self.repo, restore=True)
         self.assertEqual(conversion._inputs(self.p), self.before)
 

@@ -232,7 +232,7 @@ class SlidesMixin:
                 continue
             if self.exiting.wait(0.6):  # combine nearby completions from independent teams
                 return
-            self.refresh_reports()
+            self.refresh_reports(background=True)
 
     def _finish_report(self, job, fallback=""):
         with self.lock:
@@ -242,7 +242,7 @@ class SlidesMixin:
                 self.save()
                 self.deck_wake.set()
 
-    def refresh_reports(self):
+    def refresh_reports(self, *, background=False):
         """One attempt. Leave busy, interrupted or superseded work queued at its actual stage."""
         with self.lock:
             job, advice = self.st.get("report_pending"), self.st.get("advice_pending")
@@ -250,6 +250,10 @@ class SlidesMixin:
                 self.brief_wake.clear()
                 return
             focused = not job or (job["stage"] == "plain" and bool(advice))
+            # Keep one summary pass at a time. A focused decision can run during
+            # that pass, without releasing its slides or consuming a newer job.
+            if not focused and self.plain_thread and self.plain_thread.is_alive():
+                return
             task = advice if focused else job
             if time.time() - task["t"] >= cfg.SLIDES_PLAIN_WAIT_SEC:
                 if focused:
@@ -284,7 +288,12 @@ class SlidesMixin:
         elif not read_live_plain_settings() or not self.record_on():
             self._finish_report(job, "Automatic summaries are disabled.")
         elif not is_plain_busy(self.repo):
-            self.refresh_plain(job)
+            if background:
+                self.plain_thread = threading.Thread(target=self.refresh_plain, args=(job,),
+                                                     daemon=True, name="research-summaries")
+                self.plain_thread.start()
+            else:
+                self.refresh_plain(job)
 
     def briefing_round(self, trigger: str, *, focused=False) -> bool:
         auto, _ = read_live_briefing_settings()

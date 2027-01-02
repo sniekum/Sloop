@@ -61,6 +61,7 @@ function headerState(snapshot = ST, disconnected = disconnectedRepo === SEL && !
     const c = s.cleanup?.now;
     if (s.paused && c?.mode === "refactor" && c.error) return ["Refactor paused", "failed"];
     if (s.waiting_checkin) return ["Ready for your next task", "paused"];
+    if (s.paused && s.pause_reason) return ["Checkpoint paused", "you"];
     if (s.paused) return ["Paused", "paused"];
     if ((s.review_errors || []).length) return ["Review outage", "failed"];
     if (s.pending?.length || s.requests?.length || s.blocked?.length) return ["Waiting for you", "you"];
@@ -136,7 +137,10 @@ function renderHeader() {
   const rt = $("#run-toggle");
   const canResumeLive = !!(s && (s.paused || (s.teams || []).some(t => t.error)));
   const canResumeStopped = !!(!s && u.run && u.run.phase !== "done" && !u.starting && !u.old_loop);
-  if (s && canResumeLive) {
+  if (s?.paused && s.instruction_review) {
+    rt.textContent = "Review instructions"; rt.dataset.mode = "instructions"; rt.className = "primary";
+    rt.disabled = !!s.stopping; rt.title = "Review the change holding up this checkpoint.";
+  } else if (s && canResumeLive) {
     rt.textContent = "Resume"; rt.dataset.mode = "resume"; rt.className = "primary"; rt.disabled = !!s.stopping;
     rt.title = "Continue the paused run.";
   } else if (s) {
@@ -309,7 +313,16 @@ $("#run-toggle").onclick = async () => {
     return startRun("new");
   }
   if (mode === "pause") return runCmd("pause");
-  if (mode === "resume") return runCmd("resume");
+  if (mode === "instructions") {
+    if (VIEW !== "overview") setView("overview");
+    $("#requests").scrollIntoView({block:"start"});
+    return;
+  }
+  if (mode === "resume") {
+    const r = await runCmd("resume");
+    if (!r.ok) toast(r.msg || "Check Requests in Overview before resuming.");
+    return;
+  }
   if (mode === "start-resume") {
     rt.disabled = true;
     toast("Resuming. This can take a minute while herdr starts the agents.");
@@ -815,7 +828,8 @@ function historyPanel(data) {
 function renderNotebookPanel(data) {
   const {instructions} = data.words.items;
   if (ST && memoryRepo === SEL && typeof renderProjectInstructions === "function") {
-    ST.project_instructions = {raw: (data.human_constraints || "").trim(), rules: instructions?.rules || []};
+    ST.project_instructions = {raw: (data.human_constraints || "").trim(), rules: instructions?.rules || [],
+      source: data.instructions_source || ST.project_instructions?.source};
     renderProjectInstructions(ST.project_instructions, !!ST.running);
   }
 

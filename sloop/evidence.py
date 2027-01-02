@@ -78,6 +78,11 @@ class EvidenceSnapshot:
         return read_text(self.p.notebook)
 
     @cached_property
+    def instructions(self):
+        from . import research_plan
+        return research_plan.instructions(self.p)
+
+    @cached_property
     def progress(self):
         return load_json(self.p.progress, {})
 

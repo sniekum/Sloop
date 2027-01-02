@@ -122,7 +122,7 @@ def archive_previous(p: Paths) -> list:
                           file=sys.stderr)
         dest = p.archive / f"run-{old}"
         dest.mkdir(exist_ok=True)
-        keep = {"objective-conversion.json", "objective-reconciliation.json", "NOTES.md", "no-ask", "guards.json", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "steering.jsonl", "slides", "storage.json", "storage-config.json",
+        keep = {"objective-conversion.json", "objective-reconciliation.json", "INSTRUCTIONS.md", "NOTES.md", "no-ask", "guards.json", "archive", "recall", "skills", "teams", "refactors", "feed.jsonl", "steering.jsonl", "slides", "storage.json", "storage-config.json",
                 CHECKOUT_LOCK, "glossary.json", p.results.name if p.results.parent == p.root else ""}
         for f in list(p.root.iterdir()):
             if f.name not in keep:
@@ -232,10 +232,13 @@ def wizard(p: Paths, args) -> dict:
         branch = prepare_project(p, kickoff if creating else None, run_id, new_branch=not args.no_branch, yes=args.yes)
     except ValueError as e:
         sys.exit(str(e))
-    limits = section(read_text(p.notebook), "Human constraints")
+    from . import research_plan
+    research_plan.migrate_instructions(p)
+    limits = research_plan.instructions(p)
     prior = archive_previous(p)
-    if limits and not p.notebook.exists():
-        p.notebook.write_text("## Human constraints\n" + limits.strip() + "\n")
+    if limits and not p.instructions.exists():
+        p.root.mkdir(parents=True, exist_ok=True)
+        p.instructions.write_text(research_plan._format_instructions(limits))
     if prior:
         print("Earlier loop material (the planner will read it): " + ", ".join(prior))
     p.root.mkdir(parents=True, exist_ok=True)

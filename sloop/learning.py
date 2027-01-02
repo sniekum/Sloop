@@ -139,7 +139,8 @@ def _prior(p, proposals):
     lessons = text(p.repo / "docs" / "LESSONS_LEARNED.md") or text(p.repo / "LESSONS_LEARNED.md")
     claims = [clip_words(c.get("statement"), 420) for c in
               (jsonl_dicts(p.claims) if _regular(p, p.claims) else []) if c.get("status") == "supported"]
-    return dict(notebook=clip_words(text(p.notebook), 10000), rules=clip_words(text(p.notes), 2800),
+    rules_txt = "\n\n".join(x for x in (text(p.instructions), text(p.notes)) if x.strip())
+    return dict(notebook=clip_words(text(p.notebook), 10000), rules=clip_words(rules_txt, 2800),
                 lessons=excerpts(lessons.splitlines(), 3800), claims=excerpts(claims or text(p.claims_md).splitlines(), 3000),
                 existing=[clip_words(s, 280) for s in sorted(
                     (e["trigger"] + " " + e["action"] for e in bank.values()),

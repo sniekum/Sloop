@@ -1150,12 +1150,13 @@ class SwarmAuthTests(unittest.TestCase):
             self.assertNotIn("Never use split B", loop.p.notes.read_text())
             loop.st["checkpoint"] = {"id": 1, "reason": "scheduled", "stage": "planner"}
             pcard = loop.planner_card(1, fresh=False)
-            self.assertIn("Human constraints", pcard)
+            self.assertIn("INSTRUCTIONS.md", pcard)
+            self.assertNotIn("Revisit existing entries", pcard)
             mcard = loop.message_card(
                 loop.agents["planner"], "m0001", "From now on, never use split B",
                 loop.p.root / "inbox" / "m1.reply.md", loop.p.root / "inbox" / "m1.actions.json", False
             )
-            self.assertIn("Human constraints", mcard)
+            self.assertIn("INSTRUCTIONS.md", mcard)
             self.assertNotIn('"do": "note"', mcard)
 
             loop.clear_swarm_auth(tid="t1")

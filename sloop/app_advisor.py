@@ -64,7 +64,7 @@ A “done” label alone does not verify a result. Check independent assessments
 reviewed evidence, registration and any later objections before calling a capability established.
 - `research/CLAIMS.md`: the claims, with their status and evidence (details in `research/claims.jsonl`). \
 `research/decisions.jsonl`: the researcher's decisions.
-- `.herdr-loop/NOTEBOOK.md`: the planner's summary at the last checkpoint. `.herdr-loop/PLAN.md`: the plan. \
+- `.herdr-loop/INSTRUCTIONS.md`: standing project instructions from the human (read-only during checkpoints). `.herdr-loop/NOTEBOOK.md`: the planner's summary at the last checkpoint. `.herdr-loop/PLAN.md`: the plan. \
 `.herdr-loop/STATUS.md`: where the loop is now.
 - `research/hypotheses.jsonl` and `research/knowledge.jsonl`: beliefs, revisions and questions. Check the cited data.
 - `.herdr-loop/checkpoints/cNN/plan-critique.md` and `planner.md`: challenges and their dispositions.

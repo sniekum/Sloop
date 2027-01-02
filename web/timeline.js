@@ -190,47 +190,73 @@ function tlRange(events) {
   const a = tlDate(events[0].t), b = tlDate(events.at(-1).t);
   return esc(a === b ? a : [a,b].filter(Boolean).join(" – "));
 }
-function timelineNav(arcs, current, active, activeEra = null) {
-  const chapter = c => `<button class="xi${c === current ? " sel" : ""}" data-chapter="${esc(c.ref)}"${c === current ? ' aria-current="page"' : ""}>
-    <span class="xs">${tlRange(c.events)}</span><span class="xt">${esc(c.title)}</span></button>`;
-  const rows = a => {
-    // Keep a long, unedited import reachable without filling the outline with hundreds of rows.
-    const first = a.chapters.findIndex(c => c.paragraphs.length);
-    const cut = Math.min(first < 0 ? Infinity : first, a.chapters.length - 6);
-    const early = a.chapters.slice(0, cut);
-    if (cut <= 6) return a.chapters.map(chapter).join("");
-    return `<details${early.includes(current) ? " open" : ""}><summary>Earlier reports</summary>
-      ${early.map(chapter).join("")}</details>` + a.chapters.slice(cut).map(chapter).join("");
-  };
-  const eras = tlData?.eras || [];
-  const ownedByEras = new Set(eras.flatMap(e => e.chapter_refs || []));
-  const eraForCurrent = current ? eras.find(e => (e.chapter_refs || []).includes(current.ref)) : null;
-  const eraBtn = e => {
-    const meta = [e.date_range, e.chapter_count ? plural(e.chapter_count, "chapter") : ""].filter(Boolean).join(" · ");
-    const isSel = activeEra === e || (!activeEra && eraForCurrent === e);
-    return `<button class="xi${isSel ? " sel" : ""}" data-era="${esc(e.id)}"${activeEra === e ? ' aria-current="page"' : ""}>
-      ${meta ? `<span class="xs">${esc(meta)}</span>` : ""}<span class="xt">${esc(e.title)}</span></button>`;
-  };
-  if (arcs.length === 1 && !eras.length) return rows(arcs[0]);
-  const summaryLabel = a => a.title || `Earlier research · ${tlRange(a.chapters.flatMap(c => c.events)).replace(/&[^;]+;/g, "–")}`;
-  const isCollapsedHistorical = a => eras.length > 0 && !a.title && a.chapters.length > 12;
-  const arcItems = [...arcs].reverse().map(a => {
-    if (isCollapsedHistorical(a)) {
-      const unmapped = a.chapters.filter(c => !ownedByEras.has(c.ref));
-      const inUnmapped = unmapped.includes(current);
-      const extraRaw = unmapped.length
-        ? `<details${inUnmapped ? " open" : ""}><summary>Other earlier reports (${unmapped.length})</summary>${unmapped.map(chapter).join("")}</details>`
-        : "";
-      return `<details data-tl-eras open><summary>Research eras (${eras.length})</summary>
-        ${[...eras].reverse().map(eraBtn).join("")}${extraRaw}</details>`;
+// The same outline drives the sidebar, Project history, and chapter breadcrumbs.
+// Era membership comes from the published timeline, including in offline snapshots.
+function historySections(arcs, eras, chapters) {
+  if (!eras.length) return [...arcs].reverse().map(arc => ({
+    chapters: arc.chapters, overview: arc.overview,
+    title: arc.chapters.length === 1 ? arc.chapters[0].title : arc.title || "Earlier research"
+  }));
+  const remaining = new Map(chapters.map(c => [c.ref, c]));
+  const sections = [...eras].reverse().map(era => {
+    const owned = [];
+    for (const ref of era.chapter_refs || []) {
+      if (!remaining.has(ref)) continue;
+      owned.push(remaining.get(ref));
+      remaining.delete(ref);
     }
-    return `<details data-tl-arc="${esc(a.ref)}"${a === active ? " open" : ""}>
-      <summary>${esc(summaryLabel(a))}</summary>${rows(a)}</details>`;
+    return {era, title:era.title, chapters:owned};
+  });
+  // An older or incomplete outline may not yet cover every report.
+  if (remaining.size) sections.push({title:"Other chapters", chapters:[...remaining.values()]});
+  return sections;
+}
+function timelineNav(sections, current, activeEra) {
+  const chapter = c => `<button class="xi${c === current ? " sel" : ""}" data-chapter="${esc(c.ref)}"${c === current ? ' aria-current="page"' : ""}>
+    <span class="xt">${esc(c.title)}</span><span class="xs">${tlRange(c.events)}</span></button>`;
+  const hasHistory = sections.length > 1 || sections[0]?.era;
+  const index = hasHistory ? `<button class="xi${!current && !activeEra ? " sel" : ""}" data-chapter="history"${!current && !activeEra ? ' aria-current="page"' : ""}><span class="xt">Project history</span></button>` : "";
+  return index + sections.map(({era, title, chapters}, i) => {
+    const inside = chapters.includes(current);
+    if (!era) {
+      if (chapters.length === 1) return chapter(chapters[0]);
+      if (!hasHistory) {
+        // Keep a large import manageable before an outline exists.
+        const first = chapters.findIndex(c => c.paragraphs.length);
+        const cut = Math.min(first < 0 ? Infinity : first, chapters.length - 6);
+        if (cut <= 6) return chapters.map(chapter).join("");
+        return `<details${chapters.slice(0, cut).includes(current) ? " open" : ""}><summary>Earlier reports</summary>
+          ${chapters.slice(0, cut).map(chapter).join("")}</details>` + chapters.slice(cut).map(chapter).join("");
+      }
+      return `<details${inside ? " open" : ""}><summary>${esc(title)}</summary>${chapters.map(chapter).join("")}</details>`;
+    }
+    const open = inside || activeEra === era;
+    const meta = [era.date_range, chapters.length ? plural(chapters.length, "chapter") : ""].filter(Boolean).join(" · ");
+    const id = "tl-chapters-" + i;
+    return `<div class="tl-era">
+      <div class="tl-era-head">
+        ${chapters.length ? `<button class="tl-toggle" aria-expanded="${open}" aria-controls="${id}" aria-label="Chapters in ${esc(title)}"></button>` : ""}
+        <button class="xi${activeEra === era ? " sel" : ""}" data-era="${esc(era.id)}"${activeEra === era ? ' aria-current="page"' : ""}>
+          <span class="xt">${esc(title)}</span>${meta ? `<span class="xs">${esc(meta)}</span>` : ""}
+        </button>
+      </div>
+      ${chapters.length ? `<div class="tl-chapters" id="${id}"${open ? "" : " hidden"}>${chapters.map(chapter).join("")}</div>` : ""}
+    </div>`;
   }).join("");
-  const extraEras = eras.length && !arcs.some(isCollapsedHistorical)
-    ? `<details data-tl-eras${activeEra || eraForCurrent ? " open" : ""}><summary>Research eras (${eras.length})</summary>${[...eras].reverse().map(eraBtn).join("")}</details>`
-    : "";
-  return `<button class="xi${!current && !activeEra ? " sel" : ""}" data-chapter="history"><span class="xt">Project history</span></button>` + arcItems + extraEras;
+}
+function historyOverview(sections) {
+  const cards = sections.map(({era, title, overview, chapters}) => {
+    const target = era ? `data-era="${esc(era.id)}"` : `data-chapter="${esc(chapters[0].ref)}"`;
+    const date = era ? esc(era.date_range || "") : tlRange(chapters.flatMap(c => c.events));
+    const meta = [date, chapters.length > 1 ? plural(chapters.length, "chapter") : ""].filter(Boolean).join(" · ");
+    const intro = era ? era.motivation || era.question : overview;
+    return `<section class="tl-arc">
+      <h3><button class="link" ${target}>${esc(title)}</button></h3>
+      ${meta ? `<div class="tl-meta">${meta}</div>` : ""}
+      ${intro ? `<p>${esc(intro)}</p>` : ""}
+      ${era?.takeaway ? `<p>${esc(era.takeaway)}</p>` : ""}</section>`;
+  }).join("");
+  return "<h2>Project history</h2>" + (tlData.main_point ? `<p class="hint">${esc(tlData.main_point)}</p>` : "") + cards;
 }
 function eventTitle(e) {
   return e.kind === "step" ? `Step ${esc(e.step)}` : e.kind === "swarm" ? "Swarm" : `Checkpoint ${esc(e.checkpoint)}`;
@@ -328,7 +354,7 @@ function eventPassage(e, heading, context, reviewed) {
       `${context}<div class="tl-meta">${eventLink(e)}${e.team ? " · " + esc(teamName(e.team)) : ""} · ${esc(fdWhen(e.t))}</div>
       ${text ? `<div class="prose">${text}</div>` : ""}`}${navLinks.length ? `<div class="tl-meta">${navLinks.join(" · ")}</div>` : ""}</section>`;
 }
-function chapterBody(c, arc, chapters) {
+function chapterBody(c, arc, chapters, ownerEra) {
   const i = chapters.indexOf(c), before = chapters[i-1], after = chapters[i+1];
   const narrative = c.paragraphs.map((p,i) => {
     const related = c.events.filter(e => c.sources?.[i]?.includes(e.ref));
@@ -364,7 +390,6 @@ function chapterBody(c, arc, chapters) {
   const pivots = (c.decisions || []).map(d => `<div class="tl-pivot">
     <div class="tl-meta"><strong>${esc(d.label || "Decision")}</strong>${d.t ? " · " + esc(fdWhen(d.t)) : ""}</div>
     <p>${esc(d.summary || "")}</p></div>`).join("");
-  const ownerEra = (tlData?.eras || []).find(e => (e.chapter_refs || []).includes(c.ref));
   // The next chapter may belong to another team. Only bridge to a documented
   // change in this investigation, without claiming that one caused the other.
   const prior = new Set(c.events.map(e => e.ref));
@@ -377,7 +402,7 @@ function chapterBody(c, arc, chapters) {
     ${part ? `<button class="link" data-xpart="${esc(tlOrigin.part)}">← ${esc(part)}</button>` : ""}
     ${ownerEra ? `<button class="link" data-era="${esc(ownerEra.id)}">← ${esc(ownerEra.title)}</button>` : ""}
     <div class="tl-meta">${tlRange(c.events)}${mode.length === 1 ? " · " + esc(mode[0]) : ""}</div>
-    ${arc.title ? `<div class="tl-arc-title">${esc(arc.title)}</div>` : ""}
+    ${!ownerEra && arc.chapters.length > 1 && arc.title ? `<div class="tl-arc-title">${esc(arc.title)}</div>` : ""}
     <h2>${esc(c.title)}</h2>
     ${capLinks.length ? `<div class="tl-meta">Part of · ${capLinks.join(" · ")}</div>` : ""}
     ${arc.overview && arc.chapters[0] === c ? `<p class="hint">${esc(arc.overview)}</p>` : ""}${warnings}${pivots}
@@ -402,7 +427,7 @@ function eraEvidenceLinks(refs) {
     return "";
   }).filter(Boolean).join(" · ");
 }
-function eraBody(era, eras, chapters) {
+function eraBody({era, chapters:owned}, eras, latestCh) {
   const idx = eras.indexOf(era), prev = eras[idx - 1], next = eras[idx + 1];
   const beats = (era.beats || []).map(b => {
     const ev = eraEvidenceLinks(b.evidence);
@@ -411,8 +436,6 @@ function eraBody(era, eras, chapters) {
     return `<section class="tl-era-beat"><h3>${esc(b.headline)}</h3>${b.sub ? `<p>${esc(b.sub)}</p>` : ""}${meta ? `<div class="tl-meta">${meta}</div>` : ""}</section>`;
   }).join("");
   const ev = !beats ? eraEvidenceLinks(era.evidence) : "";
-  const latestCh = chapters.at(-1);
-  const owned = (era.chapter_refs || []).map(ref => chapters.find(c => c.ref === ref)).filter(Boolean);
   const chRow = c => {
     const decs = (c.decisions || []).map(d => `<span class="hint"> · ${esc(d.label || "Decision")}</span>`).join("");
     return `<div class="tl-era-ch"><button class="link" data-chapter="${esc(c.ref)}">${esc(c.title)}</button> <span class="hint">${tlRange(c.events)}${c.paragraphs?.length ? " · reviewed" : ""}</span>${decs}</div>`;
@@ -463,28 +486,10 @@ function renderTimeline() {
   const history = !activeEra && tlRef === "history" && (arcs.length > 1 || eras.length > 0);
   const current = (history || activeEra) ? null : chapterFor(tlRef) || chapters.at(-1);
   const active = arcs.find(a => a.chapters.includes(current));
-  const arcLabel = a => {
-    if (a.title) return a.title;
-    const evs = a.chapters.flatMap(c => c.events);
-    return `Earlier research · ${tlRange(evs).replace(/&[^;]+;/g, m => m === "&ndash;" ? "–" : m)}`;
-  };
-  const overview = () => {
-    const activeArcs = [...arcs].reverse().filter(a => !(eras.length && !a.title && a.chapters.length > 12));
-    const arcCards = activeArcs.map(a => {
-      const evs = a.chapters.flatMap(c => c.events);
-      const body = a.overview || (a.title ? a.chapters.at(-1).title : (tlData.main_point || `${plural(a.chapters.length, "chapter")} of earlier reports.`));
-      return `<section class="tl-arc">
-      <h3><button class="link" data-chapter="${esc(a.ref)}">${esc(arcLabel(a))}</button></h3>
-      <div class="tl-meta">${tlRange(evs)} · ${plural(a.chapters.length, "chapter")}</div>
-      <p>${esc(body)}</p></section>`;
-    }).join("");
-    const eraCards = eras.length ? `<h3 class="tl-eras-h">Earlier research eras</h3>` + [...eras].reverse().map(e => `<section class="tl-arc">
-      <h3><button class="link" data-era="${esc(e.id)}">${esc(e.title)}</button></h3>
-      ${e.date_range ? `<div class="tl-meta">${esc(e.date_range)}${e.beats?.length ? ` · ${plural(e.beats.length, "milestone beat")}` : ""}</div>` : ""}
-      ${e.motivation || e.question ? `<p>${esc(e.motivation || e.question)}</p>` : ""}
-      ${e.takeaway ? `<p>${esc(e.takeaway)}</p>` : ""}</section>`).join("") : "";
-    return "<h2>Project history</h2>" + (tlData.main_point ? `<p class="hint">${esc(tlData.main_point)}</p>` : "") + arcCards + eraCards;
-  };
+  const sections = historySections(arcs, eras, chapters);
+  const section = sections.find(s => activeEra ? s.era === activeEra : s.chapters.includes(current));
+  const body = activeEra ? eraBody(section, eras, chapters.at(-1)) :
+    history ? historyOverview(sections) : chapterBody(current, active, chapters, section?.era);
   const page = activeEra ? "era:" + activeEra.id : (current?.ref || "history"), staying = box.dataset.page === page;
   const top = staying ? box.querySelector(".tl-reader")?.scrollTop || 0 : 0;
   const expanded = staying && box.querySelector(".tl-evidence")?.open;
@@ -492,13 +497,13 @@ function renderTimeline() {
   box.classList.toggle("single", chapters.length === 1 && !eras.length);
   box.innerHTML = `<nav class="tl-nav xlist" aria-label="Research history">
     <button class="link tl-contents" aria-controls="tl-index" aria-expanded="false">Show chapters</button>
-    <div class="xlist-nav" id="tl-index">${timelineNav(arcs, current, active, activeEra)}</div></nav>
-    <div class="tl-reader"><article>${warning}${activeEra ? eraBody(activeEra, eras, chapters) : history ? overview() : chapterBody(current, active, chapters)}</article></div>`;
+    <div class="xlist-nav" id="tl-index">${timelineNav(sections, current, activeEra)}</div></nav>
+    <div class="tl-reader"><article>${warning}${body}</article></div>`;
   if ((expanded || tlOrigin || tlDetail) && $(".tl-evidence")) $(".tl-evidence").open = true;
   for (const d of box.querySelectorAll(".tl-event .step details[data-open]")) d.open = true;
   const nav = box.querySelector(".xlist-nav"), selected = nav.querySelector(".sel");
   function reveal() {
-    if (selected) nav.scrollTop = Math.max(0, selected.offsetTop + selected.offsetHeight - nav.clientHeight + 20);
+    if (selected) nav.scrollTop = Math.max(0, nav.scrollTop + selected.getBoundingClientRect().bottom - nav.getBoundingClientRect().bottom + 20);
   }
   const contents = box.querySelector(".tl-contents");
   contents.onclick = () => {
@@ -566,6 +571,12 @@ document.addEventListener("click", e => {
   if (d.tlMode) return showTimeline(d.tlMode);
   if (d.tlLatest !== undefined) return showStory("progress", "");
   if (d.tlRetry !== undefined) return refreshTimeline(true);
+  if (button.classList.contains("tl-toggle")) {
+    const list = document.getElementById(button.getAttribute("aria-controls"));
+    list.hidden = !list.hidden;
+    button.setAttribute("aria-expanded", String(!list.hidden));
+    return;
+  }
   if (d.era) return chooseChapter("era:" + d.era);
   if (d.tlOutline !== undefined && !SNAP) {
     post("/api/slides", {repo: SEL, op: "outline"}).then(r => {

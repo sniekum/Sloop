@@ -172,6 +172,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
         self.st.setdefault("review_error_seq", 0)
         self.done_now: list = []           # milestones the current checkpoint marked done (a cleanup's cue)
         self.brief_wake = threading.Event()
+        self.plain_thread = None
         reports.restore(self.st)
         if self.reports_pending():
             self.brief_wake.set()
@@ -199,6 +200,8 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
 
     def save(self) -> None:
         with self.lock:
+            if not self.st.get("paused"):
+                self.st.pop("pause_reason", None)
             save_json(self.p.state, self.st)
 
     def ev(self, msg: str) -> None:
@@ -1521,6 +1524,11 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             prompt = (f"The human answered your question: {reply}\nRead the task in `{self.R(a, card)}` and "
                       f"your existing report in `{self.R(a, out)}`. Continue the task without repeating completed "
                       f"actions, then rewrite `{self.R(a, out)}`. Its last line must be one of: {marker_options(key)}")
+            if key == "PLAN" and a.role == "planner":
+                prompt += ("\nSloop has recorded the answer. Apply the decision to the research plan and team "
+                           "assignments. Leave INSTRUCTIONS.md (and any legacy ## Human constraints in NOTEBOOK.md) "
+                           "completely unchanged, including its formatting. Do not append a summary of this answer there. "
+                           "If the decision conflicts with a standing instruction, ask for clarification before proceeding.")
             self._report_followup(a, out, prompt)
             m = read_marker(out, key, since=sent)
             if not m:
@@ -1954,7 +1962,7 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
             cp.setdefault("protected_instructions", before)
             self.st["paused"] = True
             self.save()
-        self.alert("Human constraints changed during local planning. Check the instructions before resuming.")
+        self.alert("Project instructions changed during local planning. Review the diff in Overview before resuming.")
         return True
 
     def local_replan_team(self, tid: str) -> bool:
@@ -2474,6 +2482,12 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 out.append(b)
         return out
 
+    def _pause_checkpoint(self, reason):
+        with self.lock:
+            self.st.update(paused=True, pause_reason=reason)
+            self.save()
+        self.alert(f"Checkpoint paused. {reason}")
+
     def main_loop(self) -> None:
         if self.st.get("phase") != "done":
             self.queue_refactor()  # an older run may still be in its single-team cleanup
@@ -2502,26 +2516,19 @@ class Loop(CardsMixin, SwarmMixin, RefactorMixin, RecordMixin, SlidesMixin, Chec
                 try:
                     self.run_checkpoint()
                 except NoAskBlocked as e:
-                    with self.lock:
-                        self.st["paused"] = True
-                        self.save()
-                    self.alert(f"Checkpoint paused. {e}")
+                    self._pause_checkpoint(str(e))
                 except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as e:
                     cl = self.st.get("code_cleanup") or {}
-                    with self.lock:
-                        if cl.get("mode") == "refactor":
-                            cl["error"] = str(e)
-                        self.st["paused"] = True
-                        self.save()
                     if cl.get("mode") == "refactor":
+                        with self.lock:
+                            cl["error"] = str(e)
+                            self.st["paused"] = True
+                            self.save()
                         self.alert(f"Refactoring paused. {e}. Check the worktrees and resume.")
                     else:
-                        self.alert(f"Checkpoint paused: {e}")
+                        self._pause_checkpoint(str(e))
                 except AgentGone as e:
-                    self.alert(f"checkpoint stalled: {e}. Check the planner's and reviewers' terminals, then resume.")
-                    with self.lock:
-                        self.st["paused"] = True
-                        self.save()
+                    self._pause_checkpoint(f"{e}. Check the planner's and reviewers' terminals, then resume.")
                 self.sync_threads()
                 continue
             self.sync_threads()

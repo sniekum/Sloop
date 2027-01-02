@@ -272,6 +272,35 @@ def ui(app: App, toy: Path, fresh: Path, out: Path) -> None:
         pg.wait_for_selector("#run-toggle:has-text('Resume')", timeout=15000)
         check(pg.locator("#run-toggle").is_enabled() and pg.locator("#state").inner_text() == "Paused",
               f"Pause pauses the run and switches the button to Resume ({pg.locator('#state').inner_text()!r})")
+        holds = pg.evaluate("""() => {
+            const saved=ST;
+            try {
+                ST = {...ST,state:{...ST.state,pause_reason:"Check the saved plan."}};
+                renderRequests(ST.state); renderHeader();
+                const shown = $("#reqs").textContent.includes("Check the saved plan.") && $("#run-toggle").dataset.mode === "resume";
+                ST.state.instruction_review={kind:"addition",addition:"<b>Only use old data</b>",token:"checked",can_restore:true,can_approve:true};
+                renderRequests(ST.state); renderHeader();
+                const checks = [shown, $("#run-toggle").dataset.mode === "instructions",
+                  $(".instruction-change").textContent === ST.state.instruction_review.addition && !$(".instruction-change b"),
+                  $("[data-approve-instructions].primary").dataset.approveInstructions === "checked",
+                  $("[data-restore-instructions]").dataset.restoreInstructions === "checked"];
+                ST.state.instruction_review={kind:"modified",token:"reformat",can_restore:true,can_approve:true,
+                  diff:[{op:"del",text:"- M8 on hold."},{op:"add",text:"- <b>[always]</b> M8 on hold."},{op:"ctx",text:"- Keep reserves."}]};
+                renderRequests(ST.state);
+                const modChecks = [
+                  $("#reqs .instruction-diff .id-del .id-txt").textContent === "- M8 on hold.",
+                  $("#reqs .instruction-diff .id-add .id-txt").textContent === "- <b>[always]</b> M8 on hold." && !$("#reqs .instruction-diff b"),
+                  $("#reqs [data-restore-instructions].primary").dataset.restoreInstructions === "reformat",
+                  $("#reqs [data-approve-instructions]:not(.primary)").dataset.approveInstructions === "reformat"];
+                ST.state.instruction_review={kind:"removed",removed:"Keep reserves sealed.",token:"recover",can_restore:true,can_approve:true};
+                renderRequests(ST.state);
+                return [...checks, ...modChecks,
+                  $("#reqs [data-restore-instructions].primary").dataset.restoreInstructions === "recover",
+                  $("#reqs [data-approve-instructions]:not(.primary)").dataset.approveInstructions === "recover"];
+            } finally { ST=saved; renderRequests(ST.state); renderHeader(); }
+        }""")
+        check(all(holds) and not pg.locator("[data-approve-instructions]").count(),
+              "Checkpoint pauses show exact diffs and offer primary Restore plus secondary Accept instead of repeated Resume")
         pg.click("#planner-toggle")
         check(pg.is_visible("#msg") and "paused" in pg.inner_text("#planner-availability").lower()
               and pg.is_visible("#requests"), "Paused runs accept steering beside the outstanding request")
@@ -851,6 +880,51 @@ def initialize_checks(pg, app, repo, out):
           "Start launches the controller once with the requested cadence and note, on the existing project branch")
 
 
+def history_outline_checks(pg):
+    # Independent one-chapter arcs should disappear into their published eras.
+    pg.evaluate("""() => {
+        window.savedTimeline = tlData;
+        const cs = timelineChapters().slice(-3);
+        const arcs = cs.map((c,i) => ({title:'Arc '+i, chapters:[{...c, title:'Chapter '+i}]}));
+        tlData = {...tlData, arcs, eras:[
+            {id:'start', title:'Getting started', chapter_refs:[]},
+            {id:'first', title:'Initial tests', chapter_refs:[cs[0].ref]},
+            {id:'recent', title:'Follow-up tests', chapter_refs:[cs[1].ref,cs[2].ref]}
+        ]};
+        chooseChapter('');
+    }""")
+    try:
+        nav = pg.locator("#tl-index")
+        check(nav.locator(".tl-era [data-era] .xt").all_text_contents() ==
+              ["Follow-up tests", "Initial tests", "Getting started"] and
+              nav.locator("[data-chapter]:not([data-chapter=history]) .xt").all_text_contents() ==
+              ["Chapter 1", "Chapter 2", "Chapter 0"] and not nav.locator("details").count(),
+              "Eras contain each chapter once, with the newest era first and chapters in reading order")
+        check(nav.locator(".tl-toggle").count() == 2 and
+              nav.locator(".tl-chapters:visible [data-chapter] .xt").all_text_contents() ==
+              ["Chapter 1", "Chapter 2"] and nav.evaluate("n => n.scrollWidth <= n.clientWidth"),
+              "Only the current era opens automatically and empty eras have no disclosure")
+        nav.locator(".tl-toggle").first.press("Enter")
+        check(not nav.locator(".tl-chapters:visible").count() and pg.inner_text(".tl-reader h2") == "Chapter 2",
+              "Collapsing an era preserves the current chapter")
+        nav.locator("[data-era=first]").click()
+        check(pg.inner_text(".tl-reader h2") == "Initial tests" and
+              nav.locator(".tl-toggle").last.get_attribute("aria-expanded") == "true",
+              "An era title opens the overview and reveals its chapters")
+        nav.locator(".tl-chapters:visible [data-chapter]").click()
+        check(pg.inner_text(".tl-reader h2") == nav.locator("[aria-current=page] .xt").inner_text() == "Chapter 0"
+              and not pg.locator(".tl-arc-title").count(), "Sidebar and reader use one chapter title")
+        pg.click(".tl-reader [data-era=first]")
+        nav.locator("[data-chapter=history]").click()
+        check(pg.locator(".tl-reader h3 button").all_text_contents() ==
+              nav.locator("[data-era] .xt").all_text_contents(), "Project history follows the same era outline")
+        pg.evaluate("() => { tlData.eras = []; chooseChapter(''); }")
+        check(not nav.locator("details").count() and nav.locator("[data-chapter]").count() == 4,
+              "Without eras, single chapters open directly")
+    finally:
+        pg.evaluate("() => { tlData = window.savedTimeline; delete window.savedTimeline; chooseChapter(''); }")
+
+
 def long_history_checks(pg, app, repo, out):
     make_repo(repo, {"research/OBJECTIVE.md":"# Goal\nCheck a treatment on development data.\n"})
     state = repo / ".herdr-loop"
@@ -877,6 +951,7 @@ def long_history_checks(pg, app, repo, out):
     check(pg.inner_text(".tl-reader h2") == title and pg.locator(".tl-reader h2").evaluate(
         "h => h.scrollHeight <= h.clientHeight + 1 && h.scrollWidth <= h.clientWidth + 1"),
         "Long Timeline titles wrap in full in the reading pane")
+    history_outline_checks(pg)
     pg.click(".tl-reader [data-tl-history]")
     pg.wait_for_selector("#tl-from")
     pg.click("#dlg-ok")
@@ -2986,7 +3061,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.wait_for_function("() => brRepo === SEL && BR && !brLoading")
     check(not pg.evaluate("() => !!BR.brief?.text"), "A newly challenged claim retires the old briefing")
     pg.click("#briefing-slot [data-brief-refresh]")
-    pg.wait_for_function("() => (document.querySelector('#briefing-slot') || {}).textContent?.includes('Strategic assessment')", timeout=30000)
+    pg.wait_for_selector("#assessment .br-cols .br-col:nth-child(2)", timeout=30000)
     req_box = pg.locator("#requests").bounding_box()
     status = pg.get_by_role("region", name="Currently running")
     status_box = status.bounding_box()
@@ -3036,11 +3111,38 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "The Project Brief header omits the visit count and feed link")
     br_txt = pg.locator("#briefing-slot .briefing").text_content() or ""
     check("Project Brief" in br_txt and "Currently running" in br_txt and "Current Status" not in br_txt and "Recent progress" in br_txt
-          and "Sticking points" in br_txt and "Coming next" in br_txt
-          and "Strategic assessment" in br_txt and "Claude Code" in br_txt and "```glossary" not in br_txt,
+          and "Sticking points" in br_txt and "Coming next" not in br_txt and "Strategic assessment" not in br_txt
+          and br_txt.count("What should we do next?") == 1 and "Claude Code" in br_txt and "```glossary" not in br_txt,
           f"Refreshed Project Brief has structured sections, clear model badge, and stripped glossary fence ({br_txt[:160]!r})")
-    check("Check the baseline" in pg.inner_text("#assessment") and "PLANNER:" not in br_txt
-          and "smaller benchmark" not in br_txt, "Independent recommendation is visible without exposing its draft")
+    check(pg.locator("#assessment h4").all_text_contents() ==
+          ["Planner’s recommendation", "Independent assessment", "What would change our mind"]
+          and "Check the baseline" in pg.inner_text("#assessment strong") and br_txt.count("unfamiliar examples") == 1
+          and "PLANNER:" not in br_txt and "smaller benchmark" not in br_txt,
+          "One decision compares the two views and highlights a different course without exposing its draft")
+    check(pg.evaluate("""() => {
+        const saved = BR, box = document.createElement("div");
+        try {
+            BR = {review_note:{step:703,text:"The control failed.",previous:{
+                text:saved.assessment.text, t:saved.assessment.t, model:"Codex", plan:"Try a larger run."}}};
+            box.innerHTML = decisionHtml("");
+            return box.querySelectorAll("h4").length === 3 && box.textContent.includes("Try a larger run.")
+              && box.textContent.includes("Earlier assessment") && box.textContent.includes("The control failed.")
+              && box.textContent.includes("unfamiliar examples") && !box.querySelector(".advice-acts");
+        } finally { BR=saved; }
+    }"""), "A new review keeps all three earlier sections together without live steering buttons")
+    cases = pg.evaluate("""() => {
+        const saved = BR, box = document.createElement("div");
+        try {
+            BR = {assessment:{text:"I agree. This check isolates the cause."}};
+            box.innerHTML = decisionHtml("");
+            const agreement = box.textContent.includes("I agree") && box.querySelectorAll("h4").length === 1;
+            BR = {};
+            box.innerHTML = decisionHtml(briefSections("### Next steps & decisions\\nRepeat on held-out data.").next);
+            return [agreement, box.textContent.includes("Repeat on held-out data.") && !box.querySelector("[data-advice-discuss]"),
+                    !decisionHtml("")];
+        } finally { BR = saved; }
+    }""")
+    check(all(cases), "Routine, Planner-only and empty decisions avoid invented or empty sections")
     choice = pg.evaluate("""() => {
       const saved = BR.assessment, box = document.createElement("div");
       try {
@@ -3060,7 +3162,7 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
           "A short assessment includes the main alternative without an extra click")
     pg.evaluate(r"""() => {
       window.shortAdvice = BR.assessment;
-      BR.assessment = {...BR.assessment, text: BR.assessment.text + "\n\n" + "Additional detail. ".repeat(90)};
+      BR.assessment = {...BR.assessment, text: "An earlier assessment.\n\n" + "Additional detail. ".repeat(90)};
       renderBriefing();
     }""")
     check("Additional detail" not in pg.inner_text("#assessment"), "Longer legacy reasoning starts folded")
@@ -3086,7 +3188,9 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.click("#planner-close")
     pg.click("[data-advice-discuss]")
     pg.wait_for_selector("#chat-about")
-    check("strategic assessment" in pg.inner_text("#chat-about"), "Discuss opens Advisor with the assessment attached")
+    check("what to do next" in pg.inner_text("#chat-about") and pg.evaluate("""() =>
+        chAbout.detail.includes("replication pass") && chAbout.detail.includes("unfamiliar examples")
+        && !chAbout.detail.includes("smaller benchmark")"""), "Discuss attaches both recommendations without the draft")
     pg.click("#chat-about-x")
     pg.fill("#chat-text", "Preserve this question")
     pg.click("#chat-close")
@@ -3154,14 +3258,14 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     check(not pg.locator("#briefing-slot .br-big").count()
           and pg.locator("#briefing-slot .br-done.br-half").count() == 1
           and pg.locator("#briefing-slot .br-stuck.br-half").count() == 1
-          and pg.locator("#briefing-slot .br-next").count() == 1
+          and not pg.locator("#br-body .br-next").count()
           and pg.locator("#briefing-slot .br-done").is_visible()
           and pg.locator("#briefing-slot .br-stuck").is_visible()
-          and pg.locator("#briefing-slot .br-next").is_visible()
+          and pg.locator("#assessment").is_visible()
           and "Recent progress" in br_raw
           and "Sticking points" in br_raw
-          and "Coming next" in br_raw,
-          "Project Brief restores Recent progress (green), Sticking points (amber), and Coming next while omitting Big picture")
+          and br_raw.count("replication pass") == 1,
+          "The Planner’s next step appears only once below progress and sticking points")
     check("Check the baseline" in pg.inner_text("#assessment") and "Independent" in pg.inner_text("#assessment"),
           "Independent strategic assessment sits cleanly alongside the brief")
     pg.locator("#briefing-slot").screenshot(path=str(out / "project-brief.png"))
@@ -3172,7 +3276,9 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     pg.evaluate("() => {window.originalBig = document.querySelector('#br-body .br-sec')}")
     pg.click("#br-toggle")
     check(pg.locator("#br-body").is_hidden()
-          and status.locator(".br-lead").is_visible(), "Collapsing Project Brief leaves Currently running visible")
+          and status.locator(".br-lead").is_visible() and "replication pass" in pg.inner_text("#assessment")
+          and "unfamiliar examples" in pg.inner_text("#assessment"),
+          "Collapsing Project Brief leaves Currently running and the whole decision visible")
     status_calls = app.tmp / "f" / "status-calls.jsonl"
     sc_before = status_calls.read_bytes() if status_calls.exists() else b""
     status.locator("[data-status-refresh]").click()
@@ -3640,11 +3746,10 @@ def overview_checks(pg, app: App, toy: Path, out: Path) -> None:
     # Capture the reviewed chapter, even when a newer launch is still unwritten.
     if pg.is_visible("#planner-close"):
         pg.click("#planner-close")
-    reviewed = pg.locator(".tl-nav details").filter(has_text="The first comparison").first
+    reviewed = pg.locator(".tl-nav [data-chapter]").filter(has_text="Testing the baseline").first
     if reviewed.count():
-        if not reviewed.evaluate("d => d.open"):
-            reviewed.locator("summary").first.click()
-        reviewed.locator("[data-chapter]").first.click()
+        reviewed.evaluate("b => { if (b.closest('details')) b.closest('details').open = true; }")
+        reviewed.click()
         pg.wait_for_selector(".tl-reader .tl-evidence")
     pg.screenshot(path=str(out / "timeline.png"))
     open_evidence(pg, "activity")

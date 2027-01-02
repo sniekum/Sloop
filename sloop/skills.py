@@ -1438,7 +1438,8 @@ def view(repo, *, include_drafts=True):
     nb_ok = not p.root.is_symlink() and not p.notebook.is_symlink() and p.notebook.is_file()
     notebook = read_text(p.notebook) if nb_ok else ""
     nb_mtime = mtime(p.notebook) if nb_ok else 0.0
-    human_constraints = section(notebook, "Human constraints") if notebook else ""
+    from . import research_plan
+    human_constraints = research_plan.instructions(p)
     legacy_ok = not p.root.is_symlink() and not p.notes.is_symlink() and p.notes.is_file()
     legacy_notes = read_text(p.notes).strip() if legacy_ok else ""
     try:
@@ -1459,7 +1460,7 @@ def view(repo, *, include_drafts=True):
             "history": history, "entries": bank.get("entries", {}), "offers": offers,
             "skill_stats": _skill_stats(p, rows, bank.get("entries", {})), "global_library_count": global_count,
             "notebook": notebook, "notebook_mtime": nb_mtime,
-            "human_constraints": human_constraints, "legacy_notes": legacy_notes,
+            "human_constraints": human_constraints, "instructions_source": research_plan.instructions_source(p), "legacy_notes": legacy_notes,
             "skipped": [{"checkpoint": cp["id"], "reason": cp.get("skill_error"), "lessons": cp.get("skill_skipped", {})}
                         for cp in st.get("checkpoints", []) if cp.get("skill_error") or cp.get("skill_skipped")][-6:],
             "teams": sorted(st.get("teams", {})) or ["t1"]}

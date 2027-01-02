@@ -2878,6 +2878,20 @@ def search_project(repo: Path, query: str, limit: int = 40, *, include_private: 
                     })
         except Exception:
             pass
+        from . import research_plan
+        if research_plan.instructions_file_active(p):
+            inst_text = research_plan.instructions(p)
+            if inst_text:
+                sc = score(inst_text, "Project instructions Human constraints")
+                if sc:
+                    pos = max(0, max((inst_text.lower().find(tok) for tok in tokens), default=0) - 60)
+                    hits.append({
+                        "kind": "constraint", "id": "instructions",
+                        "title": "Project instructions",
+                        "snippet": ("…" if pos else "") + clip_words(inst_text[pos:] or "Project instructions", 180),
+                        "detail": inst_text[:3000],
+                        "tab": "overview", "target": "instructions", "score": sc + 2,
+                    })
         nb_text = read_text(p.notebook)
         if nb_text.strip():
             parts = re.split(r"(?m)^##[ \t]+", nb_text)

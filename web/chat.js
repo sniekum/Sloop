@@ -42,7 +42,7 @@ function chatLooking() {
   }
   if (VIEW === "code") return "File Explorer";
   if (VIEW === "agents") return `Agents, ${whoIs(selAgent())}'s terminal`;
-  return "Overview: requests, status, strategic assessment, teams, and steering";
+  return "Overview: requests, status, next steps, independent assessment, teams, and steering";
 }
 
 // ── asking about one thing: an Ask button on an item, or text selected anywhere ──
@@ -161,7 +161,8 @@ function aboutItem(kind, id) {
     const full = BR.brief.text;
     const text = BR.status?.text ? BR.status.text + "\n\n" + full.slice(briefSections(full).lead.length).trim() : full;
     return {kind: "other", label: "the Project Brief",
-            detail: `The current Project Brief (written by ${BR.brief.model || "the briefing model"}):\n\n${clip(text, 6000)}`};
+            detail: `The current Project Brief (written by ${BR.brief.model || "the briefing model"}):\n\n${clip(text, 6000)}`
+              + (BR.assessment?.text ? "\n\nIndependent assessment (advisory only):\n" + BR.assessment.text : "")};
   }
   if (kind === "viz" && typeof vzAboutDetail === "function") {
     return vzAboutDetail(id);

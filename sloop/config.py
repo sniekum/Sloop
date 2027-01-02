@@ -1290,7 +1290,7 @@ LEAD = "t1"
 REVIEW_ROLES = ("bugs", "science")
 ROLE_TITLE = {"planner": "PLANNER", "coder": "CODER", "bugs": "BUG REVIEWER", "science": "SCIENCE REVIEWER",
               "reporter": "REPORTER", "explorer": "SWARM EXPLORER", "synthesizer": "SWARM SYNTHESIZER"}
-SHARED_FILES = ("PROTOCOL.md", "PROTOCOL-coder.md", "PROTOCOL-reviewer.md", "PROTOCOL-planner.md", "NOTEBOOK.md", "NOTES.md", "KICKOFF.md", "PLAN.md")
+SHARED_FILES = ("PROTOCOL.md", "PROTOCOL-coder.md", "PROTOCOL-reviewer.md", "PROTOCOL-planner.md", "INSTRUCTIONS.md", "NOTEBOOK.md", "NOTES.md", "KICKOFF.md", "PLAN.md")
 CHUNK_MS = 120_000
 MARKERS = {
     "PLAN_VERDICT": ["APPROVE", "CHALLENGE"],

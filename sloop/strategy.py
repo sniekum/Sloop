@@ -106,8 +106,10 @@ def _mandate(p, state, private, *, snapshot=None, linked=None):
     lines = _objective(objective) if objective else []
     if assignment:
         lines.append("Current assignment: " + clip_words(assignment, 350))
-    if limits := section(notes, "Human constraints"):
-        label = "Read ALL Human constraints in NOTEBOOK.md. Excerpt: " if private else "Applied human constraints: "
+    from . import research_plan
+    if limits := (snapshot.instructions if snapshot else research_plan.instructions(p)):
+        src = research_plan.instructions_source(p)
+        label = f"Read ALL project instructions in {src}. Excerpt: " if private else "Applied human constraints: "
         lines.append(label + clip_words(limits, 480))
     for tid, t in teams.items():
         lines.append(f"{tid}: {t.get('workstream')} {t.get('directive')} {t.get('mode', '')} "
@@ -317,6 +319,28 @@ def material(e):
                 or any((e.get("corrected") or {}).values()) or e.get("invalidates_evidence"))
 
 
+def _review_key(snapshot, selected, recent):
+    refs = snapshot.linked | snapshot.changes | set(selected)
+    return _digest([{rid: snapshot.signature(rid) for rid in refs}, recent])
+
+
+def newer_reviews_only(snapshot, advice, current, recent):
+    """Reproduce the saved decision with only later reviews removed. Never relax a source check."""
+    saved = advice.get("coverage") or {}
+    if not recent or not saved.get("step") or saved.get("run") != current["run"]:
+        return False
+    prior = next((e for e in reversed(snapshot.events) if e.get("kind") == "step"
+                  and e.get("step") == saved["step"] and e.get("run") == saved["run"]), None)
+    if not prior:
+        return False
+    later = [e for e in recent if e["n"] > prior["n"]]
+    if not later or any(e.get("invalidates_evidence") or any((e.get("corrected") or {}).values()) for e in later):
+        return False
+    earlier = [e for e in recent if e["n"] <= prior["n"]]
+    inputs = dict(current["inputs"], evidence=_review_key(snapshot, current["selected"], earlier))
+    return _digest(inputs) == advice.get("decision")
+
+
 def decision(p, feed=None, *, snapshot=None, selected=()):
     """Identity + public coverage for an assessment. Ordinary steps can coexist with dated advice."""
     from .evidence import EvidenceSnapshot
@@ -337,15 +361,14 @@ def decision(p, feed=None, *, snapshot=None, selected=()):
     linked = {}
     _mandate(p, state, False, snapshot=snapshot, linked=linked)
     selected = sorted(set(selected))
-    refs = snapshot.linked | snapshot.changes | set(selected)
     # Name the changed premise so an open Planner draft can explain why it was withheld.
     inputs = {
         "assignment": _digest([state.get("run_id"), state.get("assignment_start"), scope,
                                section(snapshot.notebook, "Current assignment"), bool(state.get("waiting_checkin"))]),
-        "human constraints": _digest(section(snapshot.notebook, "Human constraints")),
+        "human constraints": _digest(snapshot.instructions),
         "decisions": _digest([linked, [e for e in snapshot.decisions if substantive(e)], affected]),
         "checkpoint": _digest([cp, snapshot.progress]),
-        "evidence": _digest([{rid: snapshot.signature(rid) for rid in refs}, recent]),
+        "evidence": _review_key(snapshot, selected, recent),
         "open requests": _digest([(q.get("id"), q.get("question")) for q in open_questions]),
     }
     rev = _digest(inputs)
@@ -374,18 +397,22 @@ def instruction(p, requests, *, snapshot=None):
             "plans, private instructions or unresolved requests as facts. Use reviewed observations only.")
 
 
-ASSESS = """Use the exact heading ### Strategic assessment, even at a pause. Give an independent judgment
-in up to 120 plain words. Do not repeat Current status or Recent progress. For a decision, answer in order,
-without subheadings:
-What is the crux or blind spot? Name the strongest challenge, rival explanation, or untested assumption —
-grounding it in the decisive reviewed comparison and its matched baseline only where needed. Identify higher
-disputed or unreviewed observations as such, and give the objection. Link to pending runs without quoting
-unverified numbers. Never infer proof from a score alone.
-What should happen next? Recommend a specific action, the control that would distinguish the alternatives
-and what result would reverse your advice. Compare with the adopted plan only where it matters.
-Link each material assertion to a supplied comparison, objection or assignment using its exact anchor.
-Use numerals only for sourced quantities. Describe new proposed settings in words. Do not invent a
-disagreement or force a choice. One useful sentence is enough for routine work.
+ASSESS = """Use the exact heading ### Strategic assessment, even at a pause. Write up to 120 plain words
+in total. Do not repeat Current status, Recent progress, or the Planner’s list of options.
+Lead with your judgment. If you agree with the Planner, say why in one short sentence. If you disagree,
+bold the first sentence stating what you would do differently. Explain the strongest overlooked risk or
+rival explanation in everyday terms. If there is no preferred plan, give your own advice without implying
+agreement or disagreement. Never manufacture a dispute. One sentence is enough for routine work.
+
+Finish the advice with this exact subheading on its own line.
+#### What would change our mind
+In one sentence, name the decisive test or comparison, what result would reverse your advice, and what
+you would do then. For routine work, name the first sign to reconsider or say why no change is called for.
+Do not invent an alternative or a threshold.
+
+Use short descriptive links with the supplied anchors for material claims. Give only decisive numbers
+with their matched baseline. Identify higher disputed or unreviewed observations and the objection.
+Never quote unverified numbers, infer proof from a score alone, or show raw IDs. Describe new settings in words.
 Only when steering would help, optionally finish with one separate line
 PLANNER: <an editable suggestion in the researcher's voice, without granting permissions or changing limits>.
 Never send it, ask for approvals or include any other action marker."""
@@ -402,6 +429,10 @@ def parse(text, sources, *, coverage=None):
         ids = {x.strip() for x in references[0].split(",")} if len(references) == 1 else set()
         coverage["addressed"] = [k for k in supplied if k in ids]
     clean = re.sub(r"(?im)^ADDRESSES:[^\n]*\n?", "", clean)
+    # A writer may use the same heading level twice. Keep the deciding test inside
+    # the assessment so it shares the evidence check and expires with the advice.
+    clean = re.sub(r"(?im)^#{2,4}[ \t]+What would change our mind\??[ \t]*$",
+                   "#### What would change our mind", clean)
     match = re.search(r"(?ims)^#{2,3}[ \t]+Strategic assessment[ \t]*\n(.+?)(?=^#{1,3}\s|\Z)", clean)
     if not match:
         return clean, {}, "The writer omitted the strategic assessment."

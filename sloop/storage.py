@@ -329,7 +329,7 @@ def compress_uncompressed_runs(repo: Path) -> dict:
     for d in sorted(arch.glob("run-*")):
         if not d.is_dir():
             continue
-        extras = [x for x in sorted(d.iterdir()) if x.name not in ("NOTEBOOK.md", "files.tar.gz") and not x.name.endswith(".tar.gz")]
+        extras = [x for x in sorted(d.iterdir()) if x.name not in ("NOTEBOOK.md", "INSTRUCTIONS.md", "files.tar.gz") and not x.name.endswith(".tar.gz")]
         if not extras:
             continue
         before = sum(_scan_tree_bytes(x, set(), dl)[0] for x in extras)
@@ -662,7 +662,7 @@ def storage_scan(repo: Path, force: bool = False, active_teams: set = None,
     uncomp_runs = [
         d for d in arch_files
         if d.is_dir() and d.name.startswith("run-")
-        and any(x.name not in ("NOTEBOOK.md", "files.tar.gz") and not x.name.endswith(".tar.gz") for x in d.iterdir())
+        and any(x.name not in ("NOTEBOOK.md", "INSTRUCTIONS.md", "files.tar.gz") and not x.name.endswith(".tar.gz") for x in d.iterdir())
     ]
     arch_sizes = [{"bytes": _scan_tree_bytes(x, set(), deadline)[0]} for x in arch_files]
     for it, x in zip(arch_sizes, arch_files):

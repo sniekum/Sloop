@@ -90,18 +90,17 @@ def view(repo, data):
 
 
 def instructions_view(repo):
-    """Return active Human constraints from NOTEBOOK.md plus any approved plain summary (no model calls)."""
+    """Return active project instructions (INSTRUCTIONS.md or legacy NOTEBOOK.md) plus any approved plain summary."""
+    from . import research_plan
     p = Paths(repo)
-    nb_ok = not p.root.is_symlink() and not p.notebook.is_symlink() and p.notebook.is_file()
-    notebook = read_text(p.notebook) if nb_ok else ""
-    raw = section(notebook, "Human constraints").strip() if notebook else ""
+    raw = research_plan.instructions(p).strip()
     rules = []
     if raw:
         cache = load_json(cache_file(repo), {})
         cached = cache.get(plain._hash({"type": "instructions", "text": raw}))
         if isinstance(cached, dict) and isinstance(cached.get("rules"), list):
             rules = cached["rules"]
-    return {"raw": raw, "rules": rules}
+    return {"raw": raw, "rules": rules, "source": research_plan.instructions_source(p)}
 
 
 def _call(repo, model, task, context, items, env, stopped):

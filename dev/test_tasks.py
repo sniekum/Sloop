@@ -211,6 +211,150 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(cp["protected_instructions"], "Stay offline")
         self.assertNotIn("No spending", self.p.notebook.read_text())
 
+    def test_planner_answer_is_a_decision_and_does_not_amend_instructions(self):
+        l = self.loop
+        report = self.p.cp(2) / "planner.md"
+        report.parent.mkdir(parents=True)
+        def reply(a, out, prompt):
+            self.assertIn("Choose option B", prompt)
+            self.assertIn("Leave INSTRUCTIONS.md", prompt)
+            out.write_text("## For the human\nUse B.\nPLAN: CONTINUE\n")
+        with patch.object(l, "wait_for_human", return_value="Choose option B"), \
+                patch.object(l, "_report_followup", side_effect=reply):
+            value, _ = l.resolve_human(l.agents["planner"], report.with_suffix(".task.md"), report,
+                                       "PLAN", "NEEDS_HUMAN", "A or B?", "CONTINUE")
+        self.assertEqual(value, "CONTINUE")
+        l.request_checkpoint("check")
+        decision = dict(do="decision", by="human", kind="answer", agent="planner", answer="Choose option B")
+        with patch.object(l, "pending_record", return_value=[decision]):
+            self.assertIn("> Choose option B", l.planner_card(2, False))
+
+    def test_checkpoint_instruction_review_is_bound_to_the_exact_addition(self):
+        from sloop import research_plan
+        l = self.loop
+        cp = l.st["checkpoint"] = dict(id=2, stage="planner", reason="done", plan_value="CONTINUE",
+                                       protected_instructions="Stay offline\nKeep reserves sealed",
+                                       planned_instructions="Stay offline\nKeep reserves sealed")
+        def insert(line):
+            self.p.notebook.write_text("## Human constraints\nStay offline\n" + line + "\nKeep reserves sealed\n")
+        insert("Try B first.")
+        # Reconnect to a paused checkpoint from an older release without a saved reason.
+        l.st["paused"] = True
+        review = l.gui_state()["instruction_review"]
+        self.assertEqual(review["addition"], "Try B first.")
+        token = review["token"]
+        self.assertEqual(l.status()["pause_reason"], research_plan.INSTRUCTION_HOLD)
+        self.assertNotIn("Try B first", str(l.status()))
+        self.assertFalse(list(l.handle("resume", []))[-1]["ok"])
+        insert("Try C first.")
+        self.assertFalse(list(l.handle("approve-instructions", [token]))[-1]["ok"])
+        self.assertTrue(l.st["paused"])
+        self.assertEqual(cp["protected_instructions"], cp["planned_instructions"])
+        self.p.notebook.write_text("## Human constraints\nSpend freely\n")
+        mod_rev = l.gui_state()["instruction_review"]
+        self.assertEqual(mod_rev["kind"], "modified")
+        self.assertTrue(mod_rev.get("diff") and mod_rev.get("token") and mod_rev.get("can_restore") and mod_rev.get("can_approve"))
+        insert("Try B first.")
+        cp["stage"] = "apply"
+        apply_rev = l.gui_state()["instruction_review"]
+        self.assertNotIn("token", apply_rev)
+        self.assertTrue(apply_rev.get("diff"))
+        self.assertFalse(list(l.handle("approve-instructions", [token]))[-1]["ok"])
+        cp["stage"] = "planner"
+        with patch.object(l, "alert"):
+            l._pause_checkpoint(research_plan.INSTRUCTION_HOLD)
+        self.assertTrue(list(l.handle("approve-instructions", [token]))[-1]["ok"])
+        self.assertFalse(l.st["paused"])
+        self.assertNotIn("pause_reason", json.loads(self.p.state.read_text()))
+        self.assertFalse(list(l.handle("approve-instructions", [token]))[-1]["ok"])
+        research_plan.protect_instructions(self.p, cp)
+        self.assertEqual(cp["protected_instructions"], "Stay offline\nTry B first.\nKeep reserves sealed")
+        self.assertNotIn("instruction_review", l.gui_state())
+        with patch.object(l, "cp_planner") as planner:
+            l._run_checkpoint_stages(cp, 2)
+            planner.assert_not_called()
+        self.assertNotIn("plan_value", cp)
+        self.assertEqual(cp["stage"], "planner")
+        research_plan.protect_instructions(self.p, cp)
+
+    def test_restoring_a_missing_instruction_preserves_the_new_research_plan(self):
+        from sloop import research_plan
+        l = self.loop
+        saved = "Stay offline\nTry B first.\nKeep reserves sealed"
+        cp = l.st["checkpoint"] = dict(id=2, stage="planner", reason="done", plan_value="CONTINUE",
+                                      protected_instructions=saved, planned_instructions=saved)
+        l.st["paused"] = True
+        live = "## Human constraints\nStay offline\nKeep reserves sealed\n\n## Research plan\nB, followed by C.\n"
+        self.p.notebook.write_text(live)
+        review = l.gui_state()["instruction_review"]
+        self.assertEqual(review["removed"], "Try B first.")
+        self.assertEqual(review["kind"], "removed")
+        self.assertTrue(any(d["op"] == "del" and "Try B first." in d["text"] for d in review["diff"]))
+        token = [review["token"]]
+        self.p.notebook.write_text(live.replace("offline", "local"))
+        self.assertFalse(list(l.handle("restore-instructions", token))[-1]["ok"])
+        self.assertFalse(list(l.handle("approve-instructions", token))[-1]["ok"])
+        self.assertTrue(l.st["paused"])
+        self.p.notebook.write_text(live)
+        self.assertTrue(list(l.handle("restore-instructions", token))[-1]["ok"])
+        self.assertFalse(l.st["paused"])
+        self.assertEqual(self.p.notebook.read_text(), live.replace("Stay offline\nKeep reserves sealed", saved))
+        research_plan.protect_instructions(self.p, cp)
+
+    def test_instructions_md_migration_and_inplace_diff_recovery(self):
+        from sloop import exploration, research_plan
+        l = self.loop
+        self.assertNotIn("Revisit existing entries", exploration.CONSTRAINTS)
+        self.p.notebook.write_text(
+            "# Notebook\n\n## Human constraints\n- M8 stays on hold.\n- Keep reserves sealed.\n\n## Research plan\nTest baseline.\n"
+        )
+        self.assertTrue(research_plan.migrate_instructions(self.p))
+        self.assertTrue(self.p.instructions.is_file())
+        self.assertNotIn("## Human constraints", self.p.notebook.read_text())
+        self.assertIn("Test baseline.", self.p.notebook.read_text())
+        self.assertEqual(research_plan.instructions(self.p), "- M8 stays on hold.\n- Keep reserves sealed.")
+        self.assertFalse(research_plan.migrate_instructions(self.p))
+
+        # Rewriting NOTEBOOK.md during planning never trips protect_instructions once migrated.
+        saved = research_plan.instructions(self.p)
+        cp = l.st["checkpoint"] = dict(id=3, stage="planner", reason="done", plan_value="CONTINUE",
+                                       protected_instructions=saved, planned_instructions=saved)
+        self.p.notebook.write_text("# Notebook\n\n## Research plan\nCompletely rewritten plan.\n")
+        research_plan.protect_instructions(self.p, cp)
+
+        # In-place reformatting of INSTRUCTIONS.md exposes exact diff + 1-click Restore AND 1-click Accept.
+        reformatted = "# Project instructions\n\n### Scope\n- `[always]` M8 stays on hold.\n- Keep reserves sealed.\n"
+        self.p.instructions.write_text(reformatted)
+        l.st["paused"] = True
+        rev = l.gui_state()["instruction_review"]
+        self.assertEqual(rev["kind"], "modified")
+        self.assertEqual(rev["source"], "INSTRUCTIONS.md")
+        self.assertTrue(any(d["op"] == "del" and "M8 stays on hold." in d["text"] for d in rev["diff"]))
+        self.assertTrue(any(d["op"] == "add" and "`[always]` M8 stays on hold." in d["text"] for d in rev["diff"]))
+        # 1) Restore & resume brings back exact approved wording without touching NOTEBOOK.md
+        self.assertTrue(list(l.handle("restore-instructions", [rev["token"]]))[-1]["ok"])
+        self.assertFalse(l.st["paused"])
+        self.assertEqual(research_plan.instructions(self.p), saved)
+        self.assertIn("Completely rewritten plan.", self.p.notebook.read_text())
+
+        # 2) Accept change & resume adopts the exact displayed edit as the new protected baseline
+        self.p.instructions.write_text(reformatted)
+        l.st["paused"] = True
+        rev2 = l.gui_state()["instruction_review"]
+        self.assertTrue(list(l.handle("approve-instructions", [rev2["token"]]))[-1]["ok"])
+        self.assertFalse(l.st["paused"])
+        self.assertEqual(cp["protected_instructions"], research_plan.instructions(self.p))
+        self.assertIn("`[always]` M8 stays on hold.", cp["protected_instructions"])
+
+    def test_checkpoint_failure_remains_visible_until_resume(self):
+        l = self.loop
+        with patch.object(l, "alert"):
+            l._pause_checkpoint("Check the saved plan.")
+        self.assertEqual(l.gui_state()["pause_reason"], "Check the saved plan.")
+        self.assertTrue(list(l.handle("resume", []))[-1]["ok"])
+        self.assertTrue(list(l.handle("pause", []))[-1]["ok"])
+        self.assertFalse(l.gui_state()["pause_reason"])
+
     def test_conversation_uses_real_controller_state(self):
         l = self.loop
         self.handoff()

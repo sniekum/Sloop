@@ -187,6 +187,12 @@ class CheckpointsMixin:
             elif s == "reviews":
                 self.cp_reviews(k)
             elif s == "planner":
+                # A completed draft can be paused here by the post-turn instruction check.
+                # Check its original inputs before overwriting them or reusing its PLAN marker.
+                if cp.get("plan_value") and plan_critic.stale(self, cp):
+                    return
+                if "protected_instructions" not in cp:
+                    research_plan.migrate_instructions(self.p)
                 research_plan.protect_instructions(self.p, cp)
                 cp["planned_instructions"] = cp["protected_instructions"]
                 cp.setdefault("previous_strategy", research_plan.excerpt(self.p))

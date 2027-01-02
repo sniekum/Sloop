@@ -351,6 +351,17 @@ pre.out{font:12px/1.45 var(--mono);background:var(--paper);border:1px solid var(
 .req .thread{margin:10px 0;padding-left:12px;border-left:2px solid var(--rule)}.req .thread:empty{display:none}
 .req .thread .m{margin:0 0 10px}.req .thread .m .who{font-size:13px;color:var(--soft);margin-bottom:2px}.req .thread .m .who strong{color:var(--ink)}
 .req textarea{width:100%}.req p{margin:6px 0}
+.req .instruction-change{font:inherit;font-size:14px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--paper);padding:10px 12px;border-radius:6px}
+.req .instruction-diff{border:1px solid var(--rule);border-radius:6px;background:var(--paper);overflow:hidden;margin:8px 0 10px;font-size:13.5px;line-height:1.48}
+.req .instruction-diff .id-row{display:flex;gap:8px;padding:3px 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.req .instruction-diff .id-sign{flex:none;width:12px;font-family:var(--mono);font-weight:600;user-select:none;opacity:.8}
+.req .instruction-diff .id-txt{min-width:0;flex:1}
+.req .instruction-diff .id-del{background:color-mix(in srgb,var(--bad) 11%,var(--paper));color:var(--ink)}
+.req .instruction-diff .id-del .id-sign{color:var(--bad)}
+.req .instruction-diff .id-add{background:color-mix(in srgb,var(--good) 12%,var(--paper));color:var(--ink)}
+.req .instruction-diff .id-add .id-sign{color:var(--good)}
+.req .instruction-diff .id-ctx{color:var(--soft)}
+.req .instruction-diff .id-sep{justify-content:center;color:var(--soft);font-size:12px;padding:1px 10px;border-top:1px dashed var(--rule);border-bottom:1px dashed var(--rule)}
 button.link{border:none;background:none;padding:0;color:var(--work);font:inherit;cursor:pointer;text-align:left}
 button.link.danger-link{color:var(--bad);text-decoration:underline}
 button.link:hover{text-decoration:underline}
@@ -438,7 +449,8 @@ button.link:hover{text-decoration:underline}
 #st-how > #explorer,#st-how > #record-ed,#ev-experiments > #explorer,#ev-records > #explorer,#ev-records > #record-ed,#st-slides > #slides{flex:1;min-height:0}
 #tl-story{min-height:0;flex:1;overflow:auto;display:grid;grid-template-columns:290px minmax(0,1fr)}
 #tl-story>.empty-state{grid-column:1/-1}
-.tl-nav .xlist-nav{position:relative}
+.tl-nav .xlist-nav{position:relative;padding:0 10px 12px}
+.tl-nav .xlist-nav>:first-child{margin-top:12px}
 .tl-nav .tl-contents{display:none}
 #tl-story.single{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
 #tl-story.single .tl-nav{display:none}
@@ -449,6 +461,17 @@ button.link:hover{text-decoration:underline}
 .tl-nav .xi .xt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 .tl-nav summary{cursor:pointer;padding:10px 4px;font-weight:600}
 .tl-nav details .xi{padding-left:18px}
+.tl-era{border-top:1px solid var(--rule)}
+.tl-era-head{display:flex;align-items:stretch;position:sticky;top:0;background:var(--sheet);z-index:1;padding:4px 0}
+.tl-nav .tl-era-head .xi{flex:1 1 0;width:auto;min-width:0;margin:0;padding:7px 5px}
+.tl-era-head .xi:only-child{margin-left:28px}
+.tl-toggle{flex:none;width:28px;padding:0;border:0;background:none;color:var(--soft)}
+.tl-toggle:hover{background:var(--paper);color:var(--ink)}
+.tl-toggle::before{content:"";display:inline-block;width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+.tl-toggle[aria-expanded=true]::before{transform:rotate(45deg)}
+.tl-chapters{margin:0 0 10px 14px;padding-left:10px;border-left:1px solid var(--rule)}
+.tl-chapters .xi{font-size:14px;margin-bottom:2px}
+.tl-chapters .xi:not(.sel) .xt{font-weight:400}
 .tl-reader{overflow:auto;min-width:0;padding:22px 28px 48px}
 .tl-reader>article{max-width:860px;margin:auto;padding:28px clamp(20px,4vw,52px);background:var(--sheet);border:1px solid var(--rule);border-radius:10px;font-size:16px;line-height:1.55;overflow-wrap:anywhere}
 .tl-reader h2{margin:6px 0 14px;letter-spacing:-.018em;font-size:26px;line-height:1.24}
@@ -468,7 +491,6 @@ button.link:hover{text-decoration:underline}
 .tl-era-ch:first-of-type{border-top:none}
 .tl-era-all{margin-top:8px;padding-top:6px;border-top:1px solid var(--rule)}
 .tl-era-all > summary{cursor:pointer;font-size:12.5px;color:var(--soft)}
-.tl-eras-h{margin:22px 0 8px;font-size:14px;text-transform:uppercase;letter-spacing:.04em;color:var(--soft)}
 .sl-fresh{width:100%;margin-top:4px;font-size:13px}
 .tl-reader .tl-event.target{border-inline-start:3px solid var(--work);padding-inline-start:14px}
 .tl-event .prose{font-size:16px;margin:6px 0;overflow-wrap:anywhere}
@@ -847,8 +869,10 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .br-body[hidden],.advice-link[hidden]{display:none}
 .br-assessment{border-radius:8px;padding:12px 15px 14px;margin-top:10px;background:color-mix(in srgb,var(--work) 8%,var(--sheet));overflow-wrap:anywhere}
 .br-assess-head,.advice-acts{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap}
-.br-assess-head{margin-bottom:6px}
-.br-assess-head .br-h{margin:0;color:color-mix(in srgb,var(--work) 76%,var(--ink))}
+.br-assess-head{margin-bottom:10px}
+.br-assess-head h3{font:700 16px/1.35 var(--ui);margin:0;color:color-mix(in srgb,var(--work) 76%,var(--ink))}
+.br-assess-head .link{font-size:13px}
+.br-assessment>.br-col{margin-top:12px}
 .br-assessment details,.advice-acts{margin-top:9px}
 .br-assessment summary{cursor:pointer;color:var(--soft);font-size:13px}
 .br-assessment details[open] summary{margin-bottom:6px}
@@ -891,9 +915,10 @@ ul.now{list-style:none;margin:4px 0 0;padding:0}ul.now li{padding:4px 0}
 .br-done .br-h{color:var(--good)}
 .br-stuck{background:color-mix(in srgb,var(--wait) 9%,var(--sheet))}
 .br-stuck .br-h{color:var(--wait)}
-.br-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:6px 26px}
-.br-k{font:600 13px/1.3 var(--ui);color:var(--ink);margin:0 0 2px}
-.br-col .br-md p{margin:0 0 5px}
+.br-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px 40px}
+.br-col{min-width:0}
+.br-k{font:600 14px/1.35 var(--ui);color:var(--ink);margin:0 0 4px}
+.br-col .br-md :is(ul,ol){padding-left:20px}
 .br-err{margin-top:8px;color:var(--bad)}
 
 .health-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 24px 0}

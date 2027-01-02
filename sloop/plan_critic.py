@@ -163,7 +163,11 @@ def packet(loop, cp):
                   "Did the last promised decisive test happen? What would disprove the assumption? "
                   "Challenge any prerequisite that delays the main test and any weakening of a human constraint."])
     notes = read_text(p.notebook)
-    add(p.notebook, "\n".join(section(notes, x) for x in ("Human constraints", "Current assignment")), 1600)
+    inst = research_plan.instructions(p)
+    if inst:
+        add(p.instructions if research_plan.instructions_file_active(p) else p.notebook, inst, 1200)
+    if cur := section(notes, "Current assignment"):
+        add(p.notebook, cur, 800)
     if p.kickoff.exists():
         add(p.kickoff, read_text(p.kickoff), 500)
     scope = [cp.get("request"), (cp.get("handoff") or {}).get("text")]
@@ -363,9 +367,13 @@ def _validate_revision(loop, cp, folder):
                 for name in cp["validated_draft"]}
     if cp["validated_draft"]["NOTEBOOK.md"] and not selected["NOTEBOOK.md"]:
         raise ValueError("Missing revised notebook")
-    prior = section(read_text(loop.p.notebook), "Human constraints")
-    if prior != section(read_text(folder / "NOTEBOOK.md"), "Human constraints"):
-        raise ValueError("Keep the human instructions unchanged during plan revision.")
+    if research_plan.instructions_file_active(loop.p):
+        if "protected_instructions" in cp and research_plan.instructions(loop.p) != cp["protected_instructions"]:
+            raise ValueError("Keep the project instructions in INSTRUCTIONS.md unchanged during plan revision.")
+    else:
+        prior = section(read_text(loop.p.notebook), "Human constraints")
+        if prior != section(read_text(folder / "NOTEBOOK.md"), "Human constraints"):
+            raise ValueError("Keep the human instructions unchanged during plan revision.")
     changed = (marker[0] != cp["plan_value"] or
                any(selected[n] != v for n, v in cp["validated_draft"].items() if n != "planner.md") or
                [e["line"] for e in edits] != [e["line"] for e in cp["draft_edits"]])
